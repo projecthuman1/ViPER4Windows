@@ -27,6 +27,14 @@ ViPER effects in real time to all audio output, with a modern Fluent UI front-en
   own output (for example its own cable, giving a separate OBS track).
   **Setup guide (VB-CABLE + OBS): [docs/STREAMING.md](docs/STREAMING.md).** VB-CABLE
   is not bundled; install it yourself from vb-audio.com (donationware).
+- **Mic mix**: set a channel to *MIC* and its apps are mixed into your **real
+  default microphone**, by a small capture-side plug-in (a separate APO class that
+  runs no ViPER effects). Voice chat and recording apps then hear your voice plus the
+  music. There's a level per channel and a Voice slider, and no virtual cable is needed.
+  Set up and removed from the Mixer page (removal restores the mic's settings).
+  See [docs/STREAMING.md](docs/STREAMING.md#music-into-your-microphone-mic-mix).
+- **`v4w-cli mixer …`**: control the mixer from the command line (assign apps, LIVE/MIC,
+  levels, Mic mix setup, status).
 - **Remaster file**: processes an audio file offline with the current ViPER settings
   and saves it as WAV (24-bit), MP3 or OGG Vorbis (`v4w-render.exe`, with a bundled
   LGPL ffmpeg build fetched by `make ffmpeg`).

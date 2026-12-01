@@ -3,6 +3,7 @@
 #include <audioenginebaseapo.h>
 #include <initguid.h>
 
+#include "MicMixAPO.h"
 #include "ViPER4WindowsAPO.h"
 #include "ViPERLog.h"
 
@@ -10,6 +11,7 @@ class CViPER4WindowsModule : public CAtlDllModuleT<CViPER4WindowsModule> {};
 CViPER4WindowsModule _Module;
 
 OBJECT_ENTRY_AUTO(CLSID_ViPER4WindowsMFX, CViPER4WindowsMFX)
+OBJECT_ENTRY_AUTO(CLSID_ViPER4WindowsMicMix, CViPER4WindowsMicMix)
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);

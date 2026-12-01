@@ -1,5 +1,7 @@
 #include "stream_engine.h"
 
+#include "../../../ViPER4WindowsAPO/SharedParams.h"
+
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
@@ -10,6 +12,7 @@
 #include <ksmedia.h>
 #include <mmreg.h>
 #include <mmdeviceapi.h>
+#include <sddl.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
 
@@ -202,10 +205,15 @@ struct Source {
 };
 
 // ---------------------------------------------------------------------------
-// One output device (stream mix).
+// One output: a playback device (stream mix) or, for the special id
+// kMicSinkId, the Mic Mix ring buffer that the microphone APO reads.
 // ---------------------------------------------------------------------------
+constexpr wchar_t kMicSinkId[] = L"mic:";
+std::atomic<float> g_mic_voice_gain{1.0f};
+
 struct Output {
   std::wstring device_id;
+  bool started = false;
   ComPtr<IAudioClient> client;
   ComPtr<IAudioRenderClient> render;
   UINT32 buffer_frames = 0;
@@ -213,11 +221,53 @@ struct Output {
   std::string error;
   std::vector<float> mix;
 
+  // Mic Mix sink
+  bool is_mic = false;
+  HANDLE mic_map = nullptr;
+  uint8_t *mic_base = nullptr;
+  LARGE_INTEGER mic_t0{}, mic_freq{};
+  int64_t mic_written = 0;
+
   ~Output() {
     if (client) client->Stop();
+    if (mic_base) {
+      auto *hdr = reinterpret_cast<V4WMicMixHeader *>(mic_base);
+      hdr->enabled = 0;
+      hdr->voice_gain = 1.0f;
+      UnmapViewOfFile(mic_base);
+    }
+    if (mic_map) CloseHandle(mic_map);
   }
 
   bool Start() {
+    started = is_mic ? StartMic() : StartDevice();
+    return started;
+  }
+
+  void Pump() {
+    if (!started) return;
+    if (is_mic) PumpMic();
+    else PumpDevice();
+  }
+
+  // Mixes up to n frames from every primed source into `mix`.
+  void MixInto(UINT32 n) {
+    mix.assign(static_cast<size_t>(n) * kChannels, 0.0f);
+    for (auto &[pid, s] : sources) {
+      const size_t have = s->fifo.size() / kChannels;
+      if (!s->primed && have >= kPrimeFrames) s->primed = true;
+      if (!s->primed) continue;
+      const size_t take = std::min<size_t>(n, have);
+      const float g = s->gain;
+      for (size_t i = 0; i < take * kChannels; ++i) mix[i] += s->fifo[i] * g;
+      s->fifo.erase(s->fifo.begin(), s->fifo.begin() + take * kChannels);
+      if (take < n) s->primed = false;  // ran dry: rebuffer
+    }
+    for (auto &v : mix) v = std::clamp(v, -1.0f, 1.0f);
+  }
+
+  // ---- playback device ----------------------------------------------------
+  bool StartDevice() {
     ComPtr<IMMDeviceEnumerator> en;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                   IID_PPV_ARGS(&en));
@@ -263,7 +313,6 @@ struct Output {
       error = HrText("output GetService", hr);
       return false;
     }
-    // Pre-roll silence so the device starts cleanly.
     BYTE *buf = nullptr;
     if (SUCCEEDED(render->GetBuffer(kTargetFrames, &buf))) {
       render->ReleaseBuffer(kTargetFrames, AUDCLNT_BUFFERFLAGS_SILENT);
@@ -276,34 +325,96 @@ struct Output {
     return true;
   }
 
-  void Pump() {
+  void PumpDevice() {
     if (!client || !render) return;
     for (auto &[pid, s] : sources) s->Drain();
-
     UINT32 pad = 0;
     if (FAILED(client->GetCurrentPadding(&pad))) return;
     const UINT32 target = std::min(kTargetFrames, buffer_frames);
     if (pad >= target) return;
     const UINT32 n = target - pad;
-
-    mix.assign(static_cast<size_t>(n) * kChannels, 0.0f);
-    for (auto &[pid, s] : sources) {
-      const size_t have = s->fifo.size() / kChannels;
-      if (!s->primed && have >= kPrimeFrames) s->primed = true;
-      if (!s->primed) continue;
-      const size_t take = std::min<size_t>(n, have);
-      const float g = s->gain;
-      for (size_t i = 0; i < take * kChannels; ++i) mix[i] += s->fifo[i] * g;
-      s->fifo.erase(s->fifo.begin(), s->fifo.begin() + take * kChannels);
-      if (take < n) s->primed = false;  // ran dry: rebuffer
-    }
-    for (auto &v : mix) v = std::clamp(v, -1.0f, 1.0f);
-
+    MixInto(n);
     BYTE *out = nullptr;
     if (SUCCEEDED(render->GetBuffer(n, &out))) {
       memcpy(out, mix.data(), mix.size() * sizeof(float));
       render->ReleaseBuffer(n, 0);
     }
+  }
+
+  // ---- Mic Mix ring (read by the microphone APO in audiodg) ---------------
+  bool StartMic() {
+    // Everyone + LocalService (audiodg) need access; low integrity label so
+    // the audio engine can open it.
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        L"D:(A;;GA;;;WD)(A;;GA;;;BA)(A;;GA;;;SY)(A;;GA;;;LS)S:(ML;;NW;;;LW)",
+        SDDL_REVISION_1, &sd, nullptr);
+    SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+    mic_map = CreateFileMappingW(INVALID_HANDLE_VALUE, sd ? &sa : nullptr, PAGE_READWRITE, 0,
+                                 kMicMixShmSize, VIPER_MICMIX_SHM_NAME);
+    if (sd) LocalFree(sd);
+    if (!mic_map) {
+      error = HrText("CreateFileMapping (mic mix)", HRESULT_FROM_WIN32(GetLastError()));
+      return false;
+    }
+    mic_base = static_cast<uint8_t *>(
+        MapViewOfFile(mic_map, FILE_MAP_ALL_ACCESS, 0, 0, kMicMixShmSize));
+    if (!mic_base) {
+      error = HrText("MapViewOfFile (mic mix)", HRESULT_FROM_WIN32(GetLastError()));
+      return false;
+    }
+    auto *hdr = reinterpret_cast<V4WMicMixHeader *>(mic_base);
+    hdr->magic = VIPER_SHM_MAGIC;
+    hdr->version = VIPER_FORMAT_VERSION;
+    hdr->capacity = kMicMixCapacityFrames;
+    hdr->music_gain = 1.0f;
+    hdr->voice_gain = g_mic_voice_gain.load();
+    QueryPerformanceFrequency(&mic_freq);
+    QueryPerformanceCounter(&mic_t0);
+    mic_written = 0;
+    // Continue from the existing write position (an APO may still hold it).
+    mic_t0.QuadPart -= static_cast<LONGLONG>(
+        static_cast<double>(hdr->write_pos) * mic_freq.QuadPart / kRate);
+    mic_written = hdr->write_pos;
+    hdr->enabled = 1;
+    return true;
+  }
+
+  void PumpMic() {
+    auto *hdr = reinterpret_cast<V4WMicMixHeader *>(mic_base);
+    hdr->voice_gain = g_mic_voice_gain.load();
+    for (auto &[pid, s] : sources) s->Drain();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    const int64_t due_total = static_cast<int64_t>(
+        static_cast<double>(now.QuadPart - mic_t0.QuadPart) * kRate / mic_freq.QuadPart);
+    int64_t due = due_total - mic_written;
+    if (due > static_cast<int64_t>(kRate / 10)) {
+      // We stalled (e.g. while activating a capture): don't burst, resync.
+      mic_written = due_total - kRate / 100;
+      due = kRate / 100;
+    }
+    if (due <= 0) return;
+    MixInto(static_cast<UINT32>(due));
+    auto *ring = reinterpret_cast<float *>(mic_base + kMicMixHeaderSize);
+    const int64_t wp = hdr->write_pos;
+    for (int64_t f = 0; f < due; ++f) {
+      const size_t idx = static_cast<size_t>((wp + f) % kMicMixCapacityFrames) * kChannels;
+      ring[idx] = mix[static_cast<size_t>(f) * kChannels];
+      ring[idx + 1] = mix[static_cast<size_t>(f) * kChannels + 1];
+    }
+    MemoryBarrier();
+    InterlockedExchange64(const_cast<int64_t *>(&hdr->write_pos), wp + due);
+    mic_written += due;
+    hdr->enabled = 1;
+  }
+
+  bool MicApoActive(uint32_t *rate) const {
+    if (!mic_base) return false;
+    auto *hdr = reinterpret_cast<const V4WMicMixHeader *>(mic_base);
+    const uint64_t hb = hdr->apo_heartbeat;
+    if (rate) *rate = hdr->apo_rate;
+    return hb != 0 && GetTickCount64() - hb < 2000;
   }
 };
 
@@ -367,7 +478,7 @@ class Engine {
       if (!apply && GetTickCount64() - last_retry > 3000) {
         bool any_failed = false;
         for (auto &[id, o] : outputs) {
-          if (!o->client) any_failed = true;
+          if (!o->started) any_failed = true;
           for (auto &[pid, s] : o->sources) {
             if (!s->capture) any_failed = true;
           }
@@ -377,7 +488,7 @@ class Engine {
           want = desired_;
           apply = true;
           for (auto &[id, o] : outputs) {
-            if (!o->client) o.reset();
+            if (!o->started) o.reset();
           }
           for (auto it = outputs.begin(); it != outputs.end();) {
             if (!it->second) {
@@ -437,7 +548,8 @@ class Engine {
       if (!o) {
         o = std::make_unique<Output>();
         o->device_id = dev;
-        if (!o->Start()) o->client.Reset();
+        o->is_mic = (dev == kMicSinkId);
+        o->Start();
       }
       // Remove sources no longer wanted, update gains, add new ones.
       for (auto it = o->sources.begin(); it != o->sources.end();) {
@@ -464,7 +576,10 @@ class Engine {
     for (auto &[id, o] : outputs) {
       EncodableMap m;
       m[EncodableValue("deviceId")] = EncodableValue(Narrow(id));
-      m[EncodableValue("ok")] = EncodableValue(o->client != nullptr);
+      m[EncodableValue("ok")] = EncodableValue(o->started);
+      uint32_t apo_rate = 0;
+      m[EncodableValue("micApoActive")] = EncodableValue(o->is_mic && o->MicApoActive(&apo_rate));
+      m[EncodableValue("micApoRate")] = EncodableValue(static_cast<int32_t>(apo_rate));
       m[EncodableValue("error")] = EncodableValue(o->error);
       int ok = 0, failed = 0;
       std::string first_err;
@@ -504,6 +619,12 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
     DesiredConfig cfg;
     const auto *args = std::get_if<EncodableMap>(call.arguments());
     if (args) {
+      auto vg = args->find(EncodableValue("micVoiceGain"));
+      if (vg != args->end()) {
+        if (auto *d = std::get_if<double>(&vg->second)) {
+          g_mic_voice_gain.store(static_cast<float>(*d));
+        }
+      }
       auto it = args->find(EncodableValue("outputs"));
       if (it != args->end()) {
         if (auto *outs = std::get_if<EncodableList>(&it->second)) {

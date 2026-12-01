@@ -51,7 +51,7 @@ void ErrLine(const std::string &s) {
 
 const std::set<std::string> &TopVerbs() {
   static const std::set<std::string> verbs = {
-      "preset", "master", "device", "status", "help", "--help", "-h"};
+      "preset", "master", "device", "status", "mixer", "help", "--help", "-h"};
   return verbs;
 }
 
@@ -87,6 +87,14 @@ const char kHelpText[] =
     "unless --yes)\n"
     "\n"
     "status                      Show master, driver, APO and device status\n"
+    "\n"
+    "mixer status                Show mixer channels, stream mix and mic mix\n"
+    "mixer assign <exe> <ch>     Put an app in game|chat|media|aux (or default)\n"
+    "mixer live <ch> on|off      Send a channel to the stream mix\n"
+    "mixer mic <ch> on|off       Mix a channel into your microphone\n"
+    "mixer you|streamvol|micvol <ch> <0-100>   Channel levels\n"
+    "mixer voice <0-200>         Your voice level in the mic mix\n"
+    "mixer micmix on|off|install|remove   Mic mix switch / set up on the mic\n"
     "\n"
     "help, --help                Show this help\n"
     "\n"

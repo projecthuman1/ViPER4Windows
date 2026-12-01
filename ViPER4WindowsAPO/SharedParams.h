@@ -84,6 +84,36 @@ constexpr uint32_t kBulkDdcRegionSize = 2 * 1024 * 1024;
 constexpr uint32_t kBulkConvolverBase = kBulkDdcRegionSize;
 constexpr uint32_t kBulkConvolverRegionSize = 2 * 1024 * 1024;
 
+// ---------------------------------------------------------------------------
+// Mic Mix: the app writes 48 kHz stereo float audio (apps from channels set to
+// MIC) into this ring; the Mic Mix APO on the microphone mixes it into what
+// the microphone records.
+// ---------------------------------------------------------------------------
+#define VIPER_MICMIX_SHM_NAME L"Global\\ViPER4Windows_MicMix"
+constexpr uint32_t kMicMixRate = 48000;
+constexpr uint32_t kMicMixChannels = 2;
+constexpr uint32_t kMicMixCapacityFrames = 48000;  // 1 s
+constexpr uint32_t kMicMixHeaderSize = 64;
+constexpr uint32_t kMicMixShmSize =
+    kMicMixHeaderSize + kMicMixCapacityFrames * kMicMixChannels * sizeof(float);
+
+#pragma pack(push, 8)
+struct V4WMicMixHeader {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t enabled;         // app: 1 while it is feeding the ring
+    uint32_t capacity;        // frames
+    volatile int64_t write_pos;  // app: total frames written (monotonic)
+    float voice_gain;         // app: gain applied to the real microphone signal
+    float music_gain;         // app: extra gain for the mixed-in audio
+    volatile uint64_t apo_heartbeat;  // APO: GetTickCount64() of last process call
+    uint32_t apo_rate;        // APO: microphone engine sample rate
+    uint32_t apo_channels;    // APO: microphone channel count
+    uint32_t _reserved[4];
+};
+#pragma pack(pop)
+static_assert(sizeof(V4WMicMixHeader) <= kMicMixHeaderSize, "MicMix header too big");
+
 constexpr uint32_t kBulkHeaderSize = sizeof(ViPERBulkHeader);
 constexpr uint32_t kBulkDdcMaxPayload = kBulkDdcRegionSize - kBulkHeaderSize;
 constexpr uint32_t kBulkConvolverMaxPayload = kBulkConvolverRegionSize - kBulkHeaderSize;

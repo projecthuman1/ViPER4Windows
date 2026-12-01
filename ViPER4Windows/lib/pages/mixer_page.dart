@@ -92,6 +92,8 @@ class _MixerPageState extends State<MixerPage> {
             ),
             const SizedBox(height: 10),
             _streamBar(),
+            const SizedBox(height: 8),
+            _micBar(),
             if (_mixer.lastError != null)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -408,6 +410,154 @@ class _MixerPageState extends State<MixerPage> {
     );
   }
 
+  static const _micColor = Color(0xFF40C4FF);
+
+  /// Mic mix bar: mix channels set to MIC into your real microphone.
+  Widget _micBar() {
+    final mic = _mixer.selectedMic;
+    final st = _mixer.statusFor(MixerService.micSinkId);
+    String status;
+    Color statusColor = AppColors.subtitleText;
+    if (mic == null) {
+      status = 'No microphone found';
+      statusColor = const Color(0xFFCF6679);
+    } else if (!_mixer.micInstalled) {
+      status = 'Not set up on this microphone yet';
+      statusColor = const Color(0xFFFFAB40);
+    } else if (!_mixer.micMixEnabled) {
+      status = 'Off';
+    } else if (st == null || !st.ok) {
+      status = st?.error.isNotEmpty == true ? st!.error : 'Starting…';
+      statusColor = st == null ? AppColors.subtitleText : const Color(0xFFCF6679);
+    } else if (!st.micApoActive) {
+      status = 'Ready: starts when an app (Discord, game…) uses the mic';
+    } else {
+      status = 'Mixing into the mic now (${st.sources} app stream(s))';
+      statusColor = const Color(0xFF00E676);
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: BoxDecoration(
+        color: AppColors.cardBackground,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: _mixer.micMixEnabled && _mixer.micInstalled
+              ? _micColor.withValues(alpha: 0.6)
+              : AppColors.cardBorder,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            FluentIcons.microphone,
+            size: 16,
+            color: _mixer.micMixEnabled ? _micColor : AppColors.subtitleText,
+          ),
+          const SizedBox(width: 8),
+          const Text(
+            'Mic mix',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppColors.enabledText,
+            ),
+          ),
+          const SizedBox(width: 10),
+          ToggleSwitch(
+            checked: _mixer.micMixEnabled,
+            onChanged: _mixer.micInstalled ? (v) => _mixer.setMicMixEnabled(v) : null,
+          ),
+          const SizedBox(width: 16),
+          SizedBox(
+            width: 230,
+            child: ComboBox<String>(
+              isExpanded: true,
+              value: mic?.id,
+              placeholder: const Text('Microphone', style: TextStyle(fontSize: 12)),
+              items: [
+                for (final d in _mixer.captureDevices)
+                  ComboBoxItem(
+                    value: d.id,
+                    child: Text(
+                      d.isDefault ? '${d.name}  (default)' : d.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+              ],
+              onChanged: _mixer.micBusy ? null : (v) => _mixer.setMicDevice(v),
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (_mixer.micBusy)
+            const SizedBox(width: 18, height: 18, child: ProgressRing(strokeWidth: 2.5))
+          else
+            Button(
+              onPressed: mic == null ? null : () => _installMic(remove: _mixer.micInstalled),
+              child: Text(
+                _mixer.micInstalled ? 'Remove from mic' : 'Set up on this mic',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          const SizedBox(width: 14),
+          const Text('Voice', style: TextStyle(fontSize: 11, color: AppColors.subtitleText)),
+          SizedBox(
+            width: 120,
+            child: Slider(
+              value: _mixer.voiceGain * 100,
+              max: 200,
+              label: 'Your voice ${(_mixer.voiceGain * 100).round()}%',
+              onChanged: (v) => _mixer.setVoiceGain(v / 100),
+            ),
+          ),
+          SizedBox(
+            width: 38,
+            child: Text(
+              '${(_mixer.voiceGain * 100).round()}%',
+              style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Tooltip(
+              message: status,
+              child: Text(
+                status,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: statusColor),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _installMic({required bool remove}) async {
+    final err = await _mixer.installMicMix(remove: remove);
+    if (!mounted) return;
+    displayInfoBar(
+      context,
+      builder: (ctx, close) => InfoBar(
+        title: Text(
+          err == null
+              ? (remove ? 'Mic mix removed from the microphone' : 'Mic mix is set up')
+              : 'Mic mix setup failed',
+        ),
+        content: Text(
+          err ??
+              (remove
+                  ? 'The microphone is back to its original settings.'
+                  : 'Set channels to MIC to mix them into your microphone. '
+                        'Apps that already have the mic open may need to reconnect.'),
+        ),
+        severity: err == null ? InfoBarSeverity.success : InfoBarSeverity.error,
+        action: IconButton(icon: const Icon(FluentIcons.clear), onPressed: close),
+      ),
+    );
+  }
+
   /// Per-channel LIVE toggle, stream volume and optional dedicated output.
   Widget _streamControls(MixerChannel ch) {
     final live = ch.stream && _mixer.streamEnabled;
@@ -481,6 +631,50 @@ class _MixerPageState extends State<MixerPage> {
                 width: 34,
                 child: Text(
                   '${(ch.streamVolume * 100).round()}%',
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              ToggleButton(
+                checked: ch.mic,
+                onChanged: (v) => _mixer.setChannelMic(ch.id, v),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      FluentIcons.microphone,
+                      size: 11,
+                      color: ch.mic ? _micColor : AppColors.subtitleText,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      ch.mic ? 'MIC' : 'Mic off',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: ch.mic ? FontWeight.w700 : FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Slider(
+                  value: ch.micVolume * 100,
+                  max: 100,
+                  label: 'In mic ${(ch.micVolume * 100).round()}%',
+                  onChanged: (v) => _mixer.setChannelMicVolume(ch.id, v / 100),
+                ),
+              ),
+              SizedBox(
+                width: 34,
+                child: Text(
+                  '${(ch.micVolume * 100).round()}%',
                   textAlign: TextAlign.right,
                   style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
                 ),

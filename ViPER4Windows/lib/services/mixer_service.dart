@@ -60,6 +60,10 @@ class MixerChannel {
   /// output just for this channel, e.g. its own OBS audio track.
   String? streamDeviceId;
 
+  /// Mix this channel into your microphone (Mic Mix).
+  bool mic;
+  double micVolume;
+
   MixerChannel(
     this.id,
     this.name, {
@@ -69,6 +73,8 @@ class MixerChannel {
     this.stream = false,
     this.streamVolume = 1.0,
     this.streamDeviceId,
+    this.mic = false,
+    this.micVolume = 0.5,
   });
 
   Map<String, dynamic> toJson() => {
@@ -78,6 +84,8 @@ class MixerChannel {
     'stream': stream,
     'streamVolume': streamVolume,
     'streamDeviceId': streamDeviceId,
+    'mic': mic,
+    'micVolume': micVolume,
   };
 }
 
@@ -89,14 +97,18 @@ class StreamOutputStatus {
   final int sources;
   final int failedSources;
   final String sourceError;
+  final bool micApoActive;
+  final int micApoRate;
   StreamOutputStatus(
     this.deviceId,
     this.ok,
     this.error,
     this.sources,
     this.failedSources,
-    this.sourceError,
-  );
+    this.sourceError, {
+    this.micApoActive = false,
+    this.micApoRate = 0,
+  });
 }
 
 class MixerService extends ChangeNotifier {
@@ -114,6 +126,31 @@ class MixerService extends ChangeNotifier {
 
   List<StreamOutputStatus> streamStatus = [];
   String _lastStreamConfig = '';
+
+  // ---- Mic Mix (apps mixed into your microphone) ----
+  static const _registryChannel = MethodChannel('v4w/apo_registry');
+  static const micSinkId = 'mic:';
+
+  bool micMixEnabled = false;
+
+  /// Microphone (capture endpoint id) that has the Mic Mix APO.
+  String? micDeviceId;
+
+  /// Level of your own voice in the mic mix (1.0 = unchanged).
+  double voiceGain = 1.0;
+
+  List<MixerDevice> captureDevices = [];
+  bool micInstalled = false;
+  bool micBusy = false;
+
+  /// The mic currently selected in the UI (falls back to the Windows
+  /// communications / default microphone).
+  MixerDevice? get selectedMic {
+    if (captureDevices.isEmpty) return null;
+    return captureDevices.where((d) => d.id == micDeviceId).firstOrNull ??
+        captureDevices.where((d) => d.isDefault).firstOrNull ??
+        captureDevices.first;
+  }
 
   static final _virtualHint = RegExp(
     r'cable|virtual|vb-audio|voicemeeter|vac|obs|stream|loopback|sonar',
@@ -183,8 +220,13 @@ class MixerService extends ChangeNotifier {
         c.stream = v['stream'] as bool? ?? false;
         c.streamVolume = (v['streamVolume'] as num?)?.toDouble() ?? 1.0;
         c.streamDeviceId = v['streamDeviceId'] as String?;
+        c.mic = v['mic'] as bool? ?? false;
+        c.micVolume = (v['micVolume'] as num?)?.toDouble() ?? 0.5;
       });
       streamEnabled = j['streamEnabled'] as bool? ?? false;
+      micMixEnabled = j['micMixEnabled'] as bool? ?? false;
+      micDeviceId = j['micDeviceId'] as String?;
+      voiceGain = (j['voiceGain'] as num?)?.toDouble() ?? 1.0;
       streamDeviceId = j['streamDeviceId'] as String?;
       (j['assignments'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
         if (v is String && channels.containsKey(v)) assignments[k] = v;
@@ -208,6 +250,9 @@ class MixerService extends ChangeNotifier {
           'appVolumes': appVolumes,
           'streamEnabled': streamEnabled,
           'streamDeviceId': streamDeviceId,
+          'micMixEnabled': micMixEnabled,
+          'micDeviceId': micDeviceId,
+          'voiceGain': voiceGain,
         }),
       );
     } catch (e) {
@@ -219,6 +264,22 @@ class MixerService extends ChangeNotifier {
     if (_refreshing) return;
     _refreshing = true;
     try {
+      final caps = await _channel.invokeListMethod<dynamic>('listCaptureDevices') ?? [];
+      captureDevices = caps.map((d) {
+        final m = Map<String, dynamic>.from(d as Map);
+        return MixerDevice(
+          m['id'] as String,
+          m['name'] as String,
+          (m['isDefaultComms'] as bool? ?? false) || (m['isDefault'] as bool? ?? false),
+        );
+      }).toList();
+      final mic = selectedMic;
+      micInstalled = mic != null &&
+          (await _registryChannel.invokeMethod<bool>('micMixInstalled', {
+                'endpoint_id': mic.id,
+              }) ??
+              false);
+
       final devs = await _channel.invokeListMethod<dynamic>('listDevices') ?? [];
       devices = devs.map((d) {
         final m = Map<String, dynamic>.from(d as Map);
@@ -304,7 +365,10 @@ class MixerService extends ChangeNotifier {
   /// (it is boosted back by the inverse gain, in float, without loss).
   static const _liveMuteFloor = 0.0001;
 
-  bool _isLive(MixerChannel ch) => streamEnabled && ch.stream;
+  /// Channel is being captured (stream and/or mic), so "mute for me" must not
+  /// be a real mute.
+  bool _isLive(MixerChannel ch) =>
+      (streamEnabled && ch.stream) || (micMixEnabled && ch.mic);
 
   /// What the app should play at for *you* (the session volume).
   (double, bool) _targetVolume(String exe) {
@@ -322,13 +386,14 @@ class MixerService extends ChangeNotifier {
 
   /// Gain the stream engine applies to an app so the stream level only
   /// depends on the channel's Stream slider, not on what you hear.
-  double _streamGain(String exe) {
+  double _streamGain(String exe, {bool forMic = false}) {
     final ch = channels[assignments[exe]];
     if (ch == null) return 0;
     final appVol = appVolumes[exe] ?? 1.0;
     final (sessionVol, muted) = _targetVolume(exe);
     if (muted) return 0;
-    final g = ch.streamVolume * appVol / sessionVol.clamp(_liveMuteFloor, 1.0);
+    final level = forMic ? ch.micVolume : ch.streamVolume;
+    final g = level * appVol / sessionVol.clamp(_liveMuteFloor, 1.0);
     return g.clamp(0.0, 1.0 / _liveMuteFloor);
   }
 
@@ -494,7 +559,21 @@ class MixerService extends ChangeNotifier {
         }
       }
     }
+    if (micMixEnabled && micInstalled) {
+      final list = outputs.putIfAbsent(micSinkId, () => []);
+      for (final id in channelIds) {
+        final ch = channels[id]!;
+        if (!ch.mic) continue;
+        for (final app in apps.where((a) => assignments[a.exe] == id)) {
+          final gain = _streamGain(app.exe, forMic: true);
+          for (final pid in app.pids) {
+            list.add({'pid': pid, 'gain': double.parse(gain.toStringAsFixed(4))});
+          }
+        }
+      }
+    }
     final cfg = {
+      'micVoiceGain': double.parse(voiceGain.toStringAsFixed(3)),
       'outputs': [
         for (final e in outputs.entries)
           {'deviceId': e.key, 'sources': e.value},
@@ -516,6 +595,8 @@ class MixerService extends ChangeNotifier {
           m['sources'] as int? ?? 0,
           m['failedSources'] as int? ?? 0,
           m['sourceError'] as String? ?? '',
+          micApoActive: m['micApoActive'] as bool? ?? false,
+          micApoRate: m['micApoRate'] as int? ?? 0,
         );
       }).toList();
     } on PlatformException catch (e) {
@@ -532,6 +613,74 @@ class MixerService extends ChangeNotifier {
     final ch = channels[channelId]!;
     final dev = ch.streamDeviceId ?? streamDeviceId;
     return ch.stream && dev != null && _enabled && ch.deviceId == dev;
+  }
+
+  // ---------------------------------------------------------------- mic mix
+
+  Future<void> setMicMixEnabled(bool v) async {
+    micMixEnabled = v;
+    _save();
+    await _enforce();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setMicDevice(String? id) async {
+    micDeviceId = (id == null || id.isEmpty) ? null : id;
+    _save();
+    await refresh();
+  }
+
+  Future<void> setVoiceGain(double v) async {
+    voiceGain = v;
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setChannelMic(String channelId, bool v) async {
+    channels[channelId]!.mic = v;
+    _save();
+    await _enforce();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setChannelMicVolume(String channelId, double v) async {
+    channels[channelId]!.micVolume = v;
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  /// Installs (or removes) the Mic Mix APO on the selected microphone and
+  /// restarts Windows audio. Returns an error message, or null on success.
+  Future<String?> installMicMix({bool remove = false}) async {
+    final mic = selectedMic;
+    if (mic == null) return 'No microphone found';
+    micBusy = true;
+    notifyListeners();
+    try {
+      await _registryChannel.invokeMethod<bool>(
+        remove ? 'uninstallMicMix' : 'installMicMix',
+        {'endpoint_id': mic.id},
+      );
+      micDeviceId = mic.id;
+      if (!remove) micMixEnabled = true;
+      _save();
+      await Process.run('sc.exe', ['stop', 'Audiosrv']);
+      await Future.delayed(const Duration(seconds: 2));
+      await Process.run('sc.exe', ['start', 'Audiosrv']);
+      await Future.delayed(const Duration(seconds: 1));
+      _lastStreamConfig = '';
+      await refresh();
+      return null;
+    } on PlatformException catch (e) {
+      return e.message ?? e.code;
+    } finally {
+      micBusy = false;
+      notifyListeners();
+    }
   }
 
   Future<void> setStreamEnabled(bool v) async {

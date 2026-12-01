@@ -229,6 +229,34 @@ std::vector<ComPtr<IMMDevice>> ActiveRenderDevices() {
   return out;
 }
 
+EncodableValue ListCaptureDevices() {
+  EncodableList list;
+  auto e = Enumerator();
+  if (!e) return EncodableValue(list);
+  std::wstring def_id;
+  ComPtr<IMMDevice> def;
+  if (SUCCEEDED(e->GetDefaultAudioEndpoint(eCapture, eConsole, &def))) def_id = DeviceId(def.Get());
+  std::wstring comm_id;
+  ComPtr<IMMDevice> comm;
+  if (SUCCEEDED(e->GetDefaultAudioEndpoint(eCapture, eCommunications, &comm))) comm_id = DeviceId(comm.Get());
+  ComPtr<IMMDeviceCollection> col;
+  if (FAILED(e->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col))) return EncodableValue(list);
+  UINT n = 0;
+  col->GetCount(&n);
+  for (UINT i = 0; i < n; ++i) {
+    ComPtr<IMMDevice> d;
+    if (FAILED(col->Item(i, &d))) continue;
+    auto id = DeviceId(d.Get());
+    EncodableMap m;
+    m[EncodableValue("id")] = EncodableValue(Narrow(id));
+    m[EncodableValue("name")] = EncodableValue(Narrow(DeviceName(d.Get())));
+    m[EncodableValue("isDefault")] = EncodableValue(id == def_id);
+    m[EncodableValue("isDefaultComms")] = EncodableValue(id == comm_id);
+    list.emplace_back(m);
+  }
+  return EncodableValue(list);
+}
+
 EncodableValue ListDevices() {
   EncodableList list;
   auto e = Enumerator();
@@ -430,6 +458,10 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
 
   if (method == "listDevices") {
     result->Success(ListDevices());
+    return;
+  }
+  if (method == "listCaptureDevices") {
+    result->Success(ListCaptureDevices());
     return;
   }
   if (method == "listSessions") {

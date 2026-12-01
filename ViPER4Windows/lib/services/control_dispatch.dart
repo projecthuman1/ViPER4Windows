@@ -1,3 +1,4 @@
+import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/models/viper_state.dart';
 
 class ControlDispatch {
@@ -16,8 +17,96 @@ class ControlDispatch {
         return _device(tokens.sublist(1));
       case 'status':
         return _status();
+      case 'mixer':
+        return _mixer(tokens.sublist(1));
       default:
         return ['ERR unknown command: ${tokens.first}'];
+    }
+  }
+
+  static const _mixerUsage = 'ERR usage: mixer <status|assign <exe> <channel|default>|'
+      'live <channel> on|off|mic <channel> on|off|micvol <channel> <0-100>|'
+      'streamvol <channel> <0-100>|you <channel> <0-100>|voice <0-200>|'
+      'micmix on|off|install|remove>';
+
+  List<String> _mixer(List<String> a) {
+    final m = MixerService.instance;
+    if (a.isEmpty) return [_mixerUsage];
+    String? ch(String s) => MixerService.channelIds.contains(s.toLowerCase())
+        ? s.toLowerCase()
+        : null;
+    double? pct(String s, {double max = 100}) {
+      final v = double.tryParse(s);
+      return v == null || v < 0 || v > max ? null : v / 100;
+    }
+
+    switch (a.first) {
+      case 'status':
+        final mic = m.selectedMic;
+        final micSt = m.statusFor(MixerService.micSinkId);
+        return [
+          'OK',
+          'routing: ${m.enabled ? "on" : "off"}',
+          'stream mix: ${m.streamEnabled ? "on" : "off"} -> ${m.deviceName(m.streamDeviceId)}',
+          'mic mix: ${m.micMixEnabled ? "on" : "off"}, mic=${mic?.name ?? "(none)"}, '
+              'installed=${m.micInstalled ? "yes" : "no"}, voice=${(m.voiceGain * 100).round()}%, '
+              'apo=${micSt?.micApoActive == true ? "active (${micSt!.micApoRate} Hz)" : "idle"}, '
+              'sources=${micSt?.sources ?? 0}',
+          for (final id in MixerService.channelIds)
+            '$id: you=${(m.channels[id]!.volume * 100).round()}%'
+                '${m.channels[id]!.muted ? " (muted)" : ""} '
+                'live=${m.channels[id]!.stream ? "on" : "off"} '
+                'stream=${(m.channels[id]!.streamVolume * 100).round()}% '
+                'mic=${m.channels[id]!.mic ? "on" : "off"} '
+                'micvol=${(m.channels[id]!.micVolume * 100).round()}% '
+                'apps=${m.assignments.entries.where((e) => e.value == id).map((e) => e.key).join(",")}',
+        ];
+      case 'assign':
+        if (a.length < 3) return [_mixerUsage];
+        final target = a[2].toLowerCase() == 'default' ? null : ch(a[2]);
+        if (target == null && a[2].toLowerCase() != 'default') return ['ERR unknown channel ${a[2]}'];
+        m.assign(a[1].toLowerCase(), target);
+        return ['OK ${a[1]} -> ${target ?? "default"}'];
+      case 'live':
+      case 'mic':
+        if (a.length < 3 || ch(a[1]) == null) return [_mixerUsage];
+        final on = a[2] == 'on';
+        if (a.first == 'live') {
+          m.setChannelStream(ch(a[1])!, on);
+        } else {
+          m.setChannelMic(ch(a[1])!, on);
+        }
+        return ['OK ${a.first} ${a[1]}=${on ? "on" : "off"}'];
+      case 'micvol':
+      case 'streamvol':
+      case 'you':
+        if (a.length < 3 || ch(a[1]) == null || pct(a[2]) == null) return [_mixerUsage];
+        final c = ch(a[1])!;
+        final v = pct(a[2])!;
+        if (a.first == 'micvol') m.setChannelMicVolume(c, v);
+        if (a.first == 'streamvol') m.setChannelStreamVolume(c, v);
+        if (a.first == 'you') m.setChannelVolume(c, v);
+        return ['OK ${a.first} $c=${a[2]}%'];
+      case 'voice':
+        if (a.length < 2 || pct(a[1], max: 200) == null) return [_mixerUsage];
+        m.setVoiceGain(pct(a[1], max: 200)!);
+        return ['OK voice=${a[1]}%'];
+      case 'micmix':
+        if (a.length < 2) return [_mixerUsage];
+        switch (a[1]) {
+          case 'on':
+          case 'off':
+            m.setMicMixEnabled(a[1] == 'on');
+            return ['OK micmix=${a[1]}'];
+          case 'install':
+          case 'remove':
+            // Restarts Windows audio; runs in the background.
+            m.installMicMix(remove: a[1] == 'remove');
+            return ['OK ${a[1]} started (check "mixer status" in a few seconds)'];
+        }
+        return [_mixerUsage];
+      default:
+        return [_mixerUsage];
     }
   }
 

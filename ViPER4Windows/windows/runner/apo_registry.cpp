@@ -8,6 +8,7 @@
 #include <sddl.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -444,6 +445,199 @@ bool UnregisterEndpoint(const std::wstring &endpoint_id, std::wstring *err) {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Mic Mix: capture-side APO (separate COM class in the same DLL) that mixes
+// the app's MIC channels into a microphone.
+// ---------------------------------------------------------------------------
+constexpr wchar_t kCaptureRoot[] =
+    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture";
+constexpr wchar_t kMicMixClsid[] = L"{6F1E4B2A-9C3D-4E5F-8A7B-0C1D2E3F4A5B}";
+constexpr wchar_t kDisableSysFx[] = L"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+constexpr wchar_t kMicBackupRoot[] = L"SOFTWARE\\ViPER4Windows\\MicMixBackup\\";
+
+std::wstring BareEndpointGuid(const std::wstring &id) {
+  // Accepts "{0.0.1.00000000}.{guid}", "{guid}" or "guid".
+  auto pos = id.rfind(L'{');
+  std::wstring g = pos == std::wstring::npos ? L"{" + id + L"}" : id.substr(pos);
+  for (auto &c : g) c = static_cast<wchar_t>(towlower(c));
+  return g;
+}
+
+bool EnsureMicMixComRegistered(std::wstring *err) {
+  // Same DLL as the main ViPER APO.
+  wchar_t dll[MAX_PATH] = {};
+  DWORD sz = sizeof(dll);
+  std::wstring main_inproc =
+      std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kViperClsid + L"\\InprocServer32";
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, main_inproc.c_str(), nullptr,
+                   RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, dll, &sz) != ERROR_SUCCESS ||
+      dll[0] == 0) {
+    if (err) *err = L"ViPER4WindowsAPO.dll is not registered (reinstall ViPER4Windows)";
+    return false;
+  }
+  HKEY k = nullptr;
+  std::wstring cls = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kMicMixClsid;
+  if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, cls.c_str(), 0, nullptr, 0,
+                      KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &k, nullptr) != ERROR_SUCCESS) {
+    if (err) *err = L"cannot write COM registration";
+    return false;
+  }
+  WriteSz(k, nullptr, L"ViPER4Windows Mic Mix");
+  RegCloseKey(k);
+  if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, (cls + L"\\InprocServer32").c_str(), 0, nullptr, 0,
+                      KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &k, nullptr) != ERROR_SUCCESS) {
+    if (err) *err = L"cannot write COM registration";
+    return false;
+  }
+  WriteSz(k, nullptr, dll);
+  WriteSz(k, L"ThreadingModel", L"Both");
+  RegCloseKey(k);
+
+  std::wstring apo = std::wstring(L"SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\") +
+                     kMicMixClsid;
+  if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, apo.c_str(), 0, nullptr, 0,
+                      KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &k, nullptr) == ERROR_SUCCESS) {
+    WriteSz(k, L"FriendlyName", L"ViPER4Windows Mic Mix");
+    WriteSz(k, L"Copyright", L"ViPER4Windows");
+    WriteSz(k, L"APOInterface0", L"{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}");
+    const std::pair<const wchar_t *, DWORD> dwords[] = {
+        {L"MajorVersion", 1},         {L"MinorVersion", 0},
+        {L"Flags", 15},               {L"MinInputConnections", 1},
+        {L"MaxInputConnections", 1},  {L"MinOutputConnections", 1},
+        {L"MaxOutputConnections", 1}, {L"MaxInstances", 0xFFFFFFFF},
+        {L"NumAPOInterfaces", 1},
+    };
+    for (auto &[n, v] : dwords) {
+      RegSetValueExW(k, n, 0, REG_DWORD, reinterpret_cast<const BYTE *>(&v), sizeof(DWORD));
+    }
+    RegCloseKey(k);
+  }
+  return true;
+}
+
+LSTATUS OpenMicFx(const std::wstring &guid, HKEY *key, std::wstring *err) {
+  std::wstring fx_path = std::wstring(kCaptureRoot) + L"\\" + guid + L"\\FxProperties";
+  LSTATUS rc = OpenOrCreateFxKey(fx_path, KEY_SET_VALUE | KEY_QUERY_VALUE, key);
+  if (rc == ERROR_ACCESS_DENIED) {
+    std::wstring diag;
+    if (RewriteFxPropertiesAcl(fx_path, &diag) != ERROR_SUCCESS) {
+      if (err) *err = L"ACL rewrite failed: " + diag;
+      return ERROR_ACCESS_DENIED;
+    }
+    rc = OpenOrCreateFxKey(fx_path, KEY_SET_VALUE | KEY_QUERY_VALUE, key);
+  }
+  if (rc != ERROR_SUCCESS && err) *err = L"open mic FxProperties: " + FormatHr(rc);
+  return rc;
+}
+
+bool ReadRaw(HKEY k, const wchar_t *name, DWORD *type, std::vector<BYTE> *data) {
+  DWORD sz = 0;
+  if (RegQueryValueExW(k, name, nullptr, type, nullptr, &sz) != ERROR_SUCCESS) return false;
+  data->resize(sz);
+  return RegQueryValueExW(k, name, nullptr, type, data->data(), &sz) == ERROR_SUCCESS;
+}
+
+const wchar_t *const kMicTouched[] = {
+    L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5",
+    L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13",
+    L"{d3993a3f-99c2-4402-b5ec-a92a0367664b},5",
+    kDisableSysFx,
+};
+
+bool IsMicMixInstalled(const std::wstring &endpoint) {
+  std::wstring fx_path =
+      std::wstring(kCaptureRoot) + L"\\" + BareEndpointGuid(endpoint) + L"\\FxProperties";
+  wchar_t v[64] = {};
+  DWORD sz = sizeof(v);
+  return RegGetValueW(HKEY_LOCAL_MACHINE, fx_path.c_str(), kClsidSfx,
+                      RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, v, &sz) == ERROR_SUCCESS &&
+         _wcsicmp(v, kMicMixClsid) == 0;
+}
+
+bool InstallMicMix(const std::wstring &endpoint, std::wstring *err) {
+  if (!EnsureMicMixComRegistered(err)) return false;
+  const std::wstring guid = BareEndpointGuid(endpoint);
+  HKEY fx = nullptr;
+  if (OpenMicFx(guid, &fx, err) != ERROR_SUCCESS) return false;
+
+  // Back up the values we change, once (a re-install keeps the first backup).
+  HKEY bk = nullptr;
+  DWORD dispo = 0;
+  std::wstring bk_path = std::wstring(kMicBackupRoot) + guid;
+  if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, bk_path.c_str(), 0, nullptr, 0,
+                      KEY_SET_VALUE | KEY_QUERY_VALUE | KEY_WOW64_64KEY, nullptr, &bk,
+                      &dispo) == ERROR_SUCCESS) {
+    if (dispo == REG_CREATED_NEW_KEY) {
+      std::wstring absent;
+      for (auto *name : kMicTouched) {
+        DWORD type = 0;
+        std::vector<BYTE> data;
+        if (ReadRaw(fx, name, &type, &data)) {
+          RegSetValueExW(bk, name, 0, type, data.data(), static_cast<DWORD>(data.size()));
+        } else {
+          absent.append(name);
+          absent.push_back(L'\0');
+        }
+      }
+      absent.push_back(L'\0');
+      RegSetValueExW(bk, L"__absent", 0, REG_MULTI_SZ,
+                     reinterpret_cast<const BYTE *>(absent.data()),
+                     static_cast<DWORD>(absent.size() * sizeof(wchar_t)));
+    }
+    RegCloseKey(bk);
+  }
+
+  WriteSz(fx, kClsidSfx, kMicMixClsid);
+  WriteMultiSzSingle(fx, kClsidCompositeSfx, kMicMixClsid);
+  DWORD type = 0, sz = 0;
+  if (RegQueryValueExW(fx, kModesSfx, nullptr, &type, nullptr, &sz) != ERROR_SUCCESS) {
+    WriteMultiSzSingle(fx, kModesSfx, kDefaultMode);
+  }
+  RegDeleteValueW(fx, kDisableSysFx);  // "audio enhancements" must be on
+  RegCloseKey(fx);
+  return true;
+}
+
+bool UninstallMicMix(const std::wstring &endpoint, std::wstring *err) {
+  const std::wstring guid = BareEndpointGuid(endpoint);
+  HKEY fx = nullptr;
+  if (OpenMicFx(guid, &fx, err) != ERROR_SUCCESS) return false;
+  HKEY bk = nullptr;
+  std::wstring bk_path = std::wstring(kMicBackupRoot) + guid;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, bk_path.c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+                    &bk) == ERROR_SUCCESS) {
+    DWORD type = 0;
+    std::vector<BYTE> absent_raw;
+    ReadRaw(bk, L"__absent", &type, &absent_raw);
+    std::vector<std::wstring> absent;
+    if (!absent_raw.empty()) {
+      const wchar_t *p = reinterpret_cast<const wchar_t *>(absent_raw.data());
+      const wchar_t *end = p + absent_raw.size() / sizeof(wchar_t);
+      while (p < end && *p) {
+        absent.emplace_back(p);
+        p += wcslen(p) + 1;
+      }
+    }
+    for (auto *name : kMicTouched) {
+      std::vector<BYTE> data;
+      if (ReadRaw(bk, name, &type, &data)) {
+        RegSetValueExW(fx, name, 0, type, data.data(), static_cast<DWORD>(data.size()));
+      } else if (std::find(absent.begin(), absent.end(), name) != absent.end()) {
+        RegDeleteValueW(fx, name);
+      }
+    }
+    RegCloseKey(bk);
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, bk_path.c_str());
+  } else {
+    if (IsMicMixInstalled(endpoint)) {
+      RegDeleteValueW(fx, kClsidSfx);
+      RegDeleteValueW(fx, kClsidCompositeSfx);
+    }
+  }
+  RegCloseKey(fx);
+  return true;
+}
+
 void HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue> &call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
@@ -465,6 +659,45 @@ void HandleMethodCall(
         shared->Success(flutter::EncodableValue(true));
       else
         fail("PrivilegeError", err);
+    }).detach();
+    return;
+  }
+
+  if (method == "micMixInstalled") {
+    std::string id;
+    if (args) {
+      auto it = args->find(flutter::EncodableValue("endpoint_id"));
+      if (it != args->end()) {
+        if (auto *s = std::get_if<std::string>(&it->second)) id = *s;
+      }
+    }
+    shared->Success(flutter::EncodableValue(!id.empty() && IsMicMixInstalled(Widen(id))));
+    return;
+  }
+
+  if (method == "installMicMix" || method == "uninstallMicMix") {
+    std::string id;
+    if (args) {
+      auto it = args->find(flutter::EncodableValue("endpoint_id"));
+      if (it != args->end()) {
+        if (auto *s = std::get_if<std::string>(&it->second)) id = *s;
+      }
+    }
+    if (id.empty()) {
+      shared->Error("ArgError", "missing endpoint_id");
+      return;
+    }
+    const bool install = method == "installMicMix";
+    std::thread([shared, id, install]() {
+      std::wstring priv_err;
+      if (!EnableTakeOwnershipPrivileges(&priv_err)) {
+        shared->Error("PrivilegeError", Narrow(priv_err));
+        return;
+      }
+      std::wstring err;
+      bool ok = install ? InstallMicMix(Widen(id), &err) : UninstallMicMix(Widen(id), &err);
+      if (ok) shared->Success(flutter::EncodableValue(true));
+      else shared->Error("RegError", Narrow(err));
     }).detach();
     return;
   }

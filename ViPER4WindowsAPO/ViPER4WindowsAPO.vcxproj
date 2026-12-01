@@ -93,6 +93,7 @@
   <ItemGroup>
     <ClCompile Include="DllMain.cpp" />
     <ClCompile Include="ViPER4WindowsAPO.cpp" />
+    <ClCompile Include="MicMixAPO.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\ViPER.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\effects\*.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\utils\*.cpp" />
@@ -102,6 +103,7 @@
   <ItemGroup>
     <ClInclude Include="SharedParams.h" />
     <ClInclude Include="ViPER4WindowsAPO.h" />
+    <ClInclude Include="MicMixAPO.h" />
     <ClInclude Include="ViPERLog.h" />
   </ItemGroup>
 

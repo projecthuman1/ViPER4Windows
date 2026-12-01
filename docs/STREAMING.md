@@ -58,6 +58,41 @@ that channel to its own cable (its own OBS track).
 3. If you were capturing *Desktop Audio* before, disable it in
    *Settings → Audio*. Otherwise viewers hear everything twice.
 
+## Music into your microphone (Mic mix)
+
+Mic mix plays channels into **your normal microphone**, so Discord, games, OBS
+and anything else that uses the mic hear your voice *and* the music. No virtual
+cable and no changing the mic in each app.
+
+1. In **Mixer → Mic mix**, pick your microphone (the default one is marked).
+2. Click **Set up on this mic**. Windows audio restarts for a second. This adds
+   a small mixing plug-in to that microphone and turns on its "audio
+   enhancements", which plug-ins need. ViPER's sound effects are **not** applied
+   to your voice.
+3. Switch **Mic mix** on.
+4. Put the music app (Spotify, a browser, …) into a channel, e.g. **Media**, and
+   click **MIC** on that channel. The **Mic** slider sets how loud the music is
+   for the people listening. The **Voice** slider in the Mic mix bar sets your
+   own voice level.
+5. The status says *"Mixing into the mic now"* while an app is using the mic.
+
+Tips:
+
+- **Discord:** turn off *Noise Suppression* (Krisp) and *Echo Cancellation* in
+  Voice & Video settings, or they may filter the music out. With *Voice
+  Activity*, music only gets through while the mic is "open"; disable automatic
+  sensitivity or lower the threshold.
+- Apps that already had the mic open when you clicked *Set up* may need to
+  rejoin the call or re-select the mic once.
+- Your own **You** slider doesn't change what goes into the mic, and the music
+  level in the mic doesn't change what you hear.
+- **Remove from mic** (same button) puts the microphone's settings back exactly as
+  they were. Uninstalling ViPER4Windows does this too.
+
+Command line: `v4w-cli mixer micmix install|on|off|remove`, `v4w-cli mixer mic
+media on`, `v4w-cli mixer micvol media 40`, `v4w-cli mixer voice 100`,
+`v4w-cli mixer status`.
+
 ## Notes
 
 - Only apps placed in a **LIVE** channel are streamed. Apps left in *Default* are not.

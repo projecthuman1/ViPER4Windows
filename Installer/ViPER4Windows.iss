@@ -1,5 +1,5 @@
 ﻿#define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.2.1"
+#define MyAppVersion "2.3.0"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 
@@ -211,7 +211,23 @@ begin
     '        Remove-ItemProperty -Path $viperRegPath -Name "OrigMFXNew_$epId" -Force -ErrorAction SilentlyContinue' + #13#10 +
     '    }' + #13#10 +
     '}' + #13#10 +
-    'if (Test-Path $viperRegPath) { Remove-Item $viperRegPath -Force -ErrorAction SilentlyContinue }' + #13#10,
+    '# Mic Mix: restore every microphone it was set up on' + #13#10 +
+    '$micBk = "HKLM:\SOFTWARE\ViPER4Windows\MicMixBackup"' + #13#10 +
+    '$micNames = @("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5", "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13", "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5", "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5")' + #13#10 +
+    'if (Test-Path $micBk) {' + #13#10 +
+    '    foreach ($b in Get-ChildItem $micBk) {' + #13#10 +
+    '        $fxPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\$($b.PSChildName)\FxProperties"' + #13#10 +
+    '        if (-not (Test-Path $fxPath)) { continue }' + #13#10 +
+    '        $absent = $b.GetValue("__absent")' + #13#10 +
+    '        foreach ($n in $micNames) {' + #13#10 +
+    '            if ($b.GetValueNames() -contains $n) { Set-ItemProperty -Path $fxPath -Name $n -Value $b.GetValue($n) -Type $b.GetValueKind($n).ToString() -Force }' + #13#10 +
+    '            elseif ($absent -contains $n) { Remove-ItemProperty -Path $fxPath -Name $n -Force -ErrorAction SilentlyContinue }' + #13#10 +
+    '        }' + #13#10 +
+    '    }' + #13#10 +
+    '}' + #13#10 +
+    'Remove-Item "HKLM:\SOFTWARE\Classes\CLSID\{6F1E4B2A-9C3D-4E5F-8A7B-0C1D2E3F4A5B}" -Recurse -Force -ErrorAction SilentlyContinue' + #13#10 +
+    'Remove-Item "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{6F1E4B2A-9C3D-4E5F-8A7B-0C1D2E3F4A5B}" -Recurse -Force -ErrorAction SilentlyContinue' + #13#10 +
+    'if (Test-Path $viperRegPath) { Remove-Item $viperRegPath -Recurse -Force -ErrorAction SilentlyContinue }' + #13#10,
     False);
   Exec('powershell', '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '"',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
