@@ -17,6 +17,7 @@ import 'package:viper4windows/pages/preset_page.dart';
 import 'package:viper4windows/pages/spatial_page.dart';
 import 'package:viper4windows/pages/tone_page.dart';
 import 'package:viper4windows/pages/updates_page.dart';
+import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -93,7 +94,22 @@ class _ShellState extends State<_Shell> with WindowListener {
     windowManager.addListener(this);
     windowManager.setPreventClose(true);
     UpdateService.instance.addListener(_onUpdateChanged);
+    quitAppHook = _quit;
     _log.info('Shell initialized');
+  }
+
+  bool _quitting = false;
+
+  /// Saves settings and exits (tray Quit, updater, `v4w-cli quit`).
+  Future<void> _quit() async {
+    if (_quitting) return;
+    _quitting = true;
+    _log.info('Quit requested');
+    context.read<ViperState>().saveIfDirty();
+    FileLogger.shared.flush();
+    await _systemTray.destroy();
+    await windowManager.setPreventClose(false);
+    await windowManager.destroy();
   }
 
   // Index of the Updates pane: 5 items + 6th footer item.
@@ -267,14 +283,7 @@ class _ShellState extends State<_Shell> with WindowListener {
         MenuSeparator(),
         MenuItemLabel(
           label: l.trayQuit,
-          onClicked: (_) async {
-            _log.info('Quit requested');
-            FileLogger.shared.flush();
-            context.read<ViperState>().saveIfDirty();
-            await _systemTray.destroy();
-            await windowManager.setPreventClose(false);
-            await windowManager.destroy();
-          },
+          onClicked: (_) => _quit(),
         ),
       ]);
       await _systemTray.setContextMenu(menu);

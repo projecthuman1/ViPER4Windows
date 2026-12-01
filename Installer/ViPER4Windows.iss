@@ -1,7 +1,12 @@
 ﻿#define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.5.2"
+#define MyAppVersion "2.5.3"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
+; The APO DLL gets a new file name for every build, so an update never has to
+; overwrite the copy Windows Audio still has loaded (which needs a reboot).
+; RegisterAPODriver points the COM registration at the new file and Windows
+; Audio is restarted to load it.
+#define ApoDllName "ViPER4WindowsAPO-" + MyAppVersion + "-" + GetDateTimeString('yyyymmddhhnnss', '', '') + ".dll"
 
 [Setup]
 AppId={{D7E3A1B2-5F4C-4D8E-9A6B-3C2D1E0F4A5B}
@@ -23,10 +28,13 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#MyAppExeName}
 MinVersion=10.0.17763
-AppMutex=Global\ViPER4Windows_SingleInstance
+; No AppMutex: PrepareToInstall closes a running app itself (graceful
+; "v4w-cli quit", then taskkill), so updates never stop on a "close it" box.
+; Only .exe files go through Restart Manager; the APO DLL is freed by stopping
+; Windows Audio instead, so no reboot is needed.
 CloseApplications=force
+CloseApplicationsFilter=*.exe
 RestartApplications=no
-AlwaysRestart=yes
 ChangesEnvironment=yes
 
 [Languages]
@@ -44,7 +52,7 @@ Source: "..\ViPER4Windows\build\windows\x64\runner\Release\screen_retriever_wind
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\system_tray_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\window_manager_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\ViPER4WindowsAPO\build\Release\ViPER4WindowsAPO.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "..\ViPER4WindowsAPO\build\Release\ViPER4WindowsAPO.dll"; DestDir: "{app}"; DestName: "{#ApoDllName}"; Flags: ignoreversion onlyifdoesntexist uninsrestartdelete
 ; Offline file remaster (v4w-render + bundled ffmpeg, LGPL build)
 Source: "..\ViPER4WindowsAPO\build\Release\v4w-render.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\third_party\ffmpeg\bin\ffmpeg.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
@@ -52,6 +60,10 @@ Source: "..\third_party\ffmpeg\bin\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags:
 Source: "..\third_party\ffmpeg\LICENSE.txt"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion skipifsourcedoesntexist
 ; Win11 repair script (also available as a button on the Devices page)
 Source: "..\tools\Repair-ViPER4Windows.ps1"; DestDir: "{app}"; Flags: ignoreversion
+
+[UninstallDelete]
+; Versioned APO DLLs from earlier updates.
+Type: files; Name: "{app}\ViPER4WindowsAPO*.dll"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -63,10 +75,11 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
   Tasks: addtopath; Check: NeedsAddPath('{app}')
 
 [Run]
-Filename: "{sys}\shutdown.exe"; Parameters: "/r /t 10 /c ""ViPER4Windows has been installed. Rebooting in 10 seconds to load the audio driver."""; Description: "Reboot now (required for audio driver)"; Flags: postinstall skipifsilent nowait
+; Also runs in /SILENT mode, so the in-app updater brings the app back.
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ViPER4Windows"; Flags: postinstall nowait runasoriginaluser
 
 [Messages]
-FinishedLabel=Setup has finished installing [name] on your computer.%n%nA reboot is required for the audio driver to load properly.
+FinishedLabel=Setup has finished installing [name] on your computer.%n%nWindows Audio was restarted, so the new audio driver is already active. If the sound doesn't change, open the app and use Devices → Repair all outputs.
 
 [Code]
 const
@@ -88,17 +101,79 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ResultCode: Integer;
+  ResultCode, I: Integer;
+  Cli: String;
 begin
+  // Ask a running app to save its settings and quit (2.5.3+), then make sure.
+  Cli := ExpandConstant('{app}\v4w-cli.exe');
+  if FileExists(Cli) then
+  begin
+    Exec(Cli, 'quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    for I := 1 to 20 do
+    begin
+      Exec(ExpandConstant('{sys}\cmd.exe'),
+        '/c tasklist /fi "imagename eq ViPER4Windows.exe" | find /i "ViPER4Windows.exe"',
+        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      if ResultCode <> 0 then Break;
+      Sleep(250);
+    end;
+  end;
   Exec('taskkill', '/f /im ViPER4Windows.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
+end;
+
+// Restarts Windows Audio so the engine loads the newly registered APO DLL.
+procedure RestartAudio();
+var
+  ResultCode: Integer;
+begin
+  Exec('powershell.exe',
+    '-NoProfile -ExecutionPolicy Bypass -Command "Stop-Service Audiosrv -Force -ErrorAction SilentlyContinue; ' +
+    'Stop-Process -Name audiodg -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; ' +
+    'Start-Service AudioEndpointBuilder -ErrorAction SilentlyContinue; Start-Service Audiosrv -ErrorAction SilentlyContinue"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+// Deletes APO DLLs from earlier installs that Windows Audio no longer uses
+// (files still loaded fail to delete and are retried on the next update).
+procedure DeleteOldApoDlls();
+var
+  FR: TFindRec;
+  Dir: String;
+begin
+  Dir := ExpandConstant('{app}\');
+  if FindFirst(Dir + 'ViPER4WindowsAPO*.dll', FR) then
+  try
+    repeat
+      if CompareText(FR.Name, '{#ApoDllName}') <> 0 then
+        DeleteFile(Dir + FR.Name);
+    until not FindNext(FR);
+  finally
+    FindClose(FR);
+  end;
+  // Leftovers from older installers that queued the DLL for replace-on-reboot.
+  DelTree(Dir + 'is-*.tmp', False, True, False);
+end;
+
+procedure StartAudio();
+var
+  ResultCode: Integer;
+begin
+  Exec('powershell.exe',
+    '-NoProfile -ExecutionPolicy Bypass -Command "Start-Service AudioEndpointBuilder -ErrorAction SilentlyContinue; ' +
+    'Start-Service Audiosrv -ErrorAction SilentlyContinue"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure RegisterAPODriver();
 var
   DllPath, ApoRegPath, AudioPath: String;
 begin
-  DllPath := ExpandConstant('{app}\ViPER4WindowsAPO.dll');
+  DllPath := ExpandConstant('{app}\{#ApoDllName}');
+
+  // Mic Mix (2.4.0+) uses the same DLL; keep its registration in step.
+  if RegKeyExists(HKLM, 'SOFTWARE\Classes\CLSID\{6F1E4B2A-9C3D-4E5F-8A7B-0C1D2E3F4A5B}\InprocServer32') then
+    RegWriteStringValue(HKLM, 'SOFTWARE\Classes\CLSID\{6F1E4B2A-9C3D-4E5F-8A7B-0C1D2E3F4A5B}\InprocServer32', '', DllPath);
 
   // COM class registration (InprocServer32)
   ApoRegPath := 'SOFTWARE\Classes\CLSID\' + ViperClsid + '\InprocServer32';
@@ -261,7 +336,18 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     RegisterAPODriver();
+    RestartAudio();
+    DeleteOldApoDlls();
+  end;
+end;
+
+// Safety net: Windows Audio must never stay stopped, even if Setup fails or
+// is cancelled after PrepareToInstall (starting a running service is a no-op).
+procedure DeinitializeSetup();
+begin
+  StartAudio();
 end;
 
 procedure RemoveAutostartShortcut();

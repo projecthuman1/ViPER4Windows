@@ -104,10 +104,11 @@ class _UpdatesPageState extends State<UpdatesPage> {
       builder: (ctx) => ContentDialog(
         title: const Text('Install update?'),
         content: const Text(
-          'The installer asks for administrator rights, closes ViPER4Windows '
-          'and installs the new version over this one. Your settings, presets '
-          'and mixer setup are kept. Windows needs a reboot afterwards to load '
-          'the new audio driver; Setup asks you first.',
+          'ViPER4Windows saves your settings and closes, then the installer '
+          'asks for administrator rights and installs the new version. Sound '
+          'stops for a few seconds while Windows Audio restarts; no reboot is '
+          'needed. The app opens again when it\'s done. Your settings, presets '
+          'and mixer setup are kept.',
         ),
         actions: [
           Button(

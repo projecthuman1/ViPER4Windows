@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:viper4windows/app_version.dart';
+import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/file_logger.dart';
 
 /// Opens [url] in the default browser.
@@ -269,28 +270,35 @@ class UpdateService extends ChangeNotifier {
     return line.toLowerCase();
   }
 
-  /// Starts the downloaded installer (it asks for admin rights, closes the
-  /// app, installs over the current version and asks to reboot).
+  /// Installs the downloaded update: saves settings and closes the app, then
+  /// a small helper starts Setup (UAC prompt) once the app has exited. Setup
+  /// restarts Windows Audio instead of rebooting and reopens the app when
+  /// done. If the UAC prompt is declined, the helper reopens the app.
   Future<bool> install() async {
     final path = _installerPath;
     if (path == null || !File(path).existsSync()) return false;
     try {
+      String q(String s) => s.replaceAll("'", "''");
+      final setup = q(path);
+      final appExe = q(Platform.resolvedExecutable);
       // Start-Process goes through ShellExecute, which shows the UAC prompt
-      // (a plain CreateProcess fails with "elevation required"). /SILENT
-      // shows progress only; Setup still asks before rebooting.
-      final p = path.replaceAll("'", "''");
-      final ps = await Process.run('powershell', [
+      // (a plain CreateProcess fails with "elevation required").
+      // /SILENT: progress window only. /NORESTART: never reboot.
+      final script =
+          "Wait-Process -Id $pid -Timeout 20 -ErrorAction SilentlyContinue; "
+          "try { Start-Process -FilePath '$setup' "
+          "-ArgumentList '/SILENT','/NORESTART','/SUPPRESSMSGBOXES' -ErrorAction Stop } "
+          "catch { Start-Process -FilePath '$appExe' }";
+      await Process.start('powershell', [
         '-NoProfile',
         '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
         '-Command',
-        "try { Start-Process -FilePath '$p' -ArgumentList '/SILENT' -ErrorAction Stop; exit 0 } catch { exit 1 }",
-      ]);
-      if (ps.exitCode != 0) {
-        error = 'The installer was not started (UAC prompt declined?).';
-        notifyListeners();
-        return false;
-      }
-      _log.info('started installer $path');
+        script,
+      ], mode: ProcessStartMode.detached);
+      _log.info('update helper started for $path, quitting');
+      await quitApp();
       return true;
     } catch (e) {
       phase = UpdatePhase.error;

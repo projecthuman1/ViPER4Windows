@@ -1,3 +1,4 @@
+import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/models/viper_state.dart';
 
@@ -19,6 +20,10 @@ class ControlDispatch {
         return _status();
       case 'mixer':
         return _mixer(tokens.sublist(1));
+      case 'quit':
+        // Reply first, then save and exit (used by the installer).
+        Future.delayed(const Duration(milliseconds: 200), quitApp);
+        return const ['quitting'];
       default:
         return ['ERR unknown command: ${tokens.first}'];
     }
