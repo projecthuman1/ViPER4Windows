@@ -1,5 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/mixer_service.dart';
+import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
 /// Sonar-style mixer: drag apps that are playing sound into a channel; each
@@ -392,6 +393,21 @@ class _MixerPageState extends State<MixerPage> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: statusColor),
                 ),
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message:
+                    'Opens vb-audio.com/Cable in your browser. VB-CABLE is a free '
+                    '(donationware) virtual cable by VB-Audio, installed separately.',
+                child: noVirtual
+                    ? FilledButton(
+                        onPressed: () => openUrl(kVbCableUrl),
+                        child: const Text('Get VB-CABLE'),
+                      )
+                    : Button(
+                        onPressed: () => openUrl(kVbCableUrl),
+                        child: const Text('Get VB-CABLE'),
+                      ),
               ),
             ],
           ),

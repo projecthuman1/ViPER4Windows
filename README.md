@@ -100,18 +100,21 @@ Effects are grouped by the page they live on in the UI:
 
 ## Installation
 
-1. Download `ViPER4Windows_Setup.exe` from the [Releases](https://github.com/likelikeslike/ViPER4Windows/releases) page and install it
+1. Download `ViPER4Windows_Setup.exe` from the [Releases](https://github.com/projecthuman1/ViPER4Windows/releases) page and install it
 2. Reboot — required for the audio driver to load
 3. Open the app, go to the **Driver Status** page, and register the audio endpoints you want ViPER to process
-4. A reboot may be required for registration to take effect
+4. A reboot may be required for registration to take effect. If the sound still doesn't change, use **Devices → Repair all outputs**
 5. Tune your effects and enjoy
+
+Later versions can be installed from inside the app: **Updates** page (it also checks
+automatically at startup).
 
 ## Building
 
 Ensure `MSBuild`, `flutter`, and `ISCC` are on your PATH, then:
 
 ```bash
-git clone --recursive https://github.com/likelikeslike/ViPER4Windows.git
+git clone --recursive -b win11-fix-mixer-remaster https://github.com/projecthuman1/ViPER4Windows.git
 cd ViPER4Windows
 make installer
 ```

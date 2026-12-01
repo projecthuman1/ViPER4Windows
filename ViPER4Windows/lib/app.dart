@@ -16,7 +16,9 @@ import 'package:viper4windows/pages/output_page.dart';
 import 'package:viper4windows/pages/preset_page.dart';
 import 'package:viper4windows/pages/spatial_page.dart';
 import 'package:viper4windows/pages/tone_page.dart';
+import 'package:viper4windows/pages/updates_page.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/status_indicator.dart';
 import 'package:window_manager/window_manager.dart';
@@ -90,7 +92,55 @@ class _ShellState extends State<_Shell> with WindowListener {
     super.initState();
     windowManager.addListener(this);
     windowManager.setPreventClose(true);
+    UpdateService.instance.addListener(_onUpdateChanged);
     _log.info('Shell initialized');
+  }
+
+  // Index of the Updates pane: 5 items + 6th footer item.
+  static const _updatesIndex = 10;
+  bool _updatePrompted = false;
+
+  void _onUpdateChanged() {
+    if (!mounted) return;
+    setState(() {});
+    final up = UpdateService.instance;
+    if (_updatePrompted || !up.shouldPrompt) return;
+    _updatePrompted = true;
+    final rel = up.latest!;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => ContentDialog(
+          title: Text('Update available: ${rel.version}'),
+          content: Text(
+            'ViPER4Windows ${rel.version} – Projecthuman1 Edition is out. '
+            'Download it now? You can see what\'s new on the Updates page.',
+          ),
+          actions: [
+            Button(
+              child: const Text('Skip this version'),
+              onPressed: () => Navigator.pop(ctx, 'skip'),
+            ),
+            Button(
+              child: const Text('Later'),
+              onPressed: () => Navigator.pop(ctx, 'later'),
+            ),
+            FilledButton(
+              child: const Text('Download'),
+              onPressed: () => Navigator.pop(ctx, 'download'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (choice == 'skip') {
+        up.skip(rel.version);
+      } else if (choice == 'download') {
+        setState(() => _selectedIndex = _updatesIndex);
+        up.download();
+      }
+    });
   }
 
   @override
@@ -110,6 +160,7 @@ class _ShellState extends State<_Shell> with WindowListener {
   @override
   void dispose() {
     windowManager.removeListener(this);
+    UpdateService.instance.removeListener(_onUpdateChanged);
     _systemTray.destroy();
     super.dispose();
   }
@@ -289,6 +340,22 @@ class _ShellState extends State<_Shell> with WindowListener {
                   ],
                 ),
               ),
+            if (const {
+              UpdatePhase.available,
+              UpdatePhase.downloading,
+              UpdatePhase.ready,
+            }.contains(UpdateService.instance.phase))
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: FilledButton(
+                  onPressed: () =>
+                      setState(() => _selectedIndex = _updatesIndex),
+                  child: Text(
+                    'Update ${UpdateService.instance.latest?.version ?? ''}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              ),
             _buildLanguageMenu(context),
             const SizedBox(width: 8),
             _buildMasterToggle(state, l),
@@ -353,6 +420,12 @@ class _ShellState extends State<_Shell> with WindowListener {
             icon: Icon(FluentIcons.info, size: 16.0),
             title: Text(l.navDriverStatus),
             body: const DriverPage(),
+          ),
+          // Keep last: _updatesIndex points here.
+          PaneItem(
+            icon: Icon(FluentIcons.cloud_download, size: 16.0),
+            title: const Text('Updates'),
+            body: const UpdatesPage(),
           ),
         ],
       ),
