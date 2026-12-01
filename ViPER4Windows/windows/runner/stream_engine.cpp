@@ -1,0 +1,561 @@
+#include "stream_engine.h"
+
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
+#include <windows.h>
+
+#include <audioclient.h>
+#include <audioclientactivationparams.h>
+#include <ksmedia.h>
+#include <mmreg.h>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
+#include <wrl/implements.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#pragma comment(lib, "mmdevapi.lib")
+#pragma comment(lib, "ole32.lib")
+
+using Microsoft::WRL::ComPtr;
+using flutter::EncodableList;
+using flutter::EncodableMap;
+using flutter::EncodableValue;
+
+namespace {
+
+constexpr UINT32 kRate = 48000;
+constexpr UINT32 kChannels = 2;
+constexpr UINT32 kTargetFrames = kRate * 40 / 1000;   // render-side latency
+constexpr size_t kPrimeFrames = kRate * 20 / 1000;    // jitter buffer per source
+constexpr size_t kMaxFifoFrames = kRate * 200 / 1000; // drop beyond this
+
+std::string Narrow(const std::wstring &w) {
+  if (w.empty()) return {};
+  int sz = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                               nullptr, 0, nullptr, nullptr);
+  std::string out(static_cast<size_t>(sz), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(),
+                      sz, nullptr, nullptr);
+  return out;
+}
+
+std::wstring Widen(const std::string &s) {
+  if (s.empty()) return {};
+  int sz = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()),
+                               nullptr, 0);
+  std::wstring out(static_cast<size_t>(sz), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(),
+                      sz);
+  return out;
+}
+
+std::string HrText(const char *what, HRESULT hr) {
+  char buf[96];
+  sprintf_s(buf, "%s failed (0x%08X)", what, static_cast<unsigned>(hr));
+  return buf;
+}
+
+// ---------------------------------------------------------------------------
+// ActivateAudioInterfaceAsync completion handler (must be agile).
+// ---------------------------------------------------------------------------
+class ActivationHandler
+    : public Microsoft::WRL::RuntimeClass<
+          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+          Microsoft::WRL::FtmBase, IActivateAudioInterfaceCompletionHandler> {
+ public:
+  ActivationHandler() { done_ = CreateEventW(nullptr, TRUE, FALSE, nullptr); }
+  ~ActivationHandler() override {
+    if (done_) CloseHandle(done_);
+  }
+
+  STDMETHOD(ActivateCompleted)(IActivateAudioInterfaceAsyncOperation *op) override {
+    HRESULT act = E_FAIL;
+    ComPtr<IUnknown> unk;
+    HRESULT hr = op->GetActivateResult(&act, &unk);
+    if (SUCCEEDED(hr) && SUCCEEDED(act) && unk) {
+      result_ = unk.As(&client_);
+    } else {
+      result_ = FAILED(hr) ? hr : act;
+    }
+    SetEvent(done_);
+    return S_OK;
+  }
+
+  HANDLE done_ = nullptr;
+  HRESULT result_ = E_PENDING;
+  ComPtr<IAudioClient> client_;
+};
+
+// ---------------------------------------------------------------------------
+// One captured process (tree) feeding one output.
+// ---------------------------------------------------------------------------
+struct Source {
+  DWORD pid = 0;
+  float gain = 1.0f;
+  ComPtr<IAudioClient> client;
+  ComPtr<IAudioCaptureClient> capture;
+  HANDLE event = nullptr;
+  std::vector<float> fifo;  // interleaved stereo
+  bool primed = false;
+  std::string error;
+
+  ~Source() {
+    if (client) client->Stop();
+    if (event) CloseHandle(event);
+  }
+
+  bool Start() {
+    AUDIOCLIENT_ACTIVATION_PARAMS ap = {};
+    ap.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    ap.ProcessLoopbackParams.TargetProcessId = pid;
+    ap.ProcessLoopbackParams.ProcessLoopbackMode =
+        PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+    PROPVARIANT pv = {};
+    pv.vt = VT_BLOB;
+    pv.blob.cbSize = sizeof(ap);
+    pv.blob.pBlobData = reinterpret_cast<BYTE *>(&ap);
+
+    auto handler = Microsoft::WRL::Make<ActivationHandler>();
+    ComPtr<IActivateAudioInterfaceAsyncOperation> op;
+    HRESULT hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                                             __uuidof(IAudioClient), &pv,
+                                             handler.Get(), &op);
+    if (FAILED(hr)) {
+      error = HrText("ActivateAudioInterfaceAsync", hr);
+      return false;
+    }
+    if (WaitForSingleObject(handler->done_, 5000) != WAIT_OBJECT_0) {
+      error = "process capture activation timed out";
+      return false;
+    }
+    if (FAILED(handler->result_)) {
+      error = HrText("process capture activation", handler->result_);
+      return false;
+    }
+    client = handler->client_;
+
+    WAVEFORMATEX fmt = {};
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = kChannels;
+    fmt.nSamplesPerSec = kRate;
+    fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = fmt.nChannels * fmt.wBitsPerSample / 8;
+    fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+
+    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                            AUDCLNT_STREAMFLAGS_LOOPBACK |
+                                AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+                                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+                            2000000 /* 200 ms */, 0, &fmt, nullptr);
+    if (FAILED(hr)) {
+      error = HrText("capture Initialize", hr);
+      return false;
+    }
+    event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    client->SetEventHandle(event);
+    hr = client->GetService(IID_PPV_ARGS(&capture));
+    if (FAILED(hr)) {
+      error = HrText("capture GetService", hr);
+      return false;
+    }
+    hr = client->Start();
+    if (FAILED(hr)) {
+      error = HrText("capture Start", hr);
+      return false;
+    }
+    return true;
+  }
+
+  void Drain() {
+    if (!capture) return;
+    UINT32 packet = 0;
+    while (SUCCEEDED(capture->GetNextPacketSize(&packet)) && packet > 0) {
+      BYTE *data = nullptr;
+      UINT32 frames = 0;
+      DWORD flags = 0;
+      if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) break;
+      const size_t old = fifo.size();
+      fifo.resize(old + static_cast<size_t>(frames) * kChannels);
+      if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
+        std::fill(fifo.begin() + old, fifo.end(), 0.0f);
+      } else {
+        auto *s = reinterpret_cast<const int16_t *>(data);
+        for (size_t i = 0; i < static_cast<size_t>(frames) * kChannels; ++i) {
+          fifo[old + i] = s[i] / 32768.0f;
+        }
+      }
+      capture->ReleaseBuffer(frames);
+    }
+    const size_t max = kMaxFifoFrames * kChannels;
+    if (fifo.size() > max) fifo.erase(fifo.begin(), fifo.end() - max);
+  }
+};
+
+// ---------------------------------------------------------------------------
+// One output device (stream mix).
+// ---------------------------------------------------------------------------
+struct Output {
+  std::wstring device_id;
+  ComPtr<IAudioClient> client;
+  ComPtr<IAudioRenderClient> render;
+  UINT32 buffer_frames = 0;
+  std::map<DWORD, std::unique_ptr<Source>> sources;
+  std::string error;
+  std::vector<float> mix;
+
+  ~Output() {
+    if (client) client->Stop();
+  }
+
+  bool Start() {
+    ComPtr<IMMDeviceEnumerator> en;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                  IID_PPV_ARGS(&en));
+    if (FAILED(hr)) {
+      error = HrText("MMDeviceEnumerator", hr);
+      return false;
+    }
+    ComPtr<IMMDevice> dev;
+    hr = en->GetDevice(device_id.c_str(), &dev);
+    if (FAILED(hr)) {
+      error = "output device not found (disconnected?)";
+      return false;
+    }
+    hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                       reinterpret_cast<void **>(client.GetAddressOf()));
+    if (FAILED(hr)) {
+      error = HrText("output Activate", hr);
+      return false;
+    }
+    WAVEFORMATEXTENSIBLE fmt = {};
+    fmt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    fmt.Format.nChannels = kChannels;
+    fmt.Format.nSamplesPerSec = kRate;
+    fmt.Format.wBitsPerSample = 32;
+    fmt.Format.nBlockAlign = kChannels * 4;
+    fmt.Format.nAvgBytesPerSec = kRate * fmt.Format.nBlockAlign;
+    fmt.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    fmt.Samples.wValidBitsPerSample = 32;
+    fmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    fmt.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                            1000000 /* 100 ms */, 0,
+                            reinterpret_cast<WAVEFORMATEX *>(&fmt), nullptr);
+    if (FAILED(hr)) {
+      error = HrText("output Initialize", hr);
+      return false;
+    }
+    client->GetBufferSize(&buffer_frames);
+    hr = client->GetService(IID_PPV_ARGS(&render));
+    if (FAILED(hr)) {
+      error = HrText("output GetService", hr);
+      return false;
+    }
+    // Pre-roll silence so the device starts cleanly.
+    BYTE *buf = nullptr;
+    if (SUCCEEDED(render->GetBuffer(kTargetFrames, &buf))) {
+      render->ReleaseBuffer(kTargetFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+    }
+    hr = client->Start();
+    if (FAILED(hr)) {
+      error = HrText("output Start", hr);
+      return false;
+    }
+    return true;
+  }
+
+  void Pump() {
+    if (!client || !render) return;
+    for (auto &[pid, s] : sources) s->Drain();
+
+    UINT32 pad = 0;
+    if (FAILED(client->GetCurrentPadding(&pad))) return;
+    const UINT32 target = std::min(kTargetFrames, buffer_frames);
+    if (pad >= target) return;
+    const UINT32 n = target - pad;
+
+    mix.assign(static_cast<size_t>(n) * kChannels, 0.0f);
+    for (auto &[pid, s] : sources) {
+      const size_t have = s->fifo.size() / kChannels;
+      if (!s->primed && have >= kPrimeFrames) s->primed = true;
+      if (!s->primed) continue;
+      const size_t take = std::min<size_t>(n, have);
+      const float g = s->gain;
+      for (size_t i = 0; i < take * kChannels; ++i) mix[i] += s->fifo[i] * g;
+      s->fifo.erase(s->fifo.begin(), s->fifo.begin() + take * kChannels);
+      if (take < n) s->primed = false;  // ran dry: rebuffer
+    }
+    for (auto &v : mix) v = std::clamp(v, -1.0f, 1.0f);
+
+    BYTE *out = nullptr;
+    if (SUCCEEDED(render->GetBuffer(n, &out))) {
+      memcpy(out, mix.data(), mix.size() * sizeof(float));
+      render->ReleaseBuffer(n, 0);
+    }
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Engine: desired config from the UI thread, applied on the audio thread.
+// ---------------------------------------------------------------------------
+struct DesiredSource {
+  DWORD pid;
+  float gain;
+};
+using DesiredConfig = std::map<std::wstring, std::vector<DesiredSource>>;
+
+class Engine {
+ public:
+  static Engine &Get() {
+    static Engine e;
+    return e;
+  }
+
+  void SetConfig(DesiredConfig cfg) {
+    {
+      std::lock_guard<std::mutex> g(lock_);
+      desired_ = std::move(cfg);
+      dirty_ = true;
+    }
+    EnsureThread();
+    SetEvent(wake_);
+  }
+
+  EncodableValue Status() {
+    std::lock_guard<std::mutex> g(lock_);
+    return status_;
+  }
+
+ private:
+  Engine() { wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
+
+  void EnsureThread() {
+    if (running_.exchange(true)) return;
+    std::thread([this] { Run(); }).detach();
+  }
+
+  void Run() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    HANDLE task = nullptr;
+    std::map<std::wstring, std::unique_ptr<Output>> outputs;
+    ULONGLONG last_retry = 0;
+
+    while (true) {
+      bool apply = false;
+      DesiredConfig want;
+      {
+        std::lock_guard<std::mutex> g(lock_);
+        if (dirty_) {
+          want = desired_;
+          dirty_ = false;
+          apply = true;
+        }
+      }
+      // Retry failed sources/outputs every 3 s (process may have restarted).
+      if (!apply && GetTickCount64() - last_retry > 3000) {
+        bool any_failed = false;
+        for (auto &[id, o] : outputs) {
+          if (!o->client) any_failed = true;
+          for (auto &[pid, s] : o->sources) {
+            if (!s->capture) any_failed = true;
+          }
+        }
+        if (any_failed) {
+          std::lock_guard<std::mutex> g(lock_);
+          want = desired_;
+          apply = true;
+          for (auto &[id, o] : outputs) {
+            if (!o->client) o.reset();
+          }
+          for (auto it = outputs.begin(); it != outputs.end();) {
+            if (!it->second) {
+              it = outputs.erase(it);
+              continue;
+            }
+            for (auto s = it->second->sources.begin(); s != it->second->sources.end();) {
+              if (!s->second->capture) s = it->second->sources.erase(s);
+              else ++s;
+            }
+            ++it;
+          }
+        }
+        last_retry = GetTickCount64();
+      }
+      if (apply) Reconcile(outputs, want);
+
+      if (outputs.empty()) {
+        if (task) {
+          AvRevertMmThreadCharacteristicsStub(task);
+          task = nullptr;
+        }
+        WaitForSingleObject(wake_, INFINITE);
+        continue;
+      }
+      if (!task) task = AvSetMmThreadCharacteristicsStub();
+
+      for (auto &[id, o] : outputs) o->Pump();
+      WaitForSingleObject(wake_, 5);
+    }
+  }
+
+  // avrt.dll loaded dynamically to keep the runner's link line unchanged.
+  static HANDLE AvSetMmThreadCharacteristicsStub() {
+    using Fn = HANDLE(WINAPI *)(LPCWSTR, LPDWORD);
+    static Fn fn = reinterpret_cast<Fn>(
+        GetProcAddress(LoadLibraryW(L"avrt.dll"), "AvSetMmThreadCharacteristicsW"));
+    DWORD idx = 0;
+    return fn ? fn(L"Audio", &idx) : nullptr;
+  }
+  static void AvRevertMmThreadCharacteristicsStub(HANDLE h) {
+    using Fn = BOOL(WINAPI *)(HANDLE);
+    static Fn fn = reinterpret_cast<Fn>(
+        GetProcAddress(LoadLibraryW(L"avrt.dll"), "AvRevertMmThreadCharacteristics"));
+    if (fn) fn(h);
+  }
+
+  void Reconcile(std::map<std::wstring, std::unique_ptr<Output>> &outputs,
+                 const DesiredConfig &want) {
+    // Remove outputs no longer wanted.
+    for (auto it = outputs.begin(); it != outputs.end();) {
+      if (want.find(it->first) == want.end()) it = outputs.erase(it);
+      else ++it;
+    }
+    for (auto &[dev, sources] : want) {
+      auto &o = outputs[dev];
+      if (!o) {
+        o = std::make_unique<Output>();
+        o->device_id = dev;
+        if (!o->Start()) o->client.Reset();
+      }
+      // Remove sources no longer wanted, update gains, add new ones.
+      for (auto it = o->sources.begin(); it != o->sources.end();) {
+        bool keep = std::any_of(sources.begin(), sources.end(),
+                                [&](const DesiredSource &d) { return d.pid == it->first; });
+        if (!keep) it = o->sources.erase(it);
+        else ++it;
+      }
+      for (auto &d : sources) {
+        auto &s = o->sources[d.pid];
+        if (!s) {
+          s = std::make_unique<Source>();
+          s->pid = d.pid;
+          if (!s->Start()) s->capture.Reset();
+        }
+        s->gain = d.gain;
+      }
+    }
+    PublishStatus(outputs);
+  }
+
+  void PublishStatus(const std::map<std::wstring, std::unique_ptr<Output>> &outputs) {
+    EncodableList list;
+    for (auto &[id, o] : outputs) {
+      EncodableMap m;
+      m[EncodableValue("deviceId")] = EncodableValue(Narrow(id));
+      m[EncodableValue("ok")] = EncodableValue(o->client != nullptr);
+      m[EncodableValue("error")] = EncodableValue(o->error);
+      int ok = 0, failed = 0;
+      std::string first_err;
+      for (auto &[pid, s] : o->sources) {
+        if (s->capture) ++ok;
+        else {
+          ++failed;
+          if (first_err.empty()) first_err = s->error;
+        }
+      }
+      m[EncodableValue("sources")] = EncodableValue(ok);
+      m[EncodableValue("failedSources")] = EncodableValue(failed);
+      m[EncodableValue("sourceError")] = EncodableValue(first_err);
+      list.emplace_back(m);
+    }
+    std::lock_guard<std::mutex> g(lock_);
+    status_ = EncodableValue(list);
+  }
+
+  std::mutex lock_;
+  DesiredConfig desired_;
+  bool dirty_ = false;
+  HANDLE wake_ = nullptr;
+  std::atomic<bool> running_{false};
+  EncodableValue status_ = EncodableValue(EncodableList{});
+};
+
+void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
+                      std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
+  const auto &method = call.method_name();
+  if (method == "status") {
+    result->Success(Engine::Get().Status());
+    return;
+  }
+  if (method == "setConfig") {
+    // { outputs: [ { deviceId: str, sources: [ { pid: int, gain: double } ] } ] }
+    DesiredConfig cfg;
+    const auto *args = std::get_if<EncodableMap>(call.arguments());
+    if (args) {
+      auto it = args->find(EncodableValue("outputs"));
+      if (it != args->end()) {
+        if (auto *outs = std::get_if<EncodableList>(&it->second)) {
+          for (auto &ov : *outs) {
+            auto *om = std::get_if<EncodableMap>(&ov);
+            if (!om) continue;
+            auto di = om->find(EncodableValue("deviceId"));
+            if (di == om->end()) continue;
+            auto *ds = std::get_if<std::string>(&di->second);
+            if (!ds || ds->empty()) continue;
+            auto &vec = cfg[Widen(*ds)];
+            auto si = om->find(EncodableValue("sources"));
+            if (si == om->end()) continue;
+            if (auto *sl = std::get_if<EncodableList>(&si->second)) {
+              for (auto &sv : *sl) {
+                auto *sm = std::get_if<EncodableMap>(&sv);
+                if (!sm) continue;
+                DesiredSource d{0, 1.0f};
+                auto p = sm->find(EncodableValue("pid"));
+                if (p != sm->end()) {
+                  if (auto *i = std::get_if<int32_t>(&p->second)) d.pid = *i;
+                  else if (auto *j = std::get_if<int64_t>(&p->second))
+                    d.pid = static_cast<DWORD>(*j);
+                }
+                auto gn = sm->find(EncodableValue("gain"));
+                if (gn != sm->end()) {
+                  if (auto *g = std::get_if<double>(&gn->second))
+                    d.gain = static_cast<float>(*g);
+                }
+                if (d.pid != 0) vec.push_back(d);
+              }
+            }
+          }
+        }
+      }
+    }
+    Engine::Get().SetConfig(std::move(cfg));
+    result->Success(EncodableValue(true));
+    return;
+  }
+  result->NotImplemented();
+}
+
+}  // namespace
+
+void RegisterStreamEngineChannel(flutter::BinaryMessenger *messenger) {
+  static std::unique_ptr<flutter::MethodChannel<EncodableValue>> channel;
+  channel = std::make_unique<flutter::MethodChannel<EncodableValue>>(
+      messenger, "v4w/stream", &flutter::StandardMethodCodec::GetInstance());
+  channel->SetMethodCallHandler(
+      [](const flutter::MethodCall<EncodableValue> &call,
+         std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
+        HandleMethodCall(call, std::move(result));
+      });
+}

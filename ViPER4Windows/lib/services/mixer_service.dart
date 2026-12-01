@@ -52,19 +52,51 @@ class MixerChannel {
   double volume;
   bool muted;
 
+  /// Send this channel to the stream (OBS) mix.
+  bool stream;
+  double streamVolume;
+
+  /// null = the global stream mix device; otherwise a dedicated (virtual)
+  /// output just for this channel, e.g. its own OBS audio track.
+  String? streamDeviceId;
+
   MixerChannel(
     this.id,
     this.name, {
     this.deviceId,
     this.volume = 1.0,
     this.muted = false,
+    this.stream = false,
+    this.streamVolume = 1.0,
+    this.streamDeviceId,
   });
 
   Map<String, dynamic> toJson() => {
     'deviceId': deviceId,
     'volume': volume,
     'muted': muted,
+    'stream': stream,
+    'streamVolume': streamVolume,
+    'streamDeviceId': streamDeviceId,
   };
+}
+
+/// Engine-side status of one stream output.
+class StreamOutputStatus {
+  final String deviceId;
+  final bool ok;
+  final String error;
+  final int sources;
+  final int failedSources;
+  final String sourceError;
+  StreamOutputStatus(
+    this.deviceId,
+    this.ok,
+    this.error,
+    this.sources,
+    this.failedSources,
+    this.sourceError,
+  );
 }
 
 class MixerService extends ChangeNotifier {
@@ -72,6 +104,25 @@ class MixerService extends ChangeNotifier {
   static final MixerService instance = MixerService._();
 
   static const _channel = MethodChannel('v4w/mixer');
+  static const _streamChannel = MethodChannel('v4w/stream');
+
+  /// Master switch for all stream mixes.
+  bool streamEnabled = false;
+
+  /// Default stream mix output (normally a virtual cable OBS captures).
+  String? streamDeviceId;
+
+  List<StreamOutputStatus> streamStatus = [];
+  String _lastStreamConfig = '';
+
+  static final _virtualHint = RegExp(
+    r'cable|virtual|vb-audio|voicemeeter|vac|obs|stream|loopback|sonar',
+    caseSensitive: false,
+  );
+
+  /// Devices that look like virtual cables (shown first in stream pickers).
+  List<MixerDevice> get virtualDevices =>
+      devices.where((d) => _virtualHint.hasMatch(d.name)).toList();
   static const channelIds = ['game', 'chat', 'media', 'aux'];
 
   final Map<String, MixerChannel> channels = {
@@ -129,7 +180,12 @@ class MixerService extends ChangeNotifier {
         c.deviceId = v['deviceId'] as String?;
         c.volume = (v['volume'] as num?)?.toDouble() ?? 1.0;
         c.muted = v['muted'] as bool? ?? false;
+        c.stream = v['stream'] as bool? ?? false;
+        c.streamVolume = (v['streamVolume'] as num?)?.toDouble() ?? 1.0;
+        c.streamDeviceId = v['streamDeviceId'] as String?;
       });
+      streamEnabled = j['streamEnabled'] as bool? ?? false;
+      streamDeviceId = j['streamDeviceId'] as String?;
       (j['assignments'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
         if (v is String && channels.containsKey(v)) assignments[k] = v;
       });
@@ -150,6 +206,8 @@ class MixerService extends ChangeNotifier {
           'channels': channels.map((k, v) => MapEntry(k, v.toJson())),
           'assignments': assignments,
           'appVolumes': appVolumes,
+          'streamEnabled': streamEnabled,
+          'streamDeviceId': streamDeviceId,
         }),
       );
     } catch (e) {
@@ -213,6 +271,7 @@ class MixerService extends ChangeNotifier {
       _volumePid.removeWhere((pid, _) => !live.contains(pid));
 
       if (_enabled) await _enforce();
+      await _syncStream();
       lastError = null;
     } on PlatformException catch (e) {
       lastError = e.message;
@@ -338,6 +397,7 @@ class MixerService extends ChangeNotifier {
         await _enforce();
       }
     }
+    await _syncStream();
     notifyListeners();
   }
 
@@ -377,6 +437,102 @@ class MixerService extends ChangeNotifier {
         });
       }
     }
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------- stream
+
+  /// Builds the stream-mix config (device -> captured processes + gain) and
+  /// sends it to the native engine when it changed.
+  Future<void> _syncStream({bool force = false}) async {
+    final outputs = <String, List<Map<String, dynamic>>>{};
+    if (streamEnabled) {
+      for (final id in channelIds) {
+        final ch = channels[id]!;
+        if (!ch.stream) continue;
+        final dev = ch.streamDeviceId ?? streamDeviceId;
+        if (dev == null || dev.isEmpty) continue;
+        final list = outputs.putIfAbsent(dev, () => []);
+        for (final app in apps.where((a) => assignments[a.exe] == id)) {
+          final gain = ch.streamVolume * (appVolumes[app.exe] ?? 1.0);
+          for (final pid in app.pids) {
+            list.add({'pid': pid, 'gain': double.parse(gain.toStringAsFixed(3))});
+          }
+        }
+      }
+    }
+    final cfg = {
+      'outputs': [
+        for (final e in outputs.entries)
+          {'deviceId': e.key, 'sources': e.value},
+      ],
+    };
+    final key = jsonEncode(cfg);
+    try {
+      if (force || key != _lastStreamConfig) {
+        await _streamChannel.invokeMethod('setConfig', cfg);
+        _lastStreamConfig = key;
+      }
+      final st = await _streamChannel.invokeListMethod<dynamic>('status') ?? [];
+      streamStatus = st.map((e) {
+        final m = Map<String, dynamic>.from(e as Map);
+        return StreamOutputStatus(
+          m['deviceId'] as String,
+          m['ok'] as bool? ?? false,
+          m['error'] as String? ?? '',
+          m['sources'] as int? ?? 0,
+          m['failedSources'] as int? ?? 0,
+          m['sourceError'] as String? ?? '',
+        );
+      }).toList();
+    } on PlatformException catch (e) {
+      lastError = 'Stream engine: ${e.message}';
+    }
+  }
+
+  StreamOutputStatus? statusFor(String? deviceId) =>
+      streamStatus.where((s) => s.deviceId == deviceId).firstOrNull;
+
+  /// True when a channel would play into the same device it streams to
+  /// (you'd hear it twice / OBS would get it twice).
+  bool streamLoops(String channelId) {
+    final ch = channels[channelId]!;
+    final dev = ch.streamDeviceId ?? streamDeviceId;
+    return ch.stream && dev != null && _enabled && ch.deviceId == dev;
+  }
+
+  Future<void> setStreamEnabled(bool v) async {
+    streamEnabled = v;
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setStreamDevice(String? id) async {
+    streamDeviceId = (id == null || id.isEmpty) ? null : id;
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setChannelStream(String channelId, bool v) async {
+    channels[channelId]!.stream = v;
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setChannelStreamVolume(String channelId, double v) async {
+    channels[channelId]!.streamVolume = v;
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setChannelStreamDevice(String channelId, String? id) async {
+    channels[channelId]!.streamDeviceId = (id == null || id.isEmpty) ? null : id;
+    _save();
+    await _syncStream();
     notifyListeners();
   }
 

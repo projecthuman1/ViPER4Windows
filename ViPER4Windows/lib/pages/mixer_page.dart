@@ -90,6 +90,8 @@ class _MixerPageState extends State<MixerPage> {
               'on every device where ViPER is registered.',
               style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
             ),
+            const SizedBox(height: 10),
+            _streamBar(),
             if (_mixer.lastError != null)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -242,6 +244,7 @@ class _MixerPageState extends State<MixerPage> {
                               ),
                             ],
                           ),
+                          _streamControls(ch),
                         ],
                       ),
               ),
@@ -266,6 +269,211 @@ class _MixerPageState extends State<MixerPage> {
           ),
         );
       },
+    );
+  }
+
+  static const _liveColor = Color(0xFFFF5252);
+
+  List<ComboBoxItem<String>> _deviceItems(String noneLabel, String? current) {
+    final virt = _mixer.virtualDevices;
+    final others = _mixer.devices.where((d) => !virt.contains(d)).toList();
+    return [
+      ComboBoxItem(value: '', child: Text(noneLabel, style: const TextStyle(fontSize: 12))),
+      for (final d in [...virt, ...others])
+        ComboBoxItem(
+          value: d.id,
+          child: Text(
+            virt.contains(d) ? '${d.name}  (virtual)' : d.name,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12),
+          ),
+        ),
+      if (current != null && !_mixer.devices.any((d) => d.id == current))
+        ComboBoxItem(
+          value: current,
+          child: const Text('Disconnected device', style: TextStyle(fontSize: 12)),
+        ),
+    ];
+  }
+
+  /// Global "stream to OBS" bar: master switch + stream mix output device.
+  Widget _streamBar() {
+    final st = _mixer.statusFor(_mixer.streamDeviceId);
+    final noVirtual = _mixer.virtualDevices.isEmpty;
+    String status;
+    Color statusColor = AppColors.subtitleText;
+    if (!_mixer.streamEnabled) {
+      status = 'Off';
+    } else if (_mixer.streamDeviceId == null) {
+      status = 'Choose a stream output';
+      statusColor = const Color(0xFFFFAB40);
+    } else if (st == null) {
+      status = 'No channel is set to LIVE';
+    } else if (!st.ok) {
+      status = st.error;
+      statusColor = const Color(0xFFCF6679);
+    } else if (st.failedSources > 0) {
+      status = '${st.sources} app(s) live, ${st.failedSources} failed: ${st.sourceError}';
+      statusColor = const Color(0xFFFFAB40);
+    } else {
+      status = '${st.sources} app stream(s) live';
+      statusColor = const Color(0xFF00E676);
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: AppColors.cardBackground,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: _mixer.streamEnabled ? _liveColor.withValues(alpha: 0.6) : AppColors.cardBorder,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                FluentIcons.streaming,
+                size: 16,
+                color: _mixer.streamEnabled ? _liveColor : AppColors.subtitleText,
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                'Stream mix',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.enabledText,
+                ),
+              ),
+              const SizedBox(width: 10),
+              ToggleSwitch(
+                checked: _mixer.streamEnabled,
+                onChanged: (v) => _mixer.setStreamEnabled(v),
+              ),
+              const SizedBox(width: 16),
+              const Text(
+                'Output:',
+                style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 280,
+                child: ComboBox<String>(
+                  isExpanded: true,
+                  value: _mixer.streamDeviceId ?? '',
+                  items: _deviceItems('None', _mixer.streamDeviceId),
+                  onChanged: (v) => _mixer.setStreamDevice(v),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  status,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: statusColor),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            noVirtual
+                ? 'No virtual audio device found. Install a virtual cable (e.g. VB-CABLE), '
+                      'pick "CABLE Input" here, then in OBS add Audio Input Capture → '
+                      '"CABLE Output". Set channels to LIVE to send them to the stream.'
+                : 'Channels set to LIVE are copied into this output; in OBS capture its '
+                      'matching input (e.g. "CABLE Output"). You still hear everything on '
+                      'each channel\'s own device.',
+            style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Per-channel LIVE toggle, stream volume and optional dedicated output.
+  Widget _streamControls(MixerChannel ch) {
+    final live = ch.stream && _mixer.streamEnabled;
+    final dedicated = ch.streamDeviceId;
+    final st = _mixer.statusFor(dedicated ?? _mixer.streamDeviceId);
+    return Container(
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: live ? _liveColor.withValues(alpha: 0.10) : const Color(0x00000000),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: live ? _liveColor.withValues(alpha: 0.6) : AppColors.cardBorder,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              ToggleButton(
+                checked: ch.stream,
+                onChanged: (v) => _mixer.setChannelStream(ch.id, v),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      FluentIcons.streaming,
+                      size: 11,
+                      color: ch.stream ? _liveColor : AppColors.subtitleText,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      ch.stream ? 'LIVE' : 'Stream off',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: ch.stream ? FontWeight.w700 : FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Slider(
+                  value: ch.streamVolume * 100,
+                  max: 100,
+                  label: 'Stream ${(ch.streamVolume * 100).round()}%',
+                  onChanged: ch.stream
+                      ? (v) => _mixer.setChannelStreamVolume(ch.id, v / 100)
+                      : null,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          ComboBox<String>(
+            isExpanded: true,
+            value: dedicated ?? '',
+            items: _deviceItems('→ Stream mix', dedicated),
+            onChanged: (v) => _mixer.setChannelStreamDevice(ch.id, v),
+          ),
+          if (_mixer.streamLoops(ch.id))
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'This channel already plays on that device, so the stream gets it twice.',
+                style: TextStyle(fontSize: 10, color: Color(0xFFFFAB40)),
+              ),
+            )
+          else if (live && dedicated != null && st != null && !st.ok)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                st.error,
+                style: const TextStyle(fontSize: 10, color: Color(0xFFCF6679)),
+              ),
+            ),
+        ],
+      ),
     );
   }
 

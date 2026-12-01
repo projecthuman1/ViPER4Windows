@@ -4,6 +4,7 @@
 
 #include "apo_registry.h"
 #include "audio_mixer.h"
+#include "stream_engine.h"
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject &project)
@@ -32,6 +33,7 @@ bool FlutterWindow::OnCreate()
   RegisterPlugins(flutter_controller_->engine());
   RegisterApoRegistryChannel(flutter_controller_->engine()->messenger());
   RegisterAudioMixerChannel(flutter_controller_->engine()->messenger());
+  RegisterStreamEngineChannel(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]()

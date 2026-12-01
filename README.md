@@ -18,6 +18,12 @@ ViPER effects in real time to all audio output, with a modern Fluent UI front-en
   device, with its own volume and mute and a volume per app. Routing uses Windows'
   per-app default device, the same mechanism as *Settings → Sound → Volume mixer*.
   Settings are kept in `%APPDATA%\ViPER4Windows\mixer.json`.
+- **Stream mix (OBS)**: set a channel to *LIVE* and its apps are copied into a
+  stream output, normally a virtual cable such as VB-CABLE that OBS captures. You keep
+  hearing everything on each channel's own device. The copy is made with per-process
+  loopback capture (Windows 10 2004+), so only the apps in LIVE channels reach the
+  stream. There is a stream volume per channel, and each channel can also have its own
+  output (for example its own cable, giving a separate OBS track).
 - **Remaster file**: processes an audio file offline with the current ViPER settings
   and saves it as WAV (24-bit), MP3 or OGG Vorbis (`v4w-render.exe`, with a bundled
   LGPL ffmpeg build fetched by `make ffmpeg`).
