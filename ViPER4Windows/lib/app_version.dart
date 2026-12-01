@@ -1,7 +1,7 @@
 /// Version of this build. Keep in sync with `pubspec.yaml` and
 /// `Installer/ViPER4Windows.iss` (MyAppVersion); the updater compares it with
 /// the latest GitHub release tag (vX.Y.Z-ph1).
-const kAppVersion = '2.5.0';
+const kAppVersion = '2.5.1';
 
 const kRepoSlug = 'projecthuman1/ViPER4Windows';
 const kRepoUrl = 'https://github.com/$kRepoSlug';

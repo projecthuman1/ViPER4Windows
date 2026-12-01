@@ -1,7 +1,7 @@
 name: viper4windows
 description: ViPER4Windows Audio Effects
 publish_to: "none"
-version: 2.5.0
+version: 2.5.1
 
 environment:
   sdk: ">=3.11.0 <4.0.0"

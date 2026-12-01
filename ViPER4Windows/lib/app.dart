@@ -100,6 +100,13 @@ class _ShellState extends State<_Shell> with WindowListener {
   static const _updatesIndex = 10;
   bool _updatePrompted = false;
 
+  /// Opens the Updates page and checks GitHub now (manual check).
+  void _checkForUpdates() {
+    if (!mounted) return;
+    setState(() => _selectedIndex = _updatesIndex);
+    UpdateService.instance.check();
+  }
+
   void _onUpdateChanged() {
     if (!mounted) return;
     setState(() {});
@@ -250,6 +257,13 @@ class _ShellState extends State<_Shell> with WindowListener {
             await _restoreWindow();
           },
         ),
+        MenuItemLabel(
+          label: 'Check for updates',
+          onClicked: (_) async {
+            await _restoreWindow();
+            _checkForUpdates();
+          },
+        ),
         MenuSeparator(),
         MenuItemLabel(
           label: l.trayQuit,
@@ -353,6 +367,26 @@ class _ShellState extends State<_Shell> with WindowListener {
                   child: Text(
                     'Update ${UpdateService.instance.latest?.version ?? ''}',
                     style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Tooltip(
+                  message: 'Check for updates',
+                  child: IconButton(
+                    icon: UpdateService.instance.phase == UpdatePhase.checking
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: ProgressRing(strokeWidth: 2),
+                          )
+                        : const Icon(FluentIcons.sync, size: 14),
+                    onPressed:
+                        UpdateService.instance.phase == UpdatePhase.checking
+                        ? null
+                        : _checkForUpdates,
                   ),
                 ),
               ),
