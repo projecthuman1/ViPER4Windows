@@ -103,7 +103,11 @@ STDMETHODIMP CViPER4WindowsMFX::IsOutputFormatSupported(
 }
 
 STDMETHODIMP CViPER4WindowsMFX::Reset() {
-    if (engine_) engine_->ResetAllEffects();
+    if (engine_) {
+        engine_->ResetAllEffects();
+        force_full_apply_.store(true, std::memory_order_release);
+        restage_params_.store(true, std::memory_order_release);
+    }
     return CBaseAudioProcessingObject::Reset();
 }
 
@@ -349,6 +353,8 @@ STDMETHODIMP CViPER4WindowsMFX::LockForProcess(
     if (engine_) {
         engine_->SetSamplingRate(sample_rate_);
         engine_->ResetAllEffects();
+        force_full_apply_.store(true, std::memory_order_release);
+        restage_params_.store(true, std::memory_order_release);
         process_buffer_.resize(max_frames_ * channel_count_);
         // Preallocate the delay line here: APOProcess must not allocate.
         delay_ring_frames_ =
@@ -444,11 +450,14 @@ CViPER4WindowsMFX::APOProcess(
             if (staged_master_off_.exchange(false, std::memory_order_acquire)) {
                 std::lock_guard<std::mutex> g(engine_lock_);
                 engine_->ResetAllEffects();
+                force_full_apply_.store(true, std::memory_order_release);
             }
             auto *pending = staged_params_.exchange(nullptr, std::memory_order_acquire);
             if (pending) {
                 std::lock_guard<std::mutex> g(engine_lock_);
-                ApplyParamsToEngine(*pending);
+                ApplyParamsToEngine(
+                    *pending, force_full_apply_.exchange(false, std::memory_order_acq_rel)
+                );
                 auto *prev =
                     consumed_params_.exchange(pending, std::memory_order_relaxed);
                 (void) prev;
@@ -661,7 +670,11 @@ unsigned long __stdcall CViPER4WindowsMFX::ParamWatchThread(void *parameter) {
             handles[handle_count++] = self->bulk_event_;
         }
 
-        DWORD timeout = (handle_count > 1) ? INFINITE : 1000;
+        // The app signals an auto-reset event, which releases only ONE waiting
+        // thread per change. Several instances of this APO usually run at once
+        // (SFX + MFX slots, several endpoints), so the event alone misses
+        // updates: also poll the cheap update counter.
+        DWORD timeout = (handle_count > 1) ? 50 : 1000;
         DWORD result = WaitForMultipleObjects(handle_count, handles, FALSE, timeout);
         if (result == WAIT_OBJECT_0) break;
 
@@ -694,7 +707,10 @@ void CViPER4WindowsMFX::CheckAndApplyParams() {
     }
 
     uint32_t update_count = hdr->update_count;
-    if (update_count == last_update_count_) return;
+    if (update_count == last_update_count_
+        && !restage_params_.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
     MemoryBarrier();
 
     uint32_t active_index = hdr->active_index;
@@ -857,7 +873,46 @@ void CViPER4WindowsMFX::ApplyDelay(float *buffer, UINT32 frame_count) {
 }
 #pragma AVRT_CODE_END
 
-void CViPER4WindowsMFX::ApplyParamsToEngine(const viper::ViPERParams &params) {
+void CViPER4WindowsMFX::ApplyParamsToEngine(
+    const viper::ViPERParams &params, bool force
+) {
     if (!engine_) return;
+    if (force) {
+        // ViPER::ApplyParams skips groups equal to the last applied ones, but a
+        // reset turned every effect off without updating that record. First
+        // apply a copy where every effect that should be on is off, so the
+        // real apply below reaches all of them. Effects that should stay off
+        // are already off after the reset (and turning e.g. headphone surround
+        // on just to refresh it would load its kernels for nothing).
+        viper::ViPERParams other = params;
+        other.master_limiter.threshold = params.master_limiter.threshold + 1.0f;
+#define V4W_FLIP(g) \
+    if (params.g.enable) other.g.enable = false
+        V4W_FLIP(playback_gain_control);
+        V4W_FLIP(lufs);
+        V4W_FLIP(fet_compressor);
+        V4W_FLIP(bass);
+        V4W_FLIP(bass_mono);
+        V4W_FLIP(psychoacoustic_bass);
+        V4W_FLIP(spectrum_extension);
+        V4W_FLIP(equalizer);
+        V4W_FLIP(convolver);
+        V4W_FLIP(ddc);
+        V4W_FLIP(field_surround);
+        V4W_FLIP(diff_surround);
+        V4W_FLIP(stereo_imager);
+        V4W_FLIP(headphone_surround);
+        V4W_FLIP(reverb);
+        V4W_FLIP(dynamic_system);
+        V4W_FLIP(clarity);
+        V4W_FLIP(cure);
+        V4W_FLIP(tube_simulator);
+        V4W_FLIP(analog_x);
+        V4W_FLIP(speaker_correction);
+        V4W_FLIP(multiband_compressor);
+        V4W_FLIP(dynamic_eq);
+#undef V4W_FLIP
+        engine_->ApplyParams(other);
+    }
     engine_->ApplyParams(params);
 }

@@ -91,7 +91,7 @@ public:
 private:
     void TryOpenSharedMemory();
     void CloseSharedMemory();
-    void ApplyParamsToEngine(const viper::ViPERParams &params);
+    void ApplyParamsToEngine(const viper::ViPERParams &params, bool force);
     bool CheckAndReloadBulk(uint32_t base, uint32_t region_size, uint32_t &last_seq);
     void DispatchBulk(
         const ViPERBulkHeader &hdr, const uint8_t *payload, uint32_t region_size
@@ -111,6 +111,13 @@ private:
     std::atomic<viper::ViPERParams *> staged_params_{nullptr};
     std::atomic<viper::ViPERParams *> consumed_params_{nullptr};
     std::atomic<bool> staged_master_off_{false};
+    // Set after the engine's effects were reset (master off, format change,
+    // Reset()). ViPER::ApplyParams only re-applies groups that differ from
+    // what it last saw, so the next apply must push every group again, and
+    // the watch thread must re-stage the current settings even without a
+    // new update from the app.
+    std::atomic<bool> force_full_apply_{false};
+    std::atomic<bool> restage_params_{false};
 
     HANDLE params_map_ = nullptr;
     uint8_t *params_base_ = nullptr;
