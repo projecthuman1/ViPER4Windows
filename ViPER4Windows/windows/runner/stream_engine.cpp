@@ -145,10 +145,13 @@ struct Source {
     client = handler->client_;
 
     WAVEFORMATEX fmt = {};
-    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    // 32-bit float: the capture is taken after the app's session volume, and
+    // the mixer compensates for the listener's volume (down to -80 dB), so
+    // the samples must keep full resolution.
+    fmt.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
     fmt.nChannels = kChannels;
     fmt.nSamplesPerSec = kRate;
-    fmt.wBitsPerSample = 16;
+    fmt.wBitsPerSample = 32;
     fmt.nBlockAlign = fmt.nChannels * fmt.wBitsPerSample / 8;
     fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
 
@@ -189,10 +192,7 @@ struct Source {
       if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
         std::fill(fifo.begin() + old, fifo.end(), 0.0f);
       } else {
-        auto *s = reinterpret_cast<const int16_t *>(data);
-        for (size_t i = 0; i < static_cast<size_t>(frames) * kChannels; ++i) {
-          fifo[old + i] = s[i] / 32768.0f;
-        }
+        memcpy(fifo.data() + old, data, static_cast<size_t>(frames) * kChannels * sizeof(float));
       }
       capture->ReleaseBuffer(frames);
     }

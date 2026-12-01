@@ -1,5 +1,5 @@
 ﻿#define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.2.0"
+#define MyAppVersion "2.2.1"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 

@@ -22,8 +22,11 @@ ViPER effects in real time to all audio output, with a modern Fluent UI front-en
   stream output, normally a virtual cable such as VB-CABLE that OBS captures. You keep
   hearing everything on each channel's own device. The copy is made with per-process
   loopback capture (Windows 10 2004+), so only the apps in LIVE channels reach the
-  stream. There is a stream volume per channel, and each channel can also have its own
-  output (for example its own cable, giving a separate OBS track).
+  stream. Each channel has a **You** slider (what you hear) and a **Stream** slider
+  (what viewers hear), which don't affect each other. Each channel can also have its
+  own output (for example its own cable, giving a separate OBS track).
+  **Setup guide (VB-CABLE + OBS): [docs/STREAMING.md](docs/STREAMING.md).** VB-CABLE
+  is not bundled; install it yourself from vb-audio.com (donationware).
 - **Remaster file**: processes an audio file offline with the current ViPER settings
   and saves it as WAV (24-bit), MP3 or OGG Vorbis (`v4w-render.exe`, with a bundled
   LGPL ffmpeg build fetched by `make ffmpeg`).

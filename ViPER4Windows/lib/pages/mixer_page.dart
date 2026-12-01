@@ -167,15 +167,6 @@ class _MixerPageState extends State<MixerPage> {
                         ),
                       ),
                     ),
-                    if (ch != null)
-                      IconButton(
-                        icon: Icon(
-                          ch.muted ? FluentIcons.volume_disabled : FluentIcons.volume3,
-                          size: 14,
-                          color: ch.muted ? const Color(0xFFCF6679) : AppColors.subtitleText,
-                        ),
-                        onPressed: () => _mixer.setChannelMuted(ch.id, !ch.muted),
-                      ),
                   ],
                 ),
               ),
@@ -227,17 +218,40 @@ class _MixerPageState extends State<MixerPage> {
                           const SizedBox(height: 6),
                           Row(
                             children: [
+                              Tooltip(
+                                message: ch.muted
+                                    ? 'Unmute for me'
+                                    : 'Mute for me (the stream keeps playing when LIVE)',
+                                child: IconButton(
+                                  icon: Icon(
+                                    ch.muted ? FluentIcons.volume_disabled : FluentIcons.headset,
+                                    size: 13,
+                                    color: ch.muted
+                                        ? const Color(0xFFCF6679)
+                                        : AppColors.subtitleText,
+                                  ),
+                                  onPressed: () => _mixer.setChannelMuted(ch.id, !ch.muted),
+                                ),
+                              ),
+                              const SizedBox(
+                                width: 44,
+                                child: Text(
+                                  'You',
+                                  style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                                ),
+                              ),
                               Expanded(
                                 child: Slider(
                                   value: ch.volume * 100,
                                   max: 100,
+                                  label: 'You ${(ch.volume * 100).round()}%',
                                   onChanged: (v) => _mixer.setChannelVolume(ch.id, v / 100),
                                 ),
                               ),
                               SizedBox(
                                 width: 34,
                                 child: Text(
-                                  '${(ch.volume * 100).round()}%',
+                                  ch.muted ? 'Off' : '${(ch.volume * 100).round()}%',
                                   textAlign: TextAlign.right,
                                   style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
                                 ),
@@ -436,15 +450,39 @@ class _MixerPageState extends State<MixerPage> {
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              const SizedBox(width: 4),
+              Icon(
+                FluentIcons.streaming,
+                size: 12,
+                color: ch.stream ? _liveColor : AppColors.subtitleText,
+              ),
+              const SizedBox(width: 8),
+              const SizedBox(
+                width: 44,
+                child: Text(
+                  'Stream',
+                  style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                ),
+              ),
               Expanded(
                 child: Slider(
                   value: ch.streamVolume * 100,
                   max: 100,
                   label: 'Stream ${(ch.streamVolume * 100).round()}%',
-                  onChanged: ch.stream
-                      ? (v) => _mixer.setChannelStreamVolume(ch.id, v / 100)
-                      : null,
+                  onChanged: (v) => _mixer.setChannelStreamVolume(ch.id, v / 100),
+                ),
+              ),
+              SizedBox(
+                width: 34,
+                child: Text(
+                  '${(ch.streamVolume * 100).round()}%',
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
                 ),
               ),
             ],

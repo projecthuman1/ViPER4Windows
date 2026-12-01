@@ -1,0 +1,79 @@
+# Streaming your audio to OBS (Stream mix)
+
+The Mixer can send your channels (Game, Chat, Media, Aux) to OBS or any other
+streaming or recording app, separately from what you hear. Each channel has two
+sliders:
+
+| Slider | What it changes |
+|--------|-----------------|
+| 🎧 **You** | What *you* hear in your headset/speakers. Muting it (headset icon) mutes it only for you. |
+| 📡 **Stream** | How loud that channel is on stream. Not affected by the **You** slider. |
+
+**LIVE** turns a channel on or off for the stream. Your own listening doesn't change.
+
+## 1. Install a virtual cable (one time)
+
+Windows only lets signed drivers create audio devices, so ViPER4Windows uses
+a virtual audio cable as the "pipe" to OBS. Any virtual cable works. These steps use
+the free **VB-CABLE** by VB-Audio:
+
+1. Download **VB-CABLE Driver Pack** from <https://vb-audio.com/Cable/>.
+2. Unzip it, right-click **`VBCABLE_Setup_x64.exe` → Run as administrator** and
+   click **Install Driver**. Reboot if the new devices don't show up.
+3. **Important:** the installer often makes the cable your default playback
+   device, and you then hear nothing. Open
+   *Settings → System → Sound* and set your headset/speakers back as the
+   **Output** device, and your real microphone back as the **Input** device.
+   Check *Sound control panel → Communications* too.
+
+You now have two new devices:
+
+- **CABLE Input**: an *output*. ViPER4Windows plays the stream mix into it.
+- **CABLE Output**: an *input*. OBS records from it.
+
+> Never pick *CABLE Input* as your Windows default output or as a channel's own
+> output. Audio sent there goes only to the stream, and you won't hear it.
+
+For separate OBS tracks per channel (for example game and chat on their own
+tracks), install more cables. VB-Audio's *VB-CABLE A+B / C+D* are donationware.
+
+## 2. Set up the Mixer
+
+1. Open **Mixer** in ViPER4Windows.
+2. Drag the apps that make sound into channels, for example your game into
+   **Game** and Discord into **Chat**.
+3. In the **Stream mix** bar: switch it **on** and set **Output** to
+   **CABLE Input (VB-Audio Virtual Cable)**.
+4. Click **LIVE** on every channel that should be on stream. Use the
+   **Stream** slider to balance it for viewers and the **You** slider for yourself.
+5. The status line shows e.g. *"3 app stream(s) live"*.
+
+Optional: pick a different output in a channel's **→ Stream mix** box to send
+that channel to its own cable (its own OBS track).
+
+## 3. Add it to OBS
+
+1. *Sources → + → **Audio Input Capture***.
+2. Device: **CABLE Output (VB-Audio Virtual Cable)**.
+3. If you were capturing *Desktop Audio* before, disable it in
+   *Settings → Audio*. Otherwise viewers hear everything twice.
+
+## Notes
+
+- Only apps placed in a **LIVE** channel are streamed. Apps left in *Default* are not.
+- The stream copy is taken per app (Windows 10 version 2004 or newer) and adds
+  about 40–60 ms of delay.
+- ViPER4Windows effects (EQ, bass, etc.) apply to what you hear on the device
+  where ViPER is registered, not to the stream copy.
+- Muting a LIVE channel for yourself turns its volume down to −80 dB rather
+  than a hard mute. That's inaudible for you, and the stream engine boosts it back
+  so viewers still hear it.
+
+## About VB-CABLE
+
+VB-CABLE is © Vincent Burel / VB-Audio (<https://www.vb-cable.com>) and is
+**donationware**: if you use it, consider supporting the author. It is **not**
+included in this repository or in the ViPER4Windows installer. Its license
+doesn't allow building it into another program's installer without the author's
+agreement, so install it separately from the official site. Licensing details:
+<https://vb-audio.com/Services/licensing.htm>.

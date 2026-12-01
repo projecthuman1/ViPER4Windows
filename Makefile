@@ -8,7 +8,7 @@ RENDER_PROJ = ViPER4WindowsRender\ViPER4WindowsRender.vcxproj
 ISS_FILE  = Installer\ViPER4Windows.iss
 UI_DIR    = ViPER4Windows
 
-VERSION_NAME ?= 2.2.0
+VERSION_NAME ?= 2.2.1
 VERSION_CODE ?= 261201
 
 .PHONY: all app driver installer clean l10n assets ffmpeg

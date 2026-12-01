@@ -270,7 +270,7 @@ class MixerService extends ChangeNotifier {
       _routedPid.removeWhere((pid, _) => !live.contains(pid));
       _volumePid.removeWhere((pid, _) => !live.contains(pid));
 
-      if (_enabled) await _enforce();
+      await _enforce();
       await _syncStream();
       lastError = null;
     } on PlatformException catch (e) {
@@ -299,39 +299,72 @@ class MixerService extends ChangeNotifier {
     return ch?.deviceId ?? '';
   }
 
+  /// Quietest level used instead of a real mute while a channel is LIVE:
+  /// -80 dB is inaudible for you, but the stream engine can still capture it
+  /// (it is boosted back by the inverse gain, in float, without loss).
+  static const _liveMuteFloor = 0.0001;
+
+  bool _isLive(MixerChannel ch) => streamEnabled && ch.stream;
+
+  /// What the app should play at for *you* (the session volume).
   (double, bool) _targetVolume(String exe) {
     final ch = channels[assignments[exe]];
     final appVol = appVolumes[exe] ?? 1.0;
     if (ch == null) return (appVol, false);
-    return (ch.volume * appVol, ch.muted);
+    var vol = ch.volume * appVol;
+    if (ch.muted || vol < _liveMuteFloor) {
+      // A real mute would also silence the stream copy.
+      if (_isLive(ch)) return (_liveMuteFloor, false);
+      return (vol, true);
+    }
+    return (vol, false);
   }
 
+  /// Gain the stream engine applies to an app so the stream level only
+  /// depends on the channel's Stream slider, not on what you hear.
+  double _streamGain(String exe) {
+    final ch = channels[assignments[exe]];
+    if (ch == null) return 0;
+    final appVol = appVolumes[exe] ?? 1.0;
+    final (sessionVol, muted) = _targetVolume(exe);
+    if (muted) return 0;
+    final g = ch.streamVolume * appVol / sessionVol.clamp(_liveMuteFloor, 1.0);
+    return g.clamp(0.0, 1.0 / _liveMuteFloor);
+  }
+
+  /// Routing (moving apps between devices) only while "Routing" is on;
+  /// channel / app volumes always apply to apps placed in a channel.
   Future<void> _enforce({bool force = false}) async {
     for (final app in apps) {
       final assigned = assignments.containsKey(app.exe);
-      // Leave apps the user never touched alone.
       if (!assigned && !appVolumes.containsKey(app.exe) && !force) continue;
 
-      final dev = _targetDevice(app.exe);
-      final toRoute = app.pids
-          .where((p) => force || _routedPid[p] != dev)
-          .toList();
-      if (toRoute.isNotEmpty && (assigned || force)) {
-        try {
-          await _channel.invokeMethod('route', {'pids': toRoute, 'deviceId': dev});
-          for (final p in toRoute) {
-            _routedPid[p] = dev;
+      if (_enabled) {
+        final dev = _targetDevice(app.exe);
+        final toRoute = app.pids
+            .where((p) => force || _routedPid[p] != dev)
+            .toList();
+        if (toRoute.isNotEmpty && (assigned || force)) {
+          try {
+            await _channel.invokeMethod('route', {'pids': toRoute, 'deviceId': dev});
+            for (final p in toRoute) {
+              _routedPid[p] = dev;
+            }
+          } on PlatformException catch (e) {
+            lastError = 'Routing ${app.name} failed: ${e.message}';
+            _log.error(lastError!);
           }
-        } on PlatformException catch (e) {
-          lastError = 'Routing ${app.name} failed: ${e.message}';
-          _log.error(lastError!);
         }
       }
 
       final (vol, muted) = _targetVolume(app.exe);
-      final key = '${vol.toStringAsFixed(3)}|$muted';
+      final key = '${vol.toStringAsFixed(5)}|$muted';
+      // Re-apply when our target changed, or when the session drifted (e.g.
+      // changed in the Windows volume mixer) – the stream gain relies on it.
+      final drifted =
+          (app.volume - vol).abs() > 0.005 || app.muted != muted;
       final toVol = app.pids
-          .where((p) => force || _volumePid[p] != key)
+          .where((p) => force || _volumePid[p] != key || drifted)
           .toList();
       if (toVol.isNotEmpty) {
         await _channel.invokeMethod('setVolume', {
@@ -346,28 +379,34 @@ class MixerService extends ChangeNotifier {
     }
   }
 
+  Future<void> _restoreApp(MixerApp app) async {
+    try {
+      await _channel.invokeMethod('setVolume', {
+        'pids': app.pids,
+        'volume': appVolumes[app.exe] ?? 1.0,
+        'muted': false,
+      });
+    } catch (_) {}
+    for (final p in app.pids) {
+      _volumePid.remove(p);
+    }
+  }
+
   Future<void> setEnabled(bool v) async {
     _enabled = v;
     _save();
     if (v) {
       _routedPid.clear();
-      _volumePid.clear();
       await _enforce();
     } else {
-      // Hand everything back to Windows defaults.
+      // Hand devices back to the Windows default (volumes stay per channel).
       for (final app in apps) {
         if (!assignments.containsKey(app.exe)) continue;
         try {
           await _channel.invokeMethod('route', {'pids': app.pids, 'deviceId': ''});
-          await _channel.invokeMethod('setVolume', {
-            'pids': app.pids,
-            'volume': appVolumes[app.exe] ?? 1.0,
-            'muted': false,
-          });
         } catch (_) {}
       }
       _routedPid.clear();
-      _volumePid.clear();
     }
     notifyListeners();
   }
@@ -380,22 +419,22 @@ class MixerService extends ChangeNotifier {
       assignments[exe] = channelId;
     }
     _save();
-    if (_enabled) {
-      // Re-route this app's processes now.
-      final app = apps.where((a) => a.exe == exe).firstOrNull;
-      if (app != null) {
-        for (final p in app.pids) {
-          _routedPid.remove(p);
-          _volumePid.remove(p);
-        }
-        if (channelId == null) {
+    final app = apps.where((a) => a.exe == exe).firstOrNull;
+    if (app != null) {
+      for (final p in app.pids) {
+        _routedPid.remove(p);
+        _volumePid.remove(p);
+      }
+      if (channelId == null) {
+        if (_enabled) {
           await _channel.invokeMethod('route', {'pids': app.pids, 'deviceId': ''});
           for (final p in app.pids) {
             _routedPid[p] = '';
           }
         }
-        await _enforce();
+        await _restoreApp(app);
       }
+      await _enforce();
     }
     await _syncStream();
     notifyListeners();
@@ -408,35 +447,29 @@ class MixerService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// "You" slider: what you hear. The stream level is compensated.
   Future<void> setChannelVolume(String channelId, double v) async {
     channels[channelId]!.volume = v;
     _save();
-    if (_enabled) await _enforce();
+    await _enforce();
+    await _syncStream();
     notifyListeners();
   }
 
+  /// Mute for you only; LIVE channels keep streaming.
   Future<void> setChannelMuted(String channelId, bool m) async {
     channels[channelId]!.muted = m;
     _save();
-    if (_enabled) await _enforce();
+    await _enforce();
+    await _syncStream();
     notifyListeners();
   }
 
   Future<void> setAppVolume(String exe, double v) async {
     appVolumes[exe] = v;
     _save();
-    if (_enabled) {
-      await _enforce();
-    } else {
-      final app = apps.where((a) => a.exe == exe).firstOrNull;
-      if (app != null) {
-        await _channel.invokeMethod('setVolume', {
-          'pids': app.pids,
-          'volume': v,
-          'muted': app.muted,
-        });
-      }
-    }
+    await _enforce();
+    await _syncStream();
     notifyListeners();
   }
 
@@ -454,9 +487,9 @@ class MixerService extends ChangeNotifier {
         if (dev == null || dev.isEmpty) continue;
         final list = outputs.putIfAbsent(dev, () => []);
         for (final app in apps.where((a) => assignments[a.exe] == id)) {
-          final gain = ch.streamVolume * (appVolumes[app.exe] ?? 1.0);
+          final gain = _streamGain(app.exe);
           for (final pid in app.pids) {
-            list.add({'pid': pid, 'gain': double.parse(gain.toStringAsFixed(3))});
+            list.add({'pid': pid, 'gain': double.parse(gain.toStringAsFixed(4))});
           }
         }
       }
@@ -504,6 +537,7 @@ class MixerService extends ChangeNotifier {
   Future<void> setStreamEnabled(bool v) async {
     streamEnabled = v;
     _save();
+    await _enforce();
     await _syncStream();
     notifyListeners();
   }
@@ -518,6 +552,7 @@ class MixerService extends ChangeNotifier {
   Future<void> setChannelStream(String channelId, bool v) async {
     channels[channelId]!.stream = v;
     _save();
+    await _enforce();
     await _syncStream();
     notifyListeners();
   }
