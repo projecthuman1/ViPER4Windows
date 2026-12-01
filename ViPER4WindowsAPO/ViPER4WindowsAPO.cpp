@@ -350,6 +350,12 @@ STDMETHODIMP CViPER4WindowsMFX::LockForProcess(
         engine_->SetSamplingRate(sample_rate_);
         engine_->ResetAllEffects();
         process_buffer_.resize(max_frames_ * channel_count_);
+        // Preallocate the delay line here: APOProcess must not allocate.
+        delay_ring_frames_ =
+            static_cast<size_t>(sample_rate_) * kV4WMaxDelayMs / 1000 + max_frames_ + 1;
+        delay_ring_.assign(delay_ring_frames_ * channel_count_, 0.0f);
+        delay_write_ = 0;
+        delay_frames_active_ = 0;
         ViPERLog(
             "[ViPER] Engine configured: rate=%u buffer=%zu\n",
             sample_rate_,
@@ -472,6 +478,8 @@ CViPER4WindowsMFX::APOProcess(
                 }
                 memcpy(pOutput, process_buffer_.data(), total_samples * sizeof(float));
             }
+
+            if (frame_count > 0) ApplyDelay(pOutput, frame_count);
 
             ppOutputConnections[0]->u32ValidFrameCount = frame_count;
             ppOutputConnections[0]->u32BufferFlags = BUFFER_VALID;
@@ -696,6 +704,10 @@ void CViPER4WindowsMFX::CheckAndApplyParams() {
     memcpy(&snapshot, params_base_ + slot_off, sizeof(viper::ViPERParams));
 
     master_enabled_.store(hdr->master_enabled != 0, std::memory_order_relaxed);
+    {
+        uint32_t d = hdr->delay_ms;
+        delay_ms_.store(d > kV4WMaxDelayMs ? kV4WMaxDelayMs : d, std::memory_order_relaxed);
+    }
 
     delete consumed_params_.exchange(nullptr, std::memory_order_relaxed);
 
@@ -811,6 +823,39 @@ void CViPER4WindowsMFX::DispatchBulk(
             break;
     }
 }
+
+#pragma AVRT_CODE_BEGIN
+void CViPER4WindowsMFX::ApplyDelay(float *buffer, UINT32 frame_count) {
+    const uint32_t ms = delay_ms_.load(std::memory_order_relaxed);
+    if (delay_ring_frames_ == 0) return;
+    uint32_t want = static_cast<uint32_t>(
+        static_cast<uint64_t>(sample_rate_) * ms / 1000
+    );
+    if (want >= delay_ring_frames_) want = static_cast<uint32_t>(delay_ring_frames_ - 1);
+    if (want != delay_frames_active_) {
+        // Delay changed: restart the line silent so no stale audio replays.
+        std::fill(delay_ring_.begin(), delay_ring_.end(), 0.0f);
+        delay_write_ = 0;
+        delay_frames_active_ = want;
+    }
+    if (want == 0) return;
+
+    const UINT32 ch = channel_count_;
+    float *ring = delay_ring_.data();
+    const size_t n = delay_ring_frames_;
+    for (UINT32 f = 0; f < frame_count; ++f) {
+        float *slot_w = ring + delay_write_ * ch;
+        const size_t read = (delay_write_ + n - want) % n;
+        float *slot_r = ring + read * ch;
+        float *io = buffer + static_cast<size_t>(f) * ch;
+        for (UINT32 c = 0; c < ch; ++c) {
+            slot_w[c] = io[c];
+            io[c] = slot_r[c];
+        }
+        delay_write_ = (delay_write_ + 1) % n;
+    }
+}
+#pragma AVRT_CODE_END
 
 void CViPER4WindowsMFX::ApplyParamsToEngine(const viper::ViPERParams &params) {
     if (!engine_) return;

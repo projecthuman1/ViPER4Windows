@@ -11,6 +11,8 @@ import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/control_dispatch.dart';
 import 'package:viper4windows/services/control_pipe_server.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/latency_service.dart';
+import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/services/settings_service.dart';
 import 'package:viper4windows/services/shared_memory_service.dart';
 import 'package:window_manager/window_manager.dart';
@@ -67,7 +69,7 @@ void main(List<String> args) async {
     size: Size(1100, 720),
     minimumSize: Size(1100, 720),
     center: true,
-    title: 'ViPER4Windows',
+    title: 'ViPER4Windows - Projecthuman1 Edition',
   );
   if (!isAutoStart) {
     windowManager.waitUntilReadyToShow(windowOptions, () async {
@@ -81,9 +83,13 @@ void main(List<String> args) async {
   final viperState = ViperState(shm: shm, settings: settings);
 
   await viperState.loadSettings();
+  LatencyService.instance.attach(shm);
   _log.info('Settings loaded, launching UI');
 
   ApoRegistrationService().ensureProtectedAudioDGDisabled();
+
+  // Mixer keeps routing apps even while the window is hidden in the tray.
+  unawaited(MixerService.instance.start());
 
   final dispatch = ControlDispatch(viperState);
   final pipeServer = ControlPipeServer(dispatch.dispatch);

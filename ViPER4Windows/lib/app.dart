@@ -10,6 +10,8 @@ import 'package:viper4windows/pages/devices_page.dart';
 import 'package:viper4windows/pages/driver_page.dart';
 import 'package:viper4windows/pages/dynamics_page.dart';
 import 'package:viper4windows/pages/equalizer_page.dart';
+import 'package:viper4windows/pages/mixer_page.dart';
+import 'package:viper4windows/pages/remaster_page.dart';
 import 'package:viper4windows/pages/output_page.dart';
 import 'package:viper4windows/pages/preset_page.dart';
 import 'package:viper4windows/pages/spatial_page.dart';
@@ -238,6 +240,16 @@ class _ShellState extends State<_Shell> with WindowListener {
                 letterSpacing: 0.5,
               ),
             ),
+            const SizedBox(width: 8),
+            const Text(
+              'Projecthuman1 Edition',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: Color(0xFF00E676),
+                letterSpacing: 0.3,
+              ),
+            ),
           ],
         ),
         endHeader: Row(
@@ -317,6 +329,16 @@ class _ShellState extends State<_Shell> with WindowListener {
           ),
         ],
         footerItems: [
+          PaneItem(
+            icon: Icon(FluentIcons.slider, size: 16.0),
+            title: const Text('Mixer'),
+            body: const MixerPage(),
+          ),
+          PaneItem(
+            icon: Icon(FluentIcons.music_in_collection_fill, size: 16.0),
+            title: const Text('Remaster File'),
+            body: const RemasterPage(),
+          ),
           PaneItem(
             icon: Icon(FluentIcons.speakers, size: 16.0),
             title: Text(l.navDevices),

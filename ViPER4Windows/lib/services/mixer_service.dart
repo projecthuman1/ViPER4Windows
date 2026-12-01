@@ -1,0 +1,393 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:viper4windows/services/file_logger.dart';
+
+final _log = AppLogger('Mixer');
+
+/// An output device reported by Windows.
+class MixerDevice {
+  final String id;
+  final String name;
+  final bool isDefault;
+  MixerDevice(this.id, this.name, this.isDefault);
+}
+
+/// All audio sessions of one executable (e.g. every chrome.exe process).
+class MixerApp {
+  final String exe; // lower-case key
+  final String name;
+  final String path;
+  final List<int> pids;
+  final bool active;
+  final double volume;
+  final bool muted;
+  final List<String> devices;
+  final Uint8List? iconBgra;
+
+  MixerApp({
+    required this.exe,
+    required this.name,
+    required this.path,
+    required this.pids,
+    required this.active,
+    required this.volume,
+    required this.muted,
+    required this.devices,
+    required this.iconBgra,
+  });
+}
+
+/// A virtual channel (Game / Chat / Media / Aux): an output device plus a
+/// volume and mute that apply to every app dragged into it.
+class MixerChannel {
+  final String id;
+  final String name;
+  String? deviceId; // null = system default output
+  double volume;
+  bool muted;
+
+  MixerChannel(
+    this.id,
+    this.name, {
+    this.deviceId,
+    this.volume = 1.0,
+    this.muted = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'deviceId': deviceId,
+    'volume': volume,
+    'muted': muted,
+  };
+}
+
+class MixerService extends ChangeNotifier {
+  MixerService._();
+  static final MixerService instance = MixerService._();
+
+  static const _channel = MethodChannel('v4w/mixer');
+  static const channelIds = ['game', 'chat', 'media', 'aux'];
+
+  final Map<String, MixerChannel> channels = {
+    'game': MixerChannel('game', 'Game'),
+    'chat': MixerChannel('chat', 'Chat'),
+    'media': MixerChannel('media', 'Media'),
+    'aux': MixerChannel('aux', 'Aux'),
+  };
+
+  /// exe (lower-case) -> channel id
+  final Map<String, String> assignments = {};
+
+  /// exe (lower-case) -> per-app volume inside its channel (0..1)
+  final Map<String, double> appVolumes = {};
+
+  bool _enabled = false;
+  bool get enabled => _enabled;
+
+  List<MixerDevice> devices = [];
+  List<MixerApp> apps = [];
+  final Map<String, ui.Image> icons = {};
+  String? lastError;
+
+  Timer? _timer;
+  bool _refreshing = false;
+
+  // What we last applied per pid, so we only touch sessions on change and
+  // don't fight the user's Windows volume mixer every tick.
+  final Map<int, String> _routedPid = {};
+  final Map<int, String> _volumePid = {};
+
+  File get _configFile {
+    final appData = Platform.environment['APPDATA'] ?? '.';
+    return File('$appData\\ViPER4Windows\\mixer.json');
+  }
+
+  Future<void> start() async {
+    _load();
+    // Native channel is registered right after the engine starts; give it a
+    // moment so the first call isn't a MissingPluginException.
+    await Future.delayed(const Duration(seconds: 1));
+    await refresh();
+    _timer ??= Timer.periodic(const Duration(seconds: 2), (_) => refresh());
+  }
+
+  void _load() {
+    try {
+      if (!_configFile.existsSync()) return;
+      final j = jsonDecode(_configFile.readAsStringSync()) as Map<String, dynamic>;
+      _enabled = j['enabled'] as bool? ?? false;
+      final ch = j['channels'] as Map<String, dynamic>? ?? {};
+      ch.forEach((id, v) {
+        final c = channels[id];
+        if (c == null || v is! Map) return;
+        c.deviceId = v['deviceId'] as String?;
+        c.volume = (v['volume'] as num?)?.toDouble() ?? 1.0;
+        c.muted = v['muted'] as bool? ?? false;
+      });
+      (j['assignments'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+        if (v is String && channels.containsKey(v)) assignments[k] = v;
+      });
+      (j['appVolumes'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+        if (v is num) appVolumes[k] = v.toDouble();
+      });
+    } catch (e) {
+      _log.error('load mixer.json failed: $e');
+    }
+  }
+
+  void _save() {
+    try {
+      _configFile.parent.createSync(recursive: true);
+      _configFile.writeAsStringSync(
+        const JsonEncoder.withIndent('  ').convert({
+          'enabled': _enabled,
+          'channels': channels.map((k, v) => MapEntry(k, v.toJson())),
+          'assignments': assignments,
+          'appVolumes': appVolumes,
+        }),
+      );
+    } catch (e) {
+      _log.error('save mixer.json failed: $e');
+    }
+  }
+
+  Future<void> refresh() async {
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      final devs = await _channel.invokeListMethod<dynamic>('listDevices') ?? [];
+      devices = devs.map((d) {
+        final m = Map<String, dynamic>.from(d as Map);
+        return MixerDevice(
+          m['id'] as String,
+          m['name'] as String,
+          m['isDefault'] as bool? ?? false,
+        );
+      }).toList();
+
+      final raw = await _channel.invokeListMethod<dynamic>('listSessions') ?? [];
+      final grouped = <String, List<Map<String, dynamic>>>{};
+      for (final s in raw) {
+        final m = Map<String, dynamic>.from(s as Map);
+        final exe = (m['exe'] as String).toLowerCase();
+        if (exe == '__system__' || exe == 'viper4windows.exe') continue;
+        grouped.putIfAbsent(exe, () => []).add(m);
+      }
+      final list = <MixerApp>[];
+      grouped.forEach((exe, sessions) {
+        final first = sessions.first;
+        final active = sessions.any((s) => s['active'] == true);
+        list.add(
+          MixerApp(
+            exe: exe,
+            name: first['name'] as String,
+            path: first['path'] as String,
+            pids: sessions.map((s) => s['pid'] as int).toList(),
+            active: active,
+            volume: (first['volume'] as num).toDouble(),
+            muted: first['muted'] as bool,
+            devices: {
+              for (final s in sessions)
+                ...(s['devices'] as List).cast<String>(),
+            }.toList(),
+            iconBgra: first['icon'] as Uint8List?,
+          ),
+        );
+        _ensureIcon(exe, first['icon'] as Uint8List?);
+      });
+      list.sort((a, b) {
+        if (a.active != b.active) return a.active ? -1 : 1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+      apps = list;
+
+      // Forget pids that no longer exist.
+      final live = {for (final a in apps) ...a.pids};
+      _routedPid.removeWhere((pid, _) => !live.contains(pid));
+      _volumePid.removeWhere((pid, _) => !live.contains(pid));
+
+      if (_enabled) await _enforce();
+      lastError = null;
+    } on PlatformException catch (e) {
+      lastError = e.message;
+      _log.error('mixer refresh failed: ${e.code} ${e.message}');
+    } catch (e) {
+      lastError = '$e';
+    } finally {
+      _refreshing = false;
+      notifyListeners();
+    }
+  }
+
+  void _ensureIcon(String exe, Uint8List? bgra) {
+    if (bgra == null || bgra.length != 32 * 32 * 4 || icons.containsKey(exe)) {
+      return;
+    }
+    ui.decodeImageFromPixels(bgra, 32, 32, ui.PixelFormat.bgra8888, (img) {
+      icons[exe] = img;
+      notifyListeners();
+    });
+  }
+
+  String _targetDevice(String exe) {
+    final ch = channels[assignments[exe]];
+    return ch?.deviceId ?? '';
+  }
+
+  (double, bool) _targetVolume(String exe) {
+    final ch = channels[assignments[exe]];
+    final appVol = appVolumes[exe] ?? 1.0;
+    if (ch == null) return (appVol, false);
+    return (ch.volume * appVol, ch.muted);
+  }
+
+  Future<void> _enforce({bool force = false}) async {
+    for (final app in apps) {
+      final assigned = assignments.containsKey(app.exe);
+      // Leave apps the user never touched alone.
+      if (!assigned && !appVolumes.containsKey(app.exe) && !force) continue;
+
+      final dev = _targetDevice(app.exe);
+      final toRoute = app.pids
+          .where((p) => force || _routedPid[p] != dev)
+          .toList();
+      if (toRoute.isNotEmpty && (assigned || force)) {
+        try {
+          await _channel.invokeMethod('route', {'pids': toRoute, 'deviceId': dev});
+          for (final p in toRoute) {
+            _routedPid[p] = dev;
+          }
+        } on PlatformException catch (e) {
+          lastError = 'Routing ${app.name} failed: ${e.message}';
+          _log.error(lastError!);
+        }
+      }
+
+      final (vol, muted) = _targetVolume(app.exe);
+      final key = '${vol.toStringAsFixed(3)}|$muted';
+      final toVol = app.pids
+          .where((p) => force || _volumePid[p] != key)
+          .toList();
+      if (toVol.isNotEmpty) {
+        await _channel.invokeMethod('setVolume', {
+          'pids': toVol,
+          'volume': vol,
+          'muted': muted,
+        });
+        for (final p in toVol) {
+          _volumePid[p] = key;
+        }
+      }
+    }
+  }
+
+  Future<void> setEnabled(bool v) async {
+    _enabled = v;
+    _save();
+    if (v) {
+      _routedPid.clear();
+      _volumePid.clear();
+      await _enforce();
+    } else {
+      // Hand everything back to Windows defaults.
+      for (final app in apps) {
+        if (!assignments.containsKey(app.exe)) continue;
+        try {
+          await _channel.invokeMethod('route', {'pids': app.pids, 'deviceId': ''});
+          await _channel.invokeMethod('setVolume', {
+            'pids': app.pids,
+            'volume': appVolumes[app.exe] ?? 1.0,
+            'muted': false,
+          });
+        } catch (_) {}
+      }
+      _routedPid.clear();
+      _volumePid.clear();
+    }
+    notifyListeners();
+  }
+
+  /// Drag & drop: [channelId] null = back to "System default".
+  Future<void> assign(String exe, String? channelId) async {
+    if (channelId == null) {
+      assignments.remove(exe);
+    } else {
+      assignments[exe] = channelId;
+    }
+    _save();
+    if (_enabled) {
+      // Re-route this app's processes now.
+      final app = apps.where((a) => a.exe == exe).firstOrNull;
+      if (app != null) {
+        for (final p in app.pids) {
+          _routedPid.remove(p);
+          _volumePid.remove(p);
+        }
+        if (channelId == null) {
+          await _channel.invokeMethod('route', {'pids': app.pids, 'deviceId': ''});
+          for (final p in app.pids) {
+            _routedPid[p] = '';
+          }
+        }
+        await _enforce();
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> setChannelDevice(String channelId, String? deviceId) async {
+    channels[channelId]!.deviceId = deviceId;
+    _save();
+    if (_enabled) await _enforce();
+    notifyListeners();
+  }
+
+  Future<void> setChannelVolume(String channelId, double v) async {
+    channels[channelId]!.volume = v;
+    _save();
+    if (_enabled) await _enforce();
+    notifyListeners();
+  }
+
+  Future<void> setChannelMuted(String channelId, bool m) async {
+    channels[channelId]!.muted = m;
+    _save();
+    if (_enabled) await _enforce();
+    notifyListeners();
+  }
+
+  Future<void> setAppVolume(String exe, double v) async {
+    appVolumes[exe] = v;
+    _save();
+    if (_enabled) {
+      await _enforce();
+    } else {
+      final app = apps.where((a) => a.exe == exe).firstOrNull;
+      if (app != null) {
+        await _channel.invokeMethod('setVolume', {
+          'pids': app.pids,
+          'volume': v,
+          'muted': app.muted,
+        });
+      }
+    }
+    notifyListeners();
+  }
+
+  String deviceName(String? id) {
+    if (id == null || id.isEmpty) return 'System default';
+    return devices.where((d) => d.id == id).firstOrNull?.name ?? 'Disconnected device';
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}

@@ -143,6 +143,40 @@ Set-ItemProperty -Path $apoRegPath -Name "APOInterface0" -Value "{FD7F2B29-24D0-
     }
   }
 
+  /// Windows 11 repair: removes broken effect slots, rewrites processing
+  /// modes and APO metadata, re-registers ViPER, then restarts audio.
+  /// [endpointId] may be a bare GUID, `{guid}` or a full MMDevice id.
+  Future<bool> repairEndpoint(String endpointId, {bool restart = true}) async {
+    final m = RegExp(
+      r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}',
+    ).allMatches(endpointId);
+    if (m.isEmpty) return false;
+    final id = '{${m.last.group(0)!.toLowerCase()}}';
+    _log.info('Repairing endpoint: $id');
+    try {
+      await ensureProtectedAudioDGDisabled();
+      final ok = await _nativeChannel.invokeMethod<bool>('repairEndpoint', {
+        'endpoint_id': id,
+      });
+      if (ok == true && restart) await _restartAudioService();
+      return ok == true;
+    } on PlatformException catch (e) {
+      _log.error('repairEndpoint native failed: ${e.code} ${e.message}');
+      return false;
+    }
+  }
+
+  /// Repairs every active output device.
+  Future<int> repairAllEndpoints() async {
+    final endpoints = await listRenderEndpoints();
+    var count = 0;
+    for (final ep in endpoints) {
+      if (await repairEndpoint(ep.id, restart: false)) count++;
+    }
+    if (count > 0) await _restartAudioService();
+    return count;
+  }
+
   Future<bool> unregisterEndpoint(String endpointId) async {
     _log.info('Unregistering endpoint: $endpointId');
     try {

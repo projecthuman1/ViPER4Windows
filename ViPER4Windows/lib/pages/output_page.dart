@@ -4,6 +4,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/viper_state.dart';
+import 'package:viper4windows/services/latency_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 
@@ -31,6 +32,17 @@ class OutputPage extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         _buildOutputCard(state, l),
+        const SizedBox(height: 24),
+        Text(
+          'Latency',
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            color: AppColors.accent,
+          ),
+        ),
+        const SizedBox(height: 16),
+        const _LatencyCard(),
       ],
     );
   }
@@ -100,6 +112,114 @@ class OutputPage extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Output delay slider (0-1000 ms) applied after all effects, e.g. to line up
+/// combat/game audio with the picture or with a second device.
+class _LatencyCard extends StatefulWidget {
+  const _LatencyCard();
+
+  @override
+  State<_LatencyCard> createState() => _LatencyCardState();
+}
+
+class _LatencyCardState extends State<_LatencyCard> {
+  final _latency = LatencyService.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _latency.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    _latency.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ms = _latency.delayMs;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.cardBackground,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const SizedBox(
+                width: 110,
+                child: Text(
+                  'Audio delay',
+                  style: TextStyle(fontSize: 13, color: AppColors.enabledText),
+                ),
+              ),
+              Expanded(
+                child: Slider(
+                  value: ms.toDouble(),
+                  max: LatencyService.maxMs.toDouble(),
+                  divisions: LatencyService.maxMs,
+                  label: '$ms ms',
+                  onChanged: (v) => _latency.setDelayMs(v.round(), persist: false),
+                  onChangeEnd: (v) => _latency.setDelayMs(v.round()),
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 64,
+                child: Text(
+                  ms == 0 ? 'Off' : '$ms ms',
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: ms == 0 ? AppColors.disabledText : AppColors.accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final p in LatencyService.presets)
+                ToggleButton(
+                  checked: ms == p,
+                  onChanged: (_) => _latency.setDelayMs(p),
+                  child: Text(p == 0 ? 'Off' : '$p ms', style: const TextStyle(fontSize: 12)),
+                ),
+              Button(
+                onPressed: ms <= 0 ? null : () => _latency.setDelayMs(ms - 1),
+                child: const Text('−1 ms', style: TextStyle(fontSize: 12)),
+              ),
+              Button(
+                onPressed: ms >= LatencyService.maxMs ? null : () => _latency.setDelayMs(ms + 1),
+                child: const Text('+1 ms', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Delays all sound on devices where ViPER is active, after every effect. '
+            'Use it to sync combat / game audio with the picture or with another '
+            'device. Off adds no extra latency. Works even when the Master switch is off.',
+            style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+        ],
       ),
     );
   }

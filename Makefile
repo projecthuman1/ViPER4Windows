@@ -3,18 +3,24 @@ MSBUILD  ?= MSBuild
 FLUTTER  ?= flutter
 ISCC     ?= ISCC
 APO_PROJ  = ViPER4WindowsAPO\ViPER4WindowsAPO.vcxproj
+RENDER_PROJ = ViPER4WindowsRender\ViPER4WindowsRender.vcxproj
+# e.g. MSBUILD_FLAGS=/p:PlatformToolset=v143 to build with Visual Studio 2022
 ISS_FILE  = Installer\ViPER4Windows.iss
 UI_DIR    = ViPER4Windows
 
-VERSION_NAME ?= 2.0.1
-VERSION_CODE ?= 260818
+VERSION_NAME ?= 2.1.0
+VERSION_CODE ?= 261201
 
-.PHONY: all app driver installer clean l10n assets
+.PHONY: all app driver installer clean l10n assets ffmpeg
 
 all: installer
 
 driver:
-	set "CL=/DVERSION_CODE=$(VERSION_CODE) /DVERSION_NAME=\"$(VERSION_NAME)\"" && $(MSBUILD) $(APO_PROJ) /p:Configuration=Release /p:Platform=x64 /m /v:minimal
+	set "CL=/DVERSION_CODE=$(VERSION_CODE) /DVERSION_NAME=\"$(VERSION_NAME)\"" && $(MSBUILD) $(APO_PROJ) /p:Configuration=Release /p:Platform=x64 /m /v:minimal $(MSBUILD_FLAGS)
+	$(MSBUILD) $(RENDER_PROJ) /p:Configuration=Release /p:Platform=x64 /m /v:minimal $(MSBUILD_FLAGS)
+
+ffmpeg:
+	powershell -NoProfile -ExecutionPolicy Bypass -File tools\fetch-ffmpeg.ps1
 
 l10n:
 	cd $(UI_DIR) && $(FLUTTER) gen-l10n
@@ -26,7 +32,7 @@ app: l10n assets
 	@powershell -NoProfile -Command "(Get-Content '$(UI_DIR)\pubspec.yaml') -replace '^version: .*', 'version: $(VERSION_NAME)' | Set-Content '$(UI_DIR)\pubspec.yaml'"
 	cd $(UI_DIR) && $(FLUTTER) clean && $(FLUTTER) pub get && $(FLUTTER) build windows --release
 
-installer: driver app
+installer: driver app ffmpeg
 	@powershell -NoProfile -Command "(Get-Content '$(ISS_FILE)') -replace '#define MyAppVersion \".*\"', '#define MyAppVersion \"$(VERSION_NAME)\"' | Set-Content '$(ISS_FILE)'"
 	$(ISCC) $(ISS_FILE)
 

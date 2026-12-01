@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/device_settings.dart';
 import 'package:viper4windows/models/viper_state.dart';
+import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
 class DevicesPage extends StatefulWidget {
@@ -13,6 +14,45 @@ class DevicesPage extends StatefulWidget {
 }
 
 class _DevicesPageState extends State<DevicesPage> {
+  final _registration = ApoRegistrationService();
+  bool _repairing = false;
+
+  static final _guid = RegExp(
+    r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}',
+  );
+
+  Future<void> _repair(String? deviceId, String label) async {
+    if (_repairing) return;
+    setState(() => _repairing = true);
+    final bool ok;
+    String detail;
+    if (deviceId == null) {
+      final n = await _registration.repairAllEndpoints();
+      ok = n > 0;
+      detail = '$n output device(s) repaired';
+    } else {
+      ok = await _registration.repairEndpoint(deviceId);
+      detail = label;
+    }
+    if (!mounted) return;
+    setState(() => _repairing = false);
+    displayInfoBar(
+      context,
+      builder: (ctx, close) => InfoBar(
+        title: Text(ok ? 'Repair complete' : 'Repair failed'),
+        content: Text(
+          ok
+              ? '$detail. Audio was restarted; play something to start processing.'
+              : '$detail. See %APPDATA%\\ViPER4Windows\\viper.log',
+        ),
+        severity: ok ? InfoBarSeverity.success : InfoBarSeverity.error,
+        action: IconButton(
+          icon: const Icon(FluentIcons.clear),
+          onPressed: close,
+        ),
+      ),
+    );
+  }
   String _formatTimeAgo(int? timestamp) {
     if (timestamp == null || timestamp == 0) return '-';
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -184,7 +224,37 @@ class _DevicesPageState extends State<DevicesPage> {
             color: AppColors.accent,
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(12),
+          margin: const EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            color: AppColors.cardBackground,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: AppColors.cardBorder),
+          ),
+          child: Row(
+            children: [
+              const Icon(FluentIcons.repair, size: 16, color: AppColors.subtitleText),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'No effect on the sound? Repair re-registers ViPER on your '
+                  'output devices (Windows 11 fix) and restarts audio.',
+                  style: TextStyle(fontSize: 12, color: AppColors.enabledText),
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (_repairing)
+                const SizedBox(width: 20, height: 20, child: ProgressRing(strokeWidth: 2.5))
+              else
+                FilledButton(
+                  onPressed: () => _repair(null, 'All outputs'),
+                  child: const Text('Repair all outputs'),
+                ),
+            ],
+          ),
+        ),
         if (devices.isEmpty)
           Text(
             l.deviceNoDevices,
@@ -308,6 +378,15 @@ class _DevicesPageState extends State<DevicesPage> {
                     label: l.deviceRenameTitle,
                     onPressed: () =>
                         _showRenameDialog(state, deviceId, deviceName),
+                  ),
+                  const SizedBox(width: 16),
+                  _actionButton(
+                    icon: FluentIcons.repair,
+                    label: 'Repair',
+                    color: const Color(0xFF00E676),
+                    onPressed: (_repairing || !_guid.hasMatch(deviceId))
+                        ? null
+                        : () => _repair(deviceId, deviceName),
                   ),
                   const SizedBox(width: 16),
                   _actionButton(

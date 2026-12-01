@@ -1,5 +1,5 @@
-#define MyAppName "ViPER4Windows"
-#define MyAppVersion "1.0.0"
+﻿#define MyAppName "ViPER4Windows"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 
@@ -7,6 +7,7 @@
 AppId={{D7E3A1B2-5F4C-4D8E-9A6B-3C2D1E0F4A5B}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion} - Projecthuman1 Edition
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
@@ -44,6 +45,13 @@ Source: "..\ViPER4Windows\build\windows\x64\runner\Release\system_tray_plugin.dl
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\window_manager_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\ViPER4WindowsAPO\build\Release\ViPER4WindowsAPO.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+; Offline file remaster (v4w-render + bundled ffmpeg, LGPL build)
+Source: "..\ViPER4WindowsAPO\build\Release\v4w-render.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\third_party\ffmpeg\bin\ffmpeg.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
+Source: "..\third_party\ffmpeg\bin\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
+Source: "..\third_party\ffmpeg\LICENSE.txt"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion skipifsourcedoesntexist
+; Win11 repair script (also available as a button on the Devices page)
+Source: "..\tools\Repair-ViPER4Windows.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

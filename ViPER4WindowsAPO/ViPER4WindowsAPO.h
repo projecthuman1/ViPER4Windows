@@ -136,6 +136,14 @@ private:
     UINT32 sample_rate_ = 48000;
     UINT32 max_frames_ = 0;
 
+    // Output delay (latency offset), set from the app via V4WHeader::delay_ms.
+    void ApplyDelay(float *buffer, UINT32 frame_count);
+    std::atomic<uint32_t> delay_ms_{0};
+    std::vector<float> delay_ring_;  // capacity: kV4WMaxDelayMs + 1 frame
+    size_t delay_ring_frames_ = 0;
+    size_t delay_write_ = 0;
+    uint32_t delay_frames_active_ = 0;
+
     IAudioProcessingObject *child_apo_ = nullptr;
     IAudioProcessingObjectRT *child_rt_ = nullptr;
     IAudioProcessingObjectConfiguration *child_cfg_ = nullptr;

@@ -21,8 +21,10 @@ struct V4WHeader {
     uint32_t active_index;
     uint32_t update_count;
     uint32_t master_enabled;
-    uint32_t _pad;
+    uint32_t delay_ms;  // output delay / latency offset in ms (was padding; 0 = off)
 };
+
+constexpr uint32_t kV4WMaxDelayMs = 1000;
 #pragma pack(pop)
 static_assert(sizeof(V4WHeader) == 24, "V4WHeader must be 24 bytes");
 

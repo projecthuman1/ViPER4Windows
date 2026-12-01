@@ -86,6 +86,7 @@ const _hdrVersion = 4;
 const _hdrActiveIndex = 8;
 const _hdrUpdateCount = 12;
 const _hdrMasterEnabled = 16;
+const _hdrDelayMs = 20;
 const _hdrSize = 24;
 
 const _slotAOffset = _hdrSize;
@@ -251,6 +252,19 @@ class SharedMemoryService {
     _updateCount++;
     Pointer<Int32>.fromAddress(base + _hdrUpdateCount).value = _updateCount;
 
+    if (_hEvent != 0) {
+      _setEvent(_hEvent);
+    }
+  }
+
+  /// Output delay in ms applied by the APO after all effects (0 = off).
+  /// Stored in the header word that used to be padding.
+  void writeDelayMs(int ms) {
+    if (_pParamsView == null || _pParamsView == nullptr) return;
+    final base = _pParamsView!.address;
+    Pointer<Uint32>.fromAddress(base + _hdrDelayMs).value = ms.clamp(0, 1000);
+    _updateCount++;
+    Pointer<Int32>.fromAddress(base + _hdrUpdateCount).value = _updateCount;
     if (_hEvent != 0) {
       _setEvent(_hEvent);
     }

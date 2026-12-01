@@ -285,6 +285,107 @@ bool RegisterEndpoint(const std::wstring &endpoint_id, std::wstring *err) {
   return true;
 }
 
+bool ClsidRegistered(const wchar_t *clsid) {
+  std::wstring path = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + clsid +
+                      L"\\InprocServer32";
+  HKEY k = nullptr;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0,
+                    KEY_READ | KEY_WOW64_64KEY, &k) == ERROR_SUCCESS) {
+    RegCloseKey(k);
+    return true;
+  }
+  return false;
+}
+
+// Windows 11 fix: removes effect slots that reference COM classes which are
+// not installed (the audio engine then drops the endpoint's whole effect
+// chain, so ViPER never loads), rewrites missing/empty processing-mode lists
+// and then performs a normal registration.
+bool RepairEndpoint(const std::wstring &endpoint_id, std::wstring *err) {
+  std::wstring fx_path =
+      std::wstring(kRenderRoot) + L"\\" + endpoint_id + L"\\FxProperties";
+  HKEY key = nullptr;
+  LSTATUS rc = OpenOrCreateFxKey(fx_path, KEY_SET_VALUE | KEY_QUERY_VALUE, &key);
+  if (rc == ERROR_ACCESS_DENIED) {
+    std::wstring acl_diag;
+    if (RewriteFxPropertiesAcl(fx_path, &acl_diag) != ERROR_SUCCESS) {
+      if (err) *err = L"ACL rewrite failed: " + acl_diag;
+      return false;
+    }
+    rc = OpenOrCreateFxKey(fx_path, KEY_SET_VALUE | KEY_QUERY_VALUE, &key);
+  }
+  if (rc != ERROR_SUCCESS) {
+    if (err) *err = L"open FxProperties: " + FormatHr(rc);
+    return false;
+  }
+
+  const wchar_t *slots[] = {
+      L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1",
+      L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},2",
+      L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7",
+      L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15",
+  };
+  for (auto *name : slots) {
+    DWORD type = 0, bsz = 0;
+    if (RegQueryValueExW(key, name, nullptr, &type, nullptr, &bsz) != ERROR_SUCCESS ||
+        bsz == 0 || (type != REG_SZ && type != REG_MULTI_SZ)) {
+      continue;
+    }
+    std::vector<wchar_t> buf(bsz / sizeof(wchar_t) + 2, L'\0');
+    if (RegQueryValueExW(key, name, nullptr, &type,
+                         reinterpret_cast<BYTE *>(buf.data()), &bsz) != ERROR_SUCCESS) {
+      continue;
+    }
+    if (buf[0] == L'{' && !ClsidRegistered(buf.data())) {
+      RegDeleteValueW(key, name);
+    }
+  }
+
+  // Missing, empty or corrupted (CLSID instead of mode GUID) mode lists.
+  for (auto *name : {kModesSfx, kModesMfx}) {
+    DWORD type = 0, bsz = 0;
+    bool rewrite = true;
+    if (RegQueryValueExW(key, name, nullptr, &type, nullptr, &bsz) == ERROR_SUCCESS &&
+        type == REG_MULTI_SZ && bsz > 2 * sizeof(wchar_t)) {
+      std::vector<wchar_t> buf(bsz / sizeof(wchar_t) + 2, L'\0');
+      if (RegQueryValueExW(key, name, nullptr, &type,
+                           reinterpret_cast<BYTE *>(buf.data()), &bsz) == ERROR_SUCCESS &&
+          buf[0] == L'{' && _wcsicmp(buf.data(), kViperClsid) != 0) {
+        rewrite = false;
+      }
+    }
+    if (rewrite) WriteMultiSzSingle(key, name, kDefaultMode);
+  }
+  RegCloseKey(key);
+
+  // Global APO metadata (the audio engine looks the CLSID up here).
+  HKEY apo = nullptr;
+  std::wstring apo_path =
+      std::wstring(L"SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\") +
+      kViperClsid;
+  if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, apo_path.c_str(), 0, nullptr,
+                      REG_OPTION_NON_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY,
+                      nullptr, &apo, nullptr) == ERROR_SUCCESS) {
+    WriteSz(apo, L"FriendlyName", L"ViPER4Windows Audio Effect");
+    WriteSz(apo, L"Copyright", L"ViPER4Windows");
+    WriteSz(apo, L"APOInterface0", L"{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}");
+    const std::pair<const wchar_t *, DWORD> dwords[] = {
+        {L"MajorVersion", 1},         {L"MinorVersion", 0},
+        {L"Flags", 15},               {L"MinInputConnections", 1},
+        {L"MaxInputConnections", 1},  {L"MinOutputConnections", 1},
+        {L"MaxOutputConnections", 1}, {L"MaxInstances", 0xFFFFFFFF},
+        {L"NumAPOInterfaces", 1},
+    };
+    for (auto &[n, v] : dwords) {
+      RegSetValueExW(apo, n, 0, REG_DWORD, reinterpret_cast<const BYTE *>(&v),
+                     sizeof(DWORD));
+    }
+    RegCloseKey(apo);
+  }
+
+  return RegisterEndpoint(endpoint_id, err);
+}
+
 bool UnregisterEndpoint(const std::wstring &endpoint_id, std::wstring *err) {
   std::wstring fx_path =
       std::wstring(kRenderRoot) + L"\\" + endpoint_id + L"\\FxProperties";
@@ -368,7 +469,8 @@ void HandleMethodCall(
     return;
   }
 
-  if (method == "registerEndpoint" || method == "unregisterEndpoint") {
+  if (method == "registerEndpoint" || method == "unregisterEndpoint" ||
+      method == "repairEndpoint") {
     if (!args) {
       shared->Error("ArgError", "expected map arguments");
       return;
@@ -380,16 +482,19 @@ void HandleMethodCall(
     }
     std::string endpoint_id_narrow = std::get<std::string>(it->second);
     std::wstring endpoint_id = Widen(endpoint_id_narrow);
-    bool is_register = (method == "registerEndpoint");
-    std::thread([shared, endpoint_id, is_register]() {
+    const int op = method == "registerEndpoint" ? 0
+                   : method == "repairEndpoint" ? 2
+                                                : 1;
+    std::thread([shared, endpoint_id, op]() {
       std::wstring priv_err;
       if (!EnableTakeOwnershipPrivileges(&priv_err)) {
         shared->Error("PrivilegeError", Narrow(priv_err));
         return;
       }
       std::wstring err;
-      bool ok = is_register ? RegisterEndpoint(endpoint_id, &err)
-                            : UnregisterEndpoint(endpoint_id, &err);
+      bool ok = op == 0   ? RegisterEndpoint(endpoint_id, &err)
+                : op == 2 ? RepairEndpoint(endpoint_id, &err)
+                          : UnregisterEndpoint(endpoint_id, &err);
       if (ok)
         shared->Success(flutter::EncodableValue(true));
       else

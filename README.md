@@ -6,6 +6,22 @@ ViPER4Windows brings the ViPER audio processing engine to Windows. It installs a
 Windows Audio Processing Object (APO) that hooks into the system audio pipeline and applies
 ViPER effects in real time to all audio output, with a modern Fluent UI front-end.
 
+## Additions in this fork
+
+- **Windows 11 repair** (Devices page → *Repair* / *Repair all outputs*, or
+  `tools\Repair-ViPER4Windows.ps1`). Fixes endpoints where the APO never loads
+  (status stuck at "APO connected, idle", sample rate 0 Hz). It removes effect slots
+  that point at COM classes which are not installed, rewrites missing processing-mode
+  lists, re-registers the APO metadata with the audio engine, then restarts audio.
+- **Mixer**: a Sonar-style mixer. Drag apps that are playing sound into the
+  Game / Chat / Media / Aux channels. Each channel sends its apps to a chosen output
+  device, with its own volume and mute and a volume per app. Routing uses Windows'
+  per-app default device, the same mechanism as *Settings → Sound → Volume mixer*.
+  Settings are kept in `%APPDATA%\ViPER4Windows\mixer.json`.
+- **Remaster file**: processes an audio file offline with the current ViPER settings
+  and saves it as WAV (24-bit), MP3 or OGG Vorbis (`v4w-render.exe`, with a bundled
+  LGPL ffmpeg build fetched by `make ffmpeg`).
+
 ## Features
 
 ### Audio Effects
