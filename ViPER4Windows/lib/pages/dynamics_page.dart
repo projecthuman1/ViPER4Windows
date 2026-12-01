@@ -91,6 +91,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
 
     return EffectCard(
       title: l.dynamicSystem,
+      descriptionKey: 'dynamicSystem',
       masterEnabled: state.masterEnabled,
       enabled: state.active.dynamicSystem.enable,
       onToggle: (v) => state.update((s) => s.dynamicSystem.enable = v),
@@ -227,6 +228,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
   Widget _buildFetCompressor(ViperState state, S l) {
     return EffectCard(
       title: l.fetCompressor,
+      descriptionKey: 'fetCompressor',
       masterEnabled: state.masterEnabled,
       enabled: state.active.fetCompressor.enable,
       onToggle: (v) => state.update((s) => s.fetCompressor.enable = v),
@@ -391,6 +393,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
     final band = _mbcSelectedBand;
     return EffectCard(
       title: l.multibandCompressor,
+      descriptionKey: 'multibandCompressor',
       masterEnabled: state.masterEnabled,
       enabled: state.active.multibandCompressor.enable,
       onToggle: (v) => state.update((s) => s.multibandCompressor.enable = v),
@@ -654,6 +657,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
   Widget _buildPlaybackGain(ViperState state, S l) {
     return EffectCard(
       title: l.playbackGainControl,
+      descriptionKey: 'playbackGainControl',
       masterEnabled: state.masterEnabled,
       enabled: state.active.playbackGainControl.enable,
       onToggle: (v) => state.update((s) => s.playbackGainControl.enable = v),
@@ -712,6 +716,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
   Widget _buildLufs(ViperState state, S l) {
     return EffectCard(
       title: l.lufsTargeting,
+      descriptionKey: 'lufsTargeting',
       masterEnabled: state.masterEnabled,
       enabled: state.active.lufs.enable,
       onToggle: (v) => state.update((s) => s.lufs.enable = v),
@@ -764,6 +769,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
   Widget _buildDdc(BuildContext context, ViperState state, S l) {
     return EffectCard(
       title: l.viperDdc,
+      descriptionKey: 'viperDdc',
       masterEnabled: state.masterEnabled,
       enabled: state.active.ddc.enable,
       onToggle: (v) => state.setDdcEnabled(v),
@@ -838,6 +844,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
   Widget _buildConvolver(BuildContext context, ViperState state, S l) {
     return EffectCard(
       title: l.convolver,
+      descriptionKey: 'convolver',
       masterEnabled: state.masterEnabled,
       enabled: state.active.convolver.enable,
       onToggle: (v) => state.setConvolverEnabled(v),
@@ -941,15 +948,10 @@ class _DynamicsPageState extends State<DynamicsPage> {
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                l.speakerOptimization,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: active
-                      ? AppColors.enabledText
-                      : AppColors.disabledText,
-                ),
+              child: EffectHeading(
+                title: l.speakerOptimization,
+                descriptionKey: 'speakerOptimization',
+                active: active,
               ),
             ),
             ToggleSwitch(

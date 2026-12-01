@@ -75,6 +75,7 @@ class _EqualizerPageState extends State<EqualizerPage> {
         const SizedBox(height: 16),
         EffectCard(
           title: l.firEqualizer,
+          descriptionKey: 'firEqualizer',
           masterEnabled: state.masterEnabled,
           enabled: state.active.eq.enable,
           onToggle: (v) => state.update((s) => s.eq.enable = v),
@@ -438,6 +439,7 @@ class _EqualizerPageState extends State<EqualizerPage> {
 
     return EffectCard(
       title: l.dynamicEq,
+      descriptionKey: 'dynamicEq',
       masterEnabled: state.masterEnabled,
       enabled: state.active.dynamicEq.enable,
       onToggle: (v) => state.update((s) => s.dynamicEq.enable = v),

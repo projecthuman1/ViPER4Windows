@@ -41,6 +41,7 @@ class TonePage extends StatelessWidget {
     final isSubwoofer = state.active.bass.mode == 2;
     return EffectCard(
       title: l.viperBass,
+      descriptionKey: 'viperBass',
       masterEnabled: state.masterEnabled,
       enabled: state.active.bass.enable,
       onToggle: (v) => state.update((s) => s.bass.enable = v),
@@ -125,6 +126,7 @@ class TonePage extends StatelessWidget {
     final isSubwoofer = state.active.bassMono.mode == 2;
     return EffectCard(
       title: l.viperBassMono,
+      descriptionKey: 'viperBassMono',
       masterEnabled: state.masterEnabled,
       enabled: state.active.bassMono.enable,
       onToggle: (v) => state.update((s) => s.bassMono.enable = v),
@@ -208,6 +210,7 @@ class TonePage extends StatelessWidget {
   Widget _buildPsychoBass(ViperState state, S l) {
     return EffectCard(
       title: l.psychoBass,
+      descriptionKey: 'psychoBass',
       masterEnabled: state.masterEnabled,
       enabled: state.active.psychoacousticBass.enable,
       onToggle: (v) => state.update((s) => s.psychoacousticBass.enable = v),
@@ -265,6 +268,7 @@ class TonePage extends StatelessWidget {
   Widget _buildViperClarity(ViperState state, S l) {
     return EffectCard(
       title: l.viperClarity,
+      descriptionKey: 'viperClarity',
       masterEnabled: state.masterEnabled,
       enabled: state.active.clarity.enable,
       onToggle: (v) => state.update((s) => s.clarity.enable = v),
@@ -317,6 +321,7 @@ class TonePage extends StatelessWidget {
   Widget _buildSpectrumExtension(ViperState state, S l) {
     return EffectCard(
       title: l.spectrumExtension,
+      descriptionKey: 'spectrumExtension',
       masterEnabled: state.masterEnabled,
       enabled: state.active.spectrumExtension.enable,
       onToggle: (v) => state.update((s) => s.spectrumExtension.enable = v),
@@ -370,15 +375,10 @@ class TonePage extends StatelessWidget {
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                l.tubeSimulator,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: active
-                      ? AppColors.enabledText
-                      : AppColors.disabledText,
-                ),
+              child: EffectHeading(
+                title: l.tubeSimulator,
+                descriptionKey: 'tubeSimulator',
+                active: active,
               ),
             ),
             ToggleSwitch(
@@ -396,6 +396,7 @@ class TonePage extends StatelessWidget {
   Widget _buildAnalogX(ViperState state, S l) {
     return EffectCard(
       title: l.analogX,
+      descriptionKey: 'analogX',
       masterEnabled: state.masterEnabled,
       enabled: state.active.analogX.enable,
       onToggle: (v) => state.update((s) => s.analogX.enable = v),

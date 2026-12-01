@@ -39,6 +39,7 @@ class SpatialPage extends StatelessWidget {
   Widget _buildFieldSurround(ViperState state, S l) {
     return EffectCard(
       title: l.fieldSurround,
+      descriptionKey: 'fieldSurround',
       masterEnabled: state.masterEnabled,
       enabled: state.active.fieldSurround.enable,
       onToggle: (v) => state.update((s) => s.fieldSurround.enable = v),
@@ -80,6 +81,7 @@ class SpatialPage extends StatelessWidget {
   Widget _buildDiffSurround(ViperState state, S l) {
     return EffectCard(
       title: l.differentialSurround,
+      descriptionKey: 'differentialSurround',
       masterEnabled: state.masterEnabled,
       enabled: state.active.diffSurround.enable,
       onToggle: (v) => state.update((s) => s.diffSurround.enable = v),
@@ -145,6 +147,7 @@ class SpatialPage extends StatelessWidget {
   Widget _buildVhe(ViperState state, S l) {
     return EffectCard(
       title: l.headphoneSurroundPlus,
+      descriptionKey: 'headphoneSurroundPlus',
       masterEnabled: state.masterEnabled,
       enabled: state.active.headphoneSurround.enable,
       onToggle: (v) => state.update((s) => s.headphoneSurround.enable = v),
@@ -168,6 +171,7 @@ class SpatialPage extends StatelessWidget {
   Widget _buildReverberation(ViperState state, S l) {
     return EffectCard(
       title: l.reverberation,
+      descriptionKey: 'reverberation',
       masterEnabled: state.masterEnabled,
       enabled: state.active.reverb.enable,
       onToggle: (v) => state.update((s) => s.reverb.enable = v),
@@ -227,6 +231,7 @@ class SpatialPage extends StatelessWidget {
   Widget _buildStereoImager(ViperState state, S l) {
     return EffectCard(
       title: l.stereoImager,
+      descriptionKey: 'stereoImager',
       masterEnabled: state.masterEnabled,
       enabled: state.active.stereoImager.enable,
       onToggle: (v) => state.update((s) => s.stereoImager.enable = v),
@@ -296,6 +301,7 @@ class SpatialPage extends StatelessWidget {
   Widget _buildCure(ViperState state, S l) {
     return EffectCard(
       title: l.auditorySystemProtection,
+      descriptionKey: 'auditorySystemProtection',
       masterEnabled: state.masterEnabled,
       enabled: state.active.cure.enable,
       onToggle: (v) => state.update((s) => s.cure.enable = v),
