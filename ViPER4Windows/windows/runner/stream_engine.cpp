@@ -112,12 +112,69 @@ struct Source {
   bool primed = false;
   std::string error;
 
+  // Non-empty: capture this input device (microphone) instead of a process.
+  std::wstring capture_device;
+
   ~Source() {
     if (client) client->Stop();
     if (event) CloseHandle(event);
   }
 
+  // Shared-mode capture of an input endpoint, converted by Windows to
+  // 48 kHz stereo float (mono mics are duplicated to both channels).
+  bool StartCaptureDevice() {
+    ComPtr<IMMDeviceEnumerator> en;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                  IID_PPV_ARGS(&en));
+    if (FAILED(hr)) {
+      error = HrText("MMDeviceEnumerator", hr);
+      return false;
+    }
+    ComPtr<IMMDevice> dev;
+    hr = en->GetDevice(capture_device.c_str(), &dev);
+    if (FAILED(hr)) {
+      error = "microphone not found (disconnected?)";
+      return false;
+    }
+    hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                       reinterpret_cast<void **>(client.GetAddressOf()));
+    if (FAILED(hr)) {
+      error = HrText("microphone Activate", hr);
+      return false;
+    }
+    WAVEFORMATEX fmt = {};
+    fmt.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+    fmt.nChannels = kChannels;
+    fmt.nSamplesPerSec = kRate;
+    fmt.wBitsPerSample = 32;
+    fmt.nBlockAlign = fmt.nChannels * fmt.wBitsPerSample / 8;
+    fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                            AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+                                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                            2000000 /* 200 ms */, 0, &fmt, nullptr);
+    if (FAILED(hr)) {
+      error = HrText("microphone Initialize", hr);
+      return false;
+    }
+    event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    client->SetEventHandle(event);
+    hr = client->GetService(IID_PPV_ARGS(&capture));
+    if (FAILED(hr)) {
+      error = HrText("microphone GetService", hr);
+      return false;
+    }
+    hr = client->Start();
+    if (FAILED(hr)) {
+      error = HrText("microphone Start", hr);
+      return false;
+    }
+    return true;
+  }
+
   bool Start() {
+    if (!capture_device.empty()) return StartCaptureDevice();
     AUDIOCLIENT_ACTIVATION_PARAMS ap = {};
     ap.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
     ap.ProcessLoopbackParams.TargetProcessId = pid;
@@ -424,7 +481,11 @@ struct Output {
 struct DesiredSource {
   DWORD pid;
   float gain;
+  std::wstring capture_device;  // set for microphone sources
 };
+
+// Microphone sources use synthetic keys in the per-output source map.
+constexpr DWORD kMicSourceKey = 0xF0000001;
 using DesiredConfig = std::map<std::wstring, std::vector<DesiredSource>>;
 
 class Engine {
@@ -560,9 +621,11 @@ class Engine {
       }
       for (auto &d : sources) {
         auto &s = o->sources[d.pid];
+        if (s && s->capture_device != d.capture_device) s.reset();  // mic changed
         if (!s) {
           s = std::make_unique<Source>();
           s->pid = d.pid;
+          s->capture_device = d.capture_device;
           if (!s->Start()) s->capture.Reset();
         }
         s->gain = d.gain;
@@ -642,9 +705,18 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
               for (auto &sv : *sl) {
                 auto *sm = std::get_if<EncodableMap>(&sv);
                 if (!sm) continue;
-                DesiredSource d{0, 1.0f};
+                DesiredSource d{0, 1.0f, L""};
+                auto cd = sm->find(EncodableValue("captureDeviceId"));
+                if (cd != sm->end()) {
+                  if (auto *cs = std::get_if<std::string>(&cd->second)) {
+                    if (!cs->empty()) {
+                      d.capture_device = Widen(*cs);
+                      d.pid = kMicSourceKey;
+                    }
+                  }
+                }
                 auto p = sm->find(EncodableValue("pid"));
-                if (p != sm->end()) {
+                if (p != sm->end() && d.capture_device.empty()) {
                   if (auto *i = std::get_if<int32_t>(&p->second)) d.pid = *i;
                   else if (auto *j = std::get_if<int64_t>(&p->second))
                     d.pid = static_cast<DWORD>(*j);

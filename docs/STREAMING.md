@@ -58,7 +58,43 @@ that channel to its own cable (its own OBS track).
 3. If you were capturing *Desktop Audio* before, disable it in
    *Settings → Audio*. Otherwise viewers hear everything twice.
 
+## Voice chat with music: the Microphone channel + VB-CABLE
+
+The **Microphone** column in the Mixer turns your real mic into a channel you
+can send anywhere, like the app channels. The simplest way to talk *and* play
+music in Discord (or any voice app):
+
+1. Mixer → **Microphone**: choose your **real** microphone (e.g. *HyperX Cloud
+   III*), not "CABLE Output". Set its **Level**.
+2. Turn on **Stream mix** and set its **Output** to **CABLE Input**. You can also
+   pick *CABLE Input* in the Microphone channel's own output box.
+3. Click **LIVE** on the Microphone channel and on the channel with your music
+   (e.g. **Media**, with Spotify / your browser in it). Balance them with the
+   Microphone **Level** and the Media **Stream** slider.
+4. In Discord (*Settings → Voice & Video → Input Device*) choose
+   **CABLE Output (VB-Audio Virtual Cable)**. Others now hear your voice and the
+   music. You still hear the music normally on your headset.
+
+Notes:
+
+- Keep your **real** mic as the Windows default input if other apps should use
+  it directly. Only the voice app needs *CABLE Output*.
+- If you pick "CABLE Output" as the Microphone channel's device while it sends
+  to "CABLE Input", the Mixer blocks it. That would feed the cable back into
+  itself.
+- Discord's noise suppression can still remove music. Turn *Noise Suppression*
+  off if the music cuts out.
+- The same cable can feed OBS. If you want OBS and Discord to get different
+  mixes, use a second cable (VB-Audio *A+B*) and give channels their own
+  outputs.
+- Command line: `v4w-cli mixer micin device hyperx`, `v4w-cli mixer micin out
+  cable input`, `v4w-cli mixer micin live on`, `v4w-cli mixer micin level 120`,
+  `v4w-cli mixer stream on`.
+
 ## Music into your microphone (Mic mix)
+
+*Alternative without a virtual cable (advanced).* If it doesn't work with your
+voice app, use the Microphone channel + VB-CABLE above instead.
 
 Mic mix plays channels into **your normal microphone**, so Discord, games, OBS
 and anything else that uses the mic hear your voice *and* the music. No virtual

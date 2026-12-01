@@ -89,6 +89,41 @@ class MixerChannel {
   };
 }
 
+/// The Microphone input channel: a capture device (your mic) that can be
+/// sent LIVE to the stream mix or to its own output, e.g. a VB-CABLE that
+/// Discord / OBS use as their microphone.
+class MicInputChannel {
+  String? deviceId; // capture endpoint id; null = Windows default microphone
+  double volume;
+  bool muted;
+  bool stream;
+  String? streamDeviceId; // null = the stream mix output
+
+  MicInputChannel({
+    this.deviceId,
+    this.volume = 1.0,
+    this.muted = false,
+    this.stream = false,
+    this.streamDeviceId,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'deviceId': deviceId,
+    'volume': volume,
+    'muted': muted,
+    'stream': stream,
+    'streamDeviceId': streamDeviceId,
+  };
+
+  void load(Map v) {
+    deviceId = v['deviceId'] as String?;
+    volume = (v['volume'] as num?)?.toDouble() ?? 1.0;
+    muted = v['muted'] as bool? ?? false;
+    stream = v['stream'] as bool? ?? false;
+    streamDeviceId = v['streamDeviceId'] as String?;
+  }
+}
+
 /// Engine-side status of one stream output.
 class StreamOutputStatus {
   final String deviceId;
@@ -130,6 +165,8 @@ class MixerService extends ChangeNotifier {
   // ---- Mic Mix (apps mixed into your microphone) ----
   static const _registryChannel = MethodChannel('v4w/apo_registry');
   static const micSinkId = 'mic:';
+
+  final MicInputChannel micInput = MicInputChannel();
 
   bool micMixEnabled = false;
 
@@ -224,6 +261,8 @@ class MixerService extends ChangeNotifier {
         c.micVolume = (v['micVolume'] as num?)?.toDouble() ?? 0.5;
       });
       streamEnabled = j['streamEnabled'] as bool? ?? false;
+      final mi = j['micInput'];
+      if (mi is Map) micInput.load(mi);
       micMixEnabled = j['micMixEnabled'] as bool? ?? false;
       micDeviceId = j['micDeviceId'] as String?;
       voiceGain = (j['voiceGain'] as num?)?.toDouble() ?? 1.0;
@@ -250,6 +289,7 @@ class MixerService extends ChangeNotifier {
           'appVolumes': appVolumes,
           'streamEnabled': streamEnabled,
           'streamDeviceId': streamDeviceId,
+          'micInput': micInput.toJson(),
           'micMixEnabled': micMixEnabled,
           'micDeviceId': micDeviceId,
           'voiceGain': voiceGain,
@@ -270,7 +310,7 @@ class MixerService extends ChangeNotifier {
         return MixerDevice(
           m['id'] as String,
           m['name'] as String,
-          (m['isDefaultComms'] as bool? ?? false) || (m['isDefault'] as bool? ?? false),
+          m['isDefault'] as bool? ?? false,
         );
       }).toList();
       final mic = selectedMic;
@@ -559,6 +599,17 @@ class MixerService extends ChangeNotifier {
         }
       }
     }
+    // Microphone input channel.
+    final micDev = micInputDevice;
+    if (streamEnabled && micInput.stream && micDev != null) {
+      final dev = micInput.streamDeviceId ?? streamDeviceId;
+      if (dev != null && dev.isEmpty == false && !micInputLoops) {
+        outputs.putIfAbsent(dev, () => []).add({
+          'captureDeviceId': micDev.id,
+          'gain': micInput.muted ? 0.0 : double.parse(micInput.volume.toStringAsFixed(3)),
+        });
+      }
+    }
     if (micMixEnabled && micInstalled) {
       final list = outputs.putIfAbsent(micSinkId, () => []);
       for (final id in channelIds) {
@@ -613,6 +664,69 @@ class MixerService extends ChangeNotifier {
     final ch = channels[channelId]!;
     final dev = ch.streamDeviceId ?? streamDeviceId;
     return ch.stream && dev != null && _enabled && ch.deviceId == dev;
+  }
+
+  // ------------------------------------------------------- microphone input
+
+  /// The microphone the Microphone channel captures (selected or default).
+  MixerDevice? get micInputDevice {
+    if (captureDevices.isEmpty) return null;
+    return captureDevices.where((d) => d.id == micInput.deviceId).firstOrNull ??
+        captureDevices.where((d) => d.isDefault).firstOrNull ??
+        captureDevices.first;
+  }
+
+  static String? _cableName(String name) {
+    final m = RegExp(r'\(([^)]*)\)\s*$').firstMatch(name);
+    final inner = m?.group(1);
+    if (inner == null) return null;
+    return RegExp(r'cable|virtual|voicemeeter', caseSensitive: false).hasMatch(inner)
+        ? inner.toLowerCase()
+        : null;
+  }
+
+  /// True when the Microphone channel would capture a cable's output and play
+  /// it back into the same cable (endless feedback loop) — e.g. the Windows
+  /// default mic was set to "CABLE Output".
+  bool get micInputLoops {
+    final mic = micInputDevice;
+    if (mic == null) return false;
+    final target = micInput.streamDeviceId ?? streamDeviceId;
+    final out = devices.where((d) => d.id == target).firstOrNull;
+    if (out == null) return false;
+    final a = _cableName(mic.name);
+    return a != null && a == _cableName(out.name);
+  }
+
+  Future<void> _micInputChanged() async {
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setMicInputDevice(String? id) async {
+    micInput.deviceId = (id == null || id.isEmpty) ? null : id;
+    await _micInputChanged();
+  }
+
+  Future<void> setMicInputVolume(double v) async {
+    micInput.volume = v;
+    await _micInputChanged();
+  }
+
+  Future<void> setMicInputMuted(bool m) async {
+    micInput.muted = m;
+    await _micInputChanged();
+  }
+
+  Future<void> setMicInputStream(bool v) async {
+    micInput.stream = v;
+    await _micInputChanged();
+  }
+
+  Future<void> setMicInputStreamDevice(String? id) async {
+    micInput.streamDeviceId = (id == null || id.isEmpty) ? null : id;
+    await _micInputChanged();
   }
 
   // ---------------------------------------------------------------- mic mix

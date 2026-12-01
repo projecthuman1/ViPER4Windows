@@ -50,6 +50,7 @@ class _MixerPageState extends State<MixerPage> {
     final columns = <Widget>[
       _column(null),
       for (final id in MixerService.channelIds) _column(id),
+      _micColumn(),
     ];
     return ScaffoldPage(
       padding: const EdgeInsets.all(20),
@@ -411,6 +412,190 @@ class _MixerPageState extends State<MixerPage> {
   }
 
   static const _micColor = Color(0xFF40C4FF);
+
+  /// Microphone input channel: your mic as a source you can send (LIVE) to the
+  /// stream mix or straight into a cable that Discord / OBS use.
+  Widget _micColumn() {
+    final mi = _mixer.micInput;
+    final mic = _mixer.micInputDevice;
+    final live = mi.stream && _mixer.streamEnabled;
+    final target = mi.streamDeviceId ?? _mixer.streamDeviceId;
+    final st = _mixer.statusFor(target);
+    String? warn;
+    if (_mixer.micInputLoops) {
+      warn = 'Loop: this mic is the output of the same cable. Pick your real '
+          'microphone here (not "CABLE Output").';
+    } else if (mi.stream && !_mixer.streamEnabled) {
+      warn = 'Turn on "Stream mix" above to send the mic.';
+    } else if (mi.stream && target == null) {
+      warn = 'Choose an output below or in the Stream mix bar.';
+    } else if (live && st != null && st.failedSources > 0) {
+      warn = st.sourceError;
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.cardBackground,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: live ? _liveColor.withValues(alpha: 0.6) : AppColors.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            decoration: const BoxDecoration(
+              border: Border(top: BorderSide(color: _micColor, width: 3)),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(10)),
+            ),
+            child: const Row(
+              children: [
+                Icon(FluentIcons.microphone, size: 16, color: _micColor),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Microphone',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.enabledText,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ComboBox<String>(
+                  isExpanded: true,
+                  value: mic?.id,
+                  placeholder: const Text('No microphone', style: TextStyle(fontSize: 12)),
+                  items: [
+                    for (final d in _mixer.captureDevices)
+                      ComboBoxItem(
+                        value: d.id,
+                        child: Text(
+                          d.isDefault ? '${d.name}  (default)' : d.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) => _mixer.setMicInputDevice(v),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Tooltip(
+                      message: mi.muted ? 'Unmute microphone' : 'Mute microphone (in the mix)',
+                      child: IconButton(
+                        icon: Icon(
+                          mi.muted ? FluentIcons.mic_off : FluentIcons.microphone,
+                          size: 13,
+                          color: mi.muted ? const Color(0xFFCF6679) : AppColors.subtitleText,
+                        ),
+                        onPressed: () => _mixer.setMicInputMuted(!mi.muted),
+                      ),
+                    ),
+                    const SizedBox(
+                      width: 44,
+                      child: Text('Level', style: TextStyle(fontSize: 11, color: AppColors.subtitleText)),
+                    ),
+                    Expanded(
+                      child: Slider(
+                        value: mi.volume * 100,
+                        max: 200,
+                        label: 'Mic ${(mi.volume * 100).round()}%',
+                        onChanged: (v) => _mixer.setMicInputVolume(v / 100),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 34,
+                      child: Text(
+                        mi.muted ? 'Off' : '${(mi.volume * 100).round()}%',
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                      ),
+                    ),
+                  ],
+                ),
+                Container(
+                  margin: const EdgeInsets.only(top: 4),
+                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                  decoration: BoxDecoration(
+                    color: live ? _liveColor.withValues(alpha: 0.10) : const Color(0x00000000),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: live ? _liveColor.withValues(alpha: 0.6) : AppColors.cardBorder,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          ToggleButton(
+                            checked: mi.stream,
+                            onChanged: (v) => _mixer.setMicInputStream(v),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  FluentIcons.streaming,
+                                  size: 11,
+                                  color: mi.stream ? _liveColor : AppColors.subtitleText,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  mi.stream ? 'LIVE' : 'Send off',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: mi.stream ? FontWeight.w700 : FontWeight.w400,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ComboBox<String>(
+                        isExpanded: true,
+                        value: mi.streamDeviceId ?? '',
+                        items: _deviceItems('→ Stream mix', mi.streamDeviceId),
+                        onChanged: (v) => _mixer.setMicInputStreamDevice(v),
+                      ),
+                    ],
+                  ),
+                ),
+                if (warn != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(warn, style: const TextStyle(fontSize: 10, color: Color(0xFFFFAB40))),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(),
+          const Expanded(
+            child: Padding(
+              padding: EdgeInsets.all(10),
+              child: Text(
+                'Voice chat with music: set this to LIVE and Media to LIVE, send both '
+                'to "CABLE Input", then choose "CABLE Output" as the microphone in '
+                'Discord. Keep your real mic selected here.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   /// Mic mix bar: mix channels set to MIC into your real microphone.
   Widget _micBar() {

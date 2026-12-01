@@ -27,7 +27,8 @@ class ControlDispatch {
   static const _mixerUsage = 'ERR usage: mixer <status|assign <exe> <channel|default>|'
       'live <channel> on|off|mic <channel> on|off|micvol <channel> <0-100>|'
       'streamvol <channel> <0-100>|you <channel> <0-100>|voice <0-200>|'
-      'micmix on|off|install|remove>';
+      'stream on|off|stream out <name>|micin live|mute on|off|micin level <0-200>|'
+      'micin device <name>|micin out <name|mix>|micmix on|off|install|remove>';
 
   List<String> _mixer(List<String> a) {
     final m = MixerService.instance;
@@ -48,6 +49,11 @@ class ControlDispatch {
           'OK',
           'routing: ${m.enabled ? "on" : "off"}',
           'stream mix: ${m.streamEnabled ? "on" : "off"} -> ${m.deviceName(m.streamDeviceId)}',
+          'mic input: ${m.micInputDevice?.name ?? "(none)"} '
+              'level=${(m.micInput.volume * 100).round()}%${m.micInput.muted ? " (muted)" : ""} '
+              'live=${m.micInput.stream ? "on" : "off"} -> '
+              '${m.micInput.streamDeviceId == null ? "stream mix" : m.deviceName(m.micInput.streamDeviceId)}'
+              '${m.micInputLoops ? " (LOOP - blocked)" : ""}',
           'mic mix: ${m.micMixEnabled ? "on" : "off"}, mic=${mic?.name ?? "(none)"}, '
               'installed=${m.micInstalled ? "yes" : "no"}, voice=${(m.voiceGain * 100).round()}%, '
               'apo=${micSt?.micApoActive == true ? "active (${micSt!.micApoRate} Hz)" : "idle"}, '
@@ -87,6 +93,56 @@ class ControlDispatch {
         if (a.first == 'streamvol') m.setChannelStreamVolume(c, v);
         if (a.first == 'you') m.setChannelVolume(c, v);
         return ['OK ${a.first} $c=${a[2]}%'];
+      case 'stream':
+        // mixer stream on|off | mixer stream out <device name part>
+        if (a.length < 2) return [_mixerUsage];
+        if (a[1] == 'on' || a[1] == 'off') {
+          m.setStreamEnabled(a[1] == 'on');
+          return ['OK stream mix=${a[1]}'];
+        }
+        if (a[1] == 'out' && a.length >= 3) {
+          final q = a.sublist(2).join(' ').toLowerCase();
+          final d = m.devices.where((d) => d.name.toLowerCase().contains(q)).firstOrNull;
+          if (d == null) return ['ERR no output device matching "$q"'];
+          m.setStreamDevice(d.id);
+          return ['OK stream mix output=${d.name}'];
+        }
+        return [_mixerUsage];
+      case 'micin':
+        // Microphone input channel.
+        if (a.length < 2) return [_mixerUsage];
+        switch (a[1]) {
+          case 'live':
+            if (a.length < 3) return [_mixerUsage];
+            m.setMicInputStream(a[2] == 'on');
+            return ['OK micin live=${a[2]}'];
+          case 'mute':
+            if (a.length < 3) return [_mixerUsage];
+            m.setMicInputMuted(a[2] == 'on');
+            return ['OK micin mute=${a[2]}'];
+          case 'level':
+            if (a.length < 3 || pct(a[2], max: 200) == null) return [_mixerUsage];
+            m.setMicInputVolume(pct(a[2], max: 200)!);
+            return ['OK micin level=${a[2]}%'];
+          case 'device':
+          case 'out':
+            if (a.length < 3) return [_mixerUsage];
+            final q = a.sublist(2).join(' ').toLowerCase();
+            if (a[1] == 'out' && q == 'mix') {
+              m.setMicInputStreamDevice(null);
+              return ['OK micin out=stream mix'];
+            }
+            final list = a[1] == 'device' ? m.captureDevices : m.devices;
+            final d = list.where((d) => d.name.toLowerCase().contains(q)).firstOrNull;
+            if (d == null) return ['ERR no device matching "$q"'];
+            if (a[1] == 'device') {
+              m.setMicInputDevice(d.id);
+            } else {
+              m.setMicInputStreamDevice(d.id);
+            }
+            return ['OK micin ${a[1]}=${d.name}'];
+        }
+        return [_mixerUsage];
       case 'voice':
         if (a.length < 2 || pct(a[1], max: 200) == null) return [_mixerUsage];
         m.setVoiceGain(pct(a[1], max: 200)!);

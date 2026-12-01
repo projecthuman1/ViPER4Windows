@@ -27,6 +27,11 @@ ViPER effects in real time to all audio output, with a modern Fluent UI front-en
   own output (for example its own cable, giving a separate OBS track).
   **Setup guide (VB-CABLE + OBS): [docs/STREAMING.md](docs/STREAMING.md).** VB-CABLE
   is not bundled; install it yourself from vb-audio.com (donationware).
+- **Microphone channel**: your real mic as a Mixer channel with a level, mute and
+  LIVE switch and its own output. Send Mic + Media to *CABLE Input* and pick
+  *CABLE Output* as the input in Discord to talk with music. A loop guard blocks
+  feeding a cable back into itself. See
+  [docs/STREAMING.md](docs/STREAMING.md#voice-chat-with-music-the-microphone-channel--vb-cable).
 - **Mic mix**: set a channel to *MIC* and its apps are mixed into your **real
   default microphone**, by a small capture-side plug-in (a separate APO class that
   runs no ViPER effects). Voice chat and recording apps then hear your voice plus the
