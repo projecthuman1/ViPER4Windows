@@ -1,4 +1,5 @@
 import 'dart:ffi' hide Size;
+import 'dart:io' show exit;
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -108,8 +109,10 @@ class _ShellState extends State<_Shell> with WindowListener {
     context.read<ViperState>().saveIfDirty();
     FileLogger.shared.flush();
     await _systemTray.destroy();
-    await windowManager.setPreventClose(false);
-    await windowManager.destroy();
+    // windowManager.destroy() crashed flutter_windows.dll (0xc0000005) when
+    // the app was quit while hidden in the tray (installer / `v4w-cli quit`).
+    // Settings are saved above, so end the process directly.
+    exit(0);
   }
 
   // Index of the Updates pane: 5 items + 6th footer item.

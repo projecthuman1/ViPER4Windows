@@ -1,7 +1,7 @@
 name: viper4windows
 description: ViPER4Windows Audio Effects
 publish_to: "none"
-version: 2.5.3
+version: 2.5.5
 
 environment:
   sdk: ">=3.11.0 <4.0.0"
@@ -13,6 +13,7 @@ dependencies:
     sdk: flutter
   fluent_ui: 4.16.1
   ffi: 2.2.0
+  crypto: 3.0.7
   window_manager: 0.5.2
   system_tray: 2.0.3
   provider: 6.1.5+1

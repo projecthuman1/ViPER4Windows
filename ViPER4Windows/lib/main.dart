@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/app.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
+import 'package:viper4windows/services/autostart_service.dart';
 import 'package:viper4windows/services/control_dispatch.dart';
 import 'package:viper4windows/services/control_pipe_server.dart';
 import 'package:viper4windows/services/file_logger.dart';
@@ -88,6 +89,7 @@ void main(List<String> args) async {
   _log.info('Settings loaded, launching UI');
 
   ApoRegistrationService().ensureProtectedAudioDGDisabled();
+  unawaited(AutostartService.migrate());
 
   // Mixer keeps routing apps even while the window is hidden in the tray.
   unawaited(MixerService.instance.start());

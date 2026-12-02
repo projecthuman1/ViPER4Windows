@@ -1,10 +1,9 @@
-import 'dart:io';
-
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
+import 'package:viper4windows/services/autostart_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
@@ -30,32 +29,14 @@ class _DriverPageState extends State<DriverPage> {
     _checkStartAtBoot();
   }
 
-  String get _startupVbsPath {
-    final appdata = Platform.environment['APPDATA'] ?? '';
-    return '$appdata\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\ViPER4Windows.vbs';
-  }
-
   Future<void> _checkStartAtBoot() async {
-    setState(() {
-      _startAtBoot = File(_startupVbsPath).existsSync();
-    });
+    final on = await AutostartService.isEnabled();
+    if (mounted) setState(() => _startAtBoot = on);
   }
 
   Future<void> _setStartAtBoot(bool enabled) async {
-    if (enabled) {
-      final exe = Platform.resolvedExecutable;
-      File(_startupVbsPath).writeAsStringSync(
-        'WScript.Sleep 15000\r\n'
-        'Set ws = CreateObject("WScript.Shell")\r\n'
-        'ws.CurrentDirectory = "${File(exe).parent.path}"\r\n'
-        'ws.Run """$exe"" --autostart", 0, False\r\n',
-      );
-    } else {
-      try {
-        File(_startupVbsPath).deleteSync();
-      } catch (_) {}
-    }
-    setState(() => _startAtBoot = enabled);
+    await AutostartService.setEnabled(enabled);
+    await _checkStartAtBoot();
   }
 
   Future<void> _refreshEndpoints() async {

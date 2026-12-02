@@ -2,18 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:viper4windows/app_version.dart';
 import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/shell.dart';
 
 /// Opens [url] in the default browser.
 Future<void> openUrl(String url) async {
   if (!url.startsWith('https://')) return;
-  await Process.start('rundll32', [
-    'url.dll,FileProtocolHandler',
-    url,
-  ], mode: ProcessStartMode.detached);
+  await shellOpen(url);
 }
 
 const kVbCableUrl = 'https://vb-audio.com/Cable/';
@@ -258,46 +257,29 @@ class UpdateService extends ChangeNotifier {
     }
   }
 
-  static Future<String> _sha256(File f) async {
-    final r = await Process.run('certutil', ['-hashfile', f.path, 'SHA256']);
-    final line = (r.stdout as String)
-        .split(RegExp(r'\r?\n'))
-        .map((l) => l.trim().replaceAll(' ', ''))
-        .firstWhere(
-          (l) => RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(l),
-          orElse: () => '',
-        );
-    return line.toLowerCase();
-  }
+  static Future<String> _sha256(File f) async =>
+      (await sha256.bind(f.openRead()).first).toString();
 
-  /// Installs the downloaded update: saves settings and closes the app, then
-  /// a small helper starts Setup (UAC prompt) once the app has exited. Setup
-  /// restarts Windows Audio instead of rebooting and reopens the app when
-  /// done. If the UAC prompt is declined, the helper reopens the app.
+  /// Installs the downloaded update: starts Setup with administrator rights
+  /// (UAC prompt), then saves settings and closes the app. Setup also closes
+  /// a still-running app itself, restarts Windows Audio instead of rebooting,
+  /// and reopens the app when done. If UAC is declined, nothing changes.
   Future<bool> install() async {
     final path = _installerPath;
     if (path == null || !File(path).existsSync()) return false;
     try {
-      String q(String s) => s.replaceAll("'", "''");
-      final setup = q(path);
-      final appExe = q(Platform.resolvedExecutable);
-      // Start-Process goes through ShellExecute, which shows the UAC prompt
-      // (a plain CreateProcess fails with "elevation required").
       // /SILENT: progress window only. /NORESTART: never reboot.
-      final script =
-          "Wait-Process -Id $pid -Timeout 20 -ErrorAction SilentlyContinue; "
-          "try { Start-Process -FilePath '$setup' "
-          "-ArgumentList '/SILENT','/NORESTART','/SUPPRESSMSGBOXES' -ErrorAction Stop } "
-          "catch { Start-Process -FilePath '$appExe' }";
-      await Process.start('powershell', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-WindowStyle',
-        'Hidden',
-        '-Command',
-        script,
-      ], mode: ProcessStartMode.detached);
-      _log.info('update helper started for $path, quitting');
+      final started = await shellOpen(
+        path,
+        verb: 'runas',
+        params: '/SILENT /NORESTART /SUPPRESSMSGBOXES',
+      );
+      if (!started) {
+        error = 'The installer was not started (UAC prompt declined?).';
+        notifyListeners();
+        return false;
+      }
+      _log.info('installer started for $path, quitting');
       await quitApp();
       return true;
     } catch (e) {

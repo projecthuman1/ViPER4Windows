@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cwctype>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -302,6 +303,8 @@ bool ClsidRegistered(const wchar_t *clsid) {
 // not installed (the audio engine then drops the endpoint's whole effect
 // chain, so ViPER never loads), rewrites missing/empty processing-mode lists
 // and then performs a normal registration.
+void WriteApoMetadata();
+
 bool RepairEndpoint(const std::wstring &endpoint_id, std::wstring *err) {
   std::wstring fx_path =
       std::wstring(kRenderRoot) + L"\\" + endpoint_id + L"\\FxProperties";
@@ -359,7 +362,18 @@ bool RepairEndpoint(const std::wstring &endpoint_id, std::wstring *err) {
   }
   RegCloseKey(key);
 
-  // Global APO metadata (the audio engine looks the CLSID up here).
+  WriteApoMetadata();
+  return RegisterEndpoint(endpoint_id, err);
+}
+
+// Global APO metadata (the audio engine looks the CLSID up here).
+void WriteApoMetadata() {
+  HKEY own = nullptr;
+  if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ViPER4Windows", 0, nullptr,
+                      REG_OPTION_NON_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY,
+                      nullptr, &own, nullptr) == ERROR_SUCCESS) {
+    RegCloseKey(own);
+  }
   HKEY apo = nullptr;
   std::wstring apo_path =
       std::wstring(L"SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\") +
@@ -383,8 +397,93 @@ bool RepairEndpoint(const std::wstring &endpoint_id, std::wstring *err) {
     }
     RegCloseKey(apo);
   }
+}
 
-  return RegisterEndpoint(endpoint_id, err);
+// Reads a string / multi-string registry value as raw UTF-16 text.
+std::wstring ReadText(HKEY k, const wchar_t *name) {
+  DWORD type = 0, size = 0;
+  if (RegQueryValueExW(k, name, nullptr, &type, nullptr, &size) != ERROR_SUCCESS ||
+      (type != REG_SZ && type != REG_MULTI_SZ && type != REG_EXPAND_SZ) || size == 0) {
+    return L"";
+  }
+  std::wstring buf(size / sizeof(wchar_t) + 1, L'\0');
+  if (RegQueryValueExW(k, name, nullptr, &type, reinterpret_cast<BYTE *>(buf.data()),
+                       &size) != ERROR_SUCCESS) {
+    return L"";
+  }
+  for (auto &c : buf) if (c == L'\0') c = L'\n';  // multi-sz -> lines
+  while (!buf.empty() && buf.back() == L'\n') buf.pop_back();
+  return buf;
+}
+
+bool ContainsNoCase(std::wstring hay, std::wstring needle) {
+  for (auto &c : hay) c = towlower(c);
+  for (auto &c : needle) c = towlower(c);
+  return hay.find(needle) != std::wstring::npos;
+}
+
+// Active render endpoints with their name and whether ViPER is in any
+// SFX/MFX slot. Native replacement for a PowerShell enumeration.
+flutter::EncodableList ListRenderEndpoints() {
+  flutter::EncodableList out;
+  const wchar_t *root =
+      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render";
+  HKEY render = nullptr;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, root, 0, KEY_READ | KEY_WOW64_64KEY,
+                    &render) != ERROR_SUCCESS) {
+    return out;
+  }
+  const wchar_t *fx_prefix = L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},";
+  for (DWORD i = 0;; ++i) {
+    wchar_t sub[128];
+    DWORD sub_len = 128;
+    if (RegEnumKeyExW(render, i, sub, &sub_len, nullptr, nullptr, nullptr, nullptr) !=
+        ERROR_SUCCESS) {
+      break;
+    }
+    HKEY ep = nullptr;
+    if (RegOpenKeyExW(render, sub, 0, KEY_READ | KEY_WOW64_64KEY, &ep) != ERROR_SUCCESS) {
+      continue;
+    }
+    DWORD state = 0, sz = sizeof(state);
+    const bool active =
+        RegGetValueW(ep, nullptr, L"DeviceState", RRF_RT_REG_DWORD, nullptr, &state,
+                     &sz) == ERROR_SUCCESS &&
+        state == 1;
+    if (!active) {
+      RegCloseKey(ep);
+      continue;
+    }
+    std::wstring name;
+    HKEY props = nullptr;
+    if (RegOpenKeyExW(ep, L"Properties", 0, KEY_READ | KEY_WOW64_64KEY, &props) ==
+        ERROR_SUCCESS) {
+      name = ReadText(props, L"{b3f8fa53-0004-438e-9003-51a46e139bfc},6");
+      if (name.empty()) name = ReadText(props, L"{a45c254e-df1c-4efd-8020-67d146a850e0},2");
+      RegCloseKey(props);
+    }
+    if (name.empty()) name = L"Unknown";
+    bool registered = false;
+    HKEY fx = nullptr;
+    if (RegOpenKeyExW(ep, L"FxProperties", 0, KEY_READ | KEY_WOW64_64KEY, &fx) ==
+        ERROR_SUCCESS) {
+      for (const wchar_t *slot : {L"5", L"6", L"13", L"14"}) {
+        if (ContainsNoCase(ReadText(fx, (std::wstring(fx_prefix) + slot).c_str()),
+                           kViperClsid)) {
+          registered = true;
+        }
+      }
+      RegCloseKey(fx);
+    }
+    RegCloseKey(ep);
+    out.push_back(flutter::EncodableValue(flutter::EncodableMap{
+        {flutter::EncodableValue("id"), flutter::EncodableValue(Narrow(sub))},
+        {flutter::EncodableValue("name"), flutter::EncodableValue(Narrow(name))},
+        {flutter::EncodableValue("registered"), flutter::EncodableValue(registered)},
+    }));
+  }
+  RegCloseKey(render);
+  return out;
 }
 
 bool UnregisterEndpoint(const std::wstring &endpoint_id, std::wstring *err) {
@@ -650,6 +749,48 @@ void HandleMethodCall(
   auto fail = [shared](const std::string &code, const std::wstring &msg) {
     shared->Error(code, Narrow(msg));
   };
+
+  // Unsigned APOs only load when protected audiodg is off. Done natively
+  // (was a dropped .ps1 run with -ExecutionPolicy Bypass on every start,
+  // which behavior-based antivirus flags).
+  if (method == "listRenderEndpoints") {
+    shared->Success(flutter::EncodableValue(ListRenderEndpoints()));
+    return;
+  }
+  if (method == "registerApoMetadata") {
+    WriteApoMetadata();
+    shared->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "ensureProtectedAudioDGDisabled") {
+    const wchar_t *key = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio";
+    DWORD val = 0, sz = sizeof(val);
+    LSTATUS rc = RegGetValueW(HKEY_LOCAL_MACHINE, key, L"DisableProtectedAudioDG",
+                              RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr,
+                              &val, &sz);
+    if (rc == ERROR_SUCCESS && val == 1) {
+      shared->Success(flutter::EncodableValue(std::string("OK")));
+      return;
+    }
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, nullptr, 0,
+                        KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &k,
+                        nullptr) != ERROR_SUCCESS) {
+      fail("RegError", L"cannot open the Audio key");
+      return;
+    }
+    val = 1;
+    rc = RegSetValueExW(k, L"DisableProtectedAudioDG", 0, REG_DWORD,
+                        reinterpret_cast<const BYTE *>(&val), sizeof(val));
+    RegCloseKey(k);
+    if (rc != ERROR_SUCCESS) {
+      fail("RegError", L"cannot write DisableProtectedAudioDG");
+      return;
+    }
+    shared->Success(flutter::EncodableValue(std::string("FIXED")));
+    return;
+  }
 
   if (method == "enablePrivileges") {
     std::thread([shared, fail]() {

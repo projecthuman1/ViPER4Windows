@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "apo_registry.cpp"
+  "autostart.cpp"
   "audio_mixer.cpp"
   "stream_engine.cpp"
   "cli_client.cpp"
@@ -37,7 +38,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "advapi32.lib" "ole32.lib" "runtimeobject.lib" "version.lib" "shell32.lib" "mmdevapi.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "advapi32.lib" "ole32.lib" "runtimeobject.lib" "version.lib" "shell32.lib" "mmdevapi.lib" "taskschd.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/../../ViPERDSP")
 
 # Require admin elevation (UAC prompt on launch)

@@ -1,5 +1,5 @@
 ﻿#define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.5.3"
+#define MyAppVersion "2.5.5"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 ; The APO DLL gets a new file name for every build, so an update never has to
@@ -76,7 +76,7 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
 
 [Run]
 ; Also runs in /SILENT mode, so the in-app updater brings the app back.
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ViPER4Windows"; Flags: postinstall nowait runasoriginaluser
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ViPER4Windows"; Flags: postinstall nowait runasoriginaluser shellexec
 
 [Messages]
 FinishedLabel=Setup has finished installing [name] on your computer.%n%nWindows Audio was restarted, so the new audio driver is already active. If the sound doesn't change, open the app and use Devices → Repair all outputs.
@@ -122,16 +122,25 @@ begin
   Result := '';
 end;
 
+// Starts Windows Audio (a no-op if it is already running).
+procedure StartAudio();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\net.exe'), 'start AudioEndpointBuilder', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\net.exe'), 'start Audiosrv', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 // Restarts Windows Audio so the engine loads the newly registered APO DLL.
 procedure RestartAudio();
 var
   ResultCode: Integer;
 begin
-  Exec('powershell.exe',
-    '-NoProfile -ExecutionPolicy Bypass -Command "Stop-Service Audiosrv -Force -ErrorAction SilentlyContinue; ' +
-    'Stop-Process -Name audiodg -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; ' +
-    'Start-Service AudioEndpointBuilder -ErrorAction SilentlyContinue; Start-Service Audiosrv -ErrorAction SilentlyContinue"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // Plain service control (no PowerShell, no killing audiodg: it exits
+  // together with Audiosrv). net.exe waits until the service has stopped.
+  Exec(ExpandConstant('{sys}\net.exe'), 'stop Audiosrv /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+  StartAudio();
 end;
 
 // Deletes APO DLLs from earlier installs that Windows Audio no longer uses
@@ -155,15 +164,6 @@ begin
   DelTree(Dir + 'is-*.tmp', False, True, False);
 end;
 
-procedure StartAudio();
-var
-  ResultCode: Integer;
-begin
-  Exec('powershell.exe',
-    '-NoProfile -ExecutionPolicy Bypass -Command "Start-Service AudioEndpointBuilder -ErrorAction SilentlyContinue; ' +
-    'Start-Service Audiosrv -ErrorAction SilentlyContinue"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-end;
 
 procedure RegisterAPODriver();
 var
@@ -353,10 +353,14 @@ end;
 procedure RemoveAutostartShortcut();
 var
   StartupVbs: String;
+  ResultCode: Integer;
 begin
   StartupVbs := ExpandConstant('{userappdata}\Microsoft\Windows\Start Menu\Programs\Startup\ViPER4Windows.vbs');
   if FileExists(StartupVbs) then
     DeleteFile(StartupVbs);
+  // "Start with Windows" logon task (2.5.5+).
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/Delete /TN "ViPER4Windows" /F', '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure RemoveUserData();
