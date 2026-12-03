@@ -48,6 +48,7 @@ class BackupService extends ChangeNotifier {
     'updater.json',
     'autopresets.json',
     'autoeq.json',
+    'voice.json',
   ];
 
   void start() {

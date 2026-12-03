@@ -20,6 +20,7 @@ import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/services/settings_service.dart';
 import 'package:viper4windows/services/shared_memory_service.dart';
 import 'package:viper4windows/services/update_service.dart';
+import 'package:viper4windows/services/voice_service.dart';
 import 'package:window_manager/window_manager.dart';
 
 typedef _CreateMutexW =
@@ -100,6 +101,7 @@ void main(List<String> args) async {
   BackupService.instance.start();
   AutoPresetService.instance.start(viperState);
   unawaited(HotkeyService.instance.start());
+  unawaited(VoiceService.instance.start());
 
   final dispatch = ControlDispatch(viperState);
   final pipeServer = ControlPipeServer(dispatch.dispatch);

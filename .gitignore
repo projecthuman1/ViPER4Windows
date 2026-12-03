@@ -25,3 +25,5 @@ obj/
 .vscode/
 app_localizations*.dart
 third_party/
+# Vendored source the driver builds from (RNNoise)
+!/ViPER4WindowsAPO/third_party/

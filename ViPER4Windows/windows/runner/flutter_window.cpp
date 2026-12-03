@@ -7,6 +7,7 @@
 #include "hotkeys.h"
 #include "audio_mixer.h"
 #include "stream_engine.h"
+#include "voice.h"
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject &project)
@@ -38,6 +39,7 @@ bool FlutterWindow::OnCreate()
   RegisterHotkeysChannel(flutter_controller_->engine()->messenger(), GetHandle());
   RegisterAudioMixerChannel(flutter_controller_->engine()->messenger());
   RegisterStreamEngineChannel(flutter_controller_->engine()->messenger());
+  RegisterVoiceChannel(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]()

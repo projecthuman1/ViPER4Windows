@@ -6,6 +6,7 @@ import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/auto_preset_service.dart';
 import 'package:viper4windows/services/backup_service.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
+import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
 /// Keyboard shortcuts and settings backups.
@@ -225,6 +226,7 @@ class _SettingsPageState extends State<SettingsPage> {
       await state.reloadFromDisk();
       await HotkeyService.instance.reload();
       AutoPresetService.instance.load();
+      await VoiceService.instance.reload();
     }
     if (!mounted) return;
     _info(err ?? 'Backup restored.', error: err != null);

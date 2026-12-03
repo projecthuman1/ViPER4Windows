@@ -300,7 +300,7 @@ class SpatialPage extends StatelessWidget {
 
   Widget _buildCure(ViperState state, S l) {
     return EffectCard(
-      title: l.auditorySystemProtection,
+      title: '${l.auditorySystemProtection} (Crossfeed)',
       descriptionKey: 'auditorySystemProtection',
       masterEnabled: state.masterEnabled,
       enabled: state.active.cure.enable,

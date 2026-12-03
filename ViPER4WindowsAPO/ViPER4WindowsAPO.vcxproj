@@ -48,7 +48,7 @@
     <ClCompile>
       <PreprocessorDefinitions>NDEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>
-        $(ProjectDir)..\ViPERDSP;$(ProjectDir)..\ViPERDSP\viper;$(ProjectDir)..\ViPERDSP\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+        $(ProjectDir)..\ViPERDSP;$(ProjectDir)..\ViPERDSP\viper;$(ProjectDir)..\ViPERDSP\include;$(ProjectDir)third_party\rnnoise\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <Optimization>MaxSpeed</Optimization>
@@ -73,7 +73,7 @@
     <ClCompile>
       <PreprocessorDefinitions>_DEBUG;_WINDOWS;_USRDLL;_USE_MATH_DEFINES;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>
-        $(ProjectDir)..\ViPERDSP;$(ProjectDir)..\ViPERDSP\viper;$(ProjectDir)..\ViPERDSP\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+        $(ProjectDir)..\ViPERDSP;$(ProjectDir)..\ViPERDSP\viper;$(ProjectDir)..\ViPERDSP\include;$(ProjectDir)third_party\rnnoise\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <Optimization>Disabled</Optimization>
@@ -94,6 +94,13 @@
     <ClCompile Include="DllMain.cpp" />
     <ClCompile Include="ViPER4WindowsAPO.cpp" />
     <ClCompile Include="MicMixAPO.cpp" />
+    <ClCompile Include="VoiceChain.cpp" />
+    <ClCompile Include="third_party\rnnoise\src\denoise.c" />
+    <ClCompile Include="third_party\rnnoise\src\rnn.c" />
+    <ClCompile Include="third_party\rnnoise\src\rnn_data.c" />
+    <ClCompile Include="third_party\rnnoise\src\pitch.c" />
+    <ClCompile Include="third_party\rnnoise\src\kiss_fft.c" />
+    <ClCompile Include="third_party\rnnoise\src\celt_lpc.c" />
     <ClCompile Include="..\ViPERDSP\viper\ViPER.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\effects\*.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\utils\*.cpp" />
@@ -104,6 +111,7 @@
     <ClInclude Include="SharedParams.h" />
     <ClInclude Include="ViPER4WindowsAPO.h" />
     <ClInclude Include="MicMixAPO.h" />
+    <ClInclude Include="VoiceChain.h" />
     <ClInclude Include="ViPERLog.h" />
   </ItemGroup>
 

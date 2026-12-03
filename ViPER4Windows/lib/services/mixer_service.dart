@@ -410,17 +410,50 @@ class MixerService extends ChangeNotifier {
   /// (it is boosted back by the inverse gain, in float, without loss).
   static const _liveMuteFloor = 0.0001;
 
+  // Ducking (VoiceService): channels in [_duckChannels] play at [_duckGain].
+  double _duckGain = 1.0;
+  Set<String> _duckChannels = const {};
+
+  /// Lowers the given channels (for you, and for the stream copy) to [gain].
+  Future<void> setDuck(double gain, Set<String> channelIds) async {
+    if ((gain - _duckGain).abs() < 0.001 &&
+        channelIds.length == _duckChannels.length &&
+        channelIds.containsAll(_duckChannels)) {
+      return;
+    }
+    _duckGain = gain;
+    _duckChannels = Set.of(channelIds);
+    await _enforce();
+  }
+
+  /// Loudest current peak (0..1) of the apps placed in [channelId].
+  Future<double> channelPeak(String channelId) async {
+    final pids = [
+      for (final a in apps)
+        if (assignments[a.exe] == channelId) ...a.pids,
+    ];
+    if (pids.isEmpty) return 0;
+    try {
+      return await _channel.invokeMethod<double>('peak', {'pids': pids}) ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   /// Channel is being captured (stream and/or mic), so "mute for me" must not
   /// be a real mute.
   bool _isLive(MixerChannel ch) =>
       (streamEnabled && ch.stream) || (micMixEnabled && ch.mic);
 
   /// What the app should play at for *you* (the session volume).
-  (double, bool) _targetVolume(String exe) {
+  /// [ducked]: include ducking. The stream gain uses the un-ducked volume,
+  /// so the stream copy is ducked exactly like what you hear.
+  (double, bool) _targetVolume(String exe, {bool ducked = true}) {
     final ch = channels[assignments[exe]];
     final appVol = appVolumes[exe] ?? 1.0;
     if (ch == null) return (appVol, false);
-    var vol = ch.volume * appVol;
+    final duck = ducked && _duckChannels.contains(ch.id) ? _duckGain : 1.0;
+    var vol = ch.volume * appVol * duck;
     if (ch.muted || vol < _liveMuteFloor) {
       // A real mute would also silence the stream copy.
       if (_isLive(ch)) return (_liveMuteFloor, false);
@@ -435,7 +468,7 @@ class MixerService extends ChangeNotifier {
     final ch = channels[assignments[exe]];
     if (ch == null) return 0;
     final appVol = appVolumes[exe] ?? 1.0;
-    final (sessionVol, muted) = _targetVolume(exe);
+    final (sessionVol, muted) = _targetVolume(exe, ducked: false);
     if (muted) return 0;
     final level = forMic ? ch.micVolume : ch.streamVolume;
     final g = level * appVol / sessionVol.clamp(_liveMuteFloor, 1.0);

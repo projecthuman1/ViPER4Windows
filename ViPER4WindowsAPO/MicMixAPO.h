@@ -5,7 +5,10 @@
 #include <atlcom.h>
 #include <audioenginebaseapo.h>
 
+#include <vector>
+
 #include "SharedParams.h"
+#include "VoiceChain.h"
 
 // {6F1E4B2A-9C3D-4E5F-8A7B-0C1D2E3F4A5B}
 DEFINE_GUID(
@@ -69,6 +72,8 @@ public:
 private:
     void TryOpen();
     void Close();
+    void TryOpenVoice();
+    void ProcessVoice(float *buf, UINT32 frames, UINT32 ch);
 
     HANDLE map_ = nullptr;
     uint8_t *base_ = nullptr;
@@ -77,4 +82,14 @@ private:
     UINT32 channels_ = 1;
     UINT32 rate_ = 48000;
     double read_pos_ = -1.0;  // in ring frames (monotonic, fractional)
+
+    // Voice effects (VIPER_VOICE_SHM_NAME)
+    HANDLE vmap_ = nullptr;
+    uint8_t *vbase_ = nullptr;
+    ULONGLONG last_voice_open_ = 0;
+    uint32_t voice_seq_ = 0xFFFFFFFFu;
+    VoiceChain voice_;
+    VoiceStats vstats_;
+    std::vector<float> mono_;
+    float in_peak_hold_ = 0, out_peak_hold_ = 0;
 };

@@ -1,6 +1,7 @@
 #ifndef VIPER4WINDOWS_SHARED_PARAMS_H
 #define VIPER4WINDOWS_SHARED_PARAMS_H
 
+#include <cstddef>
 #include <cstdint>
 
 #include "include/ViPERParams.h"
@@ -125,6 +126,64 @@ struct V4WMicMixHeader {
 };
 #pragma pack(pop)
 static_assert(sizeof(V4WMicMixHeader) <= kMicMixHeaderSize, "MicMix header too big");
+
+// ---------------------------------------------------------------------------
+// Voice: microphone effects run by the Mic Mix APO (noise suppression, gate,
+// EQ, compressor). The app creates this mapping and writes the settings; the
+// APO writes levels / voice activity back and, while monitoring is on, a copy
+// of the processed voice (mono, at the microphone rate) into the ring after
+// the header, which the app plays to your headphones.
+// ---------------------------------------------------------------------------
+#define VIPER_VOICE_SHM_NAME L"Global\\ViPER4Windows_Voice"
+constexpr uint32_t kVoiceVersion = 1;
+constexpr uint32_t kVoiceHeaderSize = 256;
+constexpr uint32_t kVoiceMonitorCapacity = 96000;  // frames (mono)
+constexpr uint32_t kVoiceShmSize = kVoiceHeaderSize + kVoiceMonitorCapacity * sizeof(float);
+
+#pragma pack(push, 8)
+struct V4WVoiceHeader {
+    uint32_t magic;    // VIPER_SHM_MAGIC
+    uint32_t version;  // kVoiceVersion
+    // ---- app -> APO
+    uint32_t enabled;          // 8   master switch of the voice effects
+    uint32_t ns_enabled;       // 12  noise suppression (RNNoise)
+    float ns_amount;           // 16  0..1 (1 = full suppression)
+    uint32_t gate_enabled;     // 20
+    float gate_threshold_db;   // 24
+    uint32_t comp_enabled;     // 28
+    float comp_threshold_db;   // 32
+    float comp_ratio;          // 36
+    float comp_makeup_db;      // 40
+    uint32_t eq_enabled;       // 44
+    float eq_lowcut_hz;        // 48  0 = off
+    float eq_bass_db;          // 52  low shelf 150 Hz
+    float eq_presence_db;      // 56  peak 3.5 kHz
+    float eq_air_db;           // 60  high shelf 10 kHz
+    float out_gain_db;         // 64
+    uint32_t monitor_enabled;  // 68  APO copies the processed voice to the ring
+    uint32_t params_seq;       // 72  bumped by the app after every change
+    uint32_t _app_reserved[9]; // 76
+    // ---- APO -> app
+    volatile uint64_t apo_heartbeat;  // 112 GetTickCount64() of the last process call
+    uint32_t apo_rate;                // 120
+    uint32_t apo_channels;            // 124
+    float in_peak;                    // 128 microphone level before the effects
+    float out_peak;                   // 132 after
+    float vad;                        // 136 voice probability 0..1
+    float gate_gain;                  // 140 0 = closed, 1 = open
+    float comp_gr_db;                 // 144 compressor gain reduction (dB, >= 0)
+    uint32_t ns_active;               // 148 1 while noise suppression really runs
+    uint32_t talking;                 // 152 1 while you are talking (with hold)
+    uint32_t _apo_reserved[3];        // 156
+    // ---- monitor ring
+    volatile int64_t mon_write_pos;   // 168 total frames written (monotonic)
+    uint32_t mon_capacity;            // 176
+    uint32_t mon_rate;                // 180
+};
+#pragma pack(pop)
+static_assert(sizeof(V4WVoiceHeader) <= kVoiceHeaderSize, "Voice header too big");
+static_assert(offsetof(V4WVoiceHeader, apo_heartbeat) == 112, "Voice layout");
+static_assert(offsetof(V4WVoiceHeader, mon_write_pos) == 168, "Voice layout");
 
 constexpr uint32_t kBulkHeaderSize = sizeof(ViPERBulkHeader);
 constexpr uint32_t kBulkDdcMaxPayload = kBulkDdcRegionSize - kBulkHeaderSize;

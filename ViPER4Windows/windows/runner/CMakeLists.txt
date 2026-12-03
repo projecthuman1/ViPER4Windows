@@ -12,6 +12,7 @@ add_executable(${BINARY_NAME} WIN32
   "hotkeys.cpp"
   "audio_mixer.cpp"
   "stream_engine.cpp"
+  "voice.cpp"
   "cli_client.cpp"
   "flutter_window.cpp"
   "main.cpp"

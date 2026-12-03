@@ -19,6 +19,7 @@ import 'package:viper4windows/pages/settings_page.dart';
 import 'package:viper4windows/pages/spatial_page.dart';
 import 'package:viper4windows/pages/tone_page.dart';
 import 'package:viper4windows/pages/updates_page.dart';
+import 'package:viper4windows/pages/voice_page.dart';
 import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
@@ -125,7 +126,7 @@ class _ShellState extends State<_Shell> with WindowListener {
   }
 
   // Index of the Updates pane: 5 items + 7th footer item.
-  static const _updatesIndex = 11;
+  static const _updatesIndex = 12;
   bool _updatePrompted = false;
 
   /// Opens the Updates page and checks GitHub now (manual check).
@@ -734,6 +735,11 @@ class _ShellState extends State<_Shell> with WindowListener {
                 icon: Icon(FluentIcons.slider, size: 16.0),
                 title: const Text('Mixer'),
                 body: const MixerPage(),
+              ),
+              PaneItem(
+                icon: Icon(FluentIcons.microphone, size: 16.0),
+                title: const Text('Voice'),
+                body: const VoicePage(),
               ),
               PaneItem(
                 icon: Icon(FluentIcons.music_in_collection_fill, size: 16.0),

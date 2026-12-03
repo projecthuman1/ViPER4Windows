@@ -382,6 +382,29 @@ int SetVolume(const std::vector<int64_t> &pids, double volume, bool muted) {
   return changed;
 }
 
+// Loudest current peak (0..1) of the sessions of the given processes.
+double PeakOf(const std::vector<int64_t> &pids) {
+  float best = 0;
+  ForEachSession([&](const std::wstring &, IAudioSessionControl2 *ctl,
+                     AudioSessionState st) {
+    if (st != AudioSessionStateActive) return;
+    DWORD pid = 0;
+    ctl->GetProcessId(&pid);
+    bool match = false;
+    for (auto p : pids) {
+      if (static_cast<DWORD>(p) == pid) { match = true; break; }
+    }
+    if (!match) return;
+    ComPtr<IAudioMeterInformation> meter;
+    float v = 0;
+    if (SUCCEEDED(ctl->QueryInterface(IID_PPV_ARGS(&meter))) &&
+        SUCCEEDED(meter->GetPeakValue(&v)) && v > best) {
+      best = v;
+    }
+  });
+  return best;
+}
+
 ComPtr<IAudioPolicyConfigFactory> PolicyFactory() {
   static ComPtr<IAudioPolicyConfigFactory> cached;
   if (cached) return cached;
@@ -470,6 +493,10 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
   }
   if (!args) {
     result->Error("ArgError", "expected map arguments");
+    return;
+  }
+  if (method == "peak") {
+    result->Success(EncodableValue(PeakOf(PidList(*args))));
     return;
   }
   if (method == "setVolume") {

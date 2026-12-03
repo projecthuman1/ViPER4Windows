@@ -64,8 +64,9 @@ class AutoEqService {
     final out = <AutoEqEntry>[];
     for (final l in const LineSplitter().convert(md)) {
       final m = _line.firstMatch(l.trim());
-      if (m != null)
+      if (m != null) {
         out.add(AutoEqEntry(m.group(1)!, m.group(3)!, m.group(2)!));
+      }
     }
     return out;
   }

@@ -1,5 +1,5 @@
 ﻿#define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.7.0"
+#define MyAppVersion "2.8.0"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 ; The APO DLL gets a new file name for every build, so an update never has to
@@ -58,6 +58,8 @@ Source: "..\ViPER4WindowsAPO\build\Release\v4w-render.exe"; DestDir: "{app}"; Fl
 Source: "..\third_party\ffmpeg\bin\ffmpeg.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "..\third_party\ffmpeg\bin\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "..\third_party\ffmpeg\LICENSE.txt"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion skipifsourcedoesntexist
+; RNNoise (BSD) is built into the audio driver (mic noise suppression)
+Source: "..\ViPER4WindowsAPO\third_party\rnnoise\COPYING"; DestDir: "{app}\licenses"; DestName: "RNNoise-COPYING.txt"; Flags: ignoreversion
 ; Win11 repair script (also available as a button on the Devices page)
 Source: "..\tools\Repair-ViPER4Windows.ps1"; DestDir: "{app}"; Flags: ignoreversion
 

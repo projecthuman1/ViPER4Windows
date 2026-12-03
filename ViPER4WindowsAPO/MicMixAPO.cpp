@@ -1,5 +1,6 @@
 #include "MicMixAPO.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -70,8 +71,111 @@ STDMETHODIMP CViPER4WindowsMicMix::LockForProcess(
     read_pos_ = -1.0;
     last_open_attempt_ = 0;
     TryOpen();
-    ViPERLog("[MicMix] LockForProcess ch=%u rate=%u shm=%p\n", channels_, rate_, base_);
+    // Voice effects: allocate everything now, never in APOProcess.
+    UINT32 max_frames = ppInputConnections[0]->u32MaxFrameCount;
+    if (max_frames == 0 || max_frames > 192000) max_frames = 192000;
+    mono_.assign(max_frames, 0.f);
+    voice_.Prepare(rate_);
+    voice_seq_ = 0xFFFFFFFFu;
+    last_voice_open_ = 0;
+    TryOpenVoice();
+    ViPERLog("[MicMix] LockForProcess ch=%u rate=%u shm=%p voice=%p ns=%d\n", channels_, rate_,
+             base_, vbase_, voice_.NsSupported() ? 1 : 0);
     return S_OK;
+}
+
+void CViPER4WindowsMicMix::TryOpenVoice() {
+    if (vbase_) return;
+    ULONGLONG now = GetTickCount64();
+    if (last_voice_open_ != 0 && now - last_voice_open_ < 1000) return;
+    last_voice_open_ = now;
+    vmap_ = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, VIPER_VOICE_SHM_NAME);
+    if (!vmap_) return;
+    vbase_ = static_cast<uint8_t *>(
+        MapViewOfFile(vmap_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, kVoiceShmSize)
+    );
+    if (!vbase_) {
+        CloseHandle(vmap_);
+        vmap_ = nullptr;
+    }
+}
+
+// Runs the voice effects on the microphone signal (before Mic Mix adds any
+// app audio) and publishes levels / voice activity / the monitor copy.
+void CViPER4WindowsMicMix::ProcessVoice(float *buf, UINT32 frames, UINT32 ch) {
+    if (!vbase_) TryOpenVoice();
+    auto *vh = reinterpret_cast<V4WVoiceHeader *>(vbase_);
+    if (!vh || vh->magic != VIPER_SHM_MAGIC || vh->version != kVoiceVersion) return;
+    if (frames == 0 || frames > mono_.size() || ch == 0) return;
+
+    if (vh->params_seq != voice_seq_) {
+        voice_seq_ = vh->params_seq;
+        VoiceParams p;
+        p.enabled = vh->enabled != 0;
+        p.ns = vh->ns_enabled != 0;
+        p.ns_amount = vh->ns_amount;
+        p.gate = vh->gate_enabled != 0;
+        p.gate_threshold_db = vh->gate_threshold_db;
+        p.comp = vh->comp_enabled != 0;
+        p.comp_threshold_db = vh->comp_threshold_db;
+        p.comp_ratio = vh->comp_ratio;
+        p.comp_makeup_db = vh->comp_makeup_db;
+        p.eq = vh->eq_enabled != 0;
+        p.eq_lowcut_hz = vh->eq_lowcut_hz;
+        p.eq_bass_db = vh->eq_bass_db;
+        p.eq_presence_db = vh->eq_presence_db;
+        p.eq_air_db = vh->eq_air_db;
+        p.out_gain_db = vh->out_gain_db;
+        voice_.SetParams(p);
+    }
+    const bool enabled = vh->enabled != 0;
+
+    // Downmix to mono (array mics / stereo mics), process, write back.
+    float *m = mono_.data();
+    if (ch == 1) {
+        memcpy(m, buf, frames * sizeof(float));
+    } else {
+        const float k = 1.0f / ch;
+        for (UINT32 f = 0; f < frames; ++f) {
+            float s = 0;
+            for (UINT32 c = 0; c < ch; ++c) s += buf[static_cast<size_t>(f) * ch + c];
+            m[f] = s * k;
+        }
+    }
+    voice_.Process(m, frames, vstats_);
+    if (enabled) {
+        for (UINT32 f = 0; f < frames; ++f) {
+            for (UINT32 c = 0; c < ch; ++c) buf[static_cast<size_t>(f) * ch + c] = m[f];
+        }
+    }
+
+    // Peaks decay ~ -20 dB/s so the app's 50 ms polling sees every burst.
+    const float decay = static_cast<float>(std::pow(0.1, static_cast<double>(frames) / rate_));
+    in_peak_hold_ = (std::max)(vstats_.in_peak, in_peak_hold_ * decay);
+    out_peak_hold_ = (std::max)(vstats_.out_peak, out_peak_hold_ * decay);
+
+    vh->apo_heartbeat = GetTickCount64();
+    vh->apo_rate = rate_;
+    vh->apo_channels = ch;
+    vh->in_peak = in_peak_hold_;
+    vh->out_peak = out_peak_hold_;
+    vh->vad = vstats_.vad;
+    vh->gate_gain = vstats_.gate_gain;
+    vh->comp_gr_db = vstats_.comp_gr_db;
+    vh->ns_active = vstats_.ns_active ? 1 : 0;
+    vh->talking = vstats_.talking ? 1 : 0;
+
+    if (vh->monitor_enabled) {
+        auto *ring = reinterpret_cast<float *>(vbase_ + kVoiceHeaderSize);
+        const uint32_t cap = kVoiceMonitorCapacity;
+        int64_t w = vh->mon_write_pos;
+        if (vh->mon_rate != rate_) {
+            vh->mon_capacity = cap;
+            vh->mon_rate = rate_;
+        }
+        for (UINT32 f = 0; f < frames; ++f) ring[(w + f) % cap] = m[f];
+        vh->mon_write_pos = w + frames;
+    }
 }
 
 void CViPER4WindowsMicMix::TryOpen() {
@@ -95,6 +199,11 @@ void CViPER4WindowsMicMix::Close() {
     if (map_) CloseHandle(map_);
     base_ = nullptr;
     map_ = nullptr;
+    if (vbase_) UnmapViewOfFile(vbase_);
+    if (vmap_) CloseHandle(vmap_);
+    vbase_ = nullptr;
+    vmap_ = nullptr;
+    voice_.Release();
 }
 
 #pragma AVRT_CODE_BEGIN
@@ -118,6 +227,8 @@ CViPER4WindowsMicMix::APOProcess(
     } else if (pout != pin) {
         memcpy(pout, pin, static_cast<size_t>(frames) * ch * sizeof(float));
     }
+
+    ProcessVoice(pout, frames, ch);
 
     if (!base_) TryOpen();
     auto *hdr = reinterpret_cast<V4WMicMixHeader *>(base_);
