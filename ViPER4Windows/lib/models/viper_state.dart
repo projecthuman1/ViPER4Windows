@@ -9,6 +9,7 @@ import 'package:viper4windows/models/device_settings.dart';
 import 'package:viper4windows/models/dynamic_system_preset.dart';
 import 'package:viper4windows/models/param_ranges.dart';
 import 'package:viper4windows/models/shared_params.dart';
+import 'package:viper4windows/models/starter_presets.dart';
 import 'package:viper4windows/services/bulk_data_service.dart';
 import 'package:viper4windows/services/device_detection_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
@@ -1390,6 +1391,180 @@ class ViperState extends ChangeNotifier {
     );
     _refreshApoStatus();
     _refreshDeviceAsync();
+    _shm.setCompareMode(false);
+    // Settings used to be written only when the window lost focus, so a
+    // change followed by a shutdown could be lost. Save every few seconds.
+    _autosaveTimer = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => saveIfDirty(),
+    );
+  }
+
+  Timer? _autosaveTimer;
+
+  // ---- Undo / redo (2.6) -------------------------------------------------
+  final List<String> _undoStack = [];
+  final List<String> _redoStack = [];
+  DateTime _lastSnapshot = DateTime.fromMillisecondsSinceEpoch(0);
+  static const _maxUndo = 50;
+
+  bool get canUndo => _undoStack.isNotEmpty;
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  /// Remembers the settings before a change. Rapid changes (dragging a
+  /// slider) are grouped into one undo step.
+  void _snapshot({bool force = false}) {
+    if (_suppressPush) return;
+    final now = DateTime.now();
+    final grouped =
+        !force && now.difference(_lastSnapshot).inMilliseconds < 800;
+    _lastSnapshot = now;
+    if (grouped) return;
+    final j = jsonEncode(_active.toJson());
+    if (_undoStack.isNotEmpty && _undoStack.last == j) return;
+    _undoStack.add(j);
+    if (_undoStack.length > _maxUndo) _undoStack.removeAt(0);
+    _redoStack.clear();
+  }
+
+  void undo() {
+    if (_undoStack.isEmpty) return;
+    _redoStack.add(jsonEncode(_active.toJson()));
+    _restoreSnapshot(_undoStack.removeLast());
+    _log.info('Undo');
+  }
+
+  void redo() {
+    if (_redoStack.isEmpty) return;
+    _undoStack.add(jsonEncode(_active.toJson()));
+    _restoreSnapshot(_redoStack.removeLast());
+    _log.info('Redo');
+  }
+
+  void _restoreSnapshot(String j) {
+    _suppressPush = true;
+    _active.loadFromJson(jsonDecode(j) as Map<String, dynamic>);
+    _active.eq.bandsMap[_active.eq.bandCount] = List<double>.from(
+      _active.eq.bands,
+    );
+    _suppressPush = false;
+    _reloadActiveFiles();
+    pushParams();
+    _scheduleSave();
+    _lastSnapshot = DateTime.fromMillisecondsSinceEpoch(0);
+    notifyListeners();
+  }
+
+  // ---- A/B compare and meters (2.6) -------------------------------------
+  bool _comparing = false;
+  bool get comparing => _comparing;
+
+  /// While on, the driver plays the sound without effects at the loudness
+  /// the effects had, so you hear the difference, not just "louder".
+  void setComparing(bool v) {
+    if (_comparing == v) return;
+    _comparing = v;
+    _shm.setCompareMode(v);
+    notifyListeners();
+  }
+
+  ({
+    double inPeak,
+    double inRms,
+    double outPeak,
+    double outRms,
+    double compareGain,
+    bool fresh,
+  })
+  readMeters() => _shm.readMeters();
+
+  // ---- Active preset (2.6) ----------------------------------------------
+  String _activePresetName = '';
+
+  /// Name of the preset last applied (user or starter preset), '' if none.
+  String get activePresetName => _activePresetName;
+
+  /// Applies a full preset document (same format as saved presets).
+  void applyPresetJson(Map<String, dynamic> json, String name) {
+    _snapshot(force: true);
+    _suppressPush = true;
+    _active.copyFrom(ModeState());
+    _active.loadFromJson(json);
+    _active.eq.bandsMap[_active.eq.bandCount] = List<double>.from(
+      _active.eq.bands,
+    );
+    _suppressPush = false;
+    _reloadActiveFiles();
+    pushParams();
+    _scheduleSave();
+    _activePresetName = name;
+    notifyListeners();
+    _log.info('Preset applied: $name');
+  }
+
+  /// Starter presets first, then your own (a preset of yours with the same
+  /// name as a starter preset replaces it).
+  List<String> get presetCycle => [
+    for (final p in starterPresets)
+      if (!_presetFiles.contains(p.name)) p.name,
+    ..._presetFiles,
+  ];
+
+  /// Applies one of your presets, or a starter preset, by name.
+  bool applyNamedPreset(String name) {
+    if (_presetFiles.contains(name)) return loadPreset(name) == 0;
+    final s = starterPresetNamed(name);
+    if (s == null) return false;
+    applyPresetJson(s.document(_active.out.toJson()), name);
+    return true;
+  }
+
+  /// Next (+1) / previous (-1) preset in [presetCycle]. Returns its name.
+  String? cyclePreset(int dir) {
+    final list = presetCycle;
+    if (list.isEmpty) return null;
+    var i = list.indexOf(_activePresetName);
+    i = i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir) % list.length;
+    if (i < 0) i += list.length;
+    return applyNamedPreset(list[i]) ? list[i] : null;
+  }
+
+  /// The saved document of one of your presets (null if unreadable).
+  Map<String, dynamic>? presetDocument(String name) {
+    try {
+      final path = _fileManager.filePath('$name.json', ProfileFileType.preset);
+      return jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String presetFilePath(String name) =>
+      _fileManager.filePath('$name.json', ProfileFileType.preset);
+
+  /// Saves [doc] as your preset [name] (used by duplicate / "keep a copy").
+  void savePresetDocument(String name, Map<String, dynamic> doc) {
+    final body = <String, dynamic>{
+      ...doc,
+      'schemaVersion': 2,
+      'name': name,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
+    };
+    File(presetFilePath(name)).writeAsStringSync(jsonEncode(body));
+    _log.info('Preset saved: $name');
+    refreshFileLists();
+  }
+
+  /// Reloads everything from disk after a backup was restored.
+  Future<void> reloadFromDisk() async {
+    _pendingSave = false;
+    _snapshot(force: true);
+    _activePresetName = '';
+    refreshFileLists();
+    await loadSettings();
+    _reloadActiveFiles();
+    pushParams();
+    notifyListeners();
   }
 
   ModeState get active => _active;
@@ -1411,6 +1586,7 @@ class ViperState extends ChangeNotifier {
   List<String> get dsPresetFiles => _dsPresetFiles;
 
   void update(void Function(ModeState s) mutate) {
+    _snapshot();
     mutate(_active);
     notifyListeners();
     if (!_suppressPush) {
@@ -1431,6 +1607,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void setDdcEnabled(bool v) {
+    _snapshot();
     if (_active.ddc.enable == v) return;
     _active.ddc.enable = v;
     if (v && _active.ddc.device.isNotEmpty) {
@@ -1454,6 +1631,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void setConvolverEnabled(bool v) {
+    _snapshot();
     if (_active.convolver.enable == v) return;
     _active.convolver.enable = v;
     if (v && _active.convolver.kernel.isNotEmpty) {
@@ -1480,6 +1658,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void setDynamicSystemDevice(int v) {
+    _snapshot();
     if (_active.dynamicSystem.device == v) return;
     _active.dynamicSystem.device = v;
     if (v >= 0 && v < DsDevices.builtins.length) {
@@ -1499,6 +1678,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void setEQBandCount(int count) {
+    _snapshot();
     if (count == _active.eq.bandCount) return;
     _log.info('EQ band count: ${_active.eq.bandCount} -> $count');
     _active.eq.bandsMap[_active.eq.bandCount] = List<double>.from(
@@ -1515,6 +1695,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void sendEQBand(int index, double level) {
+    _snapshot();
     if (index < 0 || index >= _active.eq.bands.length) return;
     _active.eq.bands[index] = level;
     _active.eq.bandsMap[_active.eq.bandCount] = List<double>.from(
@@ -1528,6 +1709,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void addDynEqBand() {
+    _snapshot();
     if (_active.dynamicEq.bandCount >= 10) return;
     final lastFreq = _active.dynamicEq.bandCount == 0
         ? 0
@@ -1545,6 +1727,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void removeDynEqBand(int band) {
+    _snapshot();
     if (_active.dynamicEq.bandCount <= 1) return;
     for (int i = band; i < _active.dynamicEq.bandCount - 1; i++) {
       _active.dynamicEq.freqs[i] = _active.dynamicEq.freqs[i + 1];
@@ -1873,14 +2056,7 @@ class ViperState extends ChangeNotifier {
     try {
       final json =
           jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>;
-      _suppressPush = true;
-      _active.loadFromJson(json);
-      _suppressPush = false;
-      _reloadActiveFiles();
-      pushParams();
-      _scheduleSave();
-      notifyListeners();
-      _log.info('Preset loaded: $name');
+      applyPresetJson(json, name);
       return 0;
     } catch (e) {
       _log.error('Preset load failed: $e');
@@ -1889,6 +2065,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void deletePreset(String name) {
+    if (_activePresetName == name) _activePresetName = '';
     _fileManager.deleteFile('$name.json', ProfileFileType.preset);
     refreshFileLists();
   }
@@ -1902,6 +2079,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void renamePreset(String oldName, String newName) {
+    if (_activePresetName == oldName) _activePresetName = newName;
     _fileManager.renameFile(
       '$oldName.json',
       '$newName.json',
@@ -1922,6 +2100,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void loadEqPreset(String name) {
+    _snapshot(force: true);
     final path = _fileManager.filePath('$name.json', ProfileFileType.eqPreset);
     try {
       final json =
@@ -1964,6 +2143,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void loadDsPreset(String name) {
+    _snapshot(force: true);
     final path = _fileManager.filePath('$name.json', ProfileFileType.dsPreset);
     try {
       final json =
@@ -2091,6 +2271,7 @@ class ViperState extends ChangeNotifier {
   }
 
   void loadDevicePreset(String deviceId) {
+    _snapshot(force: true);
     final data = DeviceSettingsManager.loadDevice(deviceId);
     if (data == null) return;
     final settings = data['settings'] as Map<String, dynamic>?;
@@ -2156,6 +2337,8 @@ class ViperState extends ChangeNotifier {
   void dispose() {
     _log.info('Disposing');
     _statusTimer?.cancel();
+    _autosaveTimer?.cancel();
+    _shm.setCompareMode(false);
     saveSettingsSync();
     _deviceDetection.dispose();
     _bulk.close();

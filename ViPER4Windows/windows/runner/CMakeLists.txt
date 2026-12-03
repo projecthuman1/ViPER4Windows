@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "apo_registry.cpp"
   "autostart.cpp"
+  "hotkeys.cpp"
   "audio_mixer.cpp"
   "stream_engine.cpp"
   "cli_client.cpp"

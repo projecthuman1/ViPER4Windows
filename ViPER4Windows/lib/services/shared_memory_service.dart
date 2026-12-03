@@ -99,6 +99,14 @@ const _statusVersionName = 32;
 const _statusVersionNameLen = 32;
 const _statusArchString = 64;
 const _statusArchStringLen = 16;
+// 2.6 (see V4WStatus in ViPER4WindowsAPO/SharedParams.h)
+const _statusCompareMode = 80;
+const _statusMeterSeq = 84;
+const _statusInPeak = 88;
+const _statusInRms = 92;
+const _statusOutPeak = 96;
+const _statusOutRms = 100;
+const _statusCompareGain = 104;
 
 final _log = AppLogger('SHM');
 
@@ -299,6 +307,53 @@ class SharedMemoryService {
       version: version,
       arch: arch,
     );
+  }
+
+  /// Level meters published by the audio driver (2.6+), linear amplitude.
+  /// `fresh` is false when no audio was processed in the last second.
+  ({
+    double inPeak,
+    double inRms,
+    double outPeak,
+    double outRms,
+    double compareGain,
+    bool fresh,
+  })
+  readMeters() {
+    const none = (
+      inPeak: 0.0,
+      inRms: 0.0,
+      outPeak: 0.0,
+      outRms: 0.0,
+      compareGain: 1.0,
+      fresh: false,
+    );
+    final view = _pStatusView;
+    if (view == null || view == nullptr) return none;
+    final bytes = view.cast<Uint8>();
+    if (_readUint32(bytes, _statusMagic) != _v4wMagic) return none;
+    final f = view.cast<Float>();
+    final seq = _readUint32(bytes, _statusMeterSeq);
+    final fresh = seq != _lastMeterSeq;
+    _lastMeterSeq = seq;
+    return (
+      inPeak: f[_statusInPeak ~/ 4],
+      inRms: f[_statusInRms ~/ 4],
+      outPeak: f[_statusOutPeak ~/ 4],
+      outRms: f[_statusOutRms ~/ 4],
+      compareGain: f[_statusCompareGain ~/ 4],
+      fresh: fresh,
+    );
+  }
+
+  int _lastMeterSeq = -1;
+
+  /// A/B compare (2.6+): the driver bypasses the effects but keeps the
+  /// loudness they had.
+  void setCompareMode(bool on) {
+    final view = _pStatusView;
+    if (view == null || view == nullptr) return;
+    view.cast<Uint32>()[_statusCompareMode ~/ 4] = on ? 1 : 0;
   }
 
   static int _readUint32(Pointer<Uint8> bytes, int offset) {

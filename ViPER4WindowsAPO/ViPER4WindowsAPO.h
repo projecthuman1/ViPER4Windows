@@ -145,6 +145,12 @@ private:
 
     // Output delay (latency offset), set from the app via V4WHeader::delay_ms.
     void ApplyDelay(float *buffer, UINT32 frame_count);
+
+    // 2.6 level meters + loudness-matched A/B compare.
+    void UpdateMeters(float in_peak, float in_ms, float out_peak, float out_ms, float gain);
+    double loud_in_ms_ = 0.0;   // long-term mean square before effects
+    double loud_out_ms_ = 0.0;  // long-term mean square after effects
+    float compare_gain_ = 1.0f;
     std::atomic<uint32_t> delay_ms_{0};
     std::vector<float> delay_ring_;  // capacity: kV4WMaxDelayMs + 1 frame
     size_t delay_ring_frames_ = 0;

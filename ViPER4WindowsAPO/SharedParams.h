@@ -49,6 +49,18 @@ struct V4WStatus {
 
     char version_name[32];
     char arch_string[16];
+
+    // 2.6: written by the app
+    uint32_t compare_mode;   // 1 = A/B compare: bypass effects at matched loudness
+    // 2.6: written by the APO (level meters, linear amplitude)
+    uint32_t meter_seq;
+    float in_peak;
+    float in_rms;
+    float out_peak;
+    float out_rms;
+    float compare_gain;      // loudness-match gain used while comparing
+    uint32_t meter_owner;    // instance currently publishing meters
+    uint64_t meter_tick;     // GetTickCount64() of the last meter update
 };
 #pragma pack(pop)
 

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstring>
 
 #include "include/ViPERParams.h"
@@ -464,7 +465,32 @@ CViPER4WindowsMFX::APOProcess(
             }
 
             bool master_on = master_enabled_.load(std::memory_order_relaxed);
-            if (engine_ && frame_count > 0 && master_on) {
+            UINT32 meter_samples = frame_count * channel_count_;
+
+            // 2.6: input level (before effects) for the meters / A-B match.
+            float in_peak = 0.0f;
+            double in_sum = 0.0;
+            for (UINT32 i = 0; i < meter_samples; i++) {
+                float v = pOutput[i];
+                float a = v < 0.0f ? -v : v;
+                if (a > in_peak) in_peak = a;
+                in_sum += static_cast<double>(v) * v;
+            }
+            double in_ms = meter_samples ? in_sum / meter_samples : 0.0;
+
+            bool comparing = false;
+            if (status_base_) {
+                auto *st = reinterpret_cast<volatile V4WStatus *>(status_base_);
+                comparing = st->compare_mode != 0;
+            }
+
+            if (engine_ && frame_count > 0 && master_on && comparing) {
+                // A/B: effects bypassed, original sound at the loudness the
+                // effects had (measured below), so louder != "better".
+                for (UINT32 i = 0; i < meter_samples; i++) {
+                    pOutput[i] *= compare_gain_;
+                }
+            } else if (engine_ && frame_count > 0 && master_on) {
                 UINT32 total_samples = frame_count * channel_count_;
                 if (process_buffer_.size() < total_samples) {
                     process_buffer_.resize(total_samples);
@@ -486,6 +512,39 @@ CViPER4WindowsMFX::APOProcess(
                     );
                 }
                 memcpy(pOutput, process_buffer_.data(), total_samples * sizeof(float));
+            }
+
+            // 2.6: output level, loudness tracking for A/B, meters.
+            if (frame_count > 0) {
+                float out_peak = 0.0f;
+                double out_sum = 0.0;
+                for (UINT32 i = 0; i < meter_samples; i++) {
+                    float v = pOutput[i];
+                    float a = v < 0.0f ? -v : v;
+                    if (a > out_peak) out_peak = a;
+                    out_sum += static_cast<double>(v) * v;
+                }
+                double out_ms = meter_samples ? out_sum / meter_samples : 0.0;
+
+                if (master_on && !comparing && in_ms > 1e-7) {
+                    // ~3 s moving average, skipping silence.
+                    double alpha = static_cast<double>(frame_count) /
+                                   (static_cast<double>(sample_rate_ ? sample_rate_ : 48000) * 3.0);
+                    if (alpha > 1.0) alpha = 1.0;
+                    loud_in_ms_ += (in_ms - loud_in_ms_) * alpha;
+                    loud_out_ms_ += (out_ms - loud_out_ms_) * alpha;
+                    if (loud_in_ms_ > 1e-9) {
+                        double g = sqrt(loud_out_ms_ / loud_in_ms_);
+                        if (g < 0.1) g = 0.1;   // -20 dB
+                        if (g > 4.0) g = 4.0;   // +12 dB
+                        compare_gain_ = static_cast<float>(g);
+                    }
+                } else if (!master_on) {
+                    compare_gain_ = 1.0f;
+                    loud_in_ms_ = loud_out_ms_ = 0.0;
+                }
+                UpdateMeters(in_peak, static_cast<float>(in_ms), out_peak,
+                             static_cast<float>(out_ms), compare_gain_);
             }
 
             if (frame_count > 0) ApplyDelay(pOutput, frame_count);
@@ -619,6 +678,27 @@ void CViPER4WindowsMFX::WriteStatusShm() {
     InterlockedExchange(
         reinterpret_cast<volatile LONG *>(&s->status_seq), static_cast<LONG>(status_seq_)
     );
+}
+
+void CViPER4WindowsMFX::UpdateMeters(
+    float in_peak, float in_ms, float out_peak, float out_ms, float gain
+) {
+    if (!status_base_) return;
+    auto *s = reinterpret_cast<volatile V4WStatus *>(status_base_);
+    if (s->magic != VIPER_SHM_MAGIC) return;
+    // Several ViPER instances can run (SFX/MFX slots, several outputs): the
+    // one that published last keeps the meters until it goes quiet.
+    const uint32_t me = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this));
+    const ULONGLONG now = GetTickCount64();
+    if (s->meter_owner != me && now - s->meter_tick < 300 && out_peak <= s->out_peak) return;
+    s->meter_owner = me;
+    s->in_peak = in_peak;
+    s->in_rms = sqrtf(in_ms);
+    s->out_peak = out_peak;
+    s->out_rms = sqrtf(out_ms);
+    s->compare_gain = gain;
+    s->meter_tick = now;
+    s->meter_seq = s->meter_seq + 1;
 }
 
 void CViPER4WindowsMFX::StartParamWatch() {

@@ -15,14 +15,19 @@ import 'package:viper4windows/pages/mixer_page.dart';
 import 'package:viper4windows/pages/remaster_page.dart';
 import 'package:viper4windows/pages/output_page.dart';
 import 'package:viper4windows/pages/preset_page.dart';
+import 'package:viper4windows/pages/settings_page.dart';
 import 'package:viper4windows/pages/spatial_page.dart';
 import 'package:viper4windows/pages/tone_page.dart';
 import 'package:viper4windows/pages/updates_page.dart';
 import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/hotkey_service.dart';
+import 'package:viper4windows/services/mixer_service.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/status_indicator.dart';
+import 'package:viper4windows/widgets/level_meter.dart';
 import 'package:window_manager/window_manager.dart';
 
 const _deepBg = Color(0xFF1A1A2E);
@@ -96,6 +101,10 @@ class _ShellState extends State<_Shell> with WindowListener {
     windowManager.setPreventClose(true);
     UpdateService.instance.addListener(_onUpdateChanged);
     quitAppHook = _quit;
+    HotkeyService.instance.onAction = _onHotkey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) context.read<ViperState>().addListener(_onStateChanged);
+    });
     _log.info('Shell initialized');
   }
 
@@ -115,8 +124,8 @@ class _ShellState extends State<_Shell> with WindowListener {
     exit(0);
   }
 
-  // Index of the Updates pane: 5 items + 6th footer item.
-  static const _updatesIndex = 10;
+  // Index of the Updates pane: 5 items + 7th footer item.
+  static const _updatesIndex = 11;
   bool _updatePrompted = false;
 
   /// Opens the Updates page and checks GitHub now (manual check).
@@ -186,6 +195,9 @@ class _ShellState extends State<_Shell> with WindowListener {
   @override
   void dispose() {
     windowManager.removeListener(this);
+    try {
+      context.read<ViperState>().removeListener(_onStateChanged);
+    } catch (_) {}
     UpdateService.instance.removeListener(_onUpdateChanged);
     _systemTray.destroy();
     super.dispose();
@@ -257,17 +269,116 @@ class _ShellState extends State<_Shell> with WindowListener {
           await _systemTray.popUpContextMenu();
         } finally {
           _trayBusy = false;
+          if (_trayDirty) _updateTrayMenu();
         }
       }
     });
   }
 
+  // ---- 2.6: hotkeys, tray presets, undo/redo, A/B ------------------------
+
+  String _traySignature = '';
+  bool _trayDirty = false;
+
+  /// Rebuilds the tray menu when presets, the active preset or the effects
+  /// switch changed.
+  void _onStateChanged() {
+    if (!mounted) return;
+    final s = context.read<ViperState>();
+    final sig =
+        '${s.presetCycle.join('|')}#${s.activePresetName}#${s.masterEnabled}';
+    if (sig == _traySignature) return;
+    _traySignature = sig;
+    _systemTray.setToolTip(
+      s.activePresetName.isEmpty
+          ? 'ViPER4Windows'
+          : 'ViPER4Windows – ${s.activePresetName}',
+    );
+    _updateTrayMenu();
+  }
+
+  void _onHotkey(HotkeyAction a) {
+    if (!mounted) return;
+    final s = context.read<ViperState>();
+    switch (a) {
+      case HotkeyAction.toggleEffects:
+        s.masterEnabled = !s.masterEnabled;
+      case HotkeyAction.compare:
+        s.setComparing(!s.comparing);
+      case HotkeyAction.nextPreset:
+        s.cyclePreset(1);
+      case HotkeyAction.previousPreset:
+        s.cyclePreset(-1);
+      case HotkeyAction.muteMic:
+        final mixer = MixerService.instance;
+        mixer.setMicInputMuted(!mixer.micInput.muted);
+      case HotkeyAction.showWindow:
+        _restoreWindow();
+    }
+  }
+
+  Widget _buildUndoRedo(ViperState state) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Tooltip(
+        message: 'Undo (Ctrl+Z)',
+        child: IconButton(
+          icon: const Icon(FluentIcons.undo, size: 14),
+          onPressed: state.canUndo ? state.undo : null,
+        ),
+      ),
+      Tooltip(
+        message: 'Redo (Ctrl+Y)',
+        child: IconButton(
+          icon: const Icon(FluentIcons.redo, size: 14),
+          onPressed: state.canRedo ? state.redo : null,
+        ),
+      ),
+    ],
+  );
+
+  /// Hold to hear the sound without effects at the same loudness.
+  Widget _buildCompareButton(ViperState state) => Tooltip(
+    message:
+        'A/B: hold to hear your sound without effects, at the same loudness, '
+        'so you can judge if the effects really sound better (not just '
+        'louder). The shortcut switches it on and off.',
+    child: Listener(
+      onPointerDown: (_) => state.setComparing(true),
+      onPointerUp: (_) => state.setComparing(false),
+      onPointerCancel: (_) => state.setComparing(false),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: state.comparing
+              ? const Color(0xFFFFAB40)
+              : const Color(0xFF2A2A4A),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Text(
+          state.comparing ? 'B: original' : 'A/B',
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: state.comparing ? const Color(0xFF1A1A2E) : AppColors.accent,
+          ),
+        ),
+      ),
+    ),
+  );
+
   Future<void> _updateTrayMenu() async {
-    if (!mounted || _trayBusy) return;
+    if (!mounted) return;
+    if (_trayBusy) {
+      _trayDirty = true;
+      return;
+    }
     _trayBusy = true;
+    _trayDirty = false;
     try {
       final l = S.of(context);
       if (l == null) return;
+      final state = context.read<ViperState>();
       final menu = Menu();
       await menu.buildFrom([
         MenuItemLabel(
@@ -276,6 +387,23 @@ class _ShellState extends State<_Shell> with WindowListener {
             await _restoreWindow();
           },
         ),
+        MenuItemCheckbox(
+          label: 'Effects on',
+          checked: state.masterEnabled,
+          onClicked: (_) => state.masterEnabled = !state.masterEnabled,
+        ),
+        SubMenu(
+          label: 'Presets',
+          children: [
+            for (final name in state.presetCycle)
+              MenuItemCheckbox(
+                label: name,
+                checked: name == state.activePresetName,
+                onClicked: (_) => state.applyNamedPreset(name),
+              ),
+          ],
+        ),
+        MenuSeparator(),
         MenuItemLabel(
           label: 'Check for updates',
           onClicked: (_) async {
@@ -284,14 +412,12 @@ class _ShellState extends State<_Shell> with WindowListener {
           },
         ),
         MenuSeparator(),
-        MenuItemLabel(
-          label: l.trayQuit,
-          onClicked: (_) => _quit(),
-        ),
+        MenuItemLabel(label: l.trayQuit, onClicked: (_) => _quit()),
       ]);
       await _systemTray.setContextMenu(menu);
     } finally {
       _trayBusy = false;
+      if (_trayDirty) Future.microtask(_updateTrayMenu);
     }
   }
 
@@ -300,180 +426,210 @@ class _ShellState extends State<_Shell> with WindowListener {
     final state = context.watch<ViperState>();
     final l = S.of(context)!;
 
-    return NavigationView(
-      titleBar: TitleBar(
-        isBackButtonVisible: false,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const StatusIndicator(),
-            const SizedBox(width: 10),
-            Text(
-              l.appTitle,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                color: AppColors.accent,
-                letterSpacing: 0.5,
-              ),
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true):
+            state.undo,
+        const SingleActivator(LogicalKeyboardKey.keyY, control: true):
+            state.redo,
+        const SingleActivator(
+          LogicalKeyboardKey.keyZ,
+          control: true,
+          shift: true,
+        ): state.redo,
+      },
+      child: Focus(
+        autofocus: true,
+        child: NavigationView(
+          titleBar: TitleBar(
+            isBackButtonVisible: false,
+            title: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const StatusIndicator(),
+                const SizedBox(width: 10),
+                Text(
+                  l.appTitle,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.accent,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Text(
+                  'Projecthuman1 Edition',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF00E676),
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            const Text(
-              'Projecthuman1 Edition',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: Color(0xFF00E676),
-                letterSpacing: 0.3,
-              ),
-            ),
-          ],
-        ),
-        endHeader: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (state.currentDeviceName.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: const Color(0xFF00E676),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(
-                              0xFF00E676,
-                            ).withValues(alpha: 0.5),
-                            blurRadius: 4,
-                            spreadRadius: 1,
+            endHeader: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (state.currentDeviceName.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFF00E676),
+                            boxShadow: [
+                              BoxShadow(
+                                color: const Color(
+                                  0xFF00E676,
+                                ).withValues(alpha: 0.5),
+                                blurRadius: 4,
+                                spreadRadius: 1,
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          state.currentDeviceName,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFF888888),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (const {
+                  UpdatePhase.available,
+                  UpdatePhase.downloading,
+                  UpdatePhase.ready,
+                }.contains(UpdateService.instance.phase))
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: FilledButton(
+                      onPressed: () =>
+                          setState(() => _selectedIndex = _updatesIndex),
+                      child: Text(
+                        'Update ${UpdateService.instance.latest?.version ?? ''}',
+                        style: const TextStyle(fontSize: 11),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      state.currentDeviceName,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFF888888),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Tooltip(
+                      message: 'Check for updates',
+                      child: IconButton(
+                        icon:
+                            UpdateService.instance.phase == UpdatePhase.checking
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: ProgressRing(strokeWidth: 2),
+                              )
+                            : const Icon(FluentIcons.sync, size: 14),
+                        onPressed:
+                            UpdateService.instance.phase == UpdatePhase.checking
+                            ? null
+                            : _checkForUpdates,
                       ),
                     ),
-                  ],
-                ),
-              ),
-            if (const {
-              UpdatePhase.available,
-              UpdatePhase.downloading,
-              UpdatePhase.ready,
-            }.contains(UpdateService.instance.phase))
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: FilledButton(
-                  onPressed: () =>
-                      setState(() => _selectedIndex = _updatesIndex),
-                  child: Text(
-                    'Update ${UpdateService.instance.latest?.version ?? ''}',
-                    style: const TextStyle(fontSize: 11),
                   ),
-                ),
-              )
-            else
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: Tooltip(
-                  message: 'Check for updates',
-                  child: IconButton(
-                    icon: UpdateService.instance.phase == UpdatePhase.checking
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: ProgressRing(strokeWidth: 2),
-                          )
-                        : const Icon(FluentIcons.sync, size: 14),
-                    onPressed:
-                        UpdateService.instance.phase == UpdatePhase.checking
-                        ? null
-                        : _checkForUpdates,
-                  ),
-                ),
+                const LevelMeters(),
+                const SizedBox(width: 10),
+                _buildUndoRedo(state),
+                _buildCompareButton(state),
+                const SizedBox(width: 6),
+                _buildLanguageMenu(context),
+                const SizedBox(width: 8),
+                _buildMasterToggle(state, l),
+                const SizedBox(width: 8),
+              ],
+            ),
+          ),
+          pane: NavigationPane(
+            selected: _selectedIndex,
+            onChanged: (i) => setState(() => _selectedIndex = i),
+            displayMode: PaneDisplayMode.compact,
+            size: const NavigationPaneSize(compactWidth: 40, openWidth: 180),
+            items: [
+              PaneItem(
+                icon: Icon(FluentIcons.volume2, size: 16.0),
+                title: Text(l.navOutput),
+                body: const OutputPage(),
               ),
-            _buildLanguageMenu(context),
-            const SizedBox(width: 8),
-            _buildMasterToggle(state, l),
-            const SizedBox(width: 8),
-          ],
+              PaneItem(
+                icon: Icon(FluentIcons.equalizer, size: 16.0),
+                title: Text(l.navEqualizer),
+                body: const EqualizerPage(),
+              ),
+              PaneItem(
+                icon: Icon(FluentIcons.music_note, size: 16.0),
+                title: Text(l.navTone),
+                body: const TonePage(),
+              ),
+              PaneItem(
+                icon: Icon(FluentIcons.communications, size: 16.0),
+                title: Text(l.navSpatial),
+                body: const SpatialPage(),
+              ),
+              PaneItem(
+                icon: Icon(
+                  FluentIcons.charticulator_linking_sequence,
+                  size: 16.0,
+                ),
+                title: Text(l.navDynamics),
+                body: const DynamicsPage(),
+              ),
+            ],
+            footerItems: [
+              PaneItem(
+                icon: Icon(FluentIcons.slider, size: 16.0),
+                title: const Text('Mixer'),
+                body: const MixerPage(),
+              ),
+              PaneItem(
+                icon: Icon(FluentIcons.music_in_collection_fill, size: 16.0),
+                title: const Text('Remaster File'),
+                body: const RemasterPage(),
+              ),
+              PaneItem(
+                icon: Icon(FluentIcons.speakers, size: 16.0),
+                title: Text(l.navDevices),
+                body: const DevicesPage(),
+              ),
+              PaneItem(
+                icon: Icon(FluentIcons.documentation, size: 16.0),
+                title: Text(l.navPresets),
+                body: const PresetPage(),
+              ),
+              PaneItem(
+                icon: Icon(FluentIcons.info, size: 16.0),
+                title: Text(l.navDriverStatus),
+                body: const DriverPage(),
+              ),
+              PaneItem(
+                icon: Icon(FluentIcons.keyboard_classic, size: 16.0),
+                title: const Text('Shortcuts & Backups'),
+                body: const SettingsPage(),
+              ),
+              // Keep last: _updatesIndex points here.
+              PaneItem(
+                icon: Icon(FluentIcons.cloud_download, size: 16.0),
+                title: const Text('Updates'),
+                body: const UpdatesPage(),
+              ),
+            ],
+          ),
         ),
-      ),
-      pane: NavigationPane(
-        selected: _selectedIndex,
-        onChanged: (i) => setState(() => _selectedIndex = i),
-        displayMode: PaneDisplayMode.compact,
-        size: const NavigationPaneSize(compactWidth: 40, openWidth: 180),
-        items: [
-          PaneItem(
-            icon: Icon(FluentIcons.volume2, size: 16.0),
-            title: Text(l.navOutput),
-            body: const OutputPage(),
-          ),
-          PaneItem(
-            icon: Icon(FluentIcons.equalizer, size: 16.0),
-            title: Text(l.navEqualizer),
-            body: const EqualizerPage(),
-          ),
-          PaneItem(
-            icon: Icon(FluentIcons.music_note, size: 16.0),
-            title: Text(l.navTone),
-            body: const TonePage(),
-          ),
-          PaneItem(
-            icon: Icon(FluentIcons.communications, size: 16.0),
-            title: Text(l.navSpatial),
-            body: const SpatialPage(),
-          ),
-          PaneItem(
-            icon: Icon(FluentIcons.charticulator_linking_sequence, size: 16.0),
-            title: Text(l.navDynamics),
-            body: const DynamicsPage(),
-          ),
-        ],
-        footerItems: [
-          PaneItem(
-            icon: Icon(FluentIcons.slider, size: 16.0),
-            title: const Text('Mixer'),
-            body: const MixerPage(),
-          ),
-          PaneItem(
-            icon: Icon(FluentIcons.music_in_collection_fill, size: 16.0),
-            title: const Text('Remaster File'),
-            body: const RemasterPage(),
-          ),
-          PaneItem(
-            icon: Icon(FluentIcons.speakers, size: 16.0),
-            title: Text(l.navDevices),
-            body: const DevicesPage(),
-          ),
-          PaneItem(
-            icon: Icon(FluentIcons.documentation, size: 16.0),
-            title: Text(l.navPresets),
-            body: const PresetPage(),
-          ),
-          PaneItem(
-            icon: Icon(FluentIcons.info, size: 16.0),
-            title: Text(l.navDriverStatus),
-            body: const DriverPage(),
-          ),
-          // Keep last: _updatesIndex points here.
-          PaneItem(
-            icon: Icon(FluentIcons.cloud_download, size: 16.0),
-            title: const Text('Updates'),
-            body: const UpdatesPage(),
-          ),
-        ],
       ),
     );
   }

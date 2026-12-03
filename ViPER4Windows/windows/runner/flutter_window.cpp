@@ -4,6 +4,7 @@
 
 #include "apo_registry.h"
 #include "autostart.h"
+#include "hotkeys.h"
 #include "audio_mixer.h"
 #include "stream_engine.h"
 #include "flutter/generated_plugin_registrant.h"
@@ -34,6 +35,7 @@ bool FlutterWindow::OnCreate()
   RegisterPlugins(flutter_controller_->engine());
   RegisterApoRegistryChannel(flutter_controller_->engine()->messenger());
   RegisterAutostartChannel(flutter_controller_->engine()->messenger());
+  RegisterHotkeysChannel(flutter_controller_->engine()->messenger(), GetHandle());
   RegisterAudioMixerChannel(flutter_controller_->engine()->messenger());
   RegisterStreamEngineChannel(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
@@ -78,6 +80,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message)
   {
+  case WM_HOTKEY:
+    HotkeysOnMessage(wparam);
+    return 0;
   case WM_FONTCHANGE:
     flutter_controller_->engine()->ReloadSystemFonts();
     break;

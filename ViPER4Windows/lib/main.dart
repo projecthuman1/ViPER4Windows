@@ -9,6 +9,8 @@ import 'package:viper4windows/app.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/autostart_service.dart';
+import 'package:viper4windows/services/backup_service.dart';
+import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/control_dispatch.dart';
 import 'package:viper4windows/services/control_pipe_server.dart';
 import 'package:viper4windows/services/file_logger.dart';
@@ -94,6 +96,8 @@ void main(List<String> args) async {
   // Mixer keeps routing apps even while the window is hidden in the tray.
   unawaited(MixerService.instance.start());
   unawaited(UpdateService.instance.start());
+  BackupService.instance.start();
+  unawaited(HotkeyService.instance.start());
 
   final dispatch = ControlDispatch(viperState);
   final pipeServer = ControlPipeServer(dispatch.dispatch);
