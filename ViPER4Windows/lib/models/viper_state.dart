@@ -1855,6 +1855,12 @@ class ViperState extends ChangeNotifier {
       );
 
   static bool _checkDriverInstalledViaRegistry() {
+    final p = apoDllPath();
+    return p.isNotEmpty && File(p).existsSync();
+  }
+
+  /// Path of the registered audio driver DLL ('' if not registered).
+  static String apoDllPath() {
     const hklm = 0x80000002;
     const keyRead = 0x20019;
 
@@ -1867,7 +1873,7 @@ class ViperState extends ChangeNotifier {
 
     if (rc != 0) {
       calloc.free(phkResult);
-      return false;
+      return '';
     }
 
     final hKey = phkResult.value;
@@ -1885,7 +1891,7 @@ class ViperState extends ChangeNotifier {
       calloc.free(cbData);
       calloc.free(lpType);
       _regCloseKey(hKey);
-      return false;
+      return '';
     }
 
     final lpData = calloc<Uint8>(cbData.value);
@@ -1917,8 +1923,7 @@ class ViperState extends ChangeNotifier {
     calloc.free(lpData);
     _regCloseKey(hKey);
 
-    if (dllPath.isEmpty) return false;
-    return File(dllPath).existsSync();
+    return dllPath;
   }
 
   void _scheduleSave() {

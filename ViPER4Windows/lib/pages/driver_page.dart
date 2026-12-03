@@ -6,6 +6,7 @@ import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/autostart_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/sound_check_card.dart';
 
 final _log = AppLogger('DriverPage');
 
@@ -139,6 +140,7 @@ class _DriverPageState extends State<DriverPage> {
           ),
         ),
         const SizedBox(height: 16),
+        const SoundCheckCard(),
         _buildStatusCard(state, l),
         const SizedBox(height: 12),
         _buildEndpointsCard(l),

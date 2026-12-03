@@ -6,6 +6,7 @@ import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/eq_presets.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/autoeq_card.dart';
 import 'package:viper4windows/widgets/effect_card.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 import 'package:viper4windows/widgets/number_input_dialog.dart';
@@ -73,6 +74,7 @@ class _EqualizerPageState extends State<EqualizerPage> {
           ),
         ),
         const SizedBox(height: 16),
+        const AutoEqCard(),
         EffectCard(
           title: l.firEqualizer,
           descriptionKey: 'firEqualizer',

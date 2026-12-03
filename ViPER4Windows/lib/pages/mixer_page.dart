@@ -75,7 +75,9 @@ class _MixerPageState extends State<MixerPage> {
                   _mixer.enabled ? 'Routing on' : 'Routing off',
                   style: TextStyle(
                     fontSize: 12,
-                    color: _mixer.enabled ? AppColors.accent : AppColors.disabledText,
+                    color: _mixer.enabled
+                        ? AppColors.accent
+                        : AppColors.disabledText,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -101,7 +103,10 @@ class _MixerPageState extends State<MixerPage> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   _mixer.lastError!,
-                  style: const TextStyle(fontSize: 11, color: Color(0xFFCF6679)),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFFCF6679),
+                  ),
                 ),
               ),
             const SizedBox(height: 14),
@@ -152,10 +157,10 @@ class _MixerPageState extends State<MixerPage> {
               Container(
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                 decoration: BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: style.color, width: 3),
+                  border: Border(top: BorderSide(color: style.color, width: 3)),
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(10),
                   ),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
                 ),
                 child: Row(
                   children: [
@@ -181,7 +186,10 @@ class _MixerPageState extends State<MixerPage> {
                         padding: EdgeInsets.symmetric(vertical: 8),
                         child: Text(
                           'Apps here use the Windows default output.',
-                          style: TextStyle(fontSize: 11, color: AppColors.disabledText),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.disabledText,
+                          ),
                         ),
                       )
                     : Column(
@@ -193,7 +201,10 @@ class _MixerPageState extends State<MixerPage> {
                             items: [
                               const ComboBoxItem(
                                 value: '',
-                                child: Text('System default', style: TextStyle(fontSize: 12)),
+                                child: Text(
+                                  'System default',
+                                  style: TextStyle(fontSize: 12),
+                                ),
                               ),
                               for (final d in _mixer.devices)
                                 ComboBoxItem(
@@ -205,7 +216,9 @@ class _MixerPageState extends State<MixerPage> {
                                   ),
                                 ),
                               if (ch.deviceId != null &&
-                                  !_mixer.devices.any((d) => d.id == ch.deviceId))
+                                  !_mixer.devices.any(
+                                    (d) => d.id == ch.deviceId,
+                                  ))
                                 ComboBoxItem(
                                   value: ch.deviceId!,
                                   child: const Text(
@@ -228,20 +241,26 @@ class _MixerPageState extends State<MixerPage> {
                                     : 'Mute for me (the stream keeps playing when LIVE)',
                                 child: IconButton(
                                   icon: Icon(
-                                    ch.muted ? FluentIcons.volume_disabled : FluentIcons.headset,
+                                    ch.muted
+                                        ? FluentIcons.volume_disabled
+                                        : FluentIcons.headset,
                                     size: 13,
                                     color: ch.muted
                                         ? const Color(0xFFCF6679)
                                         : AppColors.subtitleText,
                                   ),
-                                  onPressed: () => _mixer.setChannelMuted(ch.id, !ch.muted),
+                                  onPressed: () =>
+                                      _mixer.setChannelMuted(ch.id, !ch.muted),
                                 ),
                               ),
                               const SizedBox(
                                 width: 44,
                                 child: Text(
                                   'You',
-                                  style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: AppColors.subtitleText,
+                                  ),
                                 ),
                               ),
                               Expanded(
@@ -249,15 +268,21 @@ class _MixerPageState extends State<MixerPage> {
                                   value: ch.volume * 100,
                                   max: 100,
                                   label: 'You ${(ch.volume * 100).round()}%',
-                                  onChanged: (v) => _mixer.setChannelVolume(ch.id, v / 100),
+                                  onChanged: (v) =>
+                                      _mixer.setChannelVolume(ch.id, v / 100),
                                 ),
                               ),
                               SizedBox(
                                 width: 34,
                                 child: Text(
-                                  ch.muted ? 'Off' : '${(ch.volume * 100).round()}%',
+                                  ch.muted
+                                      ? 'Off'
+                                      : '${(ch.volume * 100).round()}%',
                                   textAlign: TextAlign.right,
-                                  style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppColors.subtitleText,
+                                  ),
                                 ),
                               ),
                             ],
@@ -274,13 +299,17 @@ class _MixerPageState extends State<MixerPage> {
                           hovering ? 'Drop here' : 'Drag apps here',
                           style: TextStyle(
                             fontSize: 11,
-                            color: hovering ? style.color : AppColors.disabledText,
+                            color: hovering
+                                ? style.color
+                                : AppColors.disabledText,
                           ),
                         ),
                       )
                     : ListView(
                         padding: const EdgeInsets.all(8),
-                        children: [for (final a in apps) _appChip(a, style.color)],
+                        children: [
+                          for (final a in apps) _appChip(a, style.color),
+                        ],
                       ),
               ),
             ],
@@ -296,7 +325,10 @@ class _MixerPageState extends State<MixerPage> {
     final virt = _mixer.virtualDevices;
     final others = _mixer.devices.where((d) => !virt.contains(d)).toList();
     return [
-      ComboBoxItem(value: '', child: Text(noneLabel, style: const TextStyle(fontSize: 12))),
+      ComboBoxItem(
+        value: '',
+        child: Text(noneLabel, style: const TextStyle(fontSize: 12)),
+      ),
       for (final d in [...virt, ...others])
         ComboBoxItem(
           value: d.id,
@@ -309,7 +341,10 @@ class _MixerPageState extends State<MixerPage> {
       if (current != null && !_mixer.devices.any((d) => d.id == current))
         ComboBoxItem(
           value: current,
-          child: const Text('Disconnected device', style: TextStyle(fontSize: 12)),
+          child: const Text(
+            'Disconnected device',
+            style: TextStyle(fontSize: 12),
+          ),
         ),
     ];
   }
@@ -331,7 +366,8 @@ class _MixerPageState extends State<MixerPage> {
       status = st.error;
       statusColor = const Color(0xFFCF6679);
     } else if (st.failedSources > 0) {
-      status = '${st.sources} app(s) live, ${st.failedSources} failed: ${st.sourceError}';
+      status =
+          '${st.sources} app(s) live, ${st.failedSources} failed: ${st.sourceError}';
       statusColor = const Color(0xFFFFAB40);
     } else {
       status = '${st.sources} app stream(s) live';
@@ -344,7 +380,9 @@ class _MixerPageState extends State<MixerPage> {
         color: AppColors.cardBackground,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: _mixer.streamEnabled ? _liveColor.withValues(alpha: 0.6) : AppColors.cardBorder,
+          color: _mixer.streamEnabled
+              ? _liveColor.withValues(alpha: 0.6)
+              : AppColors.cardBorder,
         ),
       ),
       child: Column(
@@ -355,7 +393,9 @@ class _MixerPageState extends State<MixerPage> {
               Icon(
                 FluentIcons.streaming,
                 size: 16,
-                color: _mixer.streamEnabled ? _liveColor : AppColors.subtitleText,
+                color: _mixer.streamEnabled
+                    ? _liveColor
+                    : AppColors.subtitleText,
               ),
               const SizedBox(width: 8),
               const Text(
@@ -439,7 +479,8 @@ class _MixerPageState extends State<MixerPage> {
     final st = _mixer.statusFor(target);
     String? warn;
     if (_mixer.micInputLoops) {
-      warn = 'Loop: this mic is the output of the same cable. Pick your real '
+      warn =
+          'Loop: this mic is the output of the same cable. Pick your real '
           'microphone here (not "CABLE Output").';
     } else if (mi.stream && !_mixer.streamEnabled) {
       warn = 'Turn on "Stream mix" above to send the mic.';
@@ -453,7 +494,11 @@ class _MixerPageState extends State<MixerPage> {
       decoration: BoxDecoration(
         color: AppColors.cardBackground,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: live ? _liveColor.withValues(alpha: 0.6) : AppColors.cardBorder),
+        border: Border.all(
+          color: live
+              ? _liveColor.withValues(alpha: 0.6)
+              : AppColors.cardBorder,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -489,7 +534,10 @@ class _MixerPageState extends State<MixerPage> {
                 ComboBox<String>(
                   isExpanded: true,
                   value: mic?.id,
-                  placeholder: const Text('No microphone', style: TextStyle(fontSize: 12)),
+                  placeholder: const Text(
+                    'No microphone',
+                    style: TextStyle(fontSize: 12),
+                  ),
                   items: [
                     for (final d in _mixer.captureDevices)
                       ComboBoxItem(
@@ -507,19 +555,31 @@ class _MixerPageState extends State<MixerPage> {
                 Row(
                   children: [
                     Tooltip(
-                      message: mi.muted ? 'Unmute microphone' : 'Mute microphone (in the mix)',
+                      message: mi.muted
+                          ? 'Unmute microphone'
+                          : 'Mute microphone (in the mix)',
                       child: IconButton(
                         icon: Icon(
-                          mi.muted ? FluentIcons.mic_off : FluentIcons.microphone,
+                          mi.muted
+                              ? FluentIcons.mic_off
+                              : FluentIcons.microphone,
                           size: 13,
-                          color: mi.muted ? const Color(0xFFCF6679) : AppColors.subtitleText,
+                          color: mi.muted
+                              ? const Color(0xFFCF6679)
+                              : AppColors.subtitleText,
                         ),
                         onPressed: () => _mixer.setMicInputMuted(!mi.muted),
                       ),
                     ),
                     const SizedBox(
                       width: 44,
-                      child: Text('Level', style: TextStyle(fontSize: 11, color: AppColors.subtitleText)),
+                      child: Text(
+                        'Level',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AppColors.subtitleText,
+                        ),
+                      ),
                     ),
                     Expanded(
                       child: Slider(
@@ -534,7 +594,10 @@ class _MixerPageState extends State<MixerPage> {
                       child: Text(
                         mi.muted ? 'Off' : '${(mi.volume * 100).round()}%',
                         textAlign: TextAlign.right,
-                        style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppColors.subtitleText,
+                        ),
                       ),
                     ),
                   ],
@@ -543,10 +606,14 @@ class _MixerPageState extends State<MixerPage> {
                   margin: const EdgeInsets.only(top: 4),
                   padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
                   decoration: BoxDecoration(
-                    color: live ? _liveColor.withValues(alpha: 0.10) : const Color(0x00000000),
+                    color: live
+                        ? _liveColor.withValues(alpha: 0.10)
+                        : const Color(0x00000000),
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(
-                      color: live ? _liveColor.withValues(alpha: 0.6) : AppColors.cardBorder,
+                      color: live
+                          ? _liveColor.withValues(alpha: 0.6)
+                          : AppColors.cardBorder,
                     ),
                   ),
                   child: Column(
@@ -563,14 +630,18 @@ class _MixerPageState extends State<MixerPage> {
                                 Icon(
                                   FluentIcons.streaming,
                                   size: 11,
-                                  color: mi.stream ? _liveColor : AppColors.subtitleText,
+                                  color: mi.stream
+                                      ? _liveColor
+                                      : AppColors.subtitleText,
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
                                   mi.stream ? 'LIVE' : 'Send off',
                                   style: TextStyle(
                                     fontSize: 11,
-                                    fontWeight: mi.stream ? FontWeight.w700 : FontWeight.w400,
+                                    fontWeight: mi.stream
+                                        ? FontWeight.w700
+                                        : FontWeight.w400,
                                   ),
                                 ),
                               ],
@@ -591,7 +662,13 @@ class _MixerPageState extends State<MixerPage> {
                 if (warn != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: Text(warn, style: const TextStyle(fontSize: 10, color: Color(0xFFFFAB40))),
+                    child: Text(
+                      warn,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        color: Color(0xFFFFAB40),
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -629,7 +706,9 @@ class _MixerPageState extends State<MixerPage> {
       status = 'Off';
     } else if (st == null || !st.ok) {
       status = st?.error.isNotEmpty == true ? st!.error : 'Starting…';
-      statusColor = st == null ? AppColors.subtitleText : const Color(0xFFCF6679);
+      statusColor = st == null
+          ? AppColors.subtitleText
+          : const Color(0xFFCF6679);
     } else if (!st.micApoActive) {
       status = 'Ready: starts when an app (Discord, game…) uses the mic';
     } else {
@@ -667,7 +746,9 @@ class _MixerPageState extends State<MixerPage> {
           const SizedBox(width: 10),
           ToggleSwitch(
             checked: _mixer.micMixEnabled,
-            onChanged: _mixer.micInstalled ? (v) => _mixer.setMicMixEnabled(v) : null,
+            onChanged: _mixer.micInstalled
+                ? (v) => _mixer.setMicMixEnabled(v)
+                : null,
           ),
           const SizedBox(width: 16),
           SizedBox(
@@ -675,7 +756,10 @@ class _MixerPageState extends State<MixerPage> {
             child: ComboBox<String>(
               isExpanded: true,
               value: mic?.id,
-              placeholder: const Text('Microphone', style: TextStyle(fontSize: 12)),
+              placeholder: const Text(
+                'Microphone',
+                style: TextStyle(fontSize: 12),
+              ),
               items: [
                 for (final d in _mixer.captureDevices)
                   ComboBoxItem(
@@ -692,17 +776,26 @@ class _MixerPageState extends State<MixerPage> {
           ),
           const SizedBox(width: 8),
           if (_mixer.micBusy)
-            const SizedBox(width: 18, height: 18, child: ProgressRing(strokeWidth: 2.5))
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: ProgressRing(strokeWidth: 2.5),
+            )
           else
             Button(
-              onPressed: mic == null ? null : () => _installMic(remove: _mixer.micInstalled),
+              onPressed: mic == null
+                  ? null
+                  : () => _installMic(remove: _mixer.micInstalled),
               child: Text(
                 _mixer.micInstalled ? 'Remove from mic' : 'Set up on this mic',
                 style: const TextStyle(fontSize: 12),
               ),
             ),
           const SizedBox(width: 14),
-          const Text('Voice', style: TextStyle(fontSize: 11, color: AppColors.subtitleText)),
+          const Text(
+            'Voice',
+            style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
           SizedBox(
             width: 120,
             child: Slider(
@@ -716,7 +809,10 @@ class _MixerPageState extends State<MixerPage> {
             width: 38,
             child: Text(
               '${(_mixer.voiceGain * 100).round()}%',
-              style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.subtitleText,
+              ),
             ),
           ),
           const SizedBox(width: 8),
@@ -743,7 +839,9 @@ class _MixerPageState extends State<MixerPage> {
       builder: (ctx, close) => InfoBar(
         title: Text(
           err == null
-              ? (remove ? 'Mic mix removed from the microphone' : 'Mic mix is set up')
+              ? (remove
+                    ? 'Mic mix removed from the microphone'
+                    : 'Mic mix is set up')
               : 'Mic mix setup failed',
         ),
         content: Text(
@@ -754,7 +852,10 @@ class _MixerPageState extends State<MixerPage> {
                         'Apps that already have the mic open may need to reconnect.'),
         ),
         severity: err == null ? InfoBarSeverity.success : InfoBarSeverity.error,
-        action: IconButton(icon: const Icon(FluentIcons.clear), onPressed: close),
+        action: IconButton(
+          icon: const Icon(FluentIcons.clear),
+          onPressed: close,
+        ),
       ),
     );
   }
@@ -768,10 +869,14 @@ class _MixerPageState extends State<MixerPage> {
       margin: const EdgeInsets.only(top: 4),
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       decoration: BoxDecoration(
-        color: live ? _liveColor.withValues(alpha: 0.10) : const Color(0x00000000),
+        color: live
+            ? _liveColor.withValues(alpha: 0.10)
+            : const Color(0x00000000),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(
-          color: live ? _liveColor.withValues(alpha: 0.6) : AppColors.cardBorder,
+          color: live
+              ? _liveColor.withValues(alpha: 0.6)
+              : AppColors.cardBorder,
         ),
       ),
       child: Column(
@@ -795,7 +900,9 @@ class _MixerPageState extends State<MixerPage> {
                       ch.stream ? 'LIVE' : 'Stream off',
                       style: TextStyle(
                         fontSize: 11,
-                        fontWeight: ch.stream ? FontWeight.w700 : FontWeight.w400,
+                        fontWeight: ch.stream
+                            ? FontWeight.w700
+                            : FontWeight.w400,
                       ),
                     ),
                   ],
@@ -825,7 +932,8 @@ class _MixerPageState extends State<MixerPage> {
                   value: ch.streamVolume * 100,
                   max: 100,
                   label: 'Stream ${(ch.streamVolume * 100).round()}%',
-                  onChanged: (v) => _mixer.setChannelStreamVolume(ch.id, v / 100),
+                  onChanged: (v) =>
+                      _mixer.setChannelStreamVolume(ch.id, v / 100),
                 ),
               ),
               SizedBox(
@@ -833,7 +941,10 @@ class _MixerPageState extends State<MixerPage> {
                 child: Text(
                   '${(ch.streamVolume * 100).round()}%',
                   textAlign: TextAlign.right,
-                  style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.subtitleText,
+                  ),
                 ),
               ),
             ],
@@ -877,7 +988,10 @@ class _MixerPageState extends State<MixerPage> {
                 child: Text(
                   '${(ch.micVolume * 100).round()}%',
                   textAlign: TextAlign.right,
-                  style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.subtitleText,
+                  ),
                 ),
               ),
             ],
@@ -913,7 +1027,11 @@ class _MixerPageState extends State<MixerPage> {
   Widget _appIcon(MixerApp app) {
     final img = _mixer.icons[app.exe];
     if (img == null) {
-      return const Icon(FluentIcons.app_icon_default, size: 18, color: AppColors.subtitleText);
+      return const Icon(
+        FluentIcons.app_icon_default,
+        size: 18,
+        color: AppColors.subtitleText,
+      );
     }
     return RawImage(image: img, width: 20, height: 20);
   }
@@ -941,7 +1059,10 @@ class _MixerPageState extends State<MixerPage> {
                 child: Text(
                   app.name,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, color: AppColors.enabledText),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.enabledText,
+                  ),
                 ),
               ),
               Container(
@@ -949,7 +1070,9 @@ class _MixerPageState extends State<MixerPage> {
                 height: 7,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: app.active ? const Color(0xFF00E676) : AppColors.disabledText,
+                  color: app.active
+                      ? const Color(0xFF00E676)
+                      : AppColors.disabledText,
                 ),
               ),
             ],
@@ -973,7 +1096,10 @@ class _MixerPageState extends State<MixerPage> {
     return Draggable<String>(
       data: app.exe,
       dragAnchorStrategy: pointerDragAnchorStrategy,
-      feedback: Opacity(opacity: 0.9, child: _chipBody(app, color, dragging: true)),
+      feedback: Opacity(
+        opacity: 0.9,
+        child: _chipBody(app, color, dragging: true),
+      ),
       childWhenDragging: Opacity(opacity: 0.35, child: _chipBody(app, color)),
       child: MouseRegion(
         cursor: SystemMouseCursors.grab,

@@ -245,7 +245,8 @@ class MixerService extends ChangeNotifier {
   void _load() {
     try {
       if (!_configFile.existsSync()) return;
-      final j = jsonDecode(_configFile.readAsStringSync()) as Map<String, dynamic>;
+      final j =
+          jsonDecode(_configFile.readAsStringSync()) as Map<String, dynamic>;
       _enabled = j['enabled'] as bool? ?? false;
       final ch = j['channels'] as Map<String, dynamic>? ?? {};
       ch.forEach((id, v) {
@@ -304,7 +305,8 @@ class MixerService extends ChangeNotifier {
     if (_refreshing) return;
     _refreshing = true;
     try {
-      final caps = await _channel.invokeListMethod<dynamic>('listCaptureDevices') ?? [];
+      final caps =
+          await _channel.invokeListMethod<dynamic>('listCaptureDevices') ?? [];
       captureDevices = caps.map((d) {
         final m = Map<String, dynamic>.from(d as Map);
         return MixerDevice(
@@ -314,13 +316,15 @@ class MixerService extends ChangeNotifier {
         );
       }).toList();
       final mic = selectedMic;
-      micInstalled = mic != null &&
+      micInstalled =
+          mic != null &&
           (await _registryChannel.invokeMethod<bool>('micMixInstalled', {
                 'endpoint_id': mic.id,
               }) ??
               false);
 
-      final devs = await _channel.invokeListMethod<dynamic>('listDevices') ?? [];
+      final devs =
+          await _channel.invokeListMethod<dynamic>('listDevices') ?? [];
       devices = devs.map((d) {
         final m = Map<String, dynamic>.from(d as Map);
         return MixerDevice(
@@ -330,7 +334,8 @@ class MixerService extends ChangeNotifier {
         );
       }).toList();
 
-      final raw = await _channel.invokeListMethod<dynamic>('listSessions') ?? [];
+      final raw =
+          await _channel.invokeListMethod<dynamic>('listSessions') ?? [];
       final grouped = <String, List<Map<String, dynamic>>>{};
       for (final s in raw) {
         final m = Map<String, dynamic>.from(s as Map);
@@ -451,7 +456,10 @@ class MixerService extends ChangeNotifier {
             .toList();
         if (toRoute.isNotEmpty && (assigned || force)) {
           try {
-            await _channel.invokeMethod('route', {'pids': toRoute, 'deviceId': dev});
+            await _channel.invokeMethod('route', {
+              'pids': toRoute,
+              'deviceId': dev,
+            });
             for (final p in toRoute) {
               _routedPid[p] = dev;
             }
@@ -466,8 +474,7 @@ class MixerService extends ChangeNotifier {
       final key = '${vol.toStringAsFixed(5)}|$muted';
       // Re-apply when our target changed, or when the session drifted (e.g.
       // changed in the Windows volume mixer) – the stream gain relies on it.
-      final drifted =
-          (app.volume - vol).abs() > 0.005 || app.muted != muted;
+      final drifted = (app.volume - vol).abs() > 0.005 || app.muted != muted;
       final toVol = app.pids
           .where((p) => force || _volumePid[p] != key || drifted)
           .toList();
@@ -508,7 +515,10 @@ class MixerService extends ChangeNotifier {
       for (final app in apps) {
         if (!assignments.containsKey(app.exe)) continue;
         try {
-          await _channel.invokeMethod('route', {'pids': app.pids, 'deviceId': ''});
+          await _channel.invokeMethod('route', {
+            'pids': app.pids,
+            'deviceId': '',
+          });
         } catch (_) {}
       }
       _routedPid.clear();
@@ -532,7 +542,10 @@ class MixerService extends ChangeNotifier {
       }
       if (channelId == null) {
         if (_enabled) {
-          await _channel.invokeMethod('route', {'pids': app.pids, 'deviceId': ''});
+          await _channel.invokeMethod('route', {
+            'pids': app.pids,
+            'deviceId': '',
+          });
           for (final p in app.pids) {
             _routedPid[p] = '';
           }
@@ -594,7 +607,10 @@ class MixerService extends ChangeNotifier {
         for (final app in apps.where((a) => assignments[a.exe] == id)) {
           final gain = _streamGain(app.exe);
           for (final pid in app.pids) {
-            list.add({'pid': pid, 'gain': double.parse(gain.toStringAsFixed(4))});
+            list.add({
+              'pid': pid,
+              'gain': double.parse(gain.toStringAsFixed(4)),
+            });
           }
         }
       }
@@ -606,7 +622,9 @@ class MixerService extends ChangeNotifier {
       if (dev != null && dev.isEmpty == false && !micInputLoops) {
         outputs.putIfAbsent(dev, () => []).add({
           'captureDeviceId': micDev.id,
-          'gain': micInput.muted ? 0.0 : double.parse(micInput.volume.toStringAsFixed(3)),
+          'gain': micInput.muted
+              ? 0.0
+              : double.parse(micInput.volume.toStringAsFixed(3)),
         });
       }
     }
@@ -618,7 +636,10 @@ class MixerService extends ChangeNotifier {
         for (final app in apps.where((a) => assignments[a.exe] == id)) {
           final gain = _streamGain(app.exe, forMic: true);
           for (final pid in app.pids) {
-            list.add({'pid': pid, 'gain': double.parse(gain.toStringAsFixed(4))});
+            list.add({
+              'pid': pid,
+              'gain': double.parse(gain.toStringAsFixed(4)),
+            });
           }
         }
       }
@@ -680,7 +701,10 @@ class MixerService extends ChangeNotifier {
     final m = RegExp(r'\(([^)]*)\)\s*$').firstMatch(name);
     final inner = m?.group(1);
     if (inner == null) return null;
-    return RegExp(r'cable|virtual|voicemeeter', caseSensitive: false).hasMatch(inner)
+    return RegExp(
+          r'cable|virtual|voicemeeter',
+          caseSensitive: false,
+        ).hasMatch(inner)
         ? inner.toLowerCase()
         : null;
   }
@@ -828,7 +852,9 @@ class MixerService extends ChangeNotifier {
   }
 
   Future<void> setChannelStreamDevice(String channelId, String? id) async {
-    channels[channelId]!.streamDeviceId = (id == null || id.isEmpty) ? null : id;
+    channels[channelId]!.streamDeviceId = (id == null || id.isEmpty)
+        ? null
+        : id;
     _save();
     await _syncStream();
     notifyListeners();
@@ -836,7 +862,8 @@ class MixerService extends ChangeNotifier {
 
   String deviceName(String? id) {
     if (id == null || id.isEmpty) return 'System default';
-    return devices.where((d) => d.id == id).firstOrNull?.name ?? 'Disconnected device';
+    return devices.where((d) => d.id == id).firstOrNull?.name ??
+        'Disconnected device';
   }
 
   @override

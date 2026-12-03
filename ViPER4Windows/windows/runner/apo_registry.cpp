@@ -464,9 +464,16 @@ flutter::EncodableList ListRenderEndpoints() {
     }
     if (name.empty()) name = L"Unknown";
     bool registered = false;
+    bool enhancements_off = false;
     HKEY fx = nullptr;
     if (RegOpenKeyExW(ep, L"FxProperties", 0, KEY_READ | KEY_WOW64_64KEY, &fx) ==
         ERROR_SUCCESS) {
+      // Windows "Audio enhancements: Off" disables all effects incl. ViPER.
+      DWORD off = 0, off_sz = sizeof(off);
+      if (RegGetValueW(fx, nullptr, L"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5",
+                       RRF_RT_REG_DWORD, nullptr, &off, &off_sz) == ERROR_SUCCESS) {
+        enhancements_off = off != 0;
+      }
       for (const wchar_t *slot : {L"5", L"6", L"13", L"14"}) {
         if (ContainsNoCase(ReadText(fx, (std::wstring(fx_prefix) + slot).c_str()),
                            kViperClsid)) {
@@ -480,6 +487,7 @@ flutter::EncodableList ListRenderEndpoints() {
         {flutter::EncodableValue("id"), flutter::EncodableValue(Narrow(sub))},
         {flutter::EncodableValue("name"), flutter::EncodableValue(Narrow(name))},
         {flutter::EncodableValue("registered"), flutter::EncodableValue(registered)},
+        {flutter::EncodableValue("enhancementsOff"), flutter::EncodableValue(enhancements_off)},
     }));
   }
   RegCloseKey(render);

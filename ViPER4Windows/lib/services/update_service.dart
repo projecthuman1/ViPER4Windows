@@ -18,7 +18,15 @@ Future<void> openUrl(String url) async {
 const kVbCableUrl = 'https://vb-audio.com/Cable/';
 const kReleasesUrl = '$kRepoUrl/releases';
 
-enum UpdatePhase { idle, checking, upToDate, available, downloading, ready, error }
+enum UpdatePhase {
+  idle,
+  checking,
+  upToDate,
+  available,
+  downloading,
+  ready,
+  error,
+}
 
 class ReleaseInfo {
   final String version; // e.g. 2.5.0
@@ -69,9 +77,8 @@ class UpdateService extends ChangeNotifier {
       latest != null &&
       latest!.version != skippedVersion;
 
-  File get _settingsFile => File(
-    '${Platform.environment['APPDATA']}\\ViPER4Windows\\updater.json',
-  );
+  File get _settingsFile =>
+      File('${Platform.environment['APPDATA']}\\ViPER4Windows\\updater.json');
 
   Future<void> start() async {
     _load();

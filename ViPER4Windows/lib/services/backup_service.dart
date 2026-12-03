@@ -42,7 +42,13 @@ class BackupService extends ChangeNotifier {
   // Folders that are replaced on restore, and folders that are only added to.
   static const _replaceDirs = ['devices', 'Preset', 'EQPreset', 'DynSysPreset'];
   static const _addDirs = ['DDC', 'Kernel'];
-  static const _rootFiles = ['settings.json', 'hotkeys.json', 'updater.json'];
+  static const _rootFiles = [
+    'settings.json',
+    'hotkeys.json',
+    'updater.json',
+    'autopresets.json',
+    'autoeq.json',
+  ];
 
   void start() {
     unawaited(_auto('start-up'));

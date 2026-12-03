@@ -53,6 +53,7 @@ class _DevicesPageState extends State<DevicesPage> {
       ),
     );
   }
+
   String _formatTimeAgo(int? timestamp) {
     if (timestamp == null || timestamp == 0) return '-';
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -235,7 +236,11 @@ class _DevicesPageState extends State<DevicesPage> {
           ),
           child: Row(
             children: [
-              const Icon(FluentIcons.repair, size: 16, color: AppColors.subtitleText),
+              const Icon(
+                FluentIcons.repair,
+                size: 16,
+                color: AppColors.subtitleText,
+              ),
               const SizedBox(width: 10),
               const Expanded(
                 child: Text(
@@ -246,7 +251,11 @@ class _DevicesPageState extends State<DevicesPage> {
               ),
               const SizedBox(width: 12),
               if (_repairing)
-                const SizedBox(width: 20, height: 20, child: ProgressRing(strokeWidth: 2.5))
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: ProgressRing(strokeWidth: 2.5),
+                )
               else
                 FilledButton(
                   onPressed: () => _repair(null, 'All outputs'),

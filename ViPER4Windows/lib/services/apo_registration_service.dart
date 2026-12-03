@@ -8,10 +8,14 @@ class ApoEndpointInfo {
   final String name;
   final bool registered;
 
+  /// Windows "Audio enhancements" is off for this output (blocks ViPER).
+  final bool enhancementsOff;
+
   ApoEndpointInfo({
     required this.id,
     required this.name,
     required this.registered,
+    this.enhancementsOff = false,
   });
 }
 
@@ -43,7 +47,9 @@ class ApoRegistrationService {
   Future<List<ApoEndpointInfo>> listRenderEndpoints() async {
     try {
       final list =
-          await _nativeChannel.invokeMethod<List<Object?>>('listRenderEndpoints') ??
+          await _nativeChannel.invokeMethod<List<Object?>>(
+            'listRenderEndpoints',
+          ) ??
           const [];
       return list.map((e) {
         final m = (e as Map).cast<Object?, Object?>();
@@ -51,6 +57,7 @@ class ApoRegistrationService {
           id: m['id'] as String,
           name: m['name'] as String,
           registered: m['registered'] as bool,
+          enhancementsOff: m['enhancementsOff'] as bool? ?? false,
         );
       }).toList();
     } on PlatformException catch (e) {
@@ -153,5 +160,4 @@ class ApoRegistrationService {
     await Future.delayed(const Duration(seconds: 2));
     await Process.run('sc.exe', ['start', 'Audiosrv']);
   }
-
 }

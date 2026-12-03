@@ -173,7 +173,8 @@ class _LatencyCardState extends State<_LatencyCard> {
                   max: LatencyService.maxMs.toDouble(),
                   divisions: LatencyService.maxMs,
                   label: '$ms ms',
-                  onChanged: (v) => _latency.setDelayMs(v.round(), persist: false),
+                  onChanged: (v) =>
+                      _latency.setDelayMs(v.round(), persist: false),
                   onChangeEnd: (v) => _latency.setDelayMs(v.round()),
                 ),
               ),
@@ -200,14 +201,19 @@ class _LatencyCardState extends State<_LatencyCard> {
                 ToggleButton(
                   checked: ms == p,
                   onChanged: (_) => _latency.setDelayMs(p),
-                  child: Text(p == 0 ? 'Off' : '$p ms', style: const TextStyle(fontSize: 12)),
+                  child: Text(
+                    p == 0 ? 'Off' : '$p ms',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
               Button(
                 onPressed: ms <= 0 ? null : () => _latency.setDelayMs(ms - 1),
                 child: const Text('−1 ms', style: TextStyle(fontSize: 12)),
               ),
               Button(
-                onPressed: ms >= LatencyService.maxMs ? null : () => _latency.setDelayMs(ms + 1),
+                onPressed: ms >= LatencyService.maxMs
+                    ? null
+                    : () => _latency.setDelayMs(ms + 1),
                 child: const Text('+1 ms', style: TextStyle(fontSize: 12)),
               ),
             ],

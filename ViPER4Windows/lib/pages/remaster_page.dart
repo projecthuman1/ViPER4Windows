@@ -30,7 +30,12 @@ const _formats = [
   _Format('ogg', 'OGG Vorbis'),
 ];
 const _mp3Bitrates = ['128k', '192k', '256k', '320k'];
-const _oggQualities = {'5': '~160 kbps', '6': '~192 kbps', '8': '~256 kbps', '10': '~500 kbps'};
+const _oggQualities = {
+  '5': '~160 kbps',
+  '6': '~192 kbps',
+  '8': '~256 kbps',
+  '10': '~500 kbps',
+};
 
 class _RemasterPageState extends State<RemasterPage> {
   String? _input;
@@ -69,8 +74,23 @@ class _RemasterPageState extends State<RemasterPage> {
       dialogTitle: 'Choose an audio file',
       type: FileType.custom,
       allowedExtensions: const [
-        'wav', 'mp3', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'wma', 'aiff', 'aif',
-        'alac', 'ape', 'wv', 'mka', 'mp4', 'mkv', 'webm',
+        'wav',
+        'mp3',
+        'flac',
+        'ogg',
+        'opus',
+        'm4a',
+        'aac',
+        'wma',
+        'aiff',
+        'aif',
+        'alac',
+        'ape',
+        'wv',
+        'mka',
+        'mp4',
+        'mkv',
+        'webm',
       ],
     );
     final path = files.isNotEmpty ? files.first.path : null;
@@ -101,7 +121,8 @@ class _RemasterPageState extends State<RemasterPage> {
     if (!File(_renderExe).existsSync()) {
       setState(() {
         _error = true;
-        _message = 'v4w-render.exe is missing from $_appDir. Reinstall ViPER4Windows.';
+        _message =
+            'v4w-render.exe is missing from $_appDir. Reinstall ViPER4Windows.';
       });
       return;
     }
@@ -114,15 +135,24 @@ class _RemasterPageState extends State<RemasterPage> {
     });
 
     final args = [
-      '--in', input,
-      '--out', output,
-      '--format', _format,
-      '--bitrate', _bitrate,
-      '--quality', _quality,
+      '--in',
+      input,
+      '--out',
+      output,
+      '--format',
+      _format,
+      '--bitrate',
+      _bitrate,
+      '--quality',
+      _quality,
     ];
     _log.info('Render: $args');
     try {
-      final p = await Process.start(_renderExe, args, workingDirectory: _appDir);
+      final p = await Process.start(
+        _renderExe,
+        args,
+        workingDirectory: _appDir,
+      );
       _proc = p;
       String? errorLine;
       String? warning;
@@ -148,7 +178,8 @@ class _RemasterPageState extends State<RemasterPage> {
           _error = false;
           _progress = 1;
           _lastOutput = output;
-          _message = 'Saved ${output.split('\\').last}'
+          _message =
+              'Saved ${output.split('\\').last}'
               '${warning != null ? ' ($warning)' : ''}';
         } else {
           _error = true;
@@ -206,7 +237,9 @@ class _RemasterPageState extends State<RemasterPage> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
-                    color: _input == null ? AppColors.disabledText : AppColors.enabledText,
+                    color: _input == null
+                        ? AppColors.disabledText
+                        : AppColors.enabledText,
                   ),
                 ),
               ),
@@ -248,9 +281,14 @@ class _RemasterPageState extends State<RemasterPage> {
                     value: _bitrate,
                     items: [
                       for (final b in _mp3Bitrates)
-                        ComboBoxItem(value: b, child: Text('${b.replaceAll('k', '')} kbps')),
+                        ComboBoxItem(
+                          value: b,
+                          child: Text('${b.replaceAll('k', '')} kbps'),
+                        ),
                     ],
-                    onChanged: busy ? null : (v) => setState(() => _bitrate = v ?? '320k'),
+                    onChanged: busy
+                        ? null
+                        : (v) => setState(() => _bitrate = v ?? '320k'),
                   ),
                 ),
               if (_format == 'ogg')
@@ -261,9 +299,14 @@ class _RemasterPageState extends State<RemasterPage> {
                     value: _quality,
                     items: [
                       for (final e in _oggQualities.entries)
-                        ComboBoxItem(value: e.key, child: Text('Quality ${e.key} (${e.value})')),
+                        ComboBoxItem(
+                          value: e.key,
+                          child: Text('Quality ${e.key} (${e.value})'),
+                        ),
                     ],
-                    onChanged: busy ? null : (v) => setState(() => _quality = v ?? '8'),
+                    onChanged: busy
+                        ? null
+                        : (v) => setState(() => _quality = v ?? '8'),
                   ),
                 ),
             ],
@@ -293,7 +336,10 @@ class _RemasterPageState extends State<RemasterPage> {
             if (busy || _progress > 0)
               Text(
                 '${(_progress * 100).round()}%',
-                style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.subtitleText,
+                ),
               ),
           ],
         ),
@@ -305,18 +351,24 @@ class _RemasterPageState extends State<RemasterPage> {
                 Icon(
                   _error ? FluentIcons.error_badge : FluentIcons.completed,
                   size: 14,
-                  color: _error ? const Color(0xFFCF6679) : const Color(0xFF00E676),
+                  color: _error
+                      ? const Color(0xFFCF6679)
+                      : const Color(0xFF00E676),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     _message!,
-                    style: const TextStyle(fontSize: 12, color: AppColors.enabledText),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.enabledText,
+                    ),
                   ),
                 ),
                 if (_lastOutput != null)
                   HyperlinkButton(
-                    onPressed: () => Process.run('explorer.exe', ['/select,', _lastOutput!]),
+                    onPressed: () =>
+                        Process.run('explorer.exe', ['/select,', _lastOutput!]),
                     child: const Text('Show in folder'),
                   ),
               ],
@@ -328,7 +380,10 @@ class _RemasterPageState extends State<RemasterPage> {
 
   Widget _label(String s) => Padding(
     padding: const EdgeInsets.only(bottom: 6),
-    child: Text(s, style: const TextStyle(fontSize: 11, color: AppColors.subtitleText)),
+    child: Text(
+      s,
+      style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+    ),
   );
 
   Widget _card(List<Widget> children) => Container(
@@ -339,6 +394,9 @@ class _RemasterPageState extends State<RemasterPage> {
       borderRadius: BorderRadius.circular(8),
       border: Border.all(color: AppColors.cardBorder),
     ),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
+    ),
   );
 }

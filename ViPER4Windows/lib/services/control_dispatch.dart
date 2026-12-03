@@ -29,7 +29,8 @@ class ControlDispatch {
     }
   }
 
-  static const _mixerUsage = 'ERR usage: mixer <status|assign <exe> <channel|default>|'
+  static const _mixerUsage =
+      'ERR usage: mixer <status|assign <exe> <channel|default>|'
       'live <channel> on|off|mic <channel> on|off|micvol <channel> <0-100>|'
       'streamvol <channel> <0-100>|you <channel> <0-100>|voice <0-200>|'
       'stream on|off|stream out <name>|micin live|mute on|off|micin level <0-200>|'
@@ -75,7 +76,8 @@ class ControlDispatch {
       case 'assign':
         if (a.length < 3) return [_mixerUsage];
         final target = a[2].toLowerCase() == 'default' ? null : ch(a[2]);
-        if (target == null && a[2].toLowerCase() != 'default') return ['ERR unknown channel ${a[2]}'];
+        if (target == null && a[2].toLowerCase() != 'default')
+          return ['ERR unknown channel ${a[2]}'];
         m.assign(a[1].toLowerCase(), target);
         return ['OK ${a[1]} -> ${target ?? "default"}'];
       case 'live':
@@ -91,7 +93,8 @@ class ControlDispatch {
       case 'micvol':
       case 'streamvol':
       case 'you':
-        if (a.length < 3 || ch(a[1]) == null || pct(a[2]) == null) return [_mixerUsage];
+        if (a.length < 3 || ch(a[1]) == null || pct(a[2]) == null)
+          return [_mixerUsage];
         final c = ch(a[1])!;
         final v = pct(a[2])!;
         if (a.first == 'micvol') m.setChannelMicVolume(c, v);
@@ -107,7 +110,9 @@ class ControlDispatch {
         }
         if (a[1] == 'out' && a.length >= 3) {
           final q = a.sublist(2).join(' ').toLowerCase();
-          final d = m.devices.where((d) => d.name.toLowerCase().contains(q)).firstOrNull;
+          final d = m.devices
+              .where((d) => d.name.toLowerCase().contains(q))
+              .firstOrNull;
           if (d == null) return ['ERR no output device matching "$q"'];
           m.setStreamDevice(d.id);
           return ['OK stream mix output=${d.name}'];
@@ -126,7 +131,8 @@ class ControlDispatch {
             m.setMicInputMuted(a[2] == 'on');
             return ['OK micin mute=${a[2]}'];
           case 'level':
-            if (a.length < 3 || pct(a[2], max: 200) == null) return [_mixerUsage];
+            if (a.length < 3 || pct(a[2], max: 200) == null)
+              return [_mixerUsage];
             m.setMicInputVolume(pct(a[2], max: 200)!);
             return ['OK micin level=${a[2]}%'];
           case 'device':
@@ -138,7 +144,9 @@ class ControlDispatch {
               return ['OK micin out=stream mix'];
             }
             final list = a[1] == 'device' ? m.captureDevices : m.devices;
-            final d = list.where((d) => d.name.toLowerCase().contains(q)).firstOrNull;
+            final d = list
+                .where((d) => d.name.toLowerCase().contains(q))
+                .firstOrNull;
             if (d == null) return ['ERR no device matching "$q"'];
             if (a[1] == 'device') {
               m.setMicInputDevice(d.id);
@@ -163,7 +171,9 @@ class ControlDispatch {
           case 'remove':
             // Restarts Windows audio; runs in the background.
             m.installMicMix(remove: a[1] == 'remove');
-            return ['OK ${a[1]} started (check "mixer status" in a few seconds)'];
+            return [
+              'OK ${a[1]} started (check "mixer status" in a few seconds)',
+            ];
         }
         return [_mixerUsage];
       default:

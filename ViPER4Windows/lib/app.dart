@@ -227,6 +227,132 @@ class _ShellState extends State<_Shell> with WindowListener {
     }
   }
 
+  // ---- 2.7: compact mode --------------------------------------------------
+
+  bool _compact = false;
+  Rect? _fullBounds;
+
+  double _dpiScale() {
+    final user32 = DynamicLibrary.open('user32.dll');
+    final fn = user32.lookupFunction<Uint32 Function(), int Function()>(
+      'GetDpiForSystem',
+    );
+    return fn() / 96.0;
+  }
+
+  /// Small always-on-top window with the essentials.
+  Future<void> _setCompact(bool on) async {
+    if (on == _compact) return;
+    final s = _dpiScale();
+    if (on) {
+      _fullBounds = await windowManager.getBounds();
+      setState(() => _compact = true);
+      await windowManager.setMinimumSize(Size(300 * s, 150 * s));
+      await windowManager.setSize(Size(360 * s, 190 * s));
+      await windowManager.setAlwaysOnTop(true);
+    } else {
+      await windowManager.setAlwaysOnTop(false);
+      await windowManager.setMinimumSize(Size(1100 * s, 720 * s));
+      if (_fullBounds != null) {
+        await windowManager.setBounds(_fullBounds);
+      } else {
+        await windowManager.setSize(Size(1100 * s, 720 * s));
+        await windowManager.center();
+      }
+      setState(() => _compact = false);
+    }
+    await _restoreWindow();
+    _onStateChanged();
+  }
+
+  Widget _buildCompact(ViperState state) {
+    final presets = state.presetCycle;
+    return Container(
+      color: const Color(0xFF1A1A2E),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const StatusIndicator(),
+              const SizedBox(width: 8),
+              Text(
+                'ViPER4Windows',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.accent,
+                ),
+              ),
+              const Spacer(),
+              Tooltip(
+                message: 'Back to the full window',
+                child: IconButton(
+                  icon: const Icon(FluentIcons.full_screen, size: 14),
+                  onPressed: () => _setCompact(false),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              ToggleSwitch(
+                checked: state.masterEnabled,
+                onChanged: (v) => state.masterEnabled = v,
+                content: const Text('Effects', style: TextStyle(fontSize: 12)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ComboBox<String>(
+                  isExpanded: true,
+                  value: presets.contains(state.activePresetName)
+                      ? state.activePresetName
+                      : null,
+                  placeholder: const Text('Preset'),
+                  items: [
+                    for (final p in presets)
+                      ComboBoxItem(value: p, child: Text(p)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) state.applyNamedPreset(v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Icon(FluentIcons.volume2, size: 14),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Slider(
+                  value: state.active.out.volume.toDouble().clamp(1, 200),
+                  min: 1,
+                  max: 200,
+                  label: '${state.active.out.volume}%',
+                  onChanged: state.masterEnabled
+                      ? (v) => state.update((s) => s.out.volume = v.round())
+                      : null,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              _buildCompareButton(state),
+              const SizedBox(width: 12),
+              const LevelMeters(),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _restoreWindow() async {
     if (await windowManager.isVisible()) {
       if (await windowManager.isMinimized()) {
@@ -286,7 +412,7 @@ class _ShellState extends State<_Shell> with WindowListener {
     if (!mounted) return;
     final s = context.read<ViperState>();
     final sig =
-        '${s.presetCycle.join('|')}#${s.activePresetName}#${s.masterEnabled}';
+        '${s.presetCycle.join('|')}#${s.activePresetName}#${s.masterEnabled}#$_compact';
     if (sig == _traySignature) return;
     _traySignature = sig;
     _systemTray.setToolTip(
@@ -388,6 +514,11 @@ class _ShellState extends State<_Shell> with WindowListener {
           },
         ),
         MenuItemCheckbox(
+          label: 'Compact mode',
+          checked: _compact,
+          onClicked: (_) => _setCompact(!_compact),
+        ),
+        MenuItemCheckbox(
           label: 'Effects on',
           checked: state.masterEnabled,
           onClicked: (_) => state.masterEnabled = !state.masterEnabled,
@@ -425,6 +556,7 @@ class _ShellState extends State<_Shell> with WindowListener {
   Widget build(BuildContext context) {
     final state = context.watch<ViperState>();
     final l = S.of(context)!;
+    if (_compact) return _buildCompact(state);
 
     return CallbackShortcuts(
       bindings: {
@@ -547,6 +679,13 @@ class _ShellState extends State<_Shell> with WindowListener {
                 const SizedBox(width: 10),
                 _buildUndoRedo(state),
                 _buildCompareButton(state),
+                Tooltip(
+                  message: "Compact mode: a small window that stays on top",
+                  child: IconButton(
+                    icon: const Icon(FluentIcons.mini_contract, size: 14),
+                    onPressed: () => _setCompact(true),
+                  ),
+                ),
                 const SizedBox(width: 6),
                 _buildLanguageMenu(context),
                 const SizedBox(width: 8),

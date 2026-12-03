@@ -3,6 +3,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
+import 'package:viper4windows/services/auto_preset_service.dart';
 import 'package:viper4windows/services/backup_service.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -223,6 +224,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (err == null) {
       await state.reloadFromDisk();
       await HotkeyService.instance.reload();
+      AutoPresetService.instance.load();
     }
     if (!mounted) return;
     _info(err ?? 'Backup restored.', error: err != null);

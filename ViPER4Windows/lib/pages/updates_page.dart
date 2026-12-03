@@ -54,7 +54,11 @@ class _UpdatesPageState extends State<UpdatesPage> {
       case UpdatePhase.checking:
         return const Row(
           children: [
-            SizedBox(width: 16, height: 16, child: ProgressRing(strokeWidth: 2)),
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: ProgressRing(strokeWidth: 2),
+            ),
             SizedBox(width: 10),
             Text('Checking GitHub…'),
           ],
@@ -77,12 +81,11 @@ class _UpdatesPageState extends State<UpdatesPage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Downloading ${rel?.version ?? ''}… ${(_up.progress * 100).round()}%'),
-            const SizedBox(height: 6),
-            SizedBox(
-              width: 360,
-              child: ProgressBar(value: _up.progress * 100),
+            Text(
+              'Downloading ${rel?.version ?? ''}… ${(_up.progress * 100).round()}%',
             ),
+            const SizedBox(height: 6),
+            SizedBox(width: 360, child: ProgressBar(value: _up.progress * 100)),
           ],
         );
       case UpdatePhase.ready:
@@ -129,7 +132,8 @@ class _UpdatesPageState extends State<UpdatesPage> {
   Widget build(BuildContext context) {
     final rel = _up.latest;
     final busy =
-        _up.phase == UpdatePhase.checking || _up.phase == UpdatePhase.downloading;
+        _up.phase == UpdatePhase.checking ||
+        _up.phase == UpdatePhase.downloading;
     return ScaffoldPage.scrollable(
       header: const PageHeader(title: Text('Updates')),
       children: [
@@ -227,7 +231,10 @@ class _UpdatesPageState extends State<UpdatesPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Links', style: TextStyle(fontWeight: FontWeight.w600)),
+              const Text(
+                'Links',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,

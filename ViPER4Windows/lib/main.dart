@@ -10,6 +10,7 @@ import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/autostart_service.dart';
 import 'package:viper4windows/services/backup_service.dart';
+import 'package:viper4windows/services/auto_preset_service.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/control_dispatch.dart';
 import 'package:viper4windows/services/control_pipe_server.dart';
@@ -97,6 +98,7 @@ void main(List<String> args) async {
   unawaited(MixerService.instance.start());
   unawaited(UpdateService.instance.start());
   BackupService.instance.start();
+  AutoPresetService.instance.start(viperState);
   unawaited(HotkeyService.instance.start());
 
   final dispatch = ControlDispatch(viperState);

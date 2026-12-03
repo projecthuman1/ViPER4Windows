@@ -17,8 +17,7 @@ const Map<String, String> _en = {
       'Brings out detail and vocals in the mids and highs. Natural is gentle, OZone is brighter, XHiFi is the strongest.',
   'spectrumExtension':
       'Restores high frequencies lost in compressed audio (MP3, streaming, voice chat) for more air and sparkle.',
-  'tubeSimulator':
-      'Adds the soft, warm saturation of a vacuum tube amplifier.',
+  'tubeSimulator': 'Adds the soft, warm saturation of a vacuum tube amplifier.',
   'analogX':
       'Analog-style warmth: gentle harmonic saturation like tape or analog gear. Mild, Medium or Strong.',
   'fieldSurround':
@@ -107,7 +106,8 @@ const Map<String, String> _zhTW = {
 String effectDescription(BuildContext context, String key) {
   final locale = Localizations.localeOf(context);
   if (locale.languageCode == 'zh') {
-    final simplified = locale.countryCode == 'CN' || locale.scriptCode == 'Hans';
+    final simplified =
+        locale.countryCode == 'CN' || locale.scriptCode == 'Hans';
     return (simplified ? _zhCN : _zhTW)[key] ?? _en[key] ?? '';
   }
   return _en[key] ?? '';

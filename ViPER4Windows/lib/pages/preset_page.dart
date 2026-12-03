@@ -6,6 +6,7 @@ import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/models/starter_presets.dart';
 import 'dart:io';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/auto_preset_card.dart';
 
 class PresetPage extends StatefulWidget {
   const PresetPage({super.key});
@@ -238,6 +239,7 @@ class _PresetPageState extends State<PresetPage> {
           ),
         ),
         _buildStarterSection(state),
+        const AutoPresetCard(),
         Container(
           margin: const EdgeInsets.only(bottom: 8),
           decoration: BoxDecoration(

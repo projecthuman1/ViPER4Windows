@@ -45,5 +45,8 @@ int _shellExecute(String verb, String file, String params) {
 /// administrator rights (UAC prompt). Runs on a background isolate because
 /// ShellExecute blocks while the UAC prompt is shown.
 /// Returns true if Windows started it (false if e.g. UAC was declined).
-Future<bool> shellOpen(String file, {String verb = 'open', String params = ''}) =>
-    Isolate.run(() => _shellExecute(verb, file, params) > 32);
+Future<bool> shellOpen(
+  String file, {
+  String verb = 'open',
+  String params = '',
+}) => Isolate.run(() => _shellExecute(verb, file, params) > 32);

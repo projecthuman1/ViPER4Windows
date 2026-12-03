@@ -45,8 +45,14 @@ void main() {
 
   group('hotkeys', () {
     test('binding text', () {
-      expect(const HotkeyBinding(modCtrl | modAlt, 0x56).text, 'Ctrl + Alt + V');
-      expect(const HotkeyBinding(modWin | modShift, 0x71).text, 'Shift + Win + F2');
+      expect(
+        const HotkeyBinding(modCtrl | modAlt, 0x56).text,
+        'Ctrl + Alt + V',
+      );
+      expect(
+        const HotkeyBinding(modWin | modShift, 0x71).text,
+        'Shift + Win + F2',
+      );
       expect(const HotkeyBinding(modCtrl, 0x27).text, 'Ctrl + Right');
     });
 
