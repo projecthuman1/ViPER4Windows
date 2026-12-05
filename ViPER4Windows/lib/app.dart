@@ -25,6 +25,7 @@ import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/mixer_service.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:viper4windows/services/ui_prefs.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/status_indicator.dart';
@@ -591,6 +592,8 @@ class _ShellState extends State<_Shell> with WindowListener {
             title: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                _paneButton(),
+                const SizedBox(width: 6),
                 const StatusIndicator(),
                 const SizedBox(width: 10),
                 Text(
@@ -708,92 +711,88 @@ class _ShellState extends State<_Shell> with WindowListener {
           pane: NavigationPane(
             selected: _selectedIndex,
             onChanged: (i) => setState(() => _selectedIndex = i),
-            // Always expanded, no menu toggle: switching modes moves the pane
-            // and pages in the widget tree, and Flutter's Windows accessibility
-            // bridge crashes on that update (AccessibilityBridge::
-            // CreateRemoveReparentedNodesUpdate, Flutter 3.47) when any app
-            // reads the UI tree.
+            // Always "expanded" mode; the menu button below only changes the
+            // pane's width. Switching fluent_ui's display mode (its own menu
+            // button) moves the pane and pages in the widget tree, and
+            // Flutter's Windows accessibility bridge crashes on that update
+            // (AccessibilityBridge::CreateRemoveReparentedNodesUpdate, Flutter
+            // 3.47) whenever another app reads the UI tree. A width change
+            // moves nothing, so it is safe.
             displayMode: PaneDisplayMode.expanded,
-            toggleable: false,
-            size: const NavigationPaneSize(compactWidth: 40, openWidth: 180),
+            size: NavigationPaneSize(
+              compactWidth: _collapsedPaneWidth,
+              openWidth: _paneCollapsed ? _collapsedPaneWidth : 180,
+            ),
             items: [
-              PaneItem(
-                icon: Icon(FluentIcons.volume2, size: 16.0),
-                title: Text(l.navOutput),
-                body: const OutputPage(),
+              _nav(FluentIcons.volume2, l.navOutput, const OutputPage()),
+              _nav(
+                FluentIcons.equalizer,
+                l.navEqualizer,
+                const EqualizerPage(),
               ),
-              PaneItem(
-                icon: Icon(FluentIcons.equalizer, size: 16.0),
-                title: Text(l.navEqualizer),
-                body: const EqualizerPage(),
+              _nav(FluentIcons.music_note, l.navTone, const TonePage()),
+              _nav(
+                FluentIcons.communications,
+                l.navSpatial,
+                const SpatialPage(),
               ),
-              PaneItem(
-                icon: Icon(FluentIcons.music_note, size: 16.0),
-                title: Text(l.navTone),
-                body: const TonePage(),
-              ),
-              PaneItem(
-                icon: Icon(FluentIcons.communications, size: 16.0),
-                title: Text(l.navSpatial),
-                body: const SpatialPage(),
-              ),
-              PaneItem(
-                icon: Icon(
-                  FluentIcons.charticulator_linking_sequence,
-                  size: 16.0,
-                ),
-                title: Text(l.navDynamics),
-                body: const DynamicsPage(),
+              _nav(
+                FluentIcons.charticulator_linking_sequence,
+                l.navDynamics,
+                const DynamicsPage(),
               ),
             ],
             footerItems: [
-              PaneItem(
-                icon: Icon(FluentIcons.slider, size: 16.0),
-                title: const Text('Mixer'),
-                body: const MixerPage(),
+              _nav(FluentIcons.slider, 'Mixer', const MixerPage()),
+              _nav(FluentIcons.microphone, 'Voice', const VoicePage()),
+              _nav(
+                FluentIcons.music_in_collection_fill,
+                'Remaster File',
+                const RemasterPage(),
               ),
-              PaneItem(
-                icon: Icon(FluentIcons.microphone, size: 16.0),
-                title: const Text('Voice'),
-                body: const VoicePage(),
-              ),
-              PaneItem(
-                icon: Icon(FluentIcons.music_in_collection_fill, size: 16.0),
-                title: const Text('Remaster File'),
-                body: const RemasterPage(),
-              ),
-              PaneItem(
-                icon: Icon(FluentIcons.speakers, size: 16.0),
-                title: Text(l.navDevices),
-                body: const DevicesPage(),
-              ),
-              PaneItem(
-                icon: Icon(FluentIcons.documentation, size: 16.0),
-                title: Text(l.navPresets),
-                body: const PresetPage(),
-              ),
-              PaneItem(
-                icon: Icon(FluentIcons.info, size: 16.0),
-                title: Text(l.navDriverStatus),
-                body: const DriverPage(),
-              ),
-              PaneItem(
-                icon: Icon(FluentIcons.keyboard_classic, size: 16.0),
-                title: const Text('Shortcuts & Backups'),
-                body: const SettingsPage(),
+              _nav(FluentIcons.speakers, l.navDevices, const DevicesPage()),
+              _nav(FluentIcons.documentation, l.navPresets, const PresetPage()),
+              _nav(FluentIcons.info, l.navDriverStatus, const DriverPage()),
+              _nav(
+                FluentIcons.keyboard_classic,
+                'Shortcuts & Backups',
+                const SettingsPage(),
               ),
               // Keep last: _updatesIndex points here.
-              PaneItem(
-                icon: Icon(FluentIcons.cloud_download, size: 16.0),
-                title: const Text('Updates'),
-                body: const UpdatesPage(),
-              ),
+              _nav(FluentIcons.cloud_download, 'Updates', const UpdatesPage()),
             ],
           ),
         ),
       ),
     );
   }
+
+  // ---- 2.9: collapsible side pane (width only, see the note in build) ----
+
+  /// 6 + 12 + 16 + 12 + 6: item margin, icon padding, icon.
+  static const _collapsedPaneWidth = 52.0;
+  bool _paneCollapsed = UiPrefs.getBool('paneCollapsed');
+
+  void _togglePane() {
+    setState(() => _paneCollapsed = !_paneCollapsed);
+    UiPrefs.setBool('paneCollapsed', _paneCollapsed);
+  }
+
+  /// A pane item. The icon always carries a tooltip (useful when the pane is
+  /// narrow), so collapsing changes nothing in the tree but the width.
+  PaneItem _nav(IconData icon, String name, Widget body) => PaneItem(
+    icon: Tooltip(message: name, child: Icon(icon, size: 16.0)),
+    title: Text(name),
+    body: body,
+  );
+
+  Widget _paneButton() => Tooltip(
+    message: _paneCollapsed ? 'Show menu names' : 'Hide menu names',
+    child: IconButton(
+      icon: const Icon(FluentIcons.global_nav_button, size: 14),
+      onPressed: _togglePane,
+    ),
+  );
 
   Widget _buildMasterToggle(ViperState state, S l) {
     return Row(

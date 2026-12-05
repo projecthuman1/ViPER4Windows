@@ -1,12 +1,10 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/models/starter_presets.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/ui_prefs.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/autoeq_card.dart';
 
@@ -15,28 +13,9 @@ final _log = AppLogger('Wizard');
 /// Remembers whether the first-start wizard was shown
 /// (%APPDATA%\ViPER4Windows\ui.json).
 abstract final class FirstRun {
-  static File get _file =>
-      File('${Platform.environment['APPDATA'] ?? ''}\\ViPER4Windows\\ui.json');
+  static bool get done => UiPrefs.getBool('wizardDone');
 
-  static Map<String, dynamic> _read() {
-    try {
-      return jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
-    } catch (_) {
-      return {};
-    }
-  }
-
-  static bool get done => _read()['wizardDone'] == true;
-
-  static void markDone() {
-    try {
-      final j = _read()..['wizardDone'] = true;
-      _file.parent.createSync(recursive: true);
-      _file.writeAsStringSync(jsonEncode(j));
-    } catch (e) {
-      _log.error('Could not save ui.json: $e');
-    }
-  }
+  static void markDone() => UiPrefs.setBool('wizardDone', true);
 }
 
 /// What the wizard asks the shell to do when it closes.
