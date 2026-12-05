@@ -143,6 +143,7 @@ List<String> enabledEffects(Map<String, dynamic> doc) {
     'spectrumExtension': 'Spectrum extension',
     'equalizer': 'Equalizer',
     'dynamicEq': 'Dynamic EQ',
+    'parametricEq': 'Parametric EQ',
     'convolver': 'Convolver',
     'fieldSurround': 'Field surround',
     'diffSurround': 'Differential surround',

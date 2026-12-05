@@ -9,8 +9,9 @@
 // ignore_for_file: constant_identifier_names
 
 abstract final class ViperParamsLayout {
-  // Root struct: viper::ViPERParams
-  static const int SIZE = 1144;
+  // Root struct: viper::ViPERParams (1144 bytes) followed by the 2.9
+  // parametric EQ: one settings slot (V4WParamsSlot in SharedParams.h).
+  static const int SIZE = 1476;
   static const int masterLimiter = 0;
   static const int playbackGainControl = 12;
   static const int lufs = 28;
@@ -35,6 +36,10 @@ abstract final class ViperParamsLayout {
   static const int speakerCorrection = 484;
   static const int multibandCompressor = 488;
   static const int dynamicEq = 856;
+  // Added by hand in 2.9 (V4WParametricEq, not part of ViPERDSP).
+  // SharedParams.h static_asserts the same numbers, so the driver does not
+  // build if they disagree. Regenerating this file drops these lines.
+  static const int parametricEq = 1144;
 }
 
 abstract final class MasterLimiterLayout {
@@ -266,4 +271,21 @@ abstract final class DynamicEqLayout {
   static const int bandCount = 4;
   static const int bands = 8;
   static const int bandsLen = 10;
+}
+
+abstract final class ParametricEqLayout {
+  static const int SIZE = 332;
+  static const int enable = 0;
+  static const int preamp = 4;
+  static const int bandCount = 8;
+  static const int bands = 12;
+  static const int bandsLen = 20;
+}
+
+abstract final class ParametricEqBandLayout {
+  static const int SIZE = 16;
+  static const int type = 0;
+  static const int frequency = 4;
+  static const int q = 8;
+  static const int gain = 12;
 }

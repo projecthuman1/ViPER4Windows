@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:viper4windows/app_version.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/peq_import.dart';
 
 /// One headphone measurement in the AutoEq database.
 class AutoEqEntry {
@@ -176,6 +177,16 @@ class AutoEqService {
     final pts = parseGraphicEq(text);
     if (pts.length < 10) throw const FormatException('No EQ data found');
     return toBands31(pts);
+  }
+
+  /// Downloads AutoEq's exact parametric correction for [e] (Equalizer APO
+  /// syntax: a preamp plus ~10 filters), for the Parametric EQ.
+  Future<PeqImport> parametricFor(AutoEqEntry e) async {
+    final fileName = Uri.encodeComponent('${e.name} ParametricEQ.txt');
+    final text = await _get('$_raw/${e.path}/$fileName');
+    final r = parseEqualizerApo(text);
+    if (r.bands.isEmpty) throw const FormatException('No EQ data found');
+    return r;
   }
 
   /// Which headphone correction was applied last (shown on the page).

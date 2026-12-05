@@ -21,6 +21,7 @@ import 'package:viper4windows/services/settings_service.dart';
 import 'package:viper4windows/services/shared_memory_service.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
+import 'package:viper4windows/widgets/setup_wizard.dart';
 import 'package:window_manager/window_manager.dart';
 
 typedef _CreateMutexW =
@@ -89,6 +90,8 @@ void main(List<String> args) async {
   final viperState = ViperState(shm: shm, settings: settings);
 
   await viperState.loadSettings();
+  // Only new installs get the setup wizard, not people updating.
+  if (!viperState.freshInstall && !FirstRun.done) FirstRun.markDone();
   LatencyService.instance.attach(shm);
   _log.info('Settings loaded, launching UI');
 

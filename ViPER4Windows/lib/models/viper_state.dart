@@ -645,6 +645,77 @@ class MultibandCompressorState {
   }
 }
 
+/// One parametric EQ filter.
+class PeqBand {
+  /// 0 peak, 1 low shelf, 2 high shelf, 3 low pass (high cut),
+  /// 4 high pass (low cut), 5 notch. Same numbers as the driver.
+  int type;
+  double freq;
+  double q;
+  double gain;
+
+  PeqBand({this.type = 0, this.freq = 1000, this.q = 1.0, this.gain = 0});
+
+  PeqBand copy() => PeqBand(type: type, freq: freq, q: q, gain: gain);
+
+  Map<String, dynamic> toJson() => {
+    'type': type,
+    'freq': freq,
+    'q': q,
+    'gain': gain,
+  };
+
+  static double _d(Object? v, double def, double lo, double hi) =>
+      ((v as num?)?.toDouble() ?? def).clamp(lo, hi).toDouble();
+
+  static PeqBand fromJson(Map j) => PeqBand(
+    type: ((j['type'] as num?)?.toInt() ?? 0).clamp(0, 5),
+    freq: _d(j['freq'], 1000, 10, 24000),
+    q: _d(j['q'], 1, 0.05, 50),
+    gain: _d(j['gain'], 0, -30, 30),
+  );
+}
+
+/// Parametric EQ (Equalizer APO / AutoEq style), added in 2.9.
+class ParametricEqState {
+  static const int capacity = 20;
+  bool enable = false;
+  double preamp = 0; // dB
+  List<PeqBand> bands = [];
+
+  /// Where the bands came from, e.g. "AutoEq: HyperX Cloud III" (shown only).
+  String source = '';
+
+  void copyFrom(ParametricEqState other) {
+    enable = other.enable;
+    preamp = other.preamp;
+    bands = [for (final b in other.bands) b.copy()];
+    source = other.source;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'enable': enable,
+    'preamp': preamp,
+    'bands': [for (final b in bands) b.toJson()],
+    'source': source,
+  };
+
+  void loadFromJson(Map<String, dynamic> j) {
+    enable = j['enable'] as bool? ?? enable;
+    preamp = ((j['preamp'] as num?)?.toDouble() ?? preamp)
+        .clamp(-40, 20)
+        .toDouble();
+    final list = j['bands'];
+    if (list is List) {
+      bands = [
+        for (final b in list.take(capacity))
+          if (b is Map) PeqBand.fromJson(b),
+      ];
+    }
+    source = j['source'] as String? ?? source;
+  }
+}
+
 class DynamicEqState {
   static const int capacity = 10;
   bool enable = false;
@@ -881,6 +952,7 @@ class ModeState {
   final speakerCorrection = SpeakerCorrectionState();
   final multibandCompressor = MultibandCompressorState();
   final dynamicEq = DynamicEqState();
+  final parametricEq = ParametricEqState();
   final stereoImager = StereoImagerState();
   final lufs = LufsState();
   final psychoacousticBass = PsychoacousticBassState();
@@ -907,6 +979,7 @@ class ModeState {
     speakerCorrection.copyFrom(other.speakerCorrection);
     multibandCompressor.copyFrom(other.multibandCompressor);
     dynamicEq.copyFrom(other.dynamicEq);
+    parametricEq.copyFrom(other.parametricEq);
     stereoImager.copyFrom(other.stereoImager);
     lufs.copyFrom(other.lufs);
     psychoacousticBass.copyFrom(other.psychoacousticBass);
@@ -928,6 +1001,7 @@ class ModeState {
     'spectrumExtension': spectrumExtension.toJson(),
     'equalizer': eq.toJson(),
     'dynamicEq': dynamicEq.toJson(),
+    'parametricEq': parametricEq.toJson(),
     'convolver': convolver.toJson(),
     'fieldSurround': fieldSurround.toJson(),
     'diffSurround': diffSurround.toJson(),
@@ -964,6 +1038,8 @@ class ModeState {
     if (equalizer is Map<String, dynamic>) eq.loadFromJson(equalizer);
     final deq = j['dynamicEq'];
     if (deq is Map<String, dynamic>) dynamicEq.loadFromJson(deq);
+    final peq = j['parametricEq'];
+    if (peq is Map<String, dynamic>) parametricEq.loadFromJson(peq);
     final conv = j['convolver'];
     if (conv is Map<String, dynamic>) convolver.loadFromJson(conv);
     final fs = j['fieldSurround'];
@@ -1488,8 +1564,14 @@ class ViperState extends ChangeNotifier {
   void applyPresetJson(Map<String, dynamic> json, String name) {
     _snapshot(force: true);
     _suppressPush = true;
+    // A headphone correction (parametric EQ) is about your headphones, not
+    // the preset: keep it unless the preset brings its own.
+    final keepPeq = json['parametricEq'] == null
+        ? (ParametricEqState()..copyFrom(_active.parametricEq))
+        : null;
     _active.copyFrom(ModeState());
     _active.loadFromJson(json);
+    if (keepPeq != null) _active.parametricEq.copyFrom(keepPeq);
     _active.eq.bandsMap[_active.eq.bandCount] = List<double>.from(
       _active.eq.bands,
     );
@@ -2203,9 +2285,13 @@ class ViperState extends ChangeNotifier {
     return name.replaceAll('.json', '');
   }
 
+  /// True when there were no saved settings at start (first run).
+  bool freshInstall = false;
+
   Future<void> loadSettings() async {
     final data = await _settings.load();
     if (data == null) {
+      freshInstall = true;
       _log.info('No saved settings found');
       return;
     }

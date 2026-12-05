@@ -607,6 +607,23 @@ class SharedParamsSerializer {
       );
     }
 
+    // Parametric EQ
+    final peq = ViperParamsLayout.parametricEq;
+    final p = s.parametricEq;
+    final peqLen = min(p.bands.length, ParametricEqLayout.bandsLen);
+    data.setUint8(peq + ParametricEqLayout.enable, p.enable ? 1 : 0);
+    data.setFloat32(peq + ParametricEqLayout.preamp, p.preamp, le);
+    data.setUint32(peq + ParametricEqLayout.bandCount, peqLen, le);
+    for (var i = 0; i < peqLen; i++) {
+      final b =
+          peq + ParametricEqLayout.bands + i * ParametricEqBandLayout.SIZE;
+      final band = p.bands[i];
+      data.setInt32(b + ParametricEqBandLayout.type, band.type, le);
+      data.setFloat32(b + ParametricEqBandLayout.frequency, band.freq, le);
+      data.setFloat32(b + ParametricEqBandLayout.q, band.q, le);
+      data.setFloat32(b + ParametricEqBandLayout.gain, band.gain, le);
+    }
+
     return data;
   }
 }

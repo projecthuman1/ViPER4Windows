@@ -56,6 +56,7 @@
 
   <ItemGroup>
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="..\ViPER4WindowsAPO\ParametricEQ.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\ViPER.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\effects\*.cpp" />
     <ClCompile Include="..\ViPERDSP\viper\utils\*.cpp" />

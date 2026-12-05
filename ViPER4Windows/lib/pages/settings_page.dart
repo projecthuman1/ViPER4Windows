@@ -4,10 +4,13 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/auto_preset_service.dart';
+import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/backup_service.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/diagnostics_dialog.dart';
+import 'package:viper4windows/widgets/setup_wizard.dart';
 
 /// Keyboard shortcuts and settings backups.
 class SettingsPage extends StatefulWidget {
@@ -305,6 +308,45 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         const SizedBox(height: 16),
+        _card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _heading('Setup wizard'),
+              _sub(
+                'The short guide shown on first start: ViPER on your outputs, '
+                'a starting sound, headphone correction and the microphone.',
+              ),
+              Button(
+                onPressed: () async {
+                  final r = await showSetupWizard(context);
+                  if (r == WizardResult.openVoice) {
+                    openPageHook?.call(PageIndex.voice);
+                  }
+                },
+                child: const Text('Run setup wizard'),
+              ),
+            ],
+          ),
+        ),
+        _card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _heading('Diagnostics'),
+              _sub(
+                'Something not working? Create a report with your versions, '
+                'settings and the latest log lines, and attach it to a GitHub '
+                'issue. You see the whole report before saving it; your user '
+                'name and PC name are hidden.',
+              ),
+              Button(
+                onPressed: () => showDiagnosticsDialog(context),
+                child: const Text('Create diagnostics report...'),
+              ),
+            ],
+          ),
+        ),
         _card(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

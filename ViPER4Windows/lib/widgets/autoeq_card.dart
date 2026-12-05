@@ -62,6 +62,62 @@ class _AutoEqCardState extends State<AutoEqCard> {
     }
   }
 
+  /// Exact correction into the Parametric EQ (default).
+  Future<void> _applyParametric(AutoEqEntry e) async {
+    final state = context.read<ViperState>();
+    setState(() {
+      _busy = true;
+      _error = '';
+    });
+    try {
+      final r = await _svc.parametricFor(e);
+      state.update((s) {
+        s.parametricEq.enable = true;
+        s.parametricEq.preamp = r.preamp;
+        s.parametricEq.bands = r.bands;
+        s.parametricEq.source = 'AutoEq: ${e.name} (${e.source})';
+      });
+      _svc.rememberApplied(e);
+      _applied = '${e.name} (${e.source})';
+      final graphicOn = state.active.eq.enable;
+      if (mounted) {
+        displayInfoBar(
+          context,
+          duration: const Duration(seconds: 10),
+          builder: (ctx, close) => InfoBar(
+            title: Text(
+              'Correction for ${e.name} loaded into the Parametric EQ.',
+            ),
+            content: Text(
+              graphicOn
+                  ? 'The graphic equalizer is also on. If it holds an older '
+                        'correction, turn it off so it is not applied twice.'
+                  : 'Use the A/B button to compare.',
+            ),
+            severity: InfoBarSeverity.success,
+            action: graphicOn
+                ? Button(
+                    child: const Text('Turn graphic EQ off'),
+                    onPressed: () {
+                      state.update((s) => s.eq.enable = false);
+                      close();
+                    },
+                  )
+                : IconButton(
+                    icon: const Icon(FluentIcons.clear),
+                    onPressed: close,
+                  ),
+          ),
+        );
+      }
+    } catch (err) {
+      _error = 'Could not load the correction: $err';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Approximation on the 31-band graphic EQ (the 2.7 behaviour).
   Future<void> _apply(AutoEqEntry e) async {
     final state = context.read<ViperState>();
     setState(() {
@@ -123,9 +179,10 @@ class _AutoEqCardState extends State<AutoEqCard> {
           const SizedBox(height: 4),
           const Text(
             'Pick your headphones to load a measured correction that makes '
-            'them sound neutral. It sets the equalizer to 31 bands and '
-            'lowers the volume slightly so nothing distorts. Add bass or '
-            'other effects on top as you like.',
+            'them sound neutral. Load puts the exact correction into the '
+            'Parametric EQ below (it lowers the volume slightly so nothing '
+            'distorts); 31-band approximates it on the graphic equalizer. '
+            'Add bass or other effects on top as you like.',
             style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
           ),
           if (_applied.isNotEmpty) ...[
@@ -194,9 +251,19 @@ class _AutoEqCardState extends State<AutoEqCard> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          Button(
-                            onPressed: _busy ? null : () => _apply(e),
+                          FilledButton(
+                            onPressed: _busy ? null : () => _applyParametric(e),
                             child: const Text('Load'),
+                          ),
+                          const SizedBox(width: 6),
+                          Tooltip(
+                            message:
+                                'Approximate the correction on the 31-band '
+                                'graphic EQ instead (less exact).',
+                            child: Button(
+                              onPressed: _busy ? null : () => _apply(e),
+                              child: const Text('31-band'),
+                            ),
                           ),
                         ],
                       ),

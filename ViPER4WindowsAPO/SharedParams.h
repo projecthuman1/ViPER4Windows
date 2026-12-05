@@ -29,12 +29,44 @@ constexpr uint32_t kV4WMaxDelayMs = 1000;
 #pragma pack(pop)
 static_assert(sizeof(V4WHeader) == 24, "V4WHeader must be 24 bytes");
 
+// 2.9: parametric EQ (Equalizer APO / AutoEq style). It lives in the fork's
+// own code, not in ViPERDSP, so each settings slot is ViPERParams followed by
+// these values. The app writes the offsets by hand (viper_params_layout.dart,
+// ParametricEqLayout): keep in sync.
+struct V4WParametricEqBand {
+    int32_t type;       // 0 peak, 1 low shelf, 2 high shelf, 3 low pass, 4 high pass, 5 notch
+    float frequency;    // Hz
+    float q;
+    float gain;         // dB
+};
+
+struct V4WParametricEq {
+    bool enable;
+    float preamp;       // dB
+    uint32_t band_count;
+    V4WParametricEqBand bands[20];
+};
+
+struct V4WParamsSlot {
+    viper::ViPERParams viper;
+    V4WParametricEq peq;
+};
+
+static_assert(sizeof(V4WParametricEqBand) == 16, "layout");
+static_assert(offsetof(V4WParametricEq, preamp) == 4, "layout");
+static_assert(offsetof(V4WParametricEq, band_count) == 8, "layout");
+static_assert(offsetof(V4WParametricEq, bands) == 12, "layout");
+static_assert(sizeof(V4WParametricEq) == 332, "layout");
+static_assert(sizeof(viper::ViPERParams) == 1144, "ViPERDSP layout changed");
+static_assert(offsetof(V4WParamsSlot, peq) == 1144, "layout");
+static_assert(sizeof(V4WParamsSlot) == 1476, "layout");
+
 constexpr uint32_t kV4WSlotAOffset = sizeof(V4WHeader);
-constexpr uint32_t kV4WSlotBOffset = kV4WSlotAOffset + sizeof(viper::ViPERParams);
+constexpr uint32_t kV4WSlotBOffset = kV4WSlotAOffset + sizeof(V4WParamsSlot);
 
 static_assert(
-    kV4WSlotBOffset + sizeof(viper::ViPERParams) <= VIPER_PARAMS_SHM_SIZE,
-    "Two ViPERParams snapshots + V4WHeader must fit in shm_params"
+    kV4WSlotBOffset + sizeof(V4WParamsSlot) <= VIPER_PARAMS_SHM_SIZE,
+    "Two settings slots + V4WHeader must fit in shm_params"
 );
 
 #pragma pack(push, 4)

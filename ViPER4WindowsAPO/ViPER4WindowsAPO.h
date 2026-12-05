@@ -10,6 +10,7 @@
 #include <mutex>
 #include <vector>
 
+#include "ParametricEQ.h"
 #include "SharedParams.h"
 
 // {B5A2C3D4-E6F7-4A8B-9C0D-1E2F3A4B5C6D}
@@ -108,8 +109,10 @@ private:
     std::mutex engine_lock_;
     std::vector<float> process_buffer_;
 
-    std::atomic<viper::ViPERParams *> staged_params_{nullptr};
-    std::atomic<viper::ViPERParams *> consumed_params_{nullptr};
+    std::atomic<V4WParamsSlot *> staged_params_{nullptr};
+    std::atomic<V4WParamsSlot *> consumed_params_{nullptr};
+    // 2.9: parametric EQ, run just before the ViPER engine (engine_lock_).
+    ParametricEQ peq_;
     std::atomic<bool> staged_master_off_{false};
     // Set after the engine's effects were reset (master off, format change,
     // Reset()). ViPER::ApplyParams only re-applies groups that differ from

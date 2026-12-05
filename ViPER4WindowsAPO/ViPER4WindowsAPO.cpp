@@ -354,6 +354,8 @@ STDMETHODIMP CViPER4WindowsMFX::LockForProcess(
     if (engine_) {
         engine_->SetSamplingRate(sample_rate_);
         engine_->ResetAllEffects();
+        peq_.SetSamplingRate(sample_rate_);
+        peq_.Reset();
         force_full_apply_.store(true, std::memory_order_release);
         restage_params_.store(true, std::memory_order_release);
         process_buffer_.resize(max_frames_ * channel_count_);
@@ -451,14 +453,16 @@ CViPER4WindowsMFX::APOProcess(
             if (staged_master_off_.exchange(false, std::memory_order_acquire)) {
                 std::lock_guard<std::mutex> g(engine_lock_);
                 engine_->ResetAllEffects();
+                peq_.Reset();
                 force_full_apply_.store(true, std::memory_order_release);
             }
             auto *pending = staged_params_.exchange(nullptr, std::memory_order_acquire);
             if (pending) {
                 std::lock_guard<std::mutex> g(engine_lock_);
                 ApplyParamsToEngine(
-                    *pending, force_full_apply_.exchange(false, std::memory_order_acq_rel)
+                    pending->viper, force_full_apply_.exchange(false, std::memory_order_acq_rel)
                 );
+                peq_.ApplyFrom(pending->peq);
                 auto *prev =
                     consumed_params_.exchange(pending, std::memory_order_relaxed);
                 (void) prev;
@@ -499,6 +503,7 @@ CViPER4WindowsMFX::APOProcess(
                 float beforeSample = process_buffer_[0];
                 {
                     std::lock_guard<std::mutex> g(engine_lock_);
+                    peq_.Process(process_buffer_.data(), frame_count, channel_count_);
                     engine_->Process(process_buffer_, frame_count);
                 }
                 float afterSample = process_buffer_[0];
@@ -796,8 +801,8 @@ void CViPER4WindowsMFX::CheckAndApplyParams() {
     uint32_t active_index = hdr->active_index;
     uint32_t slot_off = (active_index == 0) ? kV4WSlotAOffset : kV4WSlotBOffset;
 
-    viper::ViPERParams snapshot;
-    memcpy(&snapshot, params_base_ + slot_off, sizeof(viper::ViPERParams));
+    V4WParamsSlot snapshot;
+    memcpy(&snapshot, params_base_ + slot_off, sizeof(V4WParamsSlot));
 
     master_enabled_.store(hdr->master_enabled != 0, std::memory_order_relaxed);
     {
@@ -808,7 +813,7 @@ void CViPER4WindowsMFX::CheckAndApplyParams() {
     delete consumed_params_.exchange(nullptr, std::memory_order_relaxed);
 
     if (hdr->master_enabled) {
-        auto *staged = new viper::ViPERParams(snapshot);
+        auto *staged = new V4WParamsSlot(snapshot);
         auto *prev = staged_params_.exchange(staged, std::memory_order_release);
         delete prev;
     } else {

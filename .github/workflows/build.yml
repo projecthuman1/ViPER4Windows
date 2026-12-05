@@ -1,0 +1,77 @@
+# Builds the driver, the app and the installer on every push, and runs the
+# tests. The installer is kept as a build artifact (Actions tab -> run ->
+# Artifacts). Nothing is published: releases are still made by hand.
+name: Build
+
+on:
+  push:
+    branches: [main, win11-fix-mixer-remaster]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Read version
+        shell: pwsh
+        run: |
+          $m = Select-String -Path ViPER4Windows/lib/app_version.dart -Pattern "kAppVersion = '([^']+)'"
+          $v = $m.Matches[0].Groups[1].Value
+          "APP_VERSION=$v" >> $env:GITHUB_ENV
+          "Version $v (CI build ${{ github.run_number }})"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - name: Build driver (APO + v4w-render)
+        shell: cmd
+        run: tools\build-driver-vs2022.bat %APP_VERSION% ${{ github.run_number }}
+
+      - name: Fetch ffmpeg (LGPL build, for Remaster File)
+        shell: pwsh
+        run: ./tools/fetch-ffmpeg.ps1
+
+      - name: Test app
+        working-directory: ViPER4Windows
+        run: |
+          flutter pub get
+          flutter test
+
+      - name: Build app
+        working-directory: ViPER4Windows
+        run: flutter build windows --release
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $default = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $default)) { choco install innosetup --no-progress -y | Out-Null }
+            $iscc = $default
+          } else { $iscc = $iscc.Source }
+          & $iscc /Q Installer/ViPER4Windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ViPER4Windows_Setup-${{ env.APP_VERSION }}-ci${{ github.run_number }}
+          path: build/installer/ViPER4Windows_Setup.exe
+          if-no-files-found: error
+          retention-days: 30

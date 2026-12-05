@@ -29,6 +29,8 @@ import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/status_indicator.dart';
 import 'package:viper4windows/widgets/level_meter.dart';
+import 'package:viper4windows/widgets/setup_wizard.dart';
+import 'package:viper4windows/main.dart' show isAutoStart;
 import 'package:window_manager/window_manager.dart';
 
 const _deepBg = Color(0xFF1A1A2E);
@@ -54,7 +56,8 @@ class _ViperAppState extends State<ViperApp> {
     return FluentApp(
       title: 'ViPER4Windows',
       debugShowCheckedModeBanner: false,
-      locale: _locale,
+      // English only for now (2.9); the zh translations stay in l10n.
+      locale: _locale ?? const Locale('en'),
       localizationsDelegates: const [
         S.delegate,
         GlobalMaterialLocalizations.delegate,
@@ -102,11 +105,20 @@ class _ShellState extends State<_Shell> with WindowListener {
     windowManager.setPreventClose(true);
     UpdateService.instance.addListener(_onUpdateChanged);
     quitAppHook = _quit;
+    openPageHook = (i) {
+      if (mounted) setState(() => _selectedIndex = i);
+    };
     HotkeyService.instance.onAction = _onHotkey;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) context.read<ViperState>().addListener(_onStateChanged);
+      if (!isAutoStart && !FirstRun.done) _runWizard();
     });
     _log.info('Shell initialized');
+  }
+
+  Future<void> _runWizard() async {
+    final r = await showSetupWizard(context);
+    if (r == WizardResult.openVoice) openPageHook?.call(PageIndex.voice);
   }
 
   bool _quitting = false;
@@ -687,8 +699,6 @@ class _ShellState extends State<_Shell> with WindowListener {
                     onPressed: () => _setCompact(true),
                   ),
                 ),
-                const SizedBox(width: 6),
-                _buildLanguageMenu(context),
                 const SizedBox(width: 8),
                 _buildMasterToggle(state, l),
                 const SizedBox(width: 8),
@@ -775,43 +785,6 @@ class _ShellState extends State<_Shell> with WindowListener {
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildLanguageMenu(BuildContext context) {
-    final locale = Localizations.localeOf(context);
-    final isChinese = locale.languageCode == 'zh';
-    final isSimplified = isChinese && locale.countryCode == 'CN';
-
-    return Tooltip(
-      message: 'Language / 语言',
-      child: DropDownButton(
-        leading: const Icon(FluentIcons.locale_language, size: 14),
-        title: Text(
-          isChinese ? '中文' : 'English',
-          style: const TextStyle(fontSize: 11),
-        ),
-        items: [
-          MenuFlyoutItem(
-            leading: const Icon(FluentIcons.locale_language, size: 14),
-            text: const Text('简体中文 / Simplified'),
-            selected: isSimplified,
-            onPressed: () => widget.onLocaleChanged(const Locale('zh', 'CN')),
-          ),
-          MenuFlyoutItem(
-            leading: const Icon(FluentIcons.locale_language, size: 14),
-            text: const Text('繁體中文 / Traditional'),
-            selected: isChinese && !isSimplified,
-            onPressed: () => widget.onLocaleChanged(const Locale('zh', 'TW')),
-          ),
-          MenuFlyoutItem(
-            leading: const Icon(FluentIcons.locale_language, size: 14),
-            text: const Text('English / 英文'),
-            selected: !isChinese,
-            onPressed: () => widget.onLocaleChanged(const Locale('en')),
-          ),
-        ],
       ),
     );
   }

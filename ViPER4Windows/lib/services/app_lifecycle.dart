@@ -6,3 +6,12 @@ Future<void> quitApp() async {
   final hook = quitAppHook;
   if (hook != null) await hook();
 }
+
+/// Opens a page of the main window by its navigation index. Set by the shell.
+void Function(int index)? openPageHook;
+
+/// Navigation indexes used outside the shell.
+abstract final class PageIndex {
+  static const voice = 6;
+  static const driver = 10;
+}

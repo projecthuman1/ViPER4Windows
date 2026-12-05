@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "../ViPER4WindowsAPO/ParametricEQ.h"
 #include "../ViPER4WindowsAPO/SharedParams.h"
 #include "ViPER.h"
 
@@ -125,7 +126,7 @@ bool WriteAll(HANDLE h, const void *src, DWORD size) {
 }
 
 // Load params + bulk data the app published.
-bool LoadSettings(ViPER &engine, bool *master_on) {
+bool LoadSettings(ViPER &engine, ParametricEQ &peq, bool *master_on) {
   HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, VIPER_PARAMS_SHM_NAME);
   if (!map) return false;
   auto *base =
@@ -140,14 +141,15 @@ bool LoadSettings(ViPER &engine, bool *master_on) {
     CloseHandle(map);
     return false;
   }
-  viper::ViPERParams params;
+  V4WParamsSlot slot;
   uint32_t off = hdr->active_index == 0 ? kV4WSlotAOffset : kV4WSlotBOffset;
-  memcpy(&params, base + off, sizeof(params));
+  memcpy(&slot, base + off, sizeof(slot));
   *master_on = hdr->master_enabled != 0;
   UnmapViewOfFile(base);
   CloseHandle(map);
 
-  engine.ApplyParams(params);
+  engine.ApplyParams(slot.viper);
+  peq.ApplyFrom(slot.peq);
 
   HANDLE bmap = OpenFileMappingW(FILE_MAP_READ, FALSE, VIPER_BULK_SHM_NAME);
   if (bmap) {
@@ -179,7 +181,7 @@ bool LoadSettings(ViPER &engine, bool *master_on) {
     CloseHandle(bmap);
   }
   // Re-apply so effects that depend on loaded kernels pick them up.
-  engine.ApplyParams(params);
+  engine.ApplyParams(slot.viper);
   return true;
 }
 
@@ -214,8 +216,10 @@ int wmain(int argc, wchar_t **argv) {
   auto engine = std::make_unique<ViPER>();
   engine->SetSamplingRate(kRate);
   engine->ResetAllEffects();
+  ParametricEQ peq;
+  peq.SetSamplingRate(kRate);
   bool master_on = true;
-  if (!LoadSettings(*engine, &master_on)) {
+  if (!LoadSettings(*engine, peq, &master_on)) {
     Fail("ViPER4Windows is not running (no settings in shared memory)");
     return 4;
   }
@@ -278,6 +282,7 @@ int wmain(int argc, wchar_t **argv) {
     uint32_t frames = got / (sizeof(float) * kChannels);
     if (frames == 0) break;
     std::vector<float> work(buf.begin(), buf.begin() + frames * kChannels);
+    peq.Process(work.data(), frames, kChannels);
     engine->Process(work, frames);
     if (!WriteAll(enc.pipe, work.data(), frames * kChannels * sizeof(float))) {
       write_failed = true;
