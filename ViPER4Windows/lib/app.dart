@@ -708,7 +708,13 @@ class _ShellState extends State<_Shell> with WindowListener {
           pane: NavigationPane(
             selected: _selectedIndex,
             onChanged: (i) => setState(() => _selectedIndex = i),
-            displayMode: PaneDisplayMode.compact,
+            // Always expanded, no menu toggle: switching modes moves the pane
+            // and pages in the widget tree, and Flutter's Windows accessibility
+            // bridge crashes on that update (AccessibilityBridge::
+            // CreateRemoveReparentedNodesUpdate, Flutter 3.47) when any app
+            // reads the UI tree.
+            displayMode: PaneDisplayMode.expanded,
+            toggleable: false,
             size: const NavigationPaneSize(compactWidth: 40, openWidth: 180),
             items: [
               PaneItem(
