@@ -78,6 +78,13 @@ class _ViperAppState extends State<ViperApp> {
         ),
         fontFamily: 'Inter',
       ),
+      // No accessibility tree. Flutter 3.47's Windows accessibility bridge
+      // crashes (null read in AccessibilityBridge::
+      // CreateRemoveReparentedNodesUpdate) whenever a widget moves in the
+      // tree while another app reads the UI, e.g. on resize or when the
+      // side pane changes. With the whole app excluded, the tree is just
+      // the root, so nothing can move. Screen readers see no controls.
+      builder: noSemanticsBuilder,
       home: _Shell(onLocaleChanged: _setLocale),
     );
   }
@@ -816,3 +823,8 @@ class _ShellState extends State<_Shell> with WindowListener {
     );
   }
 }
+
+/// Wraps the whole app (pages, dialogs, overlays) in [ExcludeSemantics]; see
+/// the note at FluentApp.builder.
+Widget noSemanticsBuilder(BuildContext context, Widget? child) =>
+    ExcludeSemantics(child: child ?? const SizedBox.shrink());
