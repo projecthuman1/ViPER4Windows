@@ -85,8 +85,10 @@ class _VoicePageState extends State<VoicePage> {
     final (color, text) = !installed
         ? (
             const Color(0xFFFFAB40),
-            'The ViPER Mic driver is not set up on this microphone yet. '
-                'Setting it up restarts Windows audio for a moment.',
+            'The ViPER Mic driver is not active on this microphone: not set '
+                'up yet, or Windows attached its own Voice Clarity effect, which '
+                'blocks it. Set up replaces Voice Clarity with ViPER (restored '
+                'if you remove ViPER) and restarts Windows audio for a moment.',
           )
         : st.apoActive
         ? (

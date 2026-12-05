@@ -1,5 +1,5 @@
 ﻿#define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.8.0"
+#define MyAppVersion "2.8.1"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 ; The APO DLL gets a new file name for every build, so an update never has to
@@ -290,7 +290,7 @@ begin
     '}' + #13#10 +
     '# Mic Mix: restore every microphone it was set up on' + #13#10 +
     '$micBk = "HKLM:\SOFTWARE\ViPER4Windows\MicMixBackup"' + #13#10 +
-    '$micNames = @("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5", "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13", "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5", "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5")' + #13#10 +
+    '$micNames = @("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5", "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13", "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5", "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5", "{9e6136e0-57ab-4949-b57a-3627be142855},100")' + #13#10 +
     'if (Test-Path $micBk) {' + #13#10 +
     '    foreach ($b in Get-ChildItem $micBk) {' + #13#10 +
     '        $fxPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\$($b.PSChildName)\FxProperties"' + #13#10 +

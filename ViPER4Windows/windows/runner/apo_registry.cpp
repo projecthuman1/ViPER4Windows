@@ -560,6 +560,10 @@ constexpr wchar_t kCaptureRoot[] =
     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture";
 constexpr wchar_t kMicMixClsid[] = L"{6F1E4B2A-9C3D-4E5F-8A7B-0C1D2E3F4A5B}";
 constexpr wchar_t kDisableSysFx[] = L"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+// Windows 11 effect packs (e.g. Microsoft "Voice Clarity") are attached to an
+// endpoint with this value; while it is set, Windows loads the pack's effects
+// and ignores the endpoint's own SFX entry, so the Mic Mix APO never runs.
+constexpr wchar_t kEffectPack[] = L"{9e6136e0-57ab-4949-b57a-3627be142855},100";
 constexpr wchar_t kMicBackupRoot[] = L"SOFTWARE\\ViPER4Windows\\MicMixBackup\\";
 
 std::wstring BareEndpointGuid(const std::wstring &id) {
@@ -649,6 +653,7 @@ const wchar_t *const kMicTouched[] = {
     L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13",
     L"{d3993a3f-99c2-4402-b5ec-a92a0367664b},5",
     kDisableSysFx,
+    kEffectPack,
 };
 
 bool IsMicMixInstalled(const std::wstring &endpoint) {
@@ -656,9 +661,16 @@ bool IsMicMixInstalled(const std::wstring &endpoint) {
       std::wstring(kCaptureRoot) + L"\\" + BareEndpointGuid(endpoint) + L"\\FxProperties";
   wchar_t v[64] = {};
   DWORD sz = sizeof(v);
-  return RegGetValueW(HKEY_LOCAL_MACHINE, fx_path.c_str(), kClsidSfx,
-                      RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, v, &sz) == ERROR_SUCCESS &&
-         _wcsicmp(v, kMicMixClsid) == 0;
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, fx_path.c_str(), kClsidSfx,
+                   RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, v, &sz) != ERROR_SUCCESS ||
+      _wcsicmp(v, kMicMixClsid) != 0) {
+    return false;
+  }
+  // An effect pack (re)attached by Windows overrides our entry: not working.
+  DWORD pack_sz = 0;
+  return RegGetValueW(HKEY_LOCAL_MACHINE, fx_path.c_str(), kEffectPack,
+                      RRF_RT_ANY | RRF_SUBKEY_WOW6464KEY, nullptr, nullptr, &pack_sz) !=
+         ERROR_SUCCESS;
 }
 
 bool InstallMicMix(const std::wstring &endpoint, std::wstring *err) {
@@ -690,11 +702,19 @@ bool InstallMicMix(const std::wstring &endpoint, std::wstring *err) {
       RegSetValueExW(bk, L"__absent", 0, REG_MULTI_SZ,
                      reinterpret_cast<const BYTE *>(absent.data()),
                      static_cast<DWORD>(absent.size() * sizeof(wchar_t)));
+    } else {
+      // Backup made by an older version: add the effect pack value once.
+      DWORD type = 0;
+      std::vector<BYTE> data, have;
+      if (ReadRaw(fx, kEffectPack, &type, &data) && !ReadRaw(bk, kEffectPack, &type, &have)) {
+        RegSetValueExW(bk, kEffectPack, 0, type, data.data(), static_cast<DWORD>(data.size()));
+      }
     }
     RegCloseKey(bk);
   }
 
   WriteSz(fx, kClsidSfx, kMicMixClsid);
+  RegDeleteValueW(fx, kEffectPack);  // let Windows use our SFX entry
   WriteMultiSzSingle(fx, kClsidCompositeSfx, kMicMixClsid);
   DWORD type = 0, sz = 0;
   if (RegQueryValueExW(fx, kModesSfx, nullptr, &type, nullptr, &sz) != ERROR_SUCCESS) {
