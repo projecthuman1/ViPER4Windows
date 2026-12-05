@@ -174,7 +174,11 @@ struct V4WVoiceHeader {
     float comp_gr_db;                 // 144 compressor gain reduction (dB, >= 0)
     uint32_t ns_active;               // 148 1 while noise suppression really runs
     uint32_t talking;                 // 152 1 while you are talking (with hold)
-    uint32_t _apo_reserved[3];        // 156
+    // Several streams can record the mic at once (one APO instance each);
+    // only the owner publishes levels and the monitor copy.
+    volatile uint32_t apo_owner;      // 156 instance id of the publisher
+    volatile uint32_t apo_owner_tick; // 160 its last GetTickCount
+    uint32_t _apo_reserved[1];        // 164
     // ---- monitor ring
     volatile int64_t mon_write_pos;   // 168 total frames written (monotonic)
     uint32_t mon_capacity;            // 176
@@ -184,6 +188,7 @@ struct V4WVoiceHeader {
 static_assert(sizeof(V4WVoiceHeader) <= kVoiceHeaderSize, "Voice header too big");
 static_assert(offsetof(V4WVoiceHeader, apo_heartbeat) == 112, "Voice layout");
 static_assert(offsetof(V4WVoiceHeader, mon_write_pos) == 168, "Voice layout");
+static_assert(offsetof(V4WVoiceHeader, apo_owner) == 156, "Voice layout");
 
 constexpr uint32_t kBulkHeaderSize = sizeof(ViPERBulkHeader);
 constexpr uint32_t kBulkDdcMaxPayload = kBulkDdcRegionSize - kBulkHeaderSize;

@@ -345,11 +345,22 @@ class VoiceService extends ChangeNotifier {
     }
   }
 
+  String _pushedMicId = '';
+  String _micId() => MixerService.instance.selectedMic?.id ?? '';
+
   Future<void> _pushMonitor() async {
+    _pushedMicId = _micId();
+    _log.info(
+      'monitor ${settings.monitor ? "on" : "off"} '
+      'device=${settings.monitorDevice ?? "default"}',
+    );
     try {
       await _channel.invokeMethod('setMonitor', {
         'enabled': settings.monitor,
         'deviceId': settings.monitorDevice ?? '',
+        // The mic is kept open while monitoring, so the ViPER Mic driver runs
+        // even when no other app records.
+        'micId': _micId(),
         'volume': settings.monitorVolume,
       });
     } on PlatformException catch (e) {
@@ -404,12 +415,30 @@ class VoiceService extends ChangeNotifier {
   Future<void> _poll() async {
     if (_polling) return;
     final ducking = settings.duck;
-    if (!hasListeners && !ducking) return;
+    if (!hasListeners && !ducking && !settings.monitor) return;
     _polling = true;
     try {
+      // The mixer finds the microphone after start-up / when it changes.
+      if (settings.monitor && _micId() != _pushedMicId) await _pushMonitor();
       try {
         final m = await _channel.invokeMapMethod<String, dynamic>('status');
-        if (m != null) status = VoiceStatus.fromMap(m);
+        if (m != null) {
+          final prev = status;
+          status = VoiceStatus.fromMap(m);
+          if (prev.monitorRunning != status.monitorRunning ||
+              prev.monitorError != status.monitorError) {
+            _log.info(
+              'monitor running=${status.monitorRunning} '
+              'error="${status.monitorError}"',
+            );
+          }
+          if (prev.apoActive != status.apoActive) {
+            _log.info(
+              'mic driver active=${status.apoActive} '
+              '(${status.rate} Hz, ${status.channels} ch)',
+            );
+          }
+        }
       } catch (_) {}
 
       if (ducking) {

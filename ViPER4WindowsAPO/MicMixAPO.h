@@ -88,6 +88,7 @@ private:
     uint8_t *vbase_ = nullptr;
     ULONGLONG last_voice_open_ = 0;
     uint32_t voice_seq_ = 0xFFFFFFFFu;
+    uint32_t voice_id_ = 1;  // nonzero, unique per instance
     VoiceChain voice_;
     VoiceStats vstats_;
     std::vector<float> mono_;

@@ -111,11 +111,12 @@ class Monitor {
  public:
   ~Monitor() { Stop(); }
 
-  void Start(const std::wstring &device_id, float gain) {
+  void Start(const std::wstring &device_id, const std::wstring &mic_id, float gain) {
     gain_.store(gain);
-    if (thread_.joinable() && device_id == device_id_) return;
+    if (thread_.joinable() && device_id == device_id_ && mic_id == mic_id_) return;
     Stop();
     device_id_ = device_id;
+    mic_id_ = mic_id;
     run_.store(true);
     thread_ = std::thread([this] { Loop(); });
   }
@@ -207,6 +208,27 @@ class Monitor {
     SetError("");
     running_.store(true);
 
+    // Keep the microphone open (data is discarded): the ViPER Mic driver only
+    // runs while something records, and it is what fills the monitor ring.
+    ComPtr<IMMDevice> mic;
+    ComPtr<IAudioClient> mic_client;
+    ComPtr<IAudioCaptureClient> mic_capture;
+    if (SUCCEEDED(mic_id_.empty() ? en->GetDefaultAudioEndpoint(eCapture, eConsole, &mic)
+                                  : en->GetDevice(mic_id_.c_str(), &mic)) &&
+        SUCCEEDED(mic->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                reinterpret_cast<void **>(mic_client.GetAddressOf())))) {
+      WAVEFORMATEX *mix = nullptr;
+      if (SUCCEEDED(mic_client->GetMixFormat(&mix)) &&
+          SUCCEEDED(mic_client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 200000, 0, mix, nullptr)) &&
+          SUCCEEDED(mic_client->GetService(IID_PPV_ARGS(&mic_capture)))) {
+        mic_client->Start();
+      } else {
+        mic_capture.Reset();
+      }
+      if (mix) CoTaskMemFree(mix);
+    }
+    if (!mic_capture) SetError("Can't open the microphone (Windows privacy settings?)");
+
     const auto *ring = reinterpret_cast<const float *>(g_base + kVoiceHeaderSize);
     const uint32_t cap = kVoiceMonitorCapacity;
     const int64_t target = rate * 30 / 1000;   // ~30 ms behind the APO
@@ -216,6 +238,16 @@ class Monitor {
     while (run_.load()) {
       WaitForSingleObject(ev, 200);
       if (h->mon_rate && h->mon_rate != rate) break;  // microphone rate changed
+      if (mic_capture) {
+        UINT32 packet = 0;
+        while (SUCCEEDED(mic_capture->GetNextPacketSize(&packet)) && packet > 0) {
+          BYTE *d = nullptr;
+          UINT32 got = 0;
+          DWORD flags = 0;
+          if (FAILED(mic_capture->GetBuffer(&d, &got, &flags, nullptr, nullptr))) break;
+          mic_capture->ReleaseBuffer(got);
+        }
+      }
       UINT32 pad = 0;
       if (FAILED(client->GetCurrentPadding(&pad))) {
         ok = false;
@@ -243,6 +275,7 @@ class Monitor {
       render->ReleaseBuffer(n, 0);
     }
     client->Stop();
+    if (mic_client) mic_client->Stop();
     CloseHandle(ev);
     running_.store(false);
     if (!ok) SetError("The output device stopped");
@@ -254,6 +287,7 @@ class Monitor {
   std::atomic<bool> running_{false};
   std::atomic<float> gain_{1.0f};
   std::wstring device_id_;
+  std::wstring mic_id_;  // kept open so the Mic driver runs; empty = default
   std::mutex mu_;
   std::string error_;
 };
@@ -320,7 +354,7 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
     const float gain = static_cast<float>(Num(*args, "volume", 1.0));
     h->monitor_enabled = on ? 1 : 0;
     if (on) {
-      g_monitor.Start(Widen(Str(*args, "deviceId")), gain);
+      g_monitor.Start(Widen(Str(*args, "deviceId")), Widen(Str(*args, "micId")), gain);
     } else {
       g_monitor.Stop();
     }

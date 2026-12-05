@@ -26,7 +26,14 @@ constexpr double kTargetLatencyFrames = kMicMixRate * 0.040;
 constexpr double kMaxLatencyFrames = kMicMixRate * 0.150;
 }  // namespace
 
-CViPER4WindowsMicMix::CViPER4WindowsMicMix() : CBaseAudioProcessingObject(RegProperties) {}
+namespace {
+volatile LONG g_next_voice_id = 0;
+}
+
+CViPER4WindowsMicMix::CViPER4WindowsMicMix()
+    : CBaseAudioProcessingObject(RegProperties),
+      voice_id_(static_cast<uint32_t>(InterlockedIncrement(&g_next_voice_id)) |
+                (GetCurrentProcessId() << 16)) {}
 
 CViPER4WindowsMicMix::~CViPER4WindowsMicMix() {
     Close();
@@ -154,7 +161,22 @@ void CViPER4WindowsMicMix::ProcessVoice(float *buf, UINT32 frames, UINT32 ch) {
     in_peak_hold_ = (std::max)(vstats_.in_peak, in_peak_hold_ * decay);
     out_peak_hold_ = (std::max)(vstats_.out_peak, out_peak_hold_ * decay);
 
-    vh->apo_heartbeat = GetTickCount64();
+    // Each app recording the mic gets its own APO instance, all processing the
+    // same voice. Only one (the owner) publishes, otherwise the monitor ring
+    // would be written twice as fast and play back garbled. Ownership moves
+    // on when the owner stops for 300 ms.
+    const ULONGLONG now64 = GetTickCount64();
+    const uint32_t now = static_cast<uint32_t>(now64);
+    auto *owner = reinterpret_cast<volatile LONG *>(&vh->apo_owner);
+    const LONG cur = *owner;
+    bool mine = cur == static_cast<LONG>(voice_id_);
+    if (!mine && (cur == 0 || now - vh->apo_owner_tick > 300)) {
+        mine = InterlockedCompareExchange(owner, static_cast<LONG>(voice_id_), cur) == cur;
+    }
+    if (!mine) return;
+    vh->apo_owner_tick = now;
+
+    vh->apo_heartbeat = now64;
     vh->apo_rate = rate_;
     vh->apo_channels = ch;
     vh->in_peak = in_peak_hold_;
