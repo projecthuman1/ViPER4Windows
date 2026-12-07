@@ -220,6 +220,17 @@ LSTATUS OpenOrCreateFxKey(const std::wstring &fx_path, REGSAM access,
     rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, fx_path.c_str(), 0, nullptr,
                          REG_OPTION_NON_VOLATILE, access | KEY_WOW64_64KEY,
                          nullptr, out_key, &dispo);
+    if (rc == ERROR_ACCESS_DENIED) {
+      // Some devices (e.g. USB wireless headset dongles) come without an
+      // FxProperties key, and the endpoint key above it is owned by the
+      // system, so admins may not add one. SeRestorePrivilege (enabled by
+      // EnableTakeOwnershipPrivileges) lets a backup/restore create bypass
+      // that check, the way Equalizer APO adds the key. The handle has full
+      // access; later opens fix the new key's ACL if they need to.
+      rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, fx_path.c_str(), 0, nullptr,
+                           REG_OPTION_BACKUP_RESTORE, KEY_ALL_ACCESS | KEY_WOW64_64KEY,
+                           nullptr, out_key, &dispo);
+    }
   }
   return rc;
 }
@@ -631,13 +642,30 @@ LSTATUS OpenMicFx(const std::wstring &guid, HKEY *key, std::wstring *err) {
   LSTATUS rc = OpenOrCreateFxKey(fx_path, KEY_SET_VALUE | KEY_QUERY_VALUE, key);
   if (rc == ERROR_ACCESS_DENIED) {
     std::wstring diag;
-    if (RewriteFxPropertiesAcl(fx_path, &diag) != ERROR_SUCCESS) {
+    LSTATUS acl_rc = RewriteFxPropertiesAcl(fx_path, &diag);
+    if (acl_rc == ERROR_FILE_NOT_FOUND) {
+      if (err)
+        *err = L"this microphone has no effects key (FxProperties) and Windows "
+               L"refused to create one (access denied)";
+      return ERROR_ACCESS_DENIED;
+    }
+    if (acl_rc != ERROR_SUCCESS) {
       if (err) *err = L"ACL rewrite failed: " + diag;
       return ERROR_ACCESS_DENIED;
     }
     rc = OpenOrCreateFxKey(fx_path, KEY_SET_VALUE | KEY_QUERY_VALUE, key);
   }
-  if (rc != ERROR_SUCCESS && err) *err = L"open mic FxProperties: " + FormatHr(rc);
+  if (rc != ERROR_SUCCESS && err) {
+    *err = L"open mic FxProperties: " + FormatHr(rc);
+    HKEY probe = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, fx_path.c_str(), 0, KEY_READ | KEY_WOW64_64KEY,
+                      &probe) == ERROR_FILE_NOT_FOUND) {
+      *err = L"this microphone has no effects key (FxProperties) and Windows "
+             L"refused to create one: " + FormatHr(rc);
+    } else if (probe) {
+      RegCloseKey(probe);
+    }
+  }
   return rc;
 }
 
