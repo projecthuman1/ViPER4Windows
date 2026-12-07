@@ -58,7 +58,7 @@ class ControlDispatch {
       'ERR usage: mixer <status|assign <exe> <channel|default>|'
       'live <channel> on|off|mic <channel> on|off|micvol <channel> <0-100>|'
       'streamvol <channel> <0-100>|you <channel> <0-100>|voice <0-200>|'
-      'stream on|off|stream out <name>|micin live|mute on|off|micin level <0-200>|'
+      'stream on|off|stream out <name>|micin passthrough|live|mute on|off|micin level <0-200>|'
       'micin device <name>|micin out <name|mix>|micmix on|off|install|remove>';
 
   List<String> _mixer(List<String> a) {
@@ -80,8 +80,8 @@ class ControlDispatch {
           'OK',
           'routing: ${m.enabled ? "on" : "off"}',
           'stream mix: ${m.streamEnabled ? "on" : "off"} -> ${m.deviceName(m.streamDeviceId)}',
-          'mic input: ${m.micInputDevice?.name ?? "(none)"} '
-              'level=${(m.micInput.volume * 100).round()}%${m.micInput.muted ? " (muted)" : ""} '
+          'mic input: ${m.micInput.passThrough ? "pass-through" : "cable"}, ${m.micInputDevice?.name ?? "(none)"} '
+              'level=${((m.micInput.passThrough ? m.voiceGain : m.micInput.volume) * 100).round()}%${m.micInput.muted ? " (muted)" : ""} '
               'live=${m.micInput.stream ? "on" : "off"} -> '
               '${m.micInput.streamDeviceId == null ? "stream mix" : m.deviceName(m.micInput.streamDeviceId)}'
               '${m.micInputLoops ? " (LOOP - blocked)" : ""}',
@@ -147,6 +147,10 @@ class ControlDispatch {
         // Microphone input channel.
         if (a.length < 2) return [_mixerUsage];
         switch (a[1]) {
+          case 'passthrough':
+            if (a.length < 3) return [_mixerUsage];
+            m.setMicInputPassThrough(a[2] == 'on');
+            return ['OK micin passthrough=${a[2]}'];
           case 'live':
             if (a.length < 3) return [_mixerUsage];
             m.setMicInputStream(a[2] == 'on');
