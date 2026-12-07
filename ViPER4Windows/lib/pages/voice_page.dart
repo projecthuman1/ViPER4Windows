@@ -88,9 +88,12 @@ class _VoicePageState extends State<VoicePage> {
         ? (
             const Color(0xFFFFAB40),
             'The ViPER Mic driver is not active on this microphone: not set '
-                'up yet, or Windows attached its own Voice Clarity effect, which '
-                'blocks it. Set up replaces Voice Clarity with ViPER (restored '
-                'if you remove ViPER) and restarts Windows audio for a moment.',
+                'up yet, set up by a version before 2.10 (click Set up again so '
+                'it also works with apps that bypass system audio processing, '
+                'like Discord), or Windows attached its own Voice Clarity '
+                'effect, which blocks it. Set up replaces Voice Clarity with '
+                'ViPER (restored if you remove ViPER) and restarts Windows '
+                'audio for a moment.',
           )
         : st.apoActive
         ? (

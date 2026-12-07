@@ -676,24 +676,91 @@ bool ReadRaw(HKEY k, const wchar_t *name, DWORD *type, std::vector<BYTE> *data) 
   return RegQueryValueExW(k, name, nullptr, type, data->data(), &sz) == ERROR_SUCCESS;
 }
 
+// 2.10: the mic effect is an endpoint effect (EFX). Windows runs EFX on every
+// stream of the microphone, also "raw" ones (e.g. Discord's "Bypass System
+// Audio Input Processing"), which skip stream effects (SFX).
+constexpr wchar_t kClsidEfx[] = L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7";
+constexpr wchar_t kClsidCompositeEfx[] = L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15";
+constexpr wchar_t kModesEfx[] = L"{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
+
 const wchar_t *const kMicTouched[] = {
     L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5",
     L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13",
     L"{d3993a3f-99c2-4402-b5ec-a92a0367664b},5",
     kDisableSysFx,
     kEffectPack,
+    kClsidEfx,
+    kClsidCompositeEfx,
+    kModesEfx,
 };
+
+std::vector<std::wstring> ReadMultiSz(HKEY k, const wchar_t *name) {
+  std::vector<std::wstring> out;
+  DWORD type = 0;
+  std::vector<BYTE> data;
+  if (!ReadRaw(k, name, &type, &data) || data.empty()) return out;
+  const wchar_t *p = reinterpret_cast<const wchar_t *>(data.data());
+  const wchar_t *end = p + data.size() / sizeof(wchar_t);
+  if (type == REG_SZ) {
+    if (*p) out.emplace_back(p, wcsnlen(p, end - p));
+    return out;
+  }
+  if (type != REG_MULTI_SZ) return out;
+  while (p < end && *p) {
+    size_t n = wcsnlen(p, end - p);
+    out.emplace_back(p, n);
+    p += n + 1;
+  }
+  return out;
+}
+
+LSTATUS WriteMultiSz(HKEY k, const wchar_t *name, const std::vector<std::wstring> &v) {
+  std::wstring buf;
+  for (auto &s : v) {
+    buf += s;
+    buf.push_back(L'\0');
+  }
+  buf.push_back(L'\0');
+  return RegSetValueExW(k, name, 0, REG_MULTI_SZ, reinterpret_cast<const BYTE *>(buf.data()),
+                        static_cast<DWORD>(buf.size() * sizeof(wchar_t)));
+}
+
+bool HasClsid(const std::vector<std::wstring> &v, const wchar_t *clsid) {
+  for (auto &s : v)
+    if (_wcsicmp(s.c_str(), clsid) == 0) return true;
+  return false;
+}
+
+std::vector<std::wstring> ReadAbsent(HKEY bk) {
+  return ReadMultiSz(bk, L"__absent");
+}
+
+// Puts back the original value of `name` from the backup (or removes it if
+// it did not exist before Set up).
+void RestoreMicValue(HKEY fx, HKEY bk, const wchar_t *name) {
+  DWORD type = 0;
+  std::vector<BYTE> data;
+  if (bk && ReadRaw(bk, name, &type, &data)) {
+    RegSetValueExW(fx, name, 0, type, data.data(), static_cast<DWORD>(data.size()));
+  } else {
+    RegDeleteValueW(fx, name);
+  }
+}
 
 bool IsMicMixInstalled(const std::wstring &endpoint) {
   std::wstring fx_path =
       std::wstring(kCaptureRoot) + L"\\" + BareEndpointGuid(endpoint) + L"\\FxProperties";
-  wchar_t v[64] = {};
-  DWORD sz = sizeof(v);
-  if (RegGetValueW(HKEY_LOCAL_MACHINE, fx_path.c_str(), kClsidSfx,
-                   RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, v, &sz) != ERROR_SUCCESS ||
-      _wcsicmp(v, kMicMixClsid) != 0) {
+  HKEY fx = nullptr;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, fx_path.c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+                    &fx) != ERROR_SUCCESS) {
     return false;
   }
+  const bool efx = HasClsid(ReadMultiSz(fx, kClsidCompositeEfx), kMicMixClsid) ||
+                   HasClsid(ReadMultiSz(fx, kClsidEfx), kMicMixClsid);
+  RegCloseKey(fx);
+  // A 2.9 install (stream effect only) counts as "not set up": Set up again
+  // moves it to the endpoint slot.
+  if (!efx) return false;
   // An effect pack (re)attached by Windows overrides our entry: not working.
   DWORD pack_sz = 0;
   return RegGetValueW(HKEY_LOCAL_MACHINE, fx_path.c_str(), kEffectPack,
@@ -737,17 +804,50 @@ bool InstallMicMix(const std::wstring &endpoint, std::wstring *err) {
       if (ReadRaw(fx, kEffectPack, &type, &data) && !ReadRaw(bk, kEffectPack, &type, &have)) {
         RegSetValueExW(bk, kEffectPack, 0, type, data.data(), static_cast<DWORD>(data.size()));
       }
+      // ...and the endpoint effect values (2.10), which older versions
+      // never changed, so the current ones are the originals.
+      auto absent = ReadAbsent(bk);
+      bool absent_changed = false;
+      for (auto *name : {kClsidEfx, kClsidCompositeEfx, kModesEfx}) {
+        if (ReadRaw(bk, name, &type, &have) || HasClsid(absent, name)) continue;
+        if (ReadRaw(fx, name, &type, &data)) {
+          RegSetValueExW(bk, name, 0, type, data.data(), static_cast<DWORD>(data.size()));
+        } else {
+          absent.emplace_back(name);
+          absent_changed = true;
+        }
+      }
+      if (absent_changed) WriteMultiSz(bk, L"__absent", absent);
     }
     RegCloseKey(bk);
   }
 
-  WriteSz(fx, kClsidSfx, kMicMixClsid);
-  RegDeleteValueW(fx, kEffectPack);  // let Windows use our SFX entry
-  WriteMultiSzSingle(fx, kClsidCompositeSfx, kMicMixClsid);
+  // Endpoint effect: keep any effect the device already has, ours last.
+  auto chain = ReadMultiSz(fx, kClsidCompositeEfx);
+  if (chain.empty()) chain = ReadMultiSz(fx, kClsidEfx);
+  chain.erase(std::remove_if(chain.begin(), chain.end(),
+                             [](const std::wstring &s) {
+                               return _wcsicmp(s.c_str(), kMicMixClsid) == 0;
+                             }),
+              chain.end());
+  chain.emplace_back(kMicMixClsid);
+  WriteMultiSz(fx, kClsidCompositeEfx, chain);
+  if (ReadMultiSz(fx, kClsidEfx).empty()) WriteSz(fx, kClsidEfx, kMicMixClsid);
   DWORD type = 0, sz = 0;
-  if (RegQueryValueExW(fx, kModesSfx, nullptr, &type, nullptr, &sz) != ERROR_SUCCESS) {
-    WriteMultiSzSingle(fx, kModesSfx, kDefaultMode);
+  if (RegQueryValueExW(fx, kModesEfx, nullptr, &type, nullptr, &sz) != ERROR_SUCCESS) {
+    WriteMultiSzSingle(fx, kModesEfx, kDefaultMode);
   }
+
+  // Not a stream effect any more (2.9 installed it there): it would run twice.
+  HKEY bk_read = nullptr;
+  RegOpenKeyExW(HKEY_LOCAL_MACHINE, bk_path.c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+                &bk_read);
+  if (HasClsid(ReadMultiSz(fx, kClsidSfx), kMicMixClsid)) RestoreMicValue(fx, bk_read, kClsidSfx);
+  if (HasClsid(ReadMultiSz(fx, kClsidCompositeSfx), kMicMixClsid))
+    RestoreMicValue(fx, bk_read, kClsidCompositeSfx);
+  if (bk_read) RegCloseKey(bk_read);
+
+  RegDeleteValueW(fx, kEffectPack);  // an effect pack would replace our entry
   RegDeleteValueW(fx, kDisableSysFx);  // "audio enhancements" must be on
   RegCloseKey(fx);
   return true;
@@ -783,10 +883,21 @@ bool UninstallMicMix(const std::wstring &endpoint, std::wstring *err) {
     }
     RegCloseKey(bk);
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, bk_path.c_str());
-  } else {
-    if (IsMicMixInstalled(endpoint)) {
-      RegDeleteValueW(fx, kClsidSfx);
-      RegDeleteValueW(fx, kClsidCompositeSfx);
+  }
+  {
+    // Whatever the backup said, none of our entries may stay behind.
+    for (auto *name : {kClsidSfx, kClsidCompositeSfx, kClsidEfx}) {
+      if (HasClsid(ReadMultiSz(fx, name), kMicMixClsid)) RegDeleteValueW(fx, name);
+    }
+    auto chain = ReadMultiSz(fx, kClsidCompositeEfx);
+    if (HasClsid(chain, kMicMixClsid)) {
+      chain.erase(std::remove_if(chain.begin(), chain.end(),
+                                 [](const std::wstring &s) {
+                                   return _wcsicmp(s.c_str(), kMicMixClsid) == 0;
+                                 }),
+                  chain.end());
+      if (chain.empty()) RegDeleteValueW(fx, kClsidCompositeEfx);
+      else WriteMultiSz(fx, kClsidCompositeEfx, chain);
     }
   }
   RegCloseKey(fx);
