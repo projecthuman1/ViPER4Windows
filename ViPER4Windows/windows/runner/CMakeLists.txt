@@ -62,3 +62,14 @@ set_target_properties(viper4windows_cli PROPERTIES
   OUTPUT_NAME "v4w-cli"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runner/$<CONFIG>"
 )
+
+# Windows text-to-speech helper (2.10), run by the app for each phrase
+add_executable(viper4windows_tts "v4w_tts.cpp")
+apply_standard_settings(viper4windows_tts)
+target_compile_definitions(viper4windows_tts PRIVATE "NOMINMAX" "UNICODE" "_UNICODE")
+target_link_libraries(viper4windows_tts PRIVATE "sapi.lib" "ole32.lib")
+set_target_properties(viper4windows_tts PROPERTIES
+  OUTPUT_NAME "v4w-tts"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runner/$<CONFIG>"
+)
+add_dependencies(${BINARY_NAME} viper4windows_tts)

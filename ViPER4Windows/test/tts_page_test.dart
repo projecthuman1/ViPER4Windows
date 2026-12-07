@@ -1,0 +1,34 @@
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/pages/tts_page.dart';
+import 'package:viper4windows/services/tts/tts_service.dart';
+
+void main() {
+  for (final width in [700.0, 1100.0]) {
+    testWidgets('text to speech page lays out at $width px', (t) async {
+      t.view.physicalSize = Size(width, 720);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      TtsService.instance.settings.recent = [
+        'Hello everyone',
+        'A much longer phrase that should be cut off with an ellipsis in the '
+            'recent list instead of overflowing',
+      ];
+      await t.pumpWidget(
+        FluentApp(theme: FluentThemeData.dark(), home: const TtsPage()),
+      );
+      await t.pump();
+      expect(find.text('Text to speech'), findsOneWidget);
+      expect(find.text('Speak'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      // Switch to each engine tab.
+      for (final label in ['TikTok', 'Piper (HQ, offline)', 'Windows']) {
+        await t.tap(find.text(label));
+        await t.pump();
+        expect(t.takeException(), isNull, reason: label);
+      }
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 5));
+    });
+  }
+}

@@ -1,5 +1,6 @@
 import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/mixer_service.dart';
+import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/models/viper_state.dart';
 
 class ControlDispatch {
@@ -20,6 +21,8 @@ class ControlDispatch {
         return _status();
       case 'mixer':
         return _mixer(tokens.sublist(1));
+      case 'say':
+        return _say(tokens.sublist(1));
       case 'quit':
         // Reply first, then save and exit (used by the installer).
         Future.delayed(const Duration(milliseconds: 200), quitApp);
@@ -27,6 +30,28 @@ class ControlDispatch {
       default:
         return ['ERR unknown command: ${tokens.first}'];
     }
+  }
+
+  /// 2.10: text to speech into the microphone.
+  List<String> _say(List<String> a) {
+    final tts = TtsService.instance;
+    if (a.isEmpty) {
+      return const ['ERR usage: say <text> | say --stop | say --repeat'];
+    }
+    if (a.length == 1 && a.first == '--stop') {
+      tts.stop();
+      return const ['stopped'];
+    }
+    if (a.length == 1 && a.first == '--repeat') {
+      if (tts.settings.recent.isEmpty) return const ['ERR nothing said yet'];
+      tts.repeatLast();
+      return ['saying: ${tts.settings.recent.first}'];
+    }
+    final v = tts.voice;
+    if (v == null) return const ['ERR pick a voice on the Text to speech page'];
+    final text = a.join(' ');
+    tts.speak(text);
+    return ['saying with ${v.engine.label} ${v.name}: $text'];
   }
 
   static const _mixerUsage =

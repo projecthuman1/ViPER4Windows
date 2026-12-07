@@ -47,6 +47,7 @@ Name: "addtopath"; Description: "Add v4w-cli to PATH (control ViPER4Windows from
 [Files]
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\v4w-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\ViPER4Windows\build\windows\x64\runner\Release\v4w-tts.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\flutter_windows.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\screen_retriever_windows_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\system_tray_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion

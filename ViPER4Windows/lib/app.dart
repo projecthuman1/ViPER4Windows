@@ -20,6 +20,8 @@ import 'package:viper4windows/pages/spatial_page.dart';
 import 'package:viper4windows/pages/tone_page.dart';
 import 'package:viper4windows/pages/updates_page.dart';
 import 'package:viper4windows/pages/voice_page.dart';
+import 'package:viper4windows/pages/tts_page.dart';
+import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
@@ -146,8 +148,8 @@ class _ShellState extends State<_Shell> with WindowListener {
     exit(0);
   }
 
-  // Index of the Updates pane: 5 items + 7th footer item.
-  static const _updatesIndex = 12;
+  // Index of the Updates pane: 5 items + 9th footer item.
+  static const _updatesIndex = 13;
   bool _updatePrompted = false;
 
   /// Opens the Updates page and checks GitHub now (manual check).
@@ -466,6 +468,13 @@ class _ShellState extends State<_Shell> with WindowListener {
         VoiceService.instance.toggleFx();
       case HotkeyAction.nextVoice:
         VoiceService.instance.nextFxPreset();
+      case HotkeyAction.ttsOpen:
+        _restoreWindow();
+        openPageHook?.call(PageIndex.tts);
+      case HotkeyAction.ttsRepeat:
+        TtsService.instance.repeatLast();
+      case HotkeyAction.ttsStop:
+        TtsService.instance.stop();
     }
   }
 
@@ -757,6 +766,7 @@ class _ShellState extends State<_Shell> with WindowListener {
             footerItems: [
               _nav(FluentIcons.slider, 'Mixer', const MixerPage()),
               _nav(FluentIcons.microphone, 'Voice', const VoicePage()),
+              _nav(FluentIcons.speech, 'Text to speech', const TtsPage()),
               _nav(
                 FluentIcons.music_in_collection_fill,
                 'Remaster File',

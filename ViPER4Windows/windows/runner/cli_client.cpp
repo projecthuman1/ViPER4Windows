@@ -51,7 +51,7 @@ void ErrLine(const std::string &s) {
 
 const std::set<std::string> &TopVerbs() {
   static const std::set<std::string> verbs = {
-      "preset", "master", "device", "status", "mixer", "quit", "help", "--help", "-h"};
+      "preset", "master", "device", "status", "mixer", "say", "quit", "help", "--help", "-h"};
   return verbs;
 }
 
@@ -99,6 +99,11 @@ const char kHelpText[] =
     "mixer micin live|mute on|off, level <0-200>, device <name>, out <name|mix>\n"
     "                            Microphone input channel\n"
     "mixer micmix on|off|install|remove   Mic mix switch / set up on the mic\n"
+    "\n"
+    "say <text>                  Speak text into your microphone (voice from\n"
+    "                            the Text to speech page)\n"
+    "say --stop                  Stop speaking\n"
+    "say --repeat                Say the last phrase again\n"
     "\n"
     "help, --help                Show this help\n"
     "\n"

@@ -13,5 +13,6 @@ void Function(int index)? openPageHook;
 /// Navigation indexes used outside the shell.
 abstract final class PageIndex {
   static const voice = 6;
-  static const driver = 10;
+  static const driver = 11;
+  static const tts = 7;
 }

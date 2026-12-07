@@ -14,7 +14,10 @@ enum HotkeyAction {
   muteMic('Mute/unmute the Microphone channel (Mixer)'),
   showWindow('Show the ViPER4Windows window'),
   voiceChanger('Turn the voice changer on/off'),
-  nextVoice('Next voice changer voice');
+  nextVoice('Next voice changer voice'),
+  ttsOpen('Text to speech: open the window to type'),
+  ttsRepeat('Text to speech: say the last phrase again'),
+  ttsStop('Text to speech: stop speaking');
 
   const HotkeyAction(this.label);
   final String label;
@@ -69,6 +72,9 @@ const _defaults = <HotkeyAction, HotkeyBinding>{
   ),
   HotkeyAction.voiceChanger: HotkeyBinding(modCtrl | modAlt, 0x43), // C
   HotkeyAction.nextVoice: HotkeyBinding(modCtrl | modAlt, 0x4E), // N
+  HotkeyAction.ttsOpen: HotkeyBinding(modCtrl | modAlt, 0x54), // T
+  HotkeyAction.ttsRepeat: HotkeyBinding(modCtrl | modAlt, 0x52), // R
+  HotkeyAction.ttsStop: HotkeyBinding(modCtrl | modAlt, 0x53), // S
 };
 
 const _named = <int, String>{

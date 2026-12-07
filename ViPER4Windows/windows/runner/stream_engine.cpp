@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -266,7 +267,76 @@ struct Source {
 // kMicSinkId, the Mic Mix ring buffer that the microphone APO reads.
 // ---------------------------------------------------------------------------
 constexpr wchar_t kMicSinkId[] = L"mic:";
+// "default:" plays to the current default playback device.
+constexpr wchar_t kDefaultSinkId[] = L"default:";
 std::atomic<float> g_mic_voice_gain{1.0f};
+
+// ---------------------------------------------------------------------------
+// Clips (2.10 text to speech): finished audio queued per output, mixed on top
+// of the app streams. 48 kHz stereo float.
+// ---------------------------------------------------------------------------
+class ClipStore {
+ public:
+  void Add(const std::wstring &sink, const float *pcm, size_t frames, float gain) {
+    std::lock_guard<std::mutex> g(lock_);
+    auto &q = queues_[sink];
+    const size_t at = q.data.size();
+    q.data.resize(at + frames * kChannels);
+    for (size_t i = 0; i < frames * kChannels; ++i) q.data[at + i] = pcm[i] * gain;
+  }
+
+  void Clear() {
+    std::lock_guard<std::mutex> g(lock_);
+    queues_.clear();
+  }
+
+  // Adds up to n frames of `sink`'s clips into mix.
+  void MixInto(const std::wstring &sink, std::vector<float> &mix, UINT32 n) {
+    std::lock_guard<std::mutex> g(lock_);
+    auto it = queues_.find(sink);
+    if (it == queues_.end()) return;
+    auto &q = it->second;
+    const size_t have = (q.data.size() - q.pos) / kChannels;
+    const size_t take = std::min<size_t>(n, have);
+    for (size_t i = 0; i < take * kChannels; ++i) mix[i] += q.data[q.pos + i];
+    q.pos += take * kChannels;
+    if (q.pos >= q.data.size()) queues_.erase(it);
+  }
+
+  std::vector<std::wstring> Pending() {
+    std::lock_guard<std::mutex> g(lock_);
+    std::vector<std::wstring> v;
+    for (auto &[k, q] : queues_) v.push_back(k);
+    return v;
+  }
+
+  void Drop(const std::wstring &sink) {
+    std::lock_guard<std::mutex> g(lock_);
+    queues_.erase(sink);
+  }
+
+  bool Has(const std::wstring &sink) {
+    std::lock_guard<std::mutex> g(lock_);
+    return queues_.count(sink) != 0;
+  }
+
+  // Seconds left, longest queue.
+  double Remaining() {
+    std::lock_guard<std::mutex> g(lock_);
+    size_t m = 0;
+    for (auto &[k, q] : queues_) m = std::max(m, (q.data.size() - q.pos) / kChannels);
+    return static_cast<double>(m) / kRate;
+  }
+
+ private:
+  struct Queue {
+    std::vector<float> data;
+    size_t pos = 0;
+  };
+  std::mutex lock_;
+  std::map<std::wstring, Queue> queues_;
+};
+ClipStore g_clips;
 
 struct Output {
   std::wstring device_id;
@@ -320,6 +390,7 @@ struct Output {
       s->fifo.erase(s->fifo.begin(), s->fifo.begin() + take * kChannels);
       if (take < n) s->primed = false;  // ran dry: rebuffer
     }
+    g_clips.MixInto(device_id, mix, n);
     for (auto &v : mix) v = std::clamp(v, -1.0f, 1.0f);
   }
 
@@ -333,7 +404,8 @@ struct Output {
       return false;
     }
     ComPtr<IMMDevice> dev;
-    hr = en->GetDevice(device_id.c_str(), &dev);
+    hr = device_id == kDefaultSinkId ? en->GetDefaultAudioEndpoint(eRender, eConsole, &dev)
+                                     : en->GetDevice(device_id.c_str(), &dev);
     if (FAILED(hr)) {
       error = "output device not found (disconnected?)";
       return false;
@@ -510,6 +582,12 @@ class Engine {
     return status_;
   }
 
+  // Wakes the audio thread after clips were queued.
+  void Kick() {
+    EnsureThread();
+    SetEvent(wake_);
+  }
+
  private:
   Engine() { wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
 
@@ -567,6 +645,22 @@ class Engine {
       }
       if (apply) Reconcile(outputs, want);
 
+      // Clips: open an output for each one that is playing, close outputs
+      // that only existed for a clip once it has finished.
+      for (auto &sink : g_clips.Pending()) {
+        auto &o = outputs[sink];
+        if (!o) {
+          o = std::make_unique<Output>();
+          o->device_id = sink;
+          o->is_mic = (sink == kMicSinkId);
+          if (!o->Start()) g_clips.Drop(sink);
+        }
+      }
+      for (auto it = outputs.begin(); it != outputs.end();) {
+        if (!wanted_.count(it->first) && !g_clips.Has(it->first)) it = outputs.erase(it);
+        else ++it;
+      }
+
       if (outputs.empty()) {
         if (task) {
           AvRevertMmThreadCharacteristicsStub(task);
@@ -599,9 +693,11 @@ class Engine {
 
   void Reconcile(std::map<std::wstring, std::unique_ptr<Output>> &outputs,
                  const DesiredConfig &want) {
-    // Remove outputs no longer wanted.
+    // Remove outputs no longer wanted (unless a clip still plays there).
+    wanted_.clear();
+    for (auto &[dev, s] : want) wanted_.insert(dev);
     for (auto it = outputs.begin(); it != outputs.end();) {
-      if (want.find(it->first) == want.end()) it = outputs.erase(it);
+      if (want.find(it->first) == want.end() && !g_clips.Has(it->first)) it = outputs.erase(it);
       else ++it;
     }
     for (auto &[dev, sources] : want) {
@@ -662,6 +758,7 @@ class Engine {
     status_ = EncodableValue(list);
   }
 
+  std::set<std::wstring> wanted_;  // audio thread only: outputs from the config
   std::mutex lock_;
   DesiredConfig desired_;
   bool dirty_ = false;
@@ -675,6 +772,48 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
   const auto &method = call.method_name();
   if (method == "status") {
     result->Success(Engine::Get().Status());
+    return;
+  }
+  if (method == "playClip") {
+    // { pcm: Float32List (48 kHz stereo), sinks: ["mic:", "default:"|id],
+    //   gains: [double per sink] }
+    const auto *args = std::get_if<EncodableMap>(call.arguments());
+    const std::vector<float> *pcm = nullptr;
+    const EncodableList *sinks = nullptr, *gains = nullptr;
+    if (args) {
+      auto p = args->find(EncodableValue("pcm"));
+      if (p != args->end()) pcm = std::get_if<std::vector<float>>(&p->second);
+      auto s = args->find(EncodableValue("sinks"));
+      if (s != args->end()) sinks = std::get_if<EncodableList>(&s->second);
+      auto g = args->find(EncodableValue("gains"));
+      if (g != args->end()) gains = std::get_if<EncodableList>(&g->second);
+    }
+    if (!pcm || !sinks) {
+      result->Error("ArgError", "pcm and sinks required");
+      return;
+    }
+    const size_t frames = pcm->size() / kChannels;
+    for (size_t i = 0; i < sinks->size(); ++i) {
+      auto *id = std::get_if<std::string>(&(*sinks)[i]);
+      if (!id || id->empty()) continue;
+      float gain = 1.0f;
+      if (gains && i < gains->size()) {
+        if (auto *d = std::get_if<double>(&(*gains)[i])) gain = static_cast<float>(*d);
+      }
+      g_clips.Add(Widen(*id), pcm->data(), frames, gain);
+    }
+    Engine::Get().Kick();
+    result->Success(EncodableValue(true));
+    return;
+  }
+  if (method == "stopClips") {
+    g_clips.Clear();
+    Engine::Get().Kick();
+    result->Success(EncodableValue(true));
+    return;
+  }
+  if (method == "clipRemaining") {
+    result->Success(EncodableValue(g_clips.Remaining()));
     return;
   }
   if (method == "setConfig") {

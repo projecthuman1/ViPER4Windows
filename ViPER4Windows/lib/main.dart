@@ -21,6 +21,7 @@ import 'package:viper4windows/services/settings_service.dart';
 import 'package:viper4windows/services/shared_memory_service.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
+import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/widgets/setup_wizard.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -105,6 +106,7 @@ void main(List<String> args) async {
   AutoPresetService.instance.start(viperState);
   unawaited(HotkeyService.instance.start());
   unawaited(VoiceService.instance.start());
+  unawaited(TtsService.instance.init());
 
   final dispatch = ControlDispatch(viperState);
   final pipeServer = ControlPipeServer(dispatch.dispatch);
