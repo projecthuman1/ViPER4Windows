@@ -64,4 +64,15 @@ void main() {
       voiceFxPresets.length,
     );
   });
+
+  test('voice-only noise blocking is on by default and saved', () {
+    final s = VoiceSettings();
+    expect(s.nsIsolate, isTrue);
+    expect(s.driverParams()['nsIsolate'], isTrue);
+    s.nsIsolate = false;
+    final copy = VoiceSettings()..load(s.toJson());
+    expect(copy.nsIsolate, isFalse);
+    // Settings saved by 2.9 (no key) get it on.
+    expect((VoiceSettings()..load({'ns': true})).nsIsolate, isTrue);
+  });
 }

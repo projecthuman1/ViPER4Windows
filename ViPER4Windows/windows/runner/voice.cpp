@@ -332,6 +332,7 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
     h->enabled = Flag(*args, "enabled", false) ? 1 : 0;
     h->ns_enabled = Flag(*args, "ns", false) ? 1 : 0;
     h->ns_amount = static_cast<float>(Num(*args, "nsAmount", 1.0));
+    h->ns_isolate = Flag(*args, "nsIsolate", true) ? 1 : 0;
     h->gate_enabled = Flag(*args, "gate", false) ? 1 : 0;
     h->gate_threshold_db = static_cast<float>(Num(*args, "gateThreshold", -45));
     h->comp_enabled = Flag(*args, "comp", false) ? 1 : 0;

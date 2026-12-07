@@ -15,6 +15,7 @@ struct VoiceParams {
     bool enabled = false;
     bool ns = false;
     float ns_amount = 1.0f;
+    bool ns_isolate = false;  // 2.10: mute everything that is not voice (claps, keys...)
     bool gate = false;
     float gate_threshold_db = -45.0f;
     bool comp = false;
@@ -89,6 +90,22 @@ private:
     std::vector<float> in_, out_, dry_, up_, den_;
     float prev_in_ = 0, prev_den_ = 0;
     float vad_ = 0;
+
+    // Voice isolation (2.10): RNNoise's voice probability drives a gate that
+    // mutes everything between words (claps, keys, clicks). The output is
+    // delayed kIsoLook blocks so the gate can open before a word starts.
+    static constexpr uint32_t kIsoLook = 2;
+    static constexpr uint32_t kIsoSlots = kIsoLook + 1;
+    void IsolateBlock();
+    std::vector<float> iso_ring_;        // kIsoSlots blocks of denoised audio
+    float iso_vad_[kIsoSlots] = {};      // voice probability of each block
+    float iso_rms_[kIsoSlots] = {};
+    uint32_t iso_w_ = 0;                 // slot of the newest block
+    float iso_next_vad_ = 0;             // vad of the frame after the newest
+    double iso_gain_ = 1;
+    uint32_t iso_hold_ = 0;              // blocks
+    double iso_speech_rms_ = 0.05;
+    bool iso_was_on_ = false;
 
     Biquad lowcut_, bass_, presence_, air_;
     VoiceFx fx_;

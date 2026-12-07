@@ -194,7 +194,8 @@ struct V4WVoiceHeader {
     float out_gain_db;         // 64
     uint32_t monitor_enabled;  // 68  APO copies the processed voice to the ring
     uint32_t params_seq;       // 72  bumped by the app after every change
-    uint32_t _app_reserved[9]; // 76
+    uint32_t ns_isolate;       // 76  2.10: mute everything that is not voice
+    uint32_t _app_reserved[8]; // 80
     // ---- APO -> app
     volatile uint64_t apo_heartbeat;  // 112 GetTickCount64() of the last process call
     uint32_t apo_rate;                // 120

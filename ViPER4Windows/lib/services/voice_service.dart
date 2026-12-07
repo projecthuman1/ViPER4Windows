@@ -14,6 +14,7 @@ class VoiceSettings {
   bool enabled = false;
   bool ns = true;
   double nsAmount = 1.0;
+  bool nsIsolate = true; // 2.10: block everything that is not voice
   bool gate = false;
   double gateThreshold = -50;
   bool comp = false;
@@ -43,6 +44,7 @@ class VoiceSettings {
     'enabled': enabled,
     'ns': ns,
     'nsAmount': nsAmount,
+    'nsIsolate': nsIsolate,
     'gate': gate,
     'gateThreshold': gateThreshold,
     'comp': comp,
@@ -71,6 +73,7 @@ class VoiceSettings {
     'enabled': enabled,
     'ns': ns,
     'nsAmount': nsAmount,
+    'nsIsolate': nsIsolate,
     'gate': gate,
     'gateThreshold': gateThreshold,
     'comp': comp,
@@ -93,6 +96,7 @@ class VoiceSettings {
     enabled = j['enabled'] as bool? ?? enabled;
     ns = j['ns'] as bool? ?? ns;
     nsAmount = _d(j['nsAmount'], nsAmount, 0, 1);
+    nsIsolate = j['nsIsolate'] as bool? ?? nsIsolate;
     gate = j['gate'] as bool? ?? gate;
     gateThreshold = _d(j['gateThreshold'], gateThreshold, -80, -10);
     comp = j['comp'] as bool? ?? comp;

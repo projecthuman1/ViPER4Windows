@@ -121,6 +121,7 @@ void CViPER4WindowsMicMix::ProcessVoice(float *buf, UINT32 frames, UINT32 ch) {
         p.enabled = vh->enabled != 0;
         p.ns = vh->ns_enabled != 0;
         p.ns_amount = vh->ns_amount;
+        p.ns_isolate = vh->ns_isolate != 0;
         p.gate = vh->gate_enabled != 0;
         p.gate_threshold_db = vh->gate_threshold_db;
         p.comp = vh->comp_enabled != 0;

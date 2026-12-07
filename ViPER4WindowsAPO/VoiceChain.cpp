@@ -38,6 +38,7 @@ void VoiceChain::Prepare(uint32_t rate) {
     dry_.assign(b, 0.f);
     up_.assign(kRnFrame, 0.f);
     den_.assign(kRnFrame, 0.f);
+    iso_ring_.assign(b * kIsoSlots, 0.f);
     fx_.Prepare(rate_);
     ResetState();
     SetParams(p_);
@@ -50,6 +51,8 @@ void VoiceChain::ResetState() {
     std::fill(dry_.begin(), dry_.end(), 0.f);
     prev_in_ = prev_den_ = 0;
     vad_ = 0;
+    iso_was_on_ = false;
+    iso_next_vad_ = 0;
     for (Biquad *q : {&lowcut_, &bass_, &presence_, &air_}) q->z1 = q->z2 = 0;
     gate_env_ = 0;
     gate_gain_ = 1;
@@ -148,7 +151,111 @@ void VoiceChain::DenoiseBlock() {
         out_[i] = wet * amt + dry_[i] * (1 - amt);
     }
     prev_den_ = den_[kRnFrame - 1];
+    // Before dry_ moves on: it is the input frame whose denoised audio is in
+    // out_ now.
+    if (p_.ns_isolate) {
+        IsolateBlock();
+    } else {
+        iso_was_on_ = false;
+    }
     std::copy(in_.begin(), in_.end(), dry_.begin());
+}
+
+// out_ holds the newest denoised block, whose voice probability is the vad
+// RNNoise returned for the previous frame (its output lags by one frame); vad_
+// is already the next frame's. Replaces out_ with the block kIsoLook blocks
+// older, gated.
+void VoiceChain::IsolateBlock() {
+    const uint32_t n = block_;
+    if (!iso_was_on_) {
+        std::fill(iso_ring_.begin(), iso_ring_.end(), 0.f);
+        std::fill(std::begin(iso_vad_), std::end(iso_vad_), 0.f);
+        std::fill(std::begin(iso_rms_), std::end(iso_rms_), 0.f);
+        iso_gain_ = 0;
+        iso_hold_ = 0;
+        iso_was_on_ = true;
+    }
+    constexpr double kFloor = 0.001;          // -60 dB
+    constexpr float kVoice = 0.5f, kNoVoice = 0.2f;
+    constexpr uint32_t kHoldBlocks = 10;      // 100 ms: word endings
+
+    // Store the newest block.
+    iso_w_ = (iso_w_ + 1) % kIsoSlots;
+    float *slot = iso_ring_.data() + static_cast<size_t>(iso_w_) * n;
+    double e = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        slot[i] = out_[i];
+        e += static_cast<double>(out_[i]) * out_[i];
+    }
+    iso_rms_[iso_w_] = static_cast<float>(std::sqrt(e / n));
+    iso_vad_[iso_w_] = iso_next_vad_;
+    iso_next_vad_ = vad_;
+
+    // Emit the oldest one.
+    const uint32_t o = (iso_w_ + 1) % kIsoSlots;
+    const uint32_t o2 = (o + 1) % kIsoSlots;  // the block after it
+    // Voice frames from this block on (this one, the lookahead ones and the
+    // frame RNNoise just analysed). A word gives several in a row; a clap or
+    // a knock that half-fools RNNoise gives one short blip.
+    // Words start quietly, so RNNoise is unsure for a frame or two: count
+    // frames that are probably voice (>= 0.3) and want one that clearly is.
+    int likely = vad_ >= 0.3f ? 1 : 0;
+    float vmax = vad_;
+    for (uint32_t k = 0; k < kIsoSlots; ++k) {
+        const float v = iso_vad_[(o + k) % kIsoSlots];
+        likely += v >= 0.3f;
+        vmax = std::max(vmax, v);
+    }
+    const int voice_frames = vmax >= 0.6f ? likely : 0;
+    const float v0 = iso_vad_[o];
+    const double rms0 = iso_rms_[o];
+    const bool open_now = iso_gain_ > 0.5;
+
+    if (v0 >= 0.8f && rms0 > 1e-4) iso_speech_rms_ += 0.03 * (rms0 - iso_speech_rms_);
+
+    double target = kFloor;
+    bool hard = false;
+    if (voice_frames >= 2 || (v0 >= kVoice && open_now)) {
+        target = 1;
+        iso_hold_ = kHoldBlocks;
+        // A loud non-voice sound right before a word (a clap, then talking)
+        // still gets muted.
+        if (v0 < kNoVoice && rms0 > iso_speech_rms_ * 1.5) {
+            target = kFloor;
+            hard = true;
+        }
+    } else if (iso_hold_ > 0) {
+        --iso_hold_;
+        target = 1;
+        // Between words: anything that is not clearly voice and louder than
+        // a fading word ending is a clap / knock / key.
+        const bool loud0 = v0 < kVoice && rms0 > iso_speech_rms_ * 0.5;
+        const bool loud1 = iso_vad_[o2] < kVoice && iso_rms_[o2] > iso_speech_rms_ * 0.5;
+        if (loud0 || loud1) {
+            target = kFloor;
+            hard = true;
+            iso_hold_ = 0;
+        }
+    }
+
+    const double g0 = iso_gain_;
+    double g1 = target;
+    uint32_t ramp = n;
+    if (target < g0) {
+        if (hard) {
+            ramp = std::min<uint32_t>(n, rate_ / 1000 + 1);  // ~1 ms
+        } else {
+            g1 = std::max(target, g0 * 0.5);  // release: -6 dB per 10 ms
+        }
+    } else {
+        ramp = std::min<uint32_t>(n, rate_ / 200 + 1);  // open in ~5 ms
+    }
+    const float *src = iso_ring_.data() + static_cast<size_t>(o) * n;
+    for (uint32_t i = 0; i < n; ++i) {
+        const double g = i < ramp ? g0 + (g1 - g0) * (i + 1) / ramp : g1;
+        out_[i] = static_cast<float>(src[i] * g);
+    }
+    iso_gain_ = g1;
 }
 
 // Sample in, sample out, delayed by one block.

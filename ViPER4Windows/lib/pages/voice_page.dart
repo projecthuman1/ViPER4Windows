@@ -562,6 +562,26 @@ class _VoicePageState extends State<VoicePage> {
               unit: '%',
               onChanged: (v) => _voice.update((x) => x.nsAmount = v / 100),
             ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Voice only: also block claps, keyboard clicks, knocks '
+                    'and anything else that is not your voice (adds 20 ms '
+                    'delay).',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                ToggleSwitch(
+                  checked: s.nsIsolate,
+                  onChanged: s.enabled && s.ns
+                      ? (v) => _voice.update((x) => x.nsIsolate = v)
+                      : null,
+                ),
+              ],
+            ),
           ],
         ),
       ),
