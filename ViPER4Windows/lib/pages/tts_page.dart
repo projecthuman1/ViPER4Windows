@@ -139,26 +139,83 @@ class _TtsPageState extends State<TtsPage> {
     style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
   );
 
-  Widget _setupNote() => _card(
-    child: Row(
-      children: [
-        const Icon(FluentIcons.warning, color: Color(0xFFFFAB40)),
-        const SizedBox(width: 10),
-        const Expanded(
-          child: Text(
-            'The ViPER Mic driver is not set up on your microphone yet, so '
-            'others will not hear the speech. Click Set up on the Voice page.',
-            style: TextStyle(fontSize: 12),
+  String? _setupError;
+
+  Future<void> _setUpMic() async {
+    setState(() => _setupError = null);
+    final err = await _mixer.installMicMix();
+    if (!mounted) return;
+    setState(() => _setupError = err);
+    if (err == null) {
+      displayInfoBar(
+        context,
+        builder: (ctx, close) => InfoBar(
+          title: const Text('Mic is set up'),
+          content: const Text(
+            'Text to speech now goes into your microphone. Apps that already '
+            'had the mic open (Discord...) may need to rejoin the call.',
+          ),
+          severity: InfoBarSeverity.success,
+          action: IconButton(
+            icon: const Icon(FluentIcons.clear),
+            onPressed: close,
           ),
         ),
-        const SizedBox(width: 10),
-        Button(
-          onPressed: () => openPageHook?.call(PageIndex.voice),
-          child: const Text('Open Voice'),
-        ),
-      ],
-    ),
-  );
+      );
+    }
+  }
+
+  Widget _setupNote() {
+    final mic = _mixer.selectedMic;
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(FluentIcons.warning, color: Color(0xFFFFAB40)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  mic == null
+                      ? 'No microphone found. Plug one in to speak into the mic.'
+                      : 'The ViPER Mic driver is not set up on "${mic.name}" yet, '
+                            'so others will not hear the speech. Set it up once '
+                            '(takes a few seconds, no restart).',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              const SizedBox(width: 10),
+              if (_mixer.micBusy)
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: ProgressRing(strokeWidth: 2.5),
+                )
+              else
+                FilledButton(
+                  onPressed: mic == null ? null : _setUpMic,
+                  child: const Text('Set up mic'),
+                ),
+              const SizedBox(width: 8),
+              Button(
+                onPressed: () => openPageHook?.call(PageIndex.voice),
+                child: const Text('Open Voice'),
+              ),
+            ],
+          ),
+          if (_setupError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, left: 30),
+              child: Text(
+                'Setup failed: $_setupError',
+                style: const TextStyle(fontSize: 12, color: Color(0xFFFF5252)),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _speakCard() {
     final status = _tts.busy

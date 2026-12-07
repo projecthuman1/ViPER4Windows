@@ -20,6 +20,9 @@ void main() {
       await t.pump();
       expect(find.text('Text to speech'), findsOneWidget);
       expect(find.text('Speak'), findsOneWidget);
+      // Mic not set up in tests: the note offers setting it up right here.
+      expect(find.text('Set up mic'), findsOneWidget);
+      expect(find.text('Open Voice'), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.scrollUntilVisible(
         find.text('Clear'),
