@@ -344,6 +344,21 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
     h->eq_presence_db = static_cast<float>(Num(*args, "presence", 0));
     h->eq_air_db = static_cast<float>(Num(*args, "air", 0));
     h->out_gain_db = static_cast<float>(Num(*args, "outGain", 0));
+    // 2.10 voice changer
+    h->fx_enabled = Flag(*args, "fxOn", false) ? 1 : 0;
+    h->fx_pitch = static_cast<float>(Num(*args, "fxPitch", 0));
+    h->fx_ring_hz = static_cast<float>(Num(*args, "fxRingHz", 0));
+    h->fx_ring_mix = static_cast<float>(Num(*args, "fxRingMix", 1));
+    h->fx_wobble = static_cast<float>(Num(*args, "fxWobble", 0));
+    h->fx_crush = static_cast<float>(Num(*args, "fxCrush", 0));
+    h->fx_band = static_cast<uint32_t>(Num(*args, "fxBand", 0));
+    h->fx_drive = static_cast<float>(Num(*args, "fxDrive", 0));
+    h->fx_echo_ms = static_cast<float>(Num(*args, "fxEchoMs", 0));
+    h->fx_echo_fb = static_cast<float>(Num(*args, "fxEchoFb", 0.3));
+    h->fx_echo_mix = static_cast<float>(Num(*args, "fxEchoMix", 0.4));
+    h->fx_reverb = static_cast<float>(Num(*args, "fxReverb", 0));
+    h->fx_dry = static_cast<float>(Num(*args, "fxDry", 0));
+    h->fx_gain_db = static_cast<float>(Num(*args, "fxGain", 0));
     MemoryBarrier();
     h->params_seq = h->params_seq + 1;
     result->Success(EncodableValue(true));

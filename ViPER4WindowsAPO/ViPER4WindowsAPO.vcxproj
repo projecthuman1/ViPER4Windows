@@ -95,6 +95,7 @@
     <ClCompile Include="ViPER4WindowsAPO.cpp" />
     <ClCompile Include="MicMixAPO.cpp" />
     <ClCompile Include="VoiceChain.cpp" />
+    <ClCompile Include="VoiceFx.cpp" />
     <ClCompile Include="ParametricEQ.cpp" />
     <ClCompile Include="third_party\rnnoise\src\denoise.c" />
     <ClCompile Include="third_party\rnnoise\src\rnn.c" />

@@ -38,6 +38,7 @@ void VoiceChain::Prepare(uint32_t rate) {
     dry_.assign(b, 0.f);
     up_.assign(kRnFrame, 0.f);
     den_.assign(kRnFrame, 0.f);
+    fx_.Prepare(rate_);
     ResetState();
     SetParams(p_);
 }
@@ -227,6 +228,7 @@ void VoiceChain::Process(float *x, uint32_t n, VoiceStats &st) {
                 max_gr = std::max(max_gr, comp_gr_);
                 v *= DbToLin(-gr) * makeup;
             }
+            if (fx_.On()) v = fx_.Run(static_cast<float>(v));
             v *= out_gain;
             // Soft safety limit (keeps peaks below 0 dBFS).
             if (v > 0.95) v = 0.95 + 0.05 * std::tanh((v - 0.95) / 0.05);

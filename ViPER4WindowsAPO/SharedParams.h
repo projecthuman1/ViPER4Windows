@@ -215,12 +215,31 @@ struct V4WVoiceHeader {
     volatile int64_t mon_write_pos;   // 168 total frames written (monotonic)
     uint32_t mon_capacity;            // 176
     uint32_t mon_rate;                // 180
+    // ---- app -> APO, 2.10 voice changer (VoiceFx); read with params_seq
+    uint32_t fx_enabled;              // 184
+    float fx_pitch;                   // 188 semitones
+    float fx_ring_hz;                 // 192 0 = off
+    float fx_ring_mix;                // 196
+    float fx_wobble;                  // 200
+    float fx_crush;                   // 204
+    uint32_t fx_band;                 // 208 0 none, 1 phone, 2 radio, 3 megaphone, 4 muffled
+    float fx_drive;                   // 212
+    float fx_echo_ms;                 // 216
+    float fx_echo_fb;                 // 220
+    float fx_echo_mix;                // 224
+    float fx_reverb;                  // 228
+    float fx_dry;                     // 232
+    float fx_gain_db;                 // 236
+    uint32_t _fx_reserved[4];         // 240
 };
 #pragma pack(pop)
 static_assert(sizeof(V4WVoiceHeader) <= kVoiceHeaderSize, "Voice header too big");
 static_assert(offsetof(V4WVoiceHeader, apo_heartbeat) == 112, "Voice layout");
 static_assert(offsetof(V4WVoiceHeader, mon_write_pos) == 168, "Voice layout");
 static_assert(offsetof(V4WVoiceHeader, apo_owner) == 156, "Voice layout");
+static_assert(offsetof(V4WVoiceHeader, fx_enabled) == 184, "Voice layout");
+static_assert(offsetof(V4WVoiceHeader, fx_gain_db) == 236, "Voice layout");
+static_assert(sizeof(V4WVoiceHeader) == 256, "Voice layout");
 
 constexpr uint32_t kBulkHeaderSize = sizeof(ViPERBulkHeader);
 constexpr uint32_t kBulkDdcMaxPayload = kBulkDdcRegionSize - kBulkHeaderSize;

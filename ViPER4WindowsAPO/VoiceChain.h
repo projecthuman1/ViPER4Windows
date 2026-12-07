@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "VoiceFx.h"
+
 struct DenoiseState;
 
 struct VoiceParams {
@@ -51,6 +53,9 @@ public:
     // Call when the parameters changed (recomputes filters). Not allocating.
     void SetParams(const VoiceParams &p);
 
+    // Voice changer settings (2.10). Not allocating.
+    void SetFx(const VoiceFxParams &p) { fx_.SetParams(p); }
+
     // In place, mono. Updates stats (peaks are the max of this call).
     void Process(float *x, uint32_t n, VoiceStats &st);
 
@@ -86,6 +91,7 @@ private:
     float vad_ = 0;
 
     Biquad lowcut_, bass_, presence_, air_;
+    VoiceFx fx_;
 
     // gate
     double gate_env_ = 0, gate_gain_ = 1;

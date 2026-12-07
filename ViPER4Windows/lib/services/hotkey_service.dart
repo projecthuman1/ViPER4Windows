@@ -12,7 +12,9 @@ enum HotkeyAction {
   nextPreset('Next preset'),
   previousPreset('Previous preset'),
   muteMic('Mute/unmute the Microphone channel (Mixer)'),
-  showWindow('Show the ViPER4Windows window');
+  showWindow('Show the ViPER4Windows window'),
+  voiceChanger('Turn the voice changer on/off'),
+  nextVoice('Next voice changer voice');
 
   const HotkeyAction(this.label);
   final String label;
@@ -65,6 +67,8 @@ const _defaults = <HotkeyAction, HotkeyBinding>{
     0x4F, // O
     enabled: false,
   ),
+  HotkeyAction.voiceChanger: HotkeyBinding(modCtrl | modAlt, 0x43), // C
+  HotkeyAction.nextVoice: HotkeyBinding(modCtrl | modAlt, 0x4E), // N
 };
 
 const _named = <int, String>{

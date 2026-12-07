@@ -24,6 +24,7 @@ import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/mixer_service.dart';
+import 'package:viper4windows/services/voice_service.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:viper4windows/services/ui_prefs.dart';
 import 'package:viper4windows/services/update_service.dart';
@@ -461,6 +462,10 @@ class _ShellState extends State<_Shell> with WindowListener {
         mixer.setMicInputMuted(!mixer.micInput.muted);
       case HotkeyAction.showWindow:
         _restoreWindow();
+      case HotkeyAction.voiceChanger:
+        VoiceService.instance.toggleFx();
+      case HotkeyAction.nextVoice:
+        VoiceService.instance.nextFxPreset();
     }
   }
 

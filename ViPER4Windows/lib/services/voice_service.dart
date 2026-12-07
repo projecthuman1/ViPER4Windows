@@ -37,6 +37,8 @@ class VoiceSettings {
   double duckAmount = 12; // dB
   Set<String> duckChannels = {'game', 'media'};
 
+  final fx = VoiceFxSettings();
+
   Map<String, dynamic> toJson() => {
     'enabled': enabled,
     'ns': ns,
@@ -61,6 +63,7 @@ class VoiceSettings {
     'duckOnChat': duckOnChat,
     'duckAmount': duckAmount,
     'duckChannels': duckChannels.toList(),
+    'fx': fx.toJson(),
   };
 
   /// The part the driver needs.
@@ -80,6 +83,7 @@ class VoiceSettings {
     'presence': presence,
     'air': air,
     'outGain': outGain,
+    ...fx.driverParams(),
   };
 
   static double _d(Object? v, double def, double lo, double hi) =>
@@ -110,8 +114,182 @@ class VoiceSettings {
     duckAmount = _d(j['duckAmount'], duckAmount, 1, 40);
     final ch = j['duckChannels'];
     if (ch is List) duckChannels = ch.whereType<String>().toSet();
+    final f = j['fx'];
+    if (f is Map) fx.load(f);
   }
 }
+
+/// Voice changer (2.10): settings for the driver's VoiceFx stage, which runs
+/// after the cleanup effects.
+class VoiceFxSettings {
+  bool on = false;
+  String preset = ''; // name of the preset last picked ('' = custom)
+  double pitch = 0; // semitones
+  double ringHz = 0; // 0 = off
+  double ringMix = 1;
+  double wobble = 0;
+  double crush = 0;
+  int band = 0; // 0 none, 1 phone, 2 radio, 3 megaphone, 4 muffled
+  double drive = 0;
+  double echoMs = 0; // 0 = off
+  double echoFb = 0.3;
+  double echoMix = 0.4;
+  double reverb = 0;
+  double dry = 0;
+  double gain = 0; // dB
+
+  static const bandNames = ['None', 'Phone', 'Radio', 'Megaphone', 'Muffled'];
+
+  Map<String, dynamic> toJson() => {
+    'on': on,
+    'preset': preset,
+    'pitch': pitch,
+    'ringHz': ringHz,
+    'ringMix': ringMix,
+    'wobble': wobble,
+    'crush': crush,
+    'band': band,
+    'drive': drive,
+    'echoMs': echoMs,
+    'echoFb': echoFb,
+    'echoMix': echoMix,
+    'reverb': reverb,
+    'dry': dry,
+    'gain': gain,
+  };
+
+  static double _d(Object? v, double def, double lo, double hi) =>
+      ((v as num?)?.toDouble() ?? def).clamp(lo, hi);
+
+  void load(Map j) {
+    on = j['on'] as bool? ?? on;
+    preset = j['preset'] as String? ?? preset;
+    pitch = _d(j['pitch'], pitch, -12, 12);
+    ringHz = _d(j['ringHz'], ringHz, 0, 2000);
+    ringMix = _d(j['ringMix'], ringMix, 0, 1);
+    wobble = _d(j['wobble'], wobble, 0, 1);
+    crush = _d(j['crush'], crush, 0, 1);
+    band = ((j['band'] as num?)?.toInt() ?? band).clamp(0, 4);
+    drive = _d(j['drive'], drive, 0, 1);
+    echoMs = _d(j['echoMs'], echoMs, 0, 1000);
+    echoFb = _d(j['echoFb'], echoFb, 0, 0.9);
+    echoMix = _d(j['echoMix'], echoMix, 0, 1);
+    reverb = _d(j['reverb'], reverb, 0, 1);
+    dry = _d(j['dry'], dry, 0, 1);
+    gain = _d(j['gain'], gain, -24, 24);
+  }
+
+  /// Every effect back to neutral (keeps on/off).
+  void clearEffects() {
+    final keep = on;
+    load(VoiceFxSettings().toJson());
+    on = keep;
+  }
+
+  Map<String, dynamic> driverParams() => {
+    'fxOn': on,
+    'fxPitch': pitch,
+    'fxRingHz': ringHz,
+    'fxRingMix': ringMix,
+    'fxWobble': wobble,
+    'fxCrush': crush,
+    'fxBand': band,
+    'fxDrive': drive,
+    'fxEchoMs': echoMs,
+    'fxEchoFb': echoFb,
+    'fxEchoMix': echoMix,
+    'fxReverb': reverb,
+    'fxDry': dry,
+    'fxGain': gain,
+  };
+}
+
+/// A voice changer preset: values for [VoiceFxSettings.load].
+class VoiceFxPreset {
+  final String name;
+  final String description;
+  final Map<String, num> values;
+  const VoiceFxPreset(this.name, this.description, this.values);
+
+  void applyTo(VoiceFxSettings s) {
+    s.clearEffects();
+    s.load(values);
+    s.preset = name;
+    s.on = true;
+  }
+}
+
+const voiceFxPresets = <VoiceFxPreset>[
+  VoiceFxPreset('Deep', 'A lower, bigger voice.', {'pitch': -5}),
+  VoiceFxPreset('Giant', 'Huge and booming.', {
+    'pitch': -9,
+    'drive': 0.15,
+    'reverb': 0.3,
+  }),
+  VoiceFxPreset('Squeaky', 'Tiny and high-pitched.', {'pitch': 8}),
+  VoiceFxPreset('Young', 'A younger-sounding voice.', {'pitch': 4}),
+  VoiceFxPreset('Robot', 'Metallic and buzzing.', {
+    'ringHz': 50,
+    'ringMix': 0.85,
+    'crush': 0.2,
+  }),
+  VoiceFxPreset('Android', 'A calm synthetic voice.', {
+    'pitch': -2,
+    'ringHz': 120,
+    'ringMix': 0.5,
+    'reverb': 0.15,
+  }),
+  VoiceFxPreset('Alien', 'Wobbly and otherworldly.', {
+    'pitch': 3,
+    'wobble': 0.8,
+    'ringHz': 300,
+    'ringMix': 0.3,
+  }),
+  VoiceFxPreset('Phone call', 'Thin, like on an old phone line.', {
+    'band': 1,
+    'drive': 0.2,
+  }),
+  VoiceFxPreset('Walkie-talkie', 'Crunchy two-way radio.', {
+    'band': 2,
+    'drive': 0.5,
+    'crush': 0.25,
+  }),
+  VoiceFxPreset('Megaphone', 'Loud, honky and distorted.', {
+    'band': 3,
+    'drive': 0.6,
+  }),
+  VoiceFxPreset('Cave', 'Echoes off stone walls.', {
+    'echoMs': 180,
+    'echoFb': 0.4,
+    'echoMix': 0.35,
+    'reverb': 0.6,
+  }),
+  VoiceFxPreset('Arena', 'Announcer in a big hall.', {
+    'echoMs': 90,
+    'echoFb': 0.3,
+    'echoMix': 0.3,
+    'reverb': 0.45,
+  }),
+  VoiceFxPreset('Underwater', 'Muffled and bubbly.', {
+    'band': 4,
+    'wobble': 0.7,
+  }),
+  VoiceFxPreset('Demon', 'A dark doubled voice.', {
+    'pitch': -12,
+    'dry': 0.5,
+    'drive': 0.3,
+    'reverb': 0.3,
+  }),
+  VoiceFxPreset('8-bit', 'Retro game console.', {'crush': 0.8, 'pitch': 2}),
+  VoiceFxPreset('Ghost', 'Hollow and haunting.', {
+    'pitch': -3,
+    'wobble': 0.5,
+    'reverb': 0.8,
+    'echoMs': 300,
+    'echoFb': 0.5,
+    'echoMix': 0.3,
+  }),
+];
 
 /// One-click starting points for the voice effects.
 class VoicePreset {
@@ -393,6 +571,30 @@ class VoiceService extends ChangeNotifier {
   }
 
   Future<void> applyPreset(VoicePreset p) => update(p.apply);
+
+  /// Change voice changer settings. Turning the changer on also turns on
+  /// the voice effects master switch, which the driver needs to run it.
+  /// Moving a slider by hand makes the settings "custom".
+  Future<void> updateFx(
+    void Function(VoiceFxSettings fx) fn, {
+    bool custom = true,
+  }) => update((s) {
+    fn(s.fx);
+    if (custom) s.fx.preset = '';
+    if (s.fx.on) s.enabled = true;
+  });
+
+  Future<void> applyFxPreset(VoiceFxPreset p) =>
+      updateFx(p.applyTo, custom: false);
+
+  /// Hotkey: voice changer on/off.
+  Future<void> toggleFx() => updateFx((fx) => fx.on = !fx.on, custom: false);
+
+  /// Hotkey: the next voice changer preset (after the current one).
+  Future<void> nextFxPreset() {
+    final i = voiceFxPresets.indexWhere((p) => p.name == settings.fx.preset);
+    return applyFxPreset(voiceFxPresets[(i + 1) % voiceFxPresets.length]);
+  }
 
   Future<void> updateMonitor(void Function(VoiceSettings s) fn) async {
     fn(settings);

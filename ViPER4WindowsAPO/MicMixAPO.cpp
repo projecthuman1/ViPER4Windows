@@ -134,6 +134,22 @@ void CViPER4WindowsMicMix::ProcessVoice(float *buf, UINT32 frames, UINT32 ch) {
         p.eq_air_db = vh->eq_air_db;
         p.out_gain_db = vh->out_gain_db;
         voice_.SetParams(p);
+        VoiceFxParams fx;
+        fx.on = vh->fx_enabled != 0;
+        fx.pitch = vh->fx_pitch;
+        fx.ring_hz = vh->fx_ring_hz;
+        fx.ring_mix = vh->fx_ring_mix;
+        fx.wobble = vh->fx_wobble;
+        fx.crush = vh->fx_crush;
+        fx.band = static_cast<int>(vh->fx_band);
+        fx.drive = vh->fx_drive;
+        fx.echo_ms = vh->fx_echo_ms;
+        fx.echo_fb = vh->fx_echo_fb;
+        fx.echo_mix = vh->fx_echo_mix;
+        fx.reverb = vh->fx_reverb;
+        fx.dry = vh->fx_dry;
+        fx.gain_db = vh->fx_gain_db;
+        voice_.SetFx(fx);
     }
     const bool enabled = vh->enabled != 0;
 

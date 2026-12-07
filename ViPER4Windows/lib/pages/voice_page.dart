@@ -58,6 +58,8 @@ class _VoicePageState extends State<VoicePage> {
             const SizedBox(height: 12),
             _mainCard(s, st),
             const SizedBox(height: 12),
+            _changerCard(s),
+            const SizedBox(height: 12),
             ..._effectCards(s, st),
             const SizedBox(height: 12),
             _monitorCard(s, st),
@@ -243,6 +245,225 @@ class _VoicePageState extends State<VoicePage> {
                   ),
                 ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 2.10: voice changer (pitch, robot, radio, echo...).
+  Widget _changerCard(VoiceSettings s) {
+    final fx = s.fx;
+    String pct(double v) => '${(v * 100).round()}%';
+    Widget slider(
+      String label,
+      double value,
+      double min,
+      double max,
+      void Function(VoiceFxSettings f, double v) set, {
+      String Function(double)? fmt,
+      int decimals = 0,
+      String unit = '',
+    }) => LabeledSlider(
+      label: label,
+      value: value,
+      min: min,
+      max: max,
+      decimals: decimals,
+      unit: unit,
+      valueFormatter: fmt,
+      onChanged: (v) => _voice.updateFx((f) => set(f, v)),
+    );
+    return EffectCard(
+      title: 'Voice changer',
+      description:
+          'Change how you sound in every app: pick a voice or build your own. '
+          'Turn on "Hear yourself" below to listen. Pitch shifting adds about '
+          '25 ms delay.',
+      enabled: fx.on,
+      onToggle: (v) => _voice.updateFx((f) => f.on = v, custom: false),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final p in voiceFxPresets)
+                Tooltip(
+                  message: p.description,
+                  child: ToggleButton(
+                    checked: fx.on && fx.preset == p.name,
+                    onChanged: (_) => _voice.applyFxPreset(p),
+                    child: Text(p.name),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Text(
+                fx.preset.isEmpty ? 'Custom voice' : 'Voice: ${fx.preset}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+              const Spacer(),
+              HyperlinkButton(
+                onPressed: () =>
+                    _voice.updateFx((f) => f.clearEffects(), custom: true),
+                child: const Text('Reset'),
+              ),
+            ],
+          ),
+          Expander(
+            header: const Text('Customize'),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                slider(
+                  'Pitch',
+                  fx.pitch,
+                  -12,
+                  12,
+                  (f, v) => f.pitch = v,
+                  decimals: 1,
+                  fmt: (v) => v.abs() < 0.05
+                      ? 'Off'
+                      : '${v > 0 ? '+' : ''}${v.toStringAsFixed(1)} st',
+                ),
+                slider(
+                  'Robot (ring)',
+                  fx.ringHz,
+                  0,
+                  500,
+                  (f, v) => f.ringHz = v,
+                  fmt: (v) => v < 1 ? 'Off' : '${v.round()} Hz',
+                ),
+                slider(
+                  'Robot mix',
+                  fx.ringMix,
+                  0,
+                  1,
+                  (f, v) => f.ringMix = v,
+                  decimals: 2,
+                  fmt: pct,
+                ),
+                slider(
+                  'Wobble',
+                  fx.wobble,
+                  0,
+                  1,
+                  (f, v) => f.wobble = v,
+                  decimals: 2,
+                  fmt: pct,
+                ),
+                slider(
+                  'Lo-fi (crush)',
+                  fx.crush,
+                  0,
+                  1,
+                  (f, v) => f.crush = v,
+                  decimals: 2,
+                  fmt: pct,
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      const SizedBox(
+                        width: 120,
+                        child: Text(
+                          'Sound like',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                      ComboBox<int>(
+                        value: fx.band,
+                        items: [
+                          for (
+                            var i = 0;
+                            i < VoiceFxSettings.bandNames.length;
+                            i++
+                          )
+                            ComboBoxItem(
+                              value: i,
+                              child: Text(VoiceFxSettings.bandNames[i]),
+                            ),
+                        ],
+                        onChanged: (v) =>
+                            _voice.updateFx((f) => f.band = v ?? 0),
+                      ),
+                    ],
+                  ),
+                ),
+                slider(
+                  'Distortion',
+                  fx.drive,
+                  0,
+                  1,
+                  (f, v) => f.drive = v,
+                  decimals: 2,
+                  fmt: pct,
+                ),
+                slider(
+                  'Echo delay',
+                  fx.echoMs,
+                  0,
+                  1000,
+                  (f, v) => f.echoMs = v,
+                  fmt: (v) => v < 1 ? 'Off' : '${v.round()} ms',
+                ),
+                slider(
+                  'Echo repeats',
+                  fx.echoFb,
+                  0,
+                  0.9,
+                  (f, v) => f.echoFb = v,
+                  decimals: 2,
+                  fmt: pct,
+                ),
+                slider(
+                  'Echo level',
+                  fx.echoMix,
+                  0,
+                  1,
+                  (f, v) => f.echoMix = v,
+                  decimals: 2,
+                  fmt: pct,
+                ),
+                slider(
+                  'Reverb',
+                  fx.reverb,
+                  0,
+                  1,
+                  (f, v) => f.reverb = v,
+                  decimals: 2,
+                  fmt: pct,
+                ),
+                slider(
+                  'Original voice',
+                  fx.dry,
+                  0,
+                  1,
+                  (f, v) => f.dry = v,
+                  decimals: 2,
+                  fmt: pct,
+                ),
+                slider(
+                  'Level',
+                  fx.gain,
+                  -24,
+                  24,
+                  (f, v) => f.gain = v,
+                  decimals: 1,
+                  unit: ' dB',
+                ),
+              ],
+            ),
           ),
         ],
       ),
