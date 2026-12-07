@@ -455,6 +455,24 @@ class _MixerPageState extends State<MixerPage> {
                 ),
               ),
               const SizedBox(width: 8),
+              if (toMic && _mixer.micInstalled)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Tooltip(
+                    message:
+                        'Raises quiet music to about voice loudness so Discord '
+                        'and other voice chat apps don\'t cut it out as '
+                        'background noise. Never clips.',
+                    child: Checkbox(
+                      checked: _mixer.micLevel,
+                      onChanged: (v) => _mixer.setMicLevel(v ?? true),
+                      content: const Text(
+                        'Auto level',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
+                ),
               if (toMic && !_mixer.micInstalled && _mixer.selectedMic != null)
                 Padding(
                   padding: const EdgeInsets.only(right: 8),

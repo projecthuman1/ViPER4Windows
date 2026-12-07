@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -270,6 +271,48 @@ constexpr wchar_t kMicSinkId[] = L"mic:";
 // "default:" plays to the current default playback device.
 constexpr wchar_t kDefaultSinkId[] = L"default:";
 std::atomic<float> g_mic_voice_gain{1.0f};
+std::atomic<bool> g_mic_level{true};
+
+// Brings app audio going into the microphone (music, game sound) up to about
+// voice loudness. Voice chat apps (Discord's voice activity gate in
+// particular) treat quiet music as background and cut it, so it never got
+// through. Slow automatic gain (up to +18 dB, never boosting near-silence)
+// followed by a peak limiter so it cannot clip.
+struct MicLeveler {
+  static constexpr float kTarget = 0.18f;    // RMS, about -15 dBFS
+  static constexpr float kMaxGain = 8.0f;    // +18 dB
+  static constexpr float kMinGain = 0.5f;    // -6 dB
+  static constexpr float kSilence = 0.003f;  // -50 dBFS: hold, don't boost
+  static constexpr float kCeiling = 0.9f;
+  float env = 0.0f;   // mean square
+  float gain = 1.0f;
+  float lim = 1.0f;
+
+  void Process(float *x, UINT32 n) {
+    constexpr float kEnv = 1.0f / (0.3f * 48000.0f);     // 300 ms window
+    constexpr float kDown = 1.0f / (0.05f * 48000.0f);   // 50 ms
+    constexpr float kUp = 1.0f / (2.0f * 48000.0f);      // 2 s
+    constexpr float kLimRel = 1.0f / (0.1f * 48000.0f);  // 100 ms
+    for (UINT32 f = 0; f < n; ++f) {
+      float &l = x[f * 2];
+      float &r = x[f * 2 + 1];
+      env += ((l * l + r * r) * 0.5f - env) * kEnv;
+      const float rms = std::sqrt(env);
+      if (rms > kSilence) {
+        float want = kTarget / rms;
+        want = want > kMaxGain ? kMaxGain : (want < kMinGain ? kMinGain : want);
+        gain += (want - gain) * (want < gain ? kDown : kUp);
+      }
+      l *= gain;
+      r *= gain;
+      const float peak = std::max(std::fabs(l), std::fabs(r));
+      if (peak * lim > kCeiling) lim = kCeiling / peak;
+      else lim += (1.0f - lim) * kLimRel;
+      l *= lim;
+      r *= lim;
+    }
+  }
+};
 
 // ---------------------------------------------------------------------------
 // Clips (2.10 text to speech): finished audio queued per output, mixed on top
@@ -350,6 +393,7 @@ struct Output {
 
   // Mic Mix sink
   bool is_mic = false;
+  MicLeveler level;
   HANDLE mic_map = nullptr;
   uint8_t *mic_base = nullptr;
   LARGE_INTEGER mic_t0{}, mic_freq{};
@@ -390,6 +434,7 @@ struct Output {
       s->fifo.erase(s->fifo.begin(), s->fifo.begin() + take * kChannels);
       if (take < n) s->primed = false;  // ran dry: rebuffer
     }
+    if (is_mic && g_mic_level.load()) level.Process(mix.data(), n);
     g_clips.MixInto(device_id, mix, n);
     for (auto &v : mix) v = std::clamp(v, -1.0f, 1.0f);
   }
@@ -826,6 +871,10 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
         if (auto *d = std::get_if<double>(&vg->second)) {
           g_mic_voice_gain.store(static_cast<float>(*d));
         }
+      }
+      auto ml = args->find(EncodableValue("micLevel"));
+      if (ml != args->end()) {
+        if (auto *b = std::get_if<bool>(&ml->second)) g_mic_level.store(*b);
       }
       auto it = args->find(EncodableValue("outputs"));
       if (it != args->end()) {

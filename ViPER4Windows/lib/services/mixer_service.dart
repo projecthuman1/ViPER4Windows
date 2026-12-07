@@ -176,6 +176,10 @@ class MixerService extends ChangeNotifier {
   /// Level of your own voice in the mic mix (1.0 = unchanged).
   double voiceGain = 1.0;
 
+  /// Auto-level app audio going into the mic to about voice loudness, so
+  /// voice chat apps don't gate quiet music out.
+  bool micLevel = true;
+
   List<MixerDevice> captureDevices = [];
   bool micInstalled = false;
   bool micBusy = false;
@@ -267,6 +271,7 @@ class MixerService extends ChangeNotifier {
       micMixEnabled = j['micMixEnabled'] as bool? ?? false;
       micDeviceId = j['micDeviceId'] as String?;
       voiceGain = (j['voiceGain'] as num?)?.toDouble() ?? 1.0;
+      micLevel = j['micLevel'] as bool? ?? true;
       streamDeviceId = j['streamDeviceId'] as String?;
       (j['assignments'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
         if (v is String && channels.containsKey(v)) assignments[k] = v;
@@ -294,6 +299,7 @@ class MixerService extends ChangeNotifier {
           'micMixEnabled': micMixEnabled,
           'micDeviceId': micDeviceId,
           'voiceGain': voiceGain,
+          'micLevel': micLevel,
         }),
       );
     } catch (e) {
@@ -688,6 +694,7 @@ class MixerService extends ChangeNotifier {
     }
     final cfg = {
       'micVoiceGain': double.parse(voiceGain.toStringAsFixed(3)),
+      'micLevel': micLevel,
       'outputs': [
         for (final e in outputs.entries)
           {'deviceId': e.key, 'sources': e.value},
@@ -809,6 +816,13 @@ class MixerService extends ChangeNotifier {
     micDeviceId = (id == null || id.isEmpty) ? null : id;
     _save();
     await refresh();
+  }
+
+  Future<void> setMicLevel(bool v) async {
+    micLevel = v;
+    _save();
+    await _syncStream();
+    notifyListeners();
   }
 
   Future<void> setVoiceGain(double v) async {
