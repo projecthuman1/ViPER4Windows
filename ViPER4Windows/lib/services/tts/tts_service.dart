@@ -13,6 +13,7 @@ class TtsSettings {
   bool hearIt = true; // also play it on the default playback device
   double hearVolume = 0.6;
   int speed = 0; // -50..+50 %
+  double pitch = 0; // semitones, -12..+12 (applied to every engine)
   List<String> recent = [];
 
   Map<String, dynamic> toJson() => {
@@ -21,6 +22,7 @@ class TtsSettings {
     'hearIt': hearIt,
     'hearVolume': hearVolume,
     'speed': speed,
+    'pitch': pitch,
     'recent': recent,
   };
 
@@ -33,6 +35,7 @@ class TtsSettings {
       1,
     );
     speed = ((j['speed'] as num?)?.toInt() ?? speed).clamp(-50, 50);
+    pitch = ((j['pitch'] as num?)?.toDouble() ?? pitch).clamp(-12, 12);
     final r = j['recent'];
     if (r is List) {
       recent = r.whereType<String>().take(TtsService.maxRecent).toList();
@@ -162,7 +165,12 @@ class TtsService extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
-      final pcm = await _synthesize(text, v);
+      // Pitch for every engine; speed too for TikTok, which has none.
+      final pcm = await pitchTempo(
+        await _synthesize(text, v),
+        settings.pitch,
+        v.engine == TtsEngine.tiktok ? 1 + settings.speed / 100 : 1,
+      );
       if (gen != _generation) return; // stopped meanwhile
       await _stream.invokeMethod('playClip', {
         'pcm': pcm,
@@ -193,6 +201,8 @@ class TtsService extends ChangeNotifier {
     }
     _save();
   }
+
+  void clearRecent() => update((s) => s.recent = []);
 
   Future<void> repeatLast() async {
     if (settings.recent.isNotEmpty) await speak(settings.recent.first);

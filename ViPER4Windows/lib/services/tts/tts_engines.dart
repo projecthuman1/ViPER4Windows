@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -34,6 +35,7 @@ String get appDir => File(Platform.resolvedExecutable).parent.path;
 Future<Float32List> decodeAudio(
   Uint8List input, {
   List<String> inputArgs = const [],
+  String? filter,
 }) async {
   final ffmpeg = '$appDir\\ffmpeg\\ffmpeg.exe';
   if (!File(ffmpeg).existsSync()) {
@@ -46,6 +48,7 @@ Future<Float32List> decodeAudio(
     ...inputArgs,
     '-i',
     'pipe:0',
+    if (filter != null) ...['-af', filter],
     '-f',
     'f32le',
     '-ac',
@@ -83,6 +86,32 @@ Future<Float32List> decodeAudio(
     }
   }
   return pcm;
+}
+
+/// The ffmpeg filter that shifts pitch by [semitones] and changes speed by
+/// [tempo] (1 = same), or null when both are neutral. Resampling moves the
+/// pitch (and speed); atempo then puts the speed back where it should be.
+String? pitchTempoFilter(double semitones, double tempo) {
+  final ratio = math.pow(2, semitones / 12).toDouble();
+  if ((ratio - 1).abs() < 1e-3 && (tempo - 1).abs() < 1e-3) return null;
+  final at = (tempo / ratio).clamp(0.5, 2.0);
+  return 'asetrate=${(48000 * ratio).round()},aresample=48000,'
+      'atempo=${at.toStringAsFixed(4)}';
+}
+
+/// Applies [pitchTempoFilter] to finished 48 kHz stereo audio.
+Future<Float32List> pitchTempo(
+  Float32List pcm,
+  double semitones,
+  double tempo,
+) async {
+  final f = pitchTempoFilter(semitones, tempo);
+  if (f == null) return pcm;
+  return decodeAudio(
+    pcm.buffer.asUint8List(pcm.offsetInBytes, pcm.lengthInBytes),
+    inputArgs: ['-f', 'f32le', '-ar', '48000', '-ac', '2'],
+    filter: f,
+  );
 }
 
 /// Splits text into pieces of at most [max] characters, at sentence ends

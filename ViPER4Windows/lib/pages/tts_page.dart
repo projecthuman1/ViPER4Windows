@@ -454,6 +454,18 @@ class _TtsPageState extends State<TtsPage> {
                 v.round() == 0 ? 'Normal' : '${v > 0 ? '+' : ''}${v.round()}%',
             onChanged: (v) => _tts.update((x) => x.speed = v.round()),
           ),
+          LabeledSlider(
+            label: 'Pitch',
+            value: s.pitch,
+            min: -12,
+            max: 12,
+            decimals: 1,
+            valueFormatter: (v) => v.abs() < 0.05
+                ? 'Normal'
+                : '${v > 0 ? 'Lighter +' : 'Deeper '}'
+                      '${v.toStringAsFixed(1)} st',
+            onChanged: (v) => _tts.update((x) => x.pitch = v),
+          ),
           const SizedBox(height: 6),
           Row(
             children: [
@@ -480,8 +492,10 @@ class _TtsPageState extends State<TtsPage> {
             ),
           const SizedBox(height: 4),
           const Text(
-            'TikTok voices ignore Speed. Shortcuts (Shortcuts & Backups page): '
-            'repeat the last phrase, stop speaking.',
+            'Pitch: lower = deeper voice, higher = lighter; it keeps the '
+            'speed. "st" = semitones (12 = one octave). Shortcuts (Shortcuts & '
+            'Backups page): open this page, repeat the last phrase, stop '
+            'speaking.',
             style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
           ),
         ],
@@ -493,7 +507,18 @@ class _TtsPageState extends State<TtsPage> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _title('Recent'),
+        Row(
+          children: [
+            Expanded(child: _title('Recent')),
+            Tooltip(
+              message: 'Forget all recent phrases',
+              child: HyperlinkButton(
+                onPressed: _tts.clearRecent,
+                child: const Text('Clear'),
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,

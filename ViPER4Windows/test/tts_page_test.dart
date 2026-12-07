@@ -21,6 +21,18 @@ void main() {
       expect(find.text('Text to speech'), findsOneWidget);
       expect(find.text('Speak'), findsOneWidget);
       expect(t.takeException(), isNull);
+      await t.scrollUntilVisible(
+        find.text('Clear'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Clear'), findsOneWidget);
+      await t.ensureVisible(find.text('Clear'));
+      await t.pump();
+      await t.tap(find.text('Clear'));
+      await t.pump();
+      expect(TtsService.instance.settings.recent, isEmpty);
+      expect(find.text('Clear'), findsNothing);
       // Switch to each engine tab.
       for (final label in ['TikTok', 'Piper (HQ, offline)', 'Windows']) {
         await t.tap(find.text(label));
