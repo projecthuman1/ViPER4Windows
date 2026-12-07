@@ -740,14 +740,24 @@ class _MixerPageState extends State<MixerPage> {
             ),
           ),
           const Divider(),
-          const Expanded(
+          Expanded(
             child: Padding(
-              padding: EdgeInsets.all(10),
+              padding: const EdgeInsets.all(10),
               child: Text(
-                'Voice chat with music: set this to LIVE and Media to LIVE, send both '
-                'to "CABLE Input", then choose "CABLE Output" as the microphone in '
-                'Discord. Keep your real mic selected here.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+                _mixer.streamDeviceId == MixerService.micSinkId
+                    ? 'Voice chat with music: Media set to LIVE already goes into '
+                          'your mic. Leave Send off here (your voice is already in '
+                          'the mic). In Discord pick the "Studio" input profile so '
+                          'it doesn\'t filter the music out.'
+                    : 'Voice chat with music, no cable: set the Stream mix output '
+                          'to "Microphone (no cable)" and Media to LIVE. With a '
+                          'virtual cable instead: set this and Media to LIVE, send '
+                          'both to "CABLE Input", then choose "CABLE Output" as the '
+                          'microphone in Discord.',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.subtitleText,
+                ),
               ),
             ),
           ),
