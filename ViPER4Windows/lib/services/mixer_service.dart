@@ -99,18 +99,12 @@ class MicInputChannel {
   bool stream;
   String? streamDeviceId; // null = the stream mix output
 
-  /// Pass-through (2.10): no cable needed. Your mic stays the mic apps use;
-  /// mute acts on it directly (through the Mic Mix driver) and channels set
-  /// to MIC are mixed in. Off = cable mode (send to VB-CABLE / stream mix).
-  bool passThrough;
-
   MicInputChannel({
     this.deviceId,
     this.volume = 1.0,
     this.muted = false,
     this.stream = false,
     this.streamDeviceId,
-    this.passThrough = true,
   });
 
   Map<String, dynamic> toJson() => {
@@ -119,7 +113,6 @@ class MicInputChannel {
     'muted': muted,
     'stream': stream,
     'streamDeviceId': streamDeviceId,
-    'passThrough': passThrough,
   };
 
   void load(Map v) {
@@ -128,8 +121,6 @@ class MicInputChannel {
     muted = v['muted'] as bool? ?? false;
     stream = v['stream'] as bool? ?? false;
     streamDeviceId = v['streamDeviceId'] as String?;
-    // Older settings: keep cable mode for anyone already sending the mic.
-    passThrough = v['passThrough'] as bool? ?? !stream;
   }
 }
 
@@ -645,6 +636,8 @@ class MixerService extends ChangeNotifier {
         if (!ch.stream) continue;
         final dev = ch.streamDeviceId ?? streamDeviceId;
         if (dev == null || dev.isEmpty) continue;
+        // Straight into the microphone (no cable): needs the Mic Mix driver.
+        if (dev == micSinkId && !micInstalled) continue;
         final list = outputs.putIfAbsent(dev, () => []);
         for (final app in apps.where((a) => assignments[a.exe] == id)) {
           final gain = _streamGain(app.exe);
@@ -659,12 +652,13 @@ class MixerService extends ChangeNotifier {
     }
     // Microphone input channel.
     final micDev = micInputDevice;
-    if (!micInput.passThrough &&
-        streamEnabled &&
-        micInput.stream &&
-        micDev != null) {
+    if (streamEnabled && micInput.stream && micDev != null) {
       final dev = micInput.streamDeviceId ?? streamDeviceId;
-      if (dev != null && dev.isEmpty == false && !micInputLoops) {
+      // Your voice is already in the mic: sending it there again would echo.
+      if (dev != null &&
+          dev.isEmpty == false &&
+          dev != micSinkId &&
+          !micInputLoops) {
         outputs.putIfAbsent(dev, () => []).add({
           'captureDeviceId': micDev.id,
           'gain': micInput.muted
@@ -675,12 +669,15 @@ class MixerService extends ChangeNotifier {
     }
     if (micMixEnabled && micInstalled) {
       final list = outputs.putIfAbsent(micSinkId, () => []);
+      // Apps already sent LIVE straight into the mic are not added twice.
+      final live = {for (final s in list) s['pid']};
       for (final id in channelIds) {
         final ch = channels[id]!;
         if (!ch.mic) continue;
         for (final app in apps.where((a) => assignments[a.exe] == id)) {
           final gain = _streamGain(app.exe, forMic: true);
           for (final pid in app.pids) {
+            if (live.contains(pid)) continue;
             list.add({
               'pid': pid,
               'gain': double.parse(gain.toStringAsFixed(4)),
@@ -690,7 +687,7 @@ class MixerService extends ChangeNotifier {
       }
     }
     final cfg = {
-      'micVoiceGain': double.parse(micVoiceGain.toStringAsFixed(3)),
+      'micVoiceGain': double.parse(voiceGain.toStringAsFixed(3)),
       'outputs': [
         for (final e in outputs.entries)
           {'deviceId': e.key, 'sources': e.value},
@@ -790,21 +787,6 @@ class MixerService extends ChangeNotifier {
 
   Future<void> setMicInputStream(bool v) async {
     micInput.stream = v;
-    await _micInputChanged();
-  }
-
-  /// Gain the driver applies to the real mic; pass-through mute silences it.
-  double get micVoiceGain =>
-      micInput.passThrough && micInput.muted ? 0.0 : voiceGain;
-
-  /// Switches the Microphone channel between pass-through and cable mode.
-  /// Pass-through works through Mic mix, so that is turned on when the mic
-  /// is already set up.
-  Future<void> setMicInputPassThrough(bool v) async {
-    micInput.passThrough = v;
-    if (v && micInstalled && !micMixEnabled) {
-      await setMicMixEnabled(true);
-    }
     await _micInputChanged();
   }
 
@@ -922,6 +904,7 @@ class MixerService extends ChangeNotifier {
 
   String deviceName(String? id) {
     if (id == null || id.isEmpty) return 'System default';
+    if (id == micSinkId) return 'Microphone (no cable)';
     return devices.where((d) => d.id == id).firstOrNull?.name ??
         'Disconnected device';
   }

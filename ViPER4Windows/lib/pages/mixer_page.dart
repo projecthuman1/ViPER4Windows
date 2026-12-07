@@ -321,7 +321,11 @@ class _MixerPageState extends State<MixerPage> {
 
   static const _liveColor = Color(0xFFFF5252);
 
-  List<ComboBoxItem<String>> _deviceItems(String noneLabel, String? current) {
+  List<ComboBoxItem<String>> _deviceItems(
+    String noneLabel,
+    String? current, {
+    bool micOption = true,
+  }) {
     final virt = _mixer.virtualDevices;
     final others = _mixer.devices.where((d) => !virt.contains(d)).toList();
     return [
@@ -329,6 +333,16 @@ class _MixerPageState extends State<MixerPage> {
         value: '',
         child: Text(noneLabel, style: const TextStyle(fontSize: 12)),
       ),
+      // Straight into your real microphone through the Mic Mix driver.
+      if (micOption)
+        const ComboBoxItem(
+          value: MixerService.micSinkId,
+          child: Text(
+            'Microphone (no cable)',
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12),
+          ),
+        ),
       for (final d in [...virt, ...others])
         ComboBoxItem(
           value: d.id,
@@ -338,7 +352,9 @@ class _MixerPageState extends State<MixerPage> {
             style: const TextStyle(fontSize: 12),
           ),
         ),
-      if (current != null && !_mixer.devices.any((d) => d.id == current))
+      if (current != null &&
+          current != MixerService.micSinkId &&
+          !_mixer.devices.any((d) => d.id == current))
         ComboBoxItem(
           value: current,
           child: const Text(
@@ -352,13 +368,17 @@ class _MixerPageState extends State<MixerPage> {
   /// Global "stream to OBS" bar: master switch + stream mix output device.
   Widget _streamBar() {
     final st = _mixer.statusFor(_mixer.streamDeviceId);
-    final noVirtual = _mixer.virtualDevices.isEmpty;
+    final toMic = _mixer.streamDeviceId == MixerService.micSinkId;
+    final noVirtual = _mixer.virtualDevices.isEmpty && !toMic;
     String status;
     Color statusColor = AppColors.subtitleText;
     if (!_mixer.streamEnabled) {
       status = 'Off';
     } else if (_mixer.streamDeviceId == null) {
       status = 'Choose a stream output';
+      statusColor = const Color(0xFFFFAB40);
+    } else if (toMic && !_mixer.micInstalled) {
+      status = 'Set up the mic first (one time, no cable needed)';
       statusColor = const Color(0xFFFFAB40);
     } else if (st == null) {
       status = 'No channel is set to LIVE';
@@ -435,6 +455,20 @@ class _MixerPageState extends State<MixerPage> {
                 ),
               ),
               const SizedBox(width: 8),
+              if (toMic && !_mixer.micInstalled && _mixer.selectedMic != null)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: _mixer.micBusy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: ProgressRing(strokeWidth: 2.5),
+                        )
+                      : FilledButton(
+                          onPressed: () => _installMic(remove: false),
+                          child: const Text('Set up on this mic'),
+                        ),
+                ),
               Tooltip(
                 message:
                     'Opens vb-audio.com/Cable in your browser. VB-CABLE is a free '
@@ -453,10 +487,16 @@ class _MixerPageState extends State<MixerPage> {
           ),
           const SizedBox(height: 6),
           Text(
-            noVirtual
-                ? 'No virtual audio device found. Install a virtual cable (e.g. VB-CABLE), '
-                      'pick "CABLE Input" here, then in OBS add Audio Input Capture → '
-                      '"CABLE Output". Set channels to LIVE to send them to the stream.'
+            toMic
+                ? 'Channels set to LIVE go straight into your microphone: Discord, '
+                      'games and OBS hear them together with your voice. No virtual '
+                      'cable needed; keep your real mic selected in those apps. You '
+                      'still hear everything on each channel\'s own device.'
+                : noVirtual
+                ? 'No virtual audio device found. Pick "Microphone (no cable)" to '
+                      'send LIVE channels into your mic, or install a virtual cable '
+                      '(e.g. VB-CABLE), pick "CABLE Input" here, then in OBS add Audio '
+                      'Input Capture → "CABLE Output".'
                 : 'Channels set to LIVE are copied into this output; in OBS capture its '
                       'matching input (e.g. "CABLE Output"). You still hear everything on '
                       'each channel\'s own device.',
@@ -473,22 +513,12 @@ class _MixerPageState extends State<MixerPage> {
   /// stream mix or straight into a cable that Discord / OBS use.
   Widget _micColumn() {
     final mi = _mixer.micInput;
-    final pt = mi.passThrough;
-    // Pass-through works on the Mic mix microphone; cable mode captures its own.
-    final mic = pt ? _mixer.selectedMic : _mixer.micInputDevice;
-    final live = !pt && mi.stream && _mixer.streamEnabled;
-    final active = pt ? _mixer.micInstalled && _mixer.micMixEnabled : live;
-    final level = pt ? _mixer.voiceGain : mi.volume;
+    final mic = _mixer.micInputDevice;
+    final live = mi.stream && _mixer.streamEnabled;
     final target = mi.streamDeviceId ?? _mixer.streamDeviceId;
     final st = _mixer.statusFor(target);
     String? warn;
-    if (pt) {
-      if (mic != null && !_mixer.micInstalled) {
-        warn = 'Press "Set up on this mic" below (one time, no cable needed).';
-      } else if (mic != null && !_mixer.micMixEnabled) {
-        warn = 'Turn on "Mic mix" below for pass-through.';
-      }
-    } else if (_mixer.micInputLoops) {
+    if (_mixer.micInputLoops) {
       warn =
           'Loop: this mic is the output of the same cable. Pick your real '
           'microphone here (not "CABLE Output").';
@@ -496,6 +526,10 @@ class _MixerPageState extends State<MixerPage> {
       warn = 'Turn on "Stream mix" above to send the mic.';
     } else if (mi.stream && target == null) {
       warn = 'Choose an output below or in the Stream mix bar.';
+    } else if (mi.stream && target == MixerService.micSinkId) {
+      warn =
+          'The stream goes into your mic, which already carries your voice, '
+          'so this channel is not sent again. Turn LIVE off here.';
     } else if (live && st != null && st.failedSources > 0) {
       warn = st.sourceError;
     }
@@ -505,8 +539,8 @@ class _MixerPageState extends State<MixerPage> {
         color: AppColors.cardBackground,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: active
-              ? (pt ? _micColor : _liveColor).withValues(alpha: 0.6)
+          color: live
+              ? _liveColor.withValues(alpha: 0.6)
               : AppColors.cardBorder,
         ),
       ),
@@ -541,43 +575,6 @@ class _MixerPageState extends State<MixerPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Tooltip(
-                        message:
-                            'Your mic stays the microphone in Discord, games '
-                            'and OBS. No virtual cable needed.',
-                        child: ToggleButton(
-                          checked: pt,
-                          onChanged: (_) => _mixer.setMicInputPassThrough(true),
-                          child: const Text(
-                            'Pass-through',
-                            style: TextStyle(fontSize: 11),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Tooltip(
-                        message:
-                            'Send the mic to a virtual cable (e.g. VB-CABLE) '
-                            'or the Stream mix output.',
-                        child: ToggleButton(
-                          checked: !pt,
-                          onChanged: (_) =>
-                              _mixer.setMicInputPassThrough(false),
-                          child: const Text(
-                            'Cable',
-                            style: TextStyle(fontSize: 11),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
                 ComboBox<String>(
                   isExpanded: true,
                   value: mic?.id,
@@ -596,11 +593,7 @@ class _MixerPageState extends State<MixerPage> {
                         ),
                       ),
                   ],
-                  onChanged: !pt
-                      ? (v) => _mixer.setMicInputDevice(v)
-                      : _mixer.micBusy
-                      ? null
-                      : (v) => _mixer.setMicDevice(v),
+                  onChanged: (v) => _mixer.setMicInputDevice(v),
                 ),
                 const SizedBox(height: 6),
                 Row(
@@ -608,9 +601,6 @@ class _MixerPageState extends State<MixerPage> {
                     Tooltip(
                       message: mi.muted
                           ? 'Unmute microphone'
-                          : pt
-                          ? 'Mute microphone (everyone stops hearing you; '
-                                'MIC channels keep playing)'
                           : 'Mute microphone (in the mix)',
                       child: IconButton(
                         icon: Icon(
@@ -637,18 +627,16 @@ class _MixerPageState extends State<MixerPage> {
                     ),
                     Expanded(
                       child: Slider(
-                        value: level * 100,
+                        value: mi.volume * 100,
                         max: 200,
-                        label: 'Mic ${(level * 100).round()}%',
-                        onChanged: (v) => pt
-                            ? _mixer.setVoiceGain(v / 100)
-                            : _mixer.setMicInputVolume(v / 100),
+                        label: 'Mic ${(mi.volume * 100).round()}%',
+                        onChanged: (v) => _mixer.setMicInputVolume(v / 100),
                       ),
                     ),
                     SizedBox(
                       width: 34,
                       child: Text(
-                        mi.muted ? 'Off' : '${(level * 100).round()}%',
+                        mi.muted ? 'Off' : '${(mi.volume * 100).round()}%',
                         textAlign: TextAlign.right,
                         style: const TextStyle(
                           fontSize: 11,
@@ -658,69 +646,67 @@ class _MixerPageState extends State<MixerPage> {
                     ),
                   ],
                 ),
-                if (pt)
-                  _passThroughStatus()
-                else
-                  Container(
-                    margin: const EdgeInsets.only(top: 4),
-                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-                    decoration: BoxDecoration(
+                Container(
+                  margin: const EdgeInsets.only(top: 4),
+                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                  decoration: BoxDecoration(
+                    color: live
+                        ? _liveColor.withValues(alpha: 0.10)
+                        : const Color(0x00000000),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
                       color: live
-                          ? _liveColor.withValues(alpha: 0.10)
-                          : const Color(0x00000000),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: live
-                            ? _liveColor.withValues(alpha: 0.6)
-                            : AppColors.cardBorder,
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            ToggleButton(
-                              checked: mi.stream,
-                              onChanged: (v) => _mixer.setMicInputStream(v),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    FluentIcons.streaming,
-                                    size: 11,
-                                    color: mi.stream
-                                        ? _liveColor
-                                        : AppColors.subtitleText,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    mi.stream ? 'LIVE' : 'Send off',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: mi.stream
-                                          ? FontWeight.w700
-                                          : FontWeight.w400,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        ComboBox<String>(
-                          isExpanded: true,
-                          value: mi.streamDeviceId ?? '',
-                          items: _deviceItems(
-                            '→ Stream mix',
-                            mi.streamDeviceId,
-                          ),
-                          onChanged: (v) => _mixer.setMicInputStreamDevice(v),
-                        ),
-                      ],
+                          ? _liveColor.withValues(alpha: 0.6)
+                          : AppColors.cardBorder,
                     ),
                   ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          ToggleButton(
+                            checked: mi.stream,
+                            onChanged: (v) => _mixer.setMicInputStream(v),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  FluentIcons.streaming,
+                                  size: 11,
+                                  color: mi.stream
+                                      ? _liveColor
+                                      : AppColors.subtitleText,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  mi.stream ? 'LIVE' : 'Send off',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: mi.stream
+                                        ? FontWeight.w700
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ComboBox<String>(
+                        isExpanded: true,
+                        value: mi.streamDeviceId ?? '',
+                        items: _deviceItems(
+                          '→ Stream mix',
+                          mi.streamDeviceId,
+                          micOption: false,
+                        ),
+                        onChanged: (v) => _mixer.setMicInputStreamDevice(v),
+                      ),
+                    ],
+                  ),
+                ),
                 if (warn != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -736,95 +722,17 @@ class _MixerPageState extends State<MixerPage> {
             ),
           ),
           const Divider(),
-          Expanded(
+          const Expanded(
             child: Padding(
-              padding: const EdgeInsets.all(10),
+              padding: EdgeInsets.all(10),
               child: Text(
-                pt
-                    ? 'Voice chat with music, no cable: keep your real mic '
-                          'selected in Discord and set Media to MIC. Your voice '
-                          'and the music go out together; mute here to talk '
-                          'off-mic while the music keeps playing.'
-                    : 'Voice chat with music: set this to LIVE and Media to LIVE, '
-                          'send both to "CABLE Input", then choose "CABLE Output" '
-                          'as the microphone in Discord. Keep your real mic '
-                          'selected here.',
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: AppColors.subtitleText,
-                ),
+                'Voice chat with music: set this to LIVE and Media to LIVE, send both '
+                'to "CABLE Input", then choose "CABLE Output" as the microphone in '
+                'Discord. Keep your real mic selected here.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  /// Pass-through box in the Microphone channel: what the mic is doing, and
-  /// the one button needed to make it work.
-  Widget _passThroughStatus() {
-    final mic = _mixer.selectedMic;
-    final st = _mixer.statusFor(MixerService.micSinkId);
-    final on = _mixer.micInstalled && _mixer.micMixEnabled;
-    String text;
-    Color color = AppColors.subtitleText;
-    Widget? action;
-    if (mic == null) {
-      text = 'No microphone found';
-      color = const Color(0xFFCF6679);
-    } else if (!_mixer.micInstalled) {
-      text = 'Not set up on this mic yet';
-      color = const Color(0xFFFFAB40);
-      action = _mixer.micBusy
-          ? const SizedBox(
-              width: 16,
-              height: 16,
-              child: ProgressRing(strokeWidth: 2.5),
-            )
-          : FilledButton(
-              onPressed: () => _installMic(remove: false),
-              child: const Text(
-                'Set up on this mic',
-                style: TextStyle(fontSize: 11),
-              ),
-            );
-    } else if (!_mixer.micMixEnabled) {
-      text = 'Off';
-      action = FilledButton(
-        onPressed: () => _mixer.setMicMixEnabled(true),
-        child: const Text('Turn on', style: TextStyle(fontSize: 11)),
-      );
-    } else if (_mixer.micInput.muted) {
-      text = 'Muted: nobody hears your voice';
-      color = const Color(0xFFCF6679);
-    } else if (st != null && st.ok && st.micApoActive) {
-      text = 'Passing through to apps now';
-      color = const Color(0xFF00E676);
-    } else {
-      text = 'Ready: works when an app uses the mic';
-    }
-    return Container(
-      margin: const EdgeInsets.only(top: 4),
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      decoration: BoxDecoration(
-        color: on ? _micColor.withValues(alpha: 0.10) : const Color(0x00000000),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: on ? _micColor.withValues(alpha: 0.6) : AppColors.cardBorder,
-        ),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              text,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11, color: color),
-            ),
-          ),
-          if (action != null) ...[const SizedBox(width: 6), action],
         ],
       ),
     );
