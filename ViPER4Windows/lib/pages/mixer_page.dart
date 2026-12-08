@@ -39,7 +39,6 @@ class _MixerPageState extends State<MixerPage> {
   @override
   void dispose() {
     _mixer.removeListener(_onChange);
-    _columnsScroll.dispose();
     super.dispose();
   }
 
@@ -118,37 +117,125 @@ class _MixerPageState extends State<MixerPage> {
     );
   }
 
-  /// Narrowest a channel column gets; below this its sliders and buttons get
-  /// too small to use, so the row scrolls sideways instead.
-  static const _minColumnWidth = 230.0;
-  static const _columnGap = 10.0;
-  final _columnsScroll = ScrollController();
-
+  /// All channels always fit the window side by side; narrow columns switch
+  /// their slider rows to a compact layout (see [_sliderRow]) instead.
   Widget _columnsRow(List<Widget> columns) {
     return LayoutBuilder(
       builder: (context, box) {
-        final gaps = _columnGap * (columns.length - 1);
-        final fit = (box.maxWidth - gaps) / columns.length;
-        final width = fit >= _minColumnWidth ? fit : _minColumnWidth;
-        final row = Row(
+        final gap = box.maxWidth < 1000 ? 6.0 : 10.0;
+        return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (var i = 0; i < columns.length; i++) ...[
-              if (i > 0) const SizedBox(width: _columnGap),
-              SizedBox(width: width, child: columns[i]),
+              if (i > 0) SizedBox(width: gap),
+              Expanded(child: columns[i]),
             ],
           ],
         );
-        if (fit >= _minColumnWidth) return row;
-        return Scrollbar(
-          controller: _columnsScroll,
-          thumbVisibility: true,
-          child: SingleChildScrollView(
-            controller: _columnsScroll,
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.only(bottom: 12),
-            child: SizedBox(height: box.maxHeight - 12, child: row),
+      },
+    );
+  }
+
+  /// LIVE / MIC send switch: short label and tight padding so both fit side
+  /// by side even in narrow columns; the text shortens rather than overflow.
+  Widget _sendToggle({
+    required bool on,
+    required IconData icon,
+    required Color color,
+    required String label,
+    required String tooltip,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: ToggleButton(
+        checked: on,
+        onChanged: onChanged,
+        style: const ToggleButtonThemeData(
+          checkedButtonStyle: ButtonStyle(
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+            ),
           ),
+          uncheckedButtonStyle: ButtonStyle(
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+            ),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 11, color: on ? color : AppColors.subtitleText),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: on ? FontWeight.w700 : FontWeight.w400,
+                  color: on ? null : AppColors.subtitleText,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static const _rowLabelStyle = TextStyle(
+    fontSize: 11,
+    color: AppColors.subtitleText,
+  );
+
+  /// A labelled slider. Wide: icon, label, slider, value on one line. Narrow
+  /// (small window): label and value on one line and the slider underneath
+  /// at the full width, so it stays easy to grab.
+  Widget _sliderRow({
+    required List<Widget> leading,
+    required String label,
+    required String value,
+    required Widget slider,
+  }) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth >= 190) {
+          return Row(
+            children: [
+              ...leading,
+              SizedBox(width: 44, child: Text(label, style: _rowLabelStyle)),
+              Expanded(child: slider),
+              SizedBox(
+                width: 34,
+                child: Text(
+                  value,
+                  textAlign: TextAlign.right,
+                  style: _rowLabelStyle,
+                ),
+              ),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                ...leading,
+                Expanded(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: _rowLabelStyle,
+                  ),
+                ),
+                Text(value, style: _rowLabelStyle),
+              ],
+            ),
+            slider,
+          ],
         );
       },
     );
@@ -260,8 +347,8 @@ class _MixerPageState extends State<MixerPage> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          Row(
-                            children: [
+                          _sliderRow(
+                            leading: [
                               Tooltip(
                                 message: ch.muted
                                     ? 'Unmute for me'
@@ -280,39 +367,18 @@ class _MixerPageState extends State<MixerPage> {
                                       _mixer.setChannelMuted(ch.id, !ch.muted),
                                 ),
                               ),
-                              const SizedBox(
-                                width: 44,
-                                child: Text(
-                                  'You',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: AppColors.subtitleText,
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: Slider(
-                                  value: ch.volume * 100,
-                                  max: 100,
-                                  label: 'You ${(ch.volume * 100).round()}%',
-                                  onChanged: (v) =>
-                                      _mixer.setChannelVolume(ch.id, v / 100),
-                                ),
-                              ),
-                              SizedBox(
-                                width: 34,
-                                child: Text(
-                                  ch.muted
-                                      ? 'Off'
-                                      : '${(ch.volume * 100).round()}%',
-                                  textAlign: TextAlign.right,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: AppColors.subtitleText,
-                                  ),
-                                ),
-                              ),
                             ],
+                            label: 'You',
+                            value: ch.muted
+                                ? 'Off'
+                                : '${(ch.volume * 100).round()}%',
+                            slider: Slider(
+                              value: ch.volume * 100,
+                              max: 100,
+                              label: 'You ${(ch.volume * 100).round()}%',
+                              onChanged: (v) =>
+                                  _mixer.setChannelVolume(ch.id, v / 100),
+                            ),
                           ),
                           _streamControls(ch),
                         ],
@@ -644,8 +710,8 @@ class _MixerPageState extends State<MixerPage> {
                   onChanged: (v) => _mixer.setMicInputDevice(v),
                 ),
                 const SizedBox(height: 6),
-                Row(
-                  children: [
+                _sliderRow(
+                  leading: [
                     Tooltip(
                       message: mi.muted
                           ? 'Unmute microphone'
@@ -663,36 +729,15 @@ class _MixerPageState extends State<MixerPage> {
                         onPressed: () => _mixer.setMicInputMuted(!mi.muted),
                       ),
                     ),
-                    const SizedBox(
-                      width: 44,
-                      child: Text(
-                        'Level',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AppColors.subtitleText,
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Slider(
-                        value: mi.volume * 100,
-                        max: 200,
-                        label: 'Mic ${(mi.volume * 100).round()}%',
-                        onChanged: (v) => _mixer.setMicInputVolume(v / 100),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 34,
-                      child: Text(
-                        mi.muted ? 'Off' : '${(mi.volume * 100).round()}%',
-                        textAlign: TextAlign.right,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.subtitleText,
-                        ),
-                      ),
-                    ),
                   ],
+                  label: 'Level',
+                  value: mi.muted ? 'Off' : '${(mi.volume * 100).round()}%',
+                  slider: Slider(
+                    value: mi.volume * 100,
+                    max: 200,
+                    label: 'Mic ${(mi.volume * 100).round()}%',
+                    onChanged: (v) => _mixer.setMicInputVolume(v / 100),
+                  ),
                 ),
                 Container(
                   margin: const EdgeInsets.only(top: 4),
@@ -711,33 +756,17 @@ class _MixerPageState extends State<MixerPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
+                      Wrap(
                         children: [
-                          ToggleButton(
-                            checked: mi.stream,
+                          _sendToggle(
+                            on: mi.stream,
+                            icon: FluentIcons.streaming,
+                            color: _liveColor,
+                            label: 'LIVE',
+                            tooltip: mi.stream
+                                ? 'Sending your mic (click to stop)'
+                                : 'Send your mic to the output below',
                             onChanged: (v) => _mixer.setMicInputStream(v),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  FluentIcons.streaming,
-                                  size: 11,
-                                  color: mi.stream
-                                      ? _liveColor
-                                      : AppColors.subtitleText,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  mi.stream ? 'LIVE' : 'Send off',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: mi.stream
-                                        ? FontWeight.w700
-                                        : FontWeight.w400,
-                                  ),
-                                ),
-                              ],
-                            ),
                           ),
                         ],
                       ),
@@ -1000,57 +1029,31 @@ class _MixerPageState extends State<MixerPage> {
             spacing: 6,
             runSpacing: 4,
             children: [
-              ToggleButton(
-                checked: ch.stream,
+              _sendToggle(
+                on: ch.stream,
+                icon: FluentIcons.streaming,
+                color: _liveColor,
+                label: 'LIVE',
+                tooltip: ch.stream
+                    ? 'Sending to the stream (click to stop)'
+                    : 'Send this channel to the stream',
                 onChanged: (v) => _mixer.setChannelStream(ch.id, v),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      FluentIcons.streaming,
-                      size: 11,
-                      color: ch.stream ? _liveColor : AppColors.subtitleText,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      ch.stream ? 'LIVE' : 'Stream off',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: ch.stream
-                            ? FontWeight.w700
-                            : FontWeight.w400,
-                      ),
-                    ),
-                  ],
-                ),
               ),
-              ToggleButton(
-                checked: ch.mic,
+              _sendToggle(
+                on: ch.mic,
+                icon: FluentIcons.microphone,
+                color: _micColor,
+                label: 'MIC',
+                tooltip: ch.mic
+                    ? 'Mixing into your microphone (click to stop)'
+                    : 'Mix this channel into your microphone',
                 onChanged: (v) => _mixer.setChannelMic(ch.id, v),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      FluentIcons.microphone,
-                      size: 11,
-                      color: ch.mic ? _micColor : AppColors.subtitleText,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      ch.mic ? 'MIC' : 'Mic off',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: ch.mic ? FontWeight.w700 : FontWeight.w400,
-                      ),
-                    ),
-                  ],
-                ),
               ),
             ],
           ),
           const SizedBox(height: 2),
-          Row(
-            children: [
+          _sliderRow(
+            leading: [
               const SizedBox(width: 4),
               Icon(
                 FluentIcons.streaming,
@@ -1058,38 +1061,19 @@ class _MixerPageState extends State<MixerPage> {
                 color: ch.stream ? _liveColor : AppColors.subtitleText,
               ),
               const SizedBox(width: 8),
-              const SizedBox(
-                width: 44,
-                child: Text(
-                  'Stream',
-                  style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-                ),
-              ),
-              Expanded(
-                child: Slider(
-                  value: ch.streamVolume * 100,
-                  max: 100,
-                  label: 'Stream ${(ch.streamVolume * 100).round()}%',
-                  onChanged: (v) =>
-                      _mixer.setChannelStreamVolume(ch.id, v / 100),
-                ),
-              ),
-              SizedBox(
-                width: 34,
-                child: Text(
-                  '${(ch.streamVolume * 100).round()}%',
-                  textAlign: TextAlign.right,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: AppColors.subtitleText,
-                  ),
-                ),
-              ),
             ],
+            label: 'Stream',
+            value: '${(ch.streamVolume * 100).round()}%',
+            slider: Slider(
+              value: ch.streamVolume * 100,
+              max: 100,
+              label: 'Stream ${(ch.streamVolume * 100).round()}%',
+              onChanged: (v) => _mixer.setChannelStreamVolume(ch.id, v / 100),
+            ),
           ),
           const SizedBox(height: 4),
-          Row(
-            children: [
+          _sliderRow(
+            leading: [
               const SizedBox(width: 4),
               Icon(
                 FluentIcons.microphone,
@@ -1097,33 +1081,15 @@ class _MixerPageState extends State<MixerPage> {
                 color: ch.mic ? _micColor : AppColors.subtitleText,
               ),
               const SizedBox(width: 8),
-              const SizedBox(
-                width: 44,
-                child: Text(
-                  'In mic',
-                  style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-                ),
-              ),
-              Expanded(
-                child: Slider(
-                  value: ch.micVolume * 100,
-                  max: 100,
-                  label: 'In mic ${(ch.micVolume * 100).round()}%',
-                  onChanged: (v) => _mixer.setChannelMicVolume(ch.id, v / 100),
-                ),
-              ),
-              SizedBox(
-                width: 34,
-                child: Text(
-                  '${(ch.micVolume * 100).round()}%',
-                  textAlign: TextAlign.right,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: AppColors.subtitleText,
-                  ),
-                ),
-              ),
             ],
+            label: 'In mic',
+            value: '${(ch.micVolume * 100).round()}%',
+            slider: Slider(
+              value: ch.micVolume * 100,
+              max: 100,
+              label: 'In mic ${(ch.micVolume * 100).round()}%',
+              onChanged: (v) => _mixer.setChannelMicVolume(ch.id, v / 100),
+            ),
           ),
           const SizedBox(height: 4),
           ComboBox<String>(

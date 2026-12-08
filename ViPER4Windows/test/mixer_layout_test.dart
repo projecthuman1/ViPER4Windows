@@ -13,10 +13,12 @@ void main() {
     expect(MixerService.sendTaper(-1), 0);
   });
 
-  // 900 = content width at the 1100 px minimum window (side menu open);
+  // 920 = page width at the 1100 px minimum window with the side menu open;
   // 1700 = a full HD window.
-  for (final width in [900.0, 1700.0]) {
-    testWidgets('mixer columns stay usable at $width px', (t) async {
+  for (final width in [920.0, 1700.0]) {
+    testWidgets('all mixer channels fit and stay usable at $width px', (
+      t,
+    ) async {
       t.view.physicalSize = Size(width, 720);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
@@ -25,12 +27,20 @@ void main() {
       );
       await t.pump();
       expect(t.takeException(), isNull);
-      for (final s in t.widgetList<Slider>(find.byType(Slider))) {
-        final box = t.getSize(find.byWidget(s));
-        if (box.width > 0) {
-          // Sliders in channel columns must stay wide enough to grab.
-          expect(box.width, greaterThanOrEqualTo(80), reason: '$width px');
-        }
+      // Every channel column is on screen (no sideways scrolling).
+      for (final name in ['Default', 'Game', 'Chat', 'Media', 'Aux']) {
+        final r = t.getRect(find.text(name).first);
+        expect(r.right, lessThanOrEqualTo(width), reason: name);
+      }
+      expect(find.byType(Scrollbar), findsNothing);
+      for (final e in find.byType(Slider).evaluate()) {
+        final box = e.renderObject! as RenderBox;
+        expect(
+          box.localToGlobal(Offset.zero).dx + box.size.width,
+          lessThanOrEqualTo(width),
+        );
+        // Big enough to grab.
+        expect(box.size.width, greaterThanOrEqualTo(70), reason: '$width px');
       }
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 5));
