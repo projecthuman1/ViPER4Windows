@@ -39,6 +39,7 @@ class _MixerPageState extends State<MixerPage> {
   @override
   void dispose() {
     _mixer.removeListener(_onChange);
+    _columnsScroll.dispose();
     super.dispose();
   }
 
@@ -110,20 +111,46 @@ class _MixerPageState extends State<MixerPage> {
                 ),
               ),
             const SizedBox(height: 14),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < columns.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 10),
-                    Expanded(child: columns[i]),
-                  ],
-                ],
-              ),
-            ),
+            Expanded(child: _columnsRow(columns)),
           ],
         ),
       ),
+    );
+  }
+
+  /// Narrowest a channel column gets; below this its sliders and buttons get
+  /// too small to use, so the row scrolls sideways instead.
+  static const _minColumnWidth = 230.0;
+  static const _columnGap = 10.0;
+  final _columnsScroll = ScrollController();
+
+  Widget _columnsRow(List<Widget> columns) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final gaps = _columnGap * (columns.length - 1);
+        final fit = (box.maxWidth - gaps) / columns.length;
+        final width = fit >= _minColumnWidth ? fit : _minColumnWidth;
+        final row = Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < columns.length; i++) ...[
+              if (i > 0) const SizedBox(width: _columnGap),
+              SizedBox(width: width, child: columns[i]),
+            ],
+          ],
+        );
+        if (fit >= _minColumnWidth) return row;
+        return Scrollbar(
+          controller: _columnsScroll,
+          thumbVisibility: true,
+          child: SingleChildScrollView(
+            controller: _columnsScroll,
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.only(bottom: 12),
+            child: SizedBox(height: box.maxHeight - 12, child: row),
+          ),
+        );
+      },
     );
   }
 
@@ -437,13 +464,16 @@ class _MixerPageState extends State<MixerPage> {
                 style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
               ),
               const SizedBox(width: 8),
-              SizedBox(
-                width: 280,
-                child: ComboBox<String>(
-                  isExpanded: true,
-                  value: _mixer.streamDeviceId ?? '',
-                  items: _deviceItems('None', _mixer.streamDeviceId),
-                  onChanged: (v) => _mixer.setStreamDevice(v),
+              Flexible(
+                flex: 3,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 280),
+                  child: ComboBox<String>(
+                    isExpanded: true,
+                    value: _mixer.streamDeviceId ?? '',
+                    items: _deviceItems('None', _mixer.streamDeviceId),
+                    onChanged: (v) => _mixer.setStreamDevice(v),
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -827,27 +857,33 @@ class _MixerPageState extends State<MixerPage> {
                 : null,
           ),
           const SizedBox(width: 16),
-          SizedBox(
-            width: 230,
-            child: ComboBox<String>(
-              isExpanded: true,
-              value: mic?.id,
-              placeholder: const Text(
-                'Microphone',
-                style: TextStyle(fontSize: 12),
-              ),
-              items: [
-                for (final d in _mixer.captureDevices)
-                  ComboBoxItem(
-                    value: d.id,
-                    child: Text(
-                      d.isDefault ? '${d.name}  (default)' : d.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12),
+          // Shrinks (long names get "…") so the bar fits small windows.
+          Flexible(
+            flex: 3,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 230),
+              child: ComboBox<String>(
+                isExpanded: true,
+                value: mic?.id,
+                placeholder: const Text(
+                  'Microphone',
+                  style: TextStyle(fontSize: 12),
+                ),
+                items: [
+                  for (final d in _mixer.captureDevices)
+                    ComboBoxItem(
+                      value: d.id,
+                      child: Text(
+                        d.isDefault ? '${d.name}  (default)' : d.name,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
                     ),
-                  ),
-              ],
-              onChanged: _mixer.micBusy ? null : (v) => _mixer.setMicDevice(v),
+                ],
+                onChanged: _mixer.micBusy
+                    ? null
+                    : (v) => _mixer.setMicDevice(v),
+              ),
             ),
           ),
           const SizedBox(width: 8),
@@ -958,7 +994,11 @@ class _MixerPageState extends State<MixerPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          // Both send toggles on one line (wraps in narrow columns), so the
+          // Stream and In-mic sliders below get the full width.
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
             children: [
               ToggleButton(
                 checked: ch.stream,
@@ -979,6 +1019,28 @@ class _MixerPageState extends State<MixerPage> {
                         fontWeight: ch.stream
                             ? FontWeight.w700
                             : FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ToggleButton(
+                checked: ch.mic,
+                onChanged: (v) => _mixer.setChannelMic(ch.id, v),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      FluentIcons.microphone,
+                      size: 11,
+                      color: ch.mic ? _micColor : AppColors.subtitleText,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      ch.mic ? 'MIC' : 'Mic off',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: ch.mic ? FontWeight.w700 : FontWeight.w400,
                       ),
                     ),
                   ],
@@ -1028,29 +1090,20 @@ class _MixerPageState extends State<MixerPage> {
           const SizedBox(height: 4),
           Row(
             children: [
-              ToggleButton(
-                checked: ch.mic,
-                onChanged: (v) => _mixer.setChannelMic(ch.id, v),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      FluentIcons.microphone,
-                      size: 11,
-                      color: ch.mic ? _micColor : AppColors.subtitleText,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      ch.mic ? 'MIC' : 'Mic off',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: ch.mic ? FontWeight.w700 : FontWeight.w400,
-                      ),
-                    ),
-                  ],
+              const SizedBox(width: 4),
+              Icon(
+                FluentIcons.microphone,
+                size: 12,
+                color: ch.mic ? _micColor : AppColors.subtitleText,
+              ),
+              const SizedBox(width: 8),
+              const SizedBox(
+                width: 44,
+                child: Text(
+                  'In mic',
+                  style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
                 ),
               ),
-              const SizedBox(width: 6),
               Expanded(
                 child: Slider(
                   value: ch.micVolume * 100,

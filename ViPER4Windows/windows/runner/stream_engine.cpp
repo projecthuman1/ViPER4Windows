@@ -288,7 +288,7 @@ struct MicLeveler {
   float gain = 1.0f;
   float lim = 1.0f;
 
-  void Process(float *x, UINT32 n) {
+  void Process(float *x, UINT32 n, bool agc = true) {
     constexpr float kEnv = 1.0f / (0.3f * 48000.0f);     // 300 ms window
     constexpr float kDown = 1.0f / (0.05f * 48000.0f);   // 50 ms
     constexpr float kUp = 1.0f / (2.0f * 48000.0f);      // 2 s
@@ -296,15 +296,17 @@ struct MicLeveler {
     for (UINT32 f = 0; f < n; ++f) {
       float &l = x[f * 2];
       float &r = x[f * 2 + 1];
-      env += ((l * l + r * r) * 0.5f - env) * kEnv;
-      const float rms = std::sqrt(env);
-      if (rms > kSilence) {
-        float want = kTarget / rms;
-        want = want > kMaxGain ? kMaxGain : (want < kMinGain ? kMinGain : want);
-        gain += (want - gain) * (want < gain ? kDown : kUp);
+      if (agc) {
+        env += ((l * l + r * r) * 0.5f - env) * kEnv;
+        const float rms = std::sqrt(env);
+        if (rms > kSilence) {
+          float want = kTarget / rms;
+          want = want > kMaxGain ? kMaxGain : (want < kMinGain ? kMinGain : want);
+          gain += (want - gain) * (want < gain ? kDown : kUp);
+        }
+        l *= gain;
+        r *= gain;
       }
-      l *= gain;
-      r *= gain;
       const float peak = std::max(std::fabs(l), std::fabs(r));
       if (peak * lim > kCeiling) lim = kCeiling / peak;
       else lim += (1.0f - lim) * kLimRel;
@@ -393,7 +395,8 @@ struct Output {
 
   // Mic Mix sink
   bool is_mic = false;
-  MicLeveler level;
+  MicLeveler level;                       // limiter on the whole mix
+  std::map<DWORD, MicLeveler> src_level;  // auto level per app
   HANDLE mic_map = nullptr;
   uint8_t *mic_base = nullptr;
   LARGE_INTEGER mic_t0{}, mic_freq{};
@@ -424,17 +427,26 @@ struct Output {
   // Mixes up to n frames from every primed source into `mix`.
   void MixInto(UINT32 n) {
     mix.assign(static_cast<size_t>(n) * kChannels, 0.0f);
+    const bool leveled = is_mic && g_mic_level.load();
     for (auto &[pid, s] : sources) {
       const size_t have = s->fifo.size() / kChannels;
       if (!s->primed && have >= kPrimeFrames) s->primed = true;
       if (!s->primed) continue;
       const size_t take = std::min<size_t>(n, have);
+      // Level each app on its own BEFORE its volume, so the channel's
+      // slider still sets how loud it is in the mic.
+      if (leveled) src_level[pid].Process(s->fifo.data(), static_cast<UINT32>(take));
       const float g = s->gain;
       for (size_t i = 0; i < take * kChannels; ++i) mix[i] += s->fifo[i] * g;
       s->fifo.erase(s->fifo.begin(), s->fifo.begin() + take * kChannels);
       if (take < n) s->primed = false;  // ran dry: rebuffer
     }
-    if (is_mic && g_mic_level.load()) level.Process(mix.data(), n);
+    if (leveled) {
+      for (auto it = src_level.begin(); it != src_level.end();) {
+        it = sources.count(it->first) ? std::next(it) : src_level.erase(it);
+      }
+      level.Process(mix.data(), n, /*agc=*/false);  // limiter only
+    }
     g_clips.MixInto(device_id, mix, n);
     for (auto &v : mix) v = std::clamp(v, -1.0f, 1.0f);
   }

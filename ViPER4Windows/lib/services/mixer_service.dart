@@ -470,14 +470,26 @@ class MixerService extends ChangeNotifier {
 
   /// Gain the stream engine applies to an app so the stream level only
   /// depends on the channel's Stream slider, not on what you hear.
-  double _streamGain(String exe, {bool forMic = false}) {
+  /// Slider position (0..1) to gain for the Stream and In-mic sends. Hearing
+  /// is logarithmic, so a linear slider was loud from about 20% up and only
+  /// changed near the bottom. Cubic: 50% = -18 dB, 25% = -36 dB.
+  static double sendTaper(double v) {
+    final c = v.clamp(0.0, 1.0);
+    return c * c * c;
+  }
+
+  double _streamGain(String exe, {bool forMic = false, bool leveled = false}) {
     final ch = channels[assignments[exe]];
     if (ch == null) return 0;
     final appVol = appVolumes[exe] ?? 1.0;
     final (sessionVol, muted) = _targetVolume(exe, ducked: false);
     if (muted) return 0;
-    final level = forMic ? ch.micVolume : ch.streamVolume;
-    final g = level * appVol / sessionVol.clamp(_liveMuteFloor, 1.0);
+    final level = sendTaper(forMic ? ch.micVolume : ch.streamVolume);
+    // Captured audio already includes your "You" volume; undo it so the send
+    // does not change with it. Auto level (mic) evens the input out itself.
+    final g = leveled
+        ? level * appVol
+        : level * appVol / sessionVol.clamp(_liveMuteFloor, 1.0);
     return g.clamp(0.0, 1.0 / _liveMuteFloor);
   }
 
@@ -646,7 +658,10 @@ class MixerService extends ChangeNotifier {
         if (dev == micSinkId && !micInstalled) continue;
         final list = outputs.putIfAbsent(dev, () => []);
         for (final app in apps.where((a) => assignments[a.exe] == id)) {
-          final gain = _streamGain(app.exe);
+          final gain = _streamGain(
+            app.exe,
+            leveled: dev == micSinkId && micLevel,
+          );
           for (final pid in app.pids) {
             list.add({
               'pid': pid,
@@ -681,7 +696,7 @@ class MixerService extends ChangeNotifier {
         final ch = channels[id]!;
         if (!ch.mic) continue;
         for (final app in apps.where((a) => assignments[a.exe] == id)) {
-          final gain = _streamGain(app.exe, forMic: true);
+          final gain = _streamGain(app.exe, forMic: true, leveled: micLevel);
           for (final pid in app.pids) {
             if (live.contains(pid)) continue;
             list.add({
