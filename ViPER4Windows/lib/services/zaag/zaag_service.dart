@@ -301,6 +301,38 @@ Future<ZaagResult> runZaagify({
   );
 }
 
+/// Runs [runZaagify] on a background isolate. Top-level on purpose: a
+/// closure made inside a ZaagService method would carry the service (and,
+/// through its listeners, the whole widget tree) into the isolate message,
+/// which can't be sent. Only plain values cross over; progress comes back
+/// as [step, fraction] lists on [progress].
+Future<ZaagResult> runZaagifyInBackground({
+  required String ffmpeg,
+  required String input,
+  required String output,
+  required List<ZaagKick> kicks,
+  required ZaagOptions options,
+  required SendPort progress,
+}) {
+  final kickData = [
+    for (final k in kicks) [k.path, k.name, k.keyPc],
+  ];
+  final opts = options.toJson();
+  return Isolate.run(
+    () => runZaagify(
+      ffmpeg: ffmpeg,
+      input: input,
+      output: output,
+      kicks: [
+        for (final k in kickData)
+          ZaagKick(k[0] as String, k[1] as String, k[2] as int?),
+      ],
+      o: ZaagOptions.fromJson(opts),
+      progress: (s, f) => progress.send([s, f]),
+    ),
+  );
+}
+
 // ---------------------------------------------------------------- service
 
 /// Settings, the kick library and running jobs for the Zaagify page.
@@ -318,6 +350,9 @@ class ZaagService extends ChangeNotifier {
   double progress = 0;
   String? error;
   String? input; // the song being (or last) zaagified
+  /// The ffmpeg that does the decoding and encoding (tests point it at the
+  /// installed one).
+  String ffmpegPath = bundledFfmpeg;
   ZaagResult? result;
   bool _loaded = false;
 
@@ -479,22 +514,20 @@ class ZaagService extends ChangeNotifier {
       }
     });
     final send = port.sendPort;
-    final ffmpeg = bundledFfmpeg;
+    final ffmpeg = ffmpegPath;
     final opts = ZaagOptions.fromJson(options.toJson());
     final output = outputFor(input);
     try {
       if (!File(ffmpeg).existsSync()) {
         throw StateError('ffmpeg is missing (reinstall ViPER4Windows).');
       }
-      result = await Isolate.run(
-        () => runZaagify(
-          ffmpeg: ffmpeg,
-          input: input,
-          output: output,
-          kicks: kicks,
-          o: opts,
-          progress: (s, f) => send.send([s, f]),
-        ),
+      result = await runZaagifyInBackground(
+        ffmpeg: ffmpeg,
+        input: input,
+        output: output,
+        kicks: kicks,
+        options: opts,
+        progress: send,
       );
       final r = result!;
       _log.info(

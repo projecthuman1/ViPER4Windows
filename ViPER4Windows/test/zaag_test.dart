@@ -1,9 +1,12 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 /// A synthetic pop-style loop: kick on every beat, snare on 2 and 4, a bass
 /// note and a chord per bar. [chords] are root pitch classes with minor flags.
@@ -64,6 +67,7 @@ Float32List synthSong({
 }
 
 void main() {
+  serviceJobTests();
   group('analysis', () {
     const sr = 22050;
     for (final (bpm, offset) in [
@@ -302,4 +306,66 @@ void main() {
       expect(stats.outRmsDb, closeTo(-8, 1.5));
     });
   });
+}
+
+/// The page listens to ZaagService; the background job must not drag the
+/// listeners (widget tree, completers…) into the isolate (2.10.3 bug:
+/// "object is unsendable").
+void serviceJobTests() {
+  const ffmpeg = r'C:\Program Files\ViPER4Windows\ffmpeg\ffmpeg.exe';
+  test(
+    'zaagify through the service while the page is listening',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('zaag_job_');
+      addTearDown(() => dir.delete(recursive: true));
+      const sr = 44100;
+      // 20 s, 128 BPM song and a 0.5 s kick tuned to E.
+      final song = synthSong(
+        bpm: 128,
+        offset: 0.3,
+        sr: sr,
+        seconds: 20,
+        chords: const [(9, true), (2, true), (4, false), (9, true)],
+      );
+      await encodeFile(
+        ffmpeg,
+        Float32List.fromList([
+          for (final v in song) ...[v, v],
+        ]),
+        sr,
+        '${dir.path}/song.wav',
+      );
+      final kick = Float32List(sr ~/ 2 * 2);
+      for (var i = 0; i < sr ~/ 2; i++) {
+        final v = math.exp(-i / sr * 6) * math.sin(2 * math.pi * 82.4 * i / sr);
+        kick[2 * i] = kick[2 * i + 1] = v;
+      }
+      Directory('${dir.path}/kicks').createSync();
+      await encodeFile(
+        ffmpeg,
+        kick,
+        sr,
+        '${dir.path}/kicks/Zaag Kick 1 E 200.wav',
+      );
+
+      final z = ZaagService.instance
+        ..ffmpegPath = ffmpeg
+        ..kicksFolder = '${dir.path}/kicks'
+        ..kickChoice = 'auto';
+      z.scanKicks();
+      // Something unsendable held by a listener, like the widget tree.
+      final unsendable = Completer<void>();
+      void listener() => unsendable.isCompleted;
+      z.addListener(listener);
+      addTearDown(() => z.removeListener(listener));
+
+      await z.zaagify('${dir.path}/song.wav');
+      expect(z.error, isNull);
+      expect(z.result, isNotNull);
+      expect(File(z.result!.output).existsSync(), isTrue);
+      expect(z.result!.kickName, 'Zaag Kick 1 E 200');
+    },
+    skip: File(ffmpeg).existsSync() ? false : 'needs the installed ffmpeg',
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 }
