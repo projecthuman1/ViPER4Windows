@@ -254,6 +254,28 @@ void main() {
       ...List.filled(16, -12.0),
     ];
 
+    test('style mix: parts take turns, each with its own kick tempo', () {
+      // Song at 100 BPM: the main style doubles it (200), the mixed-in
+      // slow style keeps one kick per beat and uses its own pattern.
+      final a = fake(bars, bpm: 100);
+      final main = ZaagOptions(fills: Fills.off, builds: false);
+      final slow = ZaagOptions(
+        targetBpm: 105,
+        fills: Fills.off,
+        builds: false,
+        pattern: KickPattern.halfTime,
+        kickDb: -6,
+      );
+      final plan = planKicks(a, 2, main, mix: [slow]);
+      int count(int bar) => plan.hits
+          .where((h) => h.t >= a.barStart(bar) && h.t < a.barStart(bar + 1))
+          .length;
+      expect(count(12), 8, reason: 'part 1: 8 kicks a bar');
+      expect(count(36), 2, reason: 'part 2: half-time, 2 kicks a bar');
+      final quiet = plan.hits.firstWhere((h) => h.t >= a.barStart(36));
+      expect(quiet.gain, closeTo(0.5, 0.01), reason: '-6 dB');
+    });
+
     test('kick patterns place kicks on their 16ths', () {
       final a = fake(bars);
       for (final p in KickPattern.values) {
@@ -422,10 +444,21 @@ void serviceJobTests() {
       );
 
       final z = ZaagService.instance
+        ..settingsPath = '${dir.path}\\zaag.json'
         ..ffmpegPath = ffmpeg
-        ..kicksFolder = '${dir.path}/kicks'
-        ..kickChoice = 'auto';
-      z.scanKicks();
+        ..builtInDir = '${dir.path}\\builtin'
+        ..libraryDir = '${dir.path}\\library'
+        ..kickChoice = 'auto'
+        ..styleMix = ['Zaagahton'];
+      // "Add sounds…" copies into the library; a second add gets " (2)".
+      final src = '${dir.path}\\kicks\\Zaag Kick 1 E 200.wav';
+      expect(z.addSounds([src, '${dir.path}\\song.wav']), 2);
+      expect(z.myKicks.length, 2);
+      z.removeKick('${dir.path}\\library\\song.wav');
+      expect(z.myKicks.single.name, 'Zaag Kick 1 E 200');
+      // Never deletes outside the library.
+      z.removeKick(src);
+      expect(File(src).existsSync(), isTrue);
       // Something unsendable held by a listener, like the widget tree.
       final unsendable = Completer<void>();
       void listener() => unsendable.isCompleted;

@@ -449,6 +449,7 @@ ZaagPlan planKicks(
   int kicksPerBeat,
   ZaagOptions o, {
   int banks = 1,
+  List<ZaagOptions> mix = const [],
 }) {
   final kb = a.beatSec / kicksPerBeat;
   // Blocks of 4 bars from the first downbeat, scored by loudness plus
@@ -538,7 +539,6 @@ ZaagPlan planKicks(
     return best;
   }
 
-  final k = kicksPerBeat;
   // Semitones from the song root to bar [bar]'s chord root, in -6..+5.
   int chordStep(int bar) {
     if (!o.followChords || a.barRoots.isEmpty) return 0;
@@ -556,8 +556,27 @@ ZaagPlan planKicks(
     return (seed >> 8) % n;
   }
 
+  // Style mix: kick part si uses the main style, then each mixed-in style
+  // in turn. A mixed-in style keeps the song's speed but sets its own kick
+  // tempo (one or two kicks per song beat), pattern, fills, rolls, ducking
+  // and level.
+  ZaagOptions styleOf(int si) {
+    final n = si % (mix.length + 1);
+    return n == 0 ? o : mix[n - 1];
+  }
+
+  int kOf(int si) => styleOf(si) == o
+      ? kicksPerBeat
+      : (styleOf(si).targetBpm / a.bpm >= 1.5 ? 2 : 1);
+  double levelOf(int si) =>
+      math.pow(10, (styleOf(si).kickDb - o.kickDb) / 20).toDouble();
+
   final hits = <KickHit>[];
   for (var si = 0; si < sections.length; si++) {
+    final level = levelOf(si);
+    final k = kOf(si);
+    final kb = a.beatSec / k;
+    final o = styleOf(si); // this part's style (shadows the main one)
     final sec = sections[si];
     final b0 = beatIndex(sec.start);
     final dropBank = o.variety == KickVariety.one ? 0 : si % banks;
@@ -575,7 +594,7 @@ ZaagPlan planKicks(
       for (var p = 0; p < pattern.length; p++) {
         final t = beatTime(b0 + (pattern[p] - 8) / k);
         if (t < 0) continue;
-        final gain = 0.35 + 0.5 * pattern[p] / 7.25;
+        final gain = (0.35 + 0.5 * pattern[p] / 7.25) * level;
         final rise = ((pattern[p] / 7.25 - 1) * 5).round();
         hits.add(
           KickHit(
@@ -647,7 +666,7 @@ ZaagPlan planKicks(
         hits.add(
           KickHit(
             t,
-            extraGain[p] ?? 1.0,
+            (extraGain[p] ?? 1.0) * level,
             0,
             o.sidechain,
             bank: bank,

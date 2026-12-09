@@ -133,6 +133,12 @@ void main() {
           output: out,
           kicks: kicks,
           o: o,
+          mix: [
+            for (final name in (Platform.environment['ZAAG_MIX'] ?? '').split(
+              ',',
+            ))
+              if (name.isNotEmpty) _styleOptions(name),
+          ],
         );
 
         // The song's own hits around each kick (from the stretched original,
@@ -195,4 +201,10 @@ void main() {
     skip: skip,
     timeout: const Timeout(Duration(minutes: 20)),
   );
+}
+
+ZaagOptions _styleOptions(String preset) {
+  final o = ZaagOptions();
+  zaagPresets.firstWhere((p) => p.name == preset).apply(o);
+  return o;
 }

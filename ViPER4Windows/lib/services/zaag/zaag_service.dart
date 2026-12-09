@@ -20,7 +20,8 @@ class ZaagKick {
   final String path;
   final String name; // file name without extension
   final int? keyPc; // from the name
-  const ZaagKick(this.path, this.name, this.keyPc);
+  final bool builtIn; // comes with the app
+  const ZaagKick(this.path, this.name, this.keyPc, {this.builtIn = false});
 
   bool get looksLikeKick {
     final n = name.toLowerCase();
@@ -216,6 +217,7 @@ Future<ZaagResult> runZaagify({
   required String output,
   required List<ZaagKick> kicks,
   required ZaagOptions o,
+  List<ZaagOptions> mix = const [],
   void Function(String step, double fraction)? progress,
 }) async {
   final watch = Stopwatch()..start();
@@ -273,7 +275,7 @@ Future<ZaagResult> runZaagify({
   }
   int dist((ZaagKick, Float32List, int?) k) =>
       k.$3 == null ? 7 : tuneSemitones(k.$3!, a0.key.root).abs();
-  int mix(String s) {
+  int order(String s) {
     var h = (a0.bpm * 100).round() ^ (a0.key.root * 977) ^ a0.bars;
     for (final c in s.codeUnits) {
       h = (h * 31 + c) & 0x3fffffff;
@@ -285,7 +287,7 @@ Future<ZaagResult> runZaagify({
   final pool = [
     for (final k in loaded)
       if (dist(k) <= best + 2) k,
-  ]..sort((x, y) => mix(x.$1.name).compareTo(mix(y.$1.name)));
+  ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name)));
   final chosen = pool.take(poolSize).toList();
 
   // One prepared copy per kick and pitch, made on first use. Each hit plays
@@ -308,7 +310,7 @@ Future<ZaagResult> runZaagify({
   }
 
   step('Placing the kicks', 0.65);
-  final plan = planKicks(a, tp.kicksPerBeat, o, banks: chosen.length);
+  final plan = planKicks(a, tp.kicksPerBeat, o, banks: chosen.length, mix: mix);
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(music, zaagSampleRate, plan, kickFor, o);
   // (stats.frames: the ending may trim the edit.)
@@ -375,12 +377,14 @@ Future<ZaagResult> runZaagifyInBackground({
   required String output,
   required List<ZaagKick> kicks,
   required ZaagOptions options,
+  List<ZaagOptions> mix = const [],
   required SendPort progress,
 }) {
   final kickData = [
     for (final k in kicks) [k.path, k.name, k.keyPc],
   ];
   final opts = options.toJson();
+  final mixJson = [for (final m in mix) m.toJson()];
   return Isolate.run(
     () => runZaagify(
       ffmpeg: ffmpeg,
@@ -391,6 +395,7 @@ Future<ZaagResult> runZaagifyInBackground({
           ZaagKick(k[0] as String, k[1] as String, k[2] as int?),
       ],
       o: ZaagOptions.fromJson(opts),
+      mix: [for (final m in mixJson) ZaagOptions.fromJson(m)],
       progress: (s, f) => progress.send([s, f]),
     ),
   );
@@ -404,9 +409,23 @@ class ZaagService extends ChangeNotifier {
   static final ZaagService instance = ZaagService._();
 
   ZaagOptions options = ZaagOptions();
-  String? kicksFolder;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
+
+  /// Kicks that come with the app ("Kick 01 G#.wav": the note at the end).
+  String builtInDir = '$_appDir\\kicks';
+
+  /// The user's own sounds: a plain folder they can open and fill
+  /// themselves; "Add sounds…" copies files into it.
+  String libraryDir =
+      '${Platform.environment['USERPROFILE']}\\Music\\Zaagify Kicks';
+
+  /// Auto picks from the built-in kicks too (else only the user's).
+  bool useBuiltIn = true;
+
+  /// Other styles that take turns with the current one, part by part
+  /// (preset names; empty = one style for the whole song).
+  List<String> styleMix = [];
 
   bool busy = false;
   String step = '';
@@ -419,8 +438,11 @@ class ZaagService extends ChangeNotifier {
   ZaagResult? result;
   bool _loaded = false;
 
-  File get _file =>
-      File('${Platform.environment['APPDATA']}\\ViPER4Windows\\zaag.json');
+  /// Where the settings are kept (tests point it at a temp file so they
+  /// never touch the real one).
+  String settingsPath =
+      '${Platform.environment['APPDATA']}\\ViPER4Windows\\zaag.json';
+  File get _file => File(settingsPath);
 
   void load() {
     if (_loaded) return;
@@ -430,8 +452,12 @@ class ZaagService extends ChangeNotifier {
         final j =
             jsonDecode(_file.readAsStringSync().replaceFirst('﻿', '')) as Map;
         options = ZaagOptions.fromJson(j['options'] as Map? ?? const {});
-        kicksFolder = j['kicksFolder'] as String?;
         kickChoice = j['kick'] as String? ?? 'auto';
+        useBuiltIn = j['useBuiltIn'] as bool? ?? true;
+        styleMix = [
+          for (final s in (j['styleMix'] as List? ?? const []))
+            if (zaagPresets.any((p) => p.name == s)) s as String,
+        ];
       }
     } catch (e) {
       _log.error('load zaag.json failed: $e');
@@ -445,8 +471,9 @@ class ZaagService extends ChangeNotifier {
       _file.writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'options': options.toJson(),
-          'kicksFolder': kicksFolder,
           'kick': kickChoice,
+          'useBuiltIn': useBuiltIn,
+          'styleMix': styleMix,
         }),
       );
     } catch (e) {
@@ -462,44 +489,118 @@ class ZaagService extends ChangeNotifier {
 
   static const _audioExt = {'.wav', '.flac', '.mp3', '.aif', '.aiff', '.ogg'};
 
-  /// All audio files under [kicksFolder], kicks first.
-  void scanKicks() {
-    final dir = kicksFolder;
+  static bool _isAudio(String path) {
+    final lower = path.toLowerCase();
+    final dot = lower.lastIndexOf('.');
+    return dot >= 0 && _audioExt.contains(lower.substring(dot));
+  }
+
+  static List<ZaagKick> _scan(String dir, {required bool builtIn}) {
     final found = <ZaagKick>[];
-    if (dir != null && Directory(dir).existsSync()) {
-      try {
-        for (final f in Directory(dir).listSync(recursive: true)) {
-          if (f is! File) continue;
-          final lower = f.path.toLowerCase();
-          final dot = lower.lastIndexOf('.');
-          if (dot < 0 || !_audioExt.contains(lower.substring(dot))) continue;
-          final name = f.uri.pathSegments.last.replaceAll(
-            RegExp(r'\.[^.]+$'),
-            '',
-          );
-          final decoded = Uri.decodeComponent(name);
-          found.add(ZaagKick(f.path, decoded, keyFromName(decoded)));
-        }
-      } catch (e) {
-        _log.error('scan kicks: $e');
+    if (!Directory(dir).existsSync()) return found;
+    try {
+      for (final f in Directory(dir).listSync(recursive: true)) {
+        if (f is! File || !_isAudio(f.path)) continue;
+        final name = Uri.decodeComponent(
+          f.uri.pathSegments.last,
+        ).replaceAll(RegExp(r'\.[^.]+$'), '');
+        found.add(ZaagKick(f.path, name, keyFromName(name), builtIn: builtIn));
       }
+    } catch (e) {
+      _log.error('scan kicks in $dir: $e');
     }
-    found.sort((a, b) {
-      if (a.looksLikeKick != b.looksLikeKick) return a.looksLikeKick ? -1 : 1;
-      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-    });
-    kicks = found;
+    found.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return found;
+  }
+
+  /// The user's sounds first, then the built-in kicks.
+  void scanKicks() {
+    kicks = [
+      ..._scan(libraryDir, builtIn: false),
+      ..._scan(builtInDir, builtIn: true),
+    ];
     if (kickChoice != 'auto' && !kicks.any((k) => k.path == kickChoice)) {
       kickChoice = 'auto';
     }
     notifyListeners();
   }
 
-  void setKicksFolder(String dir) {
-    kicksFolder = dir;
-    kickChoice = 'auto';
+  List<ZaagKick> get builtInKicks => [
+    for (final k in kicks)
+      if (k.builtIn) k,
+  ];
+  List<ZaagKick> get myKicks => [
+    for (final k in kicks)
+      if (!k.builtIn) k,
+  ];
+
+  /// Copies [paths] (audio files) into the library; a name that is
+  /// already there gets " (2)", " (3)"… Returns how many were added.
+  int addSounds(Iterable<String> paths) {
+    var added = 0;
+    try {
+      Directory(libraryDir).createSync(recursive: true);
+      for (final p in paths) {
+        if (!_isAudio(p) || !File(p).existsSync()) continue;
+        final file = p.split(RegExp(r'[\\/]')).last;
+        final dot = file.lastIndexOf('.');
+        final base = file.substring(0, dot);
+        final ext = file.substring(dot);
+        var dest = '$libraryDir\\$file';
+        for (var n = 2; File(dest).existsSync(); n++) {
+          dest = '$libraryDir\\$base ($n)$ext';
+        }
+        File(p).copySync(dest);
+        added++;
+      }
+    } catch (e) {
+      _log.error('add sounds: $e');
+      error = 'Could not add the sounds: $e';
+    }
+    scanKicks();
+    return added;
+  }
+
+  /// Copies every audio file under [dir] (subfolders too) into the library.
+  int addFolder(String dir) {
+    final files = <String>[];
+    try {
+      for (final f in Directory(dir).listSync(recursive: true)) {
+        if (f is File && _isAudio(f.path)) files.add(f.path);
+      }
+    } catch (e) {
+      _log.error('add folder: $e');
+    }
+    return addSounds(files);
+  }
+
+  /// Deletes one of the user's sounds (only ever inside the library).
+  void removeKick(String path) {
+    final lib = libraryDir.toLowerCase();
+    if (!path.toLowerCase().startsWith('$lib\\')) return;
+    try {
+      File(path).deleteSync();
+    } catch (e) {
+      _log.error('remove kick: $e');
+    }
+    if (kickChoice == path) kickChoice = 'auto';
     scanKicks();
     save();
+  }
+
+  void openLibrary() {
+    try {
+      Directory(libraryDir).createSync(recursive: true);
+      Process.start('explorer.exe', [libraryDir]);
+    } catch (e) {
+      _log.error('open library: $e');
+    }
+  }
+
+  void setUseBuiltIn(bool v) {
+    useBuiltIn = v;
+    save();
+    notifyListeners();
   }
 
   void setKick(String choice) {
@@ -508,13 +609,45 @@ class ZaagService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// What Auto picks from: the user's kicks (those named like kicks, or all
+  /// of them if none are) plus the built-in ones when allowed.
   List<ZaagKick> get _kicksForJob {
     if (kickChoice != 'auto') {
       return kicks.where((k) => k.path == kickChoice).toList();
     }
-    final real = kicks.where((k) => k.looksLikeKick).toList();
-    return real.isNotEmpty ? real : kicks;
+    final mine = myKicks;
+    final named = mine.where((k) => k.looksLikeKick).toList();
+    return [
+      ...(named.isNotEmpty ? named : mine),
+      if (useBuiltIn || mine.isEmpty) ...builtInKicks,
+    ];
   }
+
+  // ---------------------------------------------------------- style mix
+
+  /// Adds or removes a style from the mix (kept in click order).
+  void toggleMix(String preset) {
+    if (styleMix.contains(preset)) {
+      styleMix.remove(preset);
+    } else {
+      styleMix.add(preset);
+    }
+    save();
+    notifyListeners();
+  }
+
+  /// Options for each kick part: the current style first, then the mixed-in
+  /// styles in turn.
+  List<ZaagOptions> get _sectionStyles => [
+    for (final name in styleMix)
+      for (final p in zaagPresets)
+        if (p.name == name)
+          (() {
+            final s = ZaagOptions();
+            p.apply(s);
+            return s;
+          })(),
+  ];
 
   /// "Song (Zaag Edit).mp3" next to the song, numbered so an earlier edit
   /// is never overwritten. Falls back to the Music folder when the song's
@@ -590,6 +723,7 @@ class ZaagService extends ChangeNotifier {
         output: output,
         kicks: kicks,
         options: opts,
+        mix: _sectionStyles,
         progress: send,
       );
       final r = result!;

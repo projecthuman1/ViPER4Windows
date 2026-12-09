@@ -56,12 +56,62 @@ class _ZaagPageState extends State<ZaagPage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _chooseFolder() async {
-    final dir = await FilePicker.getDirectoryPath(
-      dialogTitle: 'Choose the folder with your kicks',
-      initialDirectory: _z.kicksFolder,
+  String? _added; // "Added 3 sounds." after an add
+
+  Future<void> _addSounds() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Add kicks or other sounds to your library',
+      type: FileType.custom,
+      allowedExtensions: const ['wav', 'flac', 'mp3', 'aif', 'aiff', 'ogg'],
+      allowMultiple: true,
     );
-    if (dir != null) _z.setKicksFolder(dir);
+    final paths = [
+      for (final f in files)
+        if (f.path != null) f.path!,
+    ];
+    if (paths.isEmpty) return;
+    final n = _z.addSounds(paths);
+    setState(() => _added = 'Added $n sound${n == 1 ? '' : 's'}.');
+  }
+
+  Future<void> _confirmRemove() async {
+    final path = _z.kickChoice;
+    final name = path.split(r'\').last;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: const Text('Remove this sound?'),
+        content: Text(
+          '"$name" will be deleted from your library folder (Music\\Zaagify '
+          'Kicks). If you added it with Add sounds…, your original file is '
+          'not touched.',
+        ),
+        actions: [
+          Button(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) _z.removeKick(path);
+  }
+
+  Future<void> _addFolder() async {
+    final dir = await FilePicker.getDirectoryPath(
+      dialogTitle: 'Add every sound in a folder to your library',
+    );
+    if (dir == null) return;
+    final n = _z.addFolder(dir);
+    setState(
+      () => _added = n == 0
+          ? 'No audio files in that folder.'
+          : 'Added $n sound${n == 1 ? '' : 's'}.',
+    );
   }
 
   Future<void> _chooseSong() async {
@@ -107,84 +157,91 @@ class _ZaagPageState extends State<ZaagPage> {
   // ---------------------------------------------------------------- kicks
 
   Widget _kicksCard() {
-    final kicks = _z.kicks;
-    final withKey = kicks.where((k) => k.keyPc != null).length;
+    final busy = _z.busy;
+    final builtIn = _z.builtInKicks;
+    final mine = _z.myKicks;
+    final selectedMine = mine.any((k) => k.path == _z.kickChoice);
+    const small = TextStyle(fontSize: 12, color: AppColors.subtitleText);
     return _card([
-      _label('1. Your kicks'),
+      _label('1. Kicks'),
+      Text(
+        '${builtIn.length} built-in kick${builtIn.length == 1 ? '' : 's'}'
+        '${mine.isEmpty ? '' : ' + ${mine.length} of yours'}. '
+        'Add your own sounds to the library any time (WAV, FLAC, MP3…); a '
+        'note in the name (e.g. "My Kick F#") tunes it exactly, otherwise '
+        'it is tuned by ear.',
+        style: small,
+      ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Button(
+            onPressed: busy ? null : _addSounds,
+            child: const Text('Add sounds…'),
+          ),
+          Button(
+            onPressed: busy ? null : _addFolder,
+            child: const Text('Add folder…'),
+          ),
+          Button(
+            onPressed: _z.openLibrary,
+            child: const Text('Open library folder'),
+          ),
+          if (_added != null) Text(_added!, style: small),
+        ],
+      ),
+      const SizedBox(height: 10),
+      _check(
+        _z.useBuiltIn,
+        busy ? null : _z.setUseBuiltIn,
+        'Auto uses the built-in kicks too (off: only your own sounds)',
+      ),
+      const SizedBox(height: 10),
       Row(
         children: [
-          Expanded(
-            child: Text(
-              _z.kicksFolder ?? 'No folder chosen',
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                color: _z.kicksFolder == null
-                    ? AppColors.disabledText
-                    : AppColors.enabledText,
+          const Text('Kick', style: TextStyle(fontSize: 12)),
+          const SizedBox(width: 12),
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: ComboBox<String>(
+                isExpanded: true,
+                value: _z.kickChoice,
+                items: [
+                  const ComboBoxItem(
+                    value: 'auto',
+                    child: Text('Auto: kicks that suit the song\'s key'),
+                  ),
+                  for (final k in _z.kicks)
+                    ComboBoxItem(
+                      value: k.path,
+                      child: Text(
+                        '${k.name}'
+                        '${k.keyPc == null ? '' : '  (${k.keyLabel})'}'
+                        '${k.builtIn ? '' : '  · yours'}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: busy ? null : (v) => _z.setKick(v ?? 'auto'),
               ),
             ),
           ),
-          const SizedBox(width: 12),
-          Button(
-            onPressed: _z.busy ? null : _chooseFolder,
-            child: const Text('Choose folder…'),
-          ),
-        ],
-      ),
-      const SizedBox(height: 8),
-      if (_z.kicksFolder == null)
-        const Text(
-          'Pick the folder with your zaag / uptempo kick samples (WAV, FLAC, '
-          'MP3…). Subfolders are included. The kicks stay on your PC.',
-          style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
-        )
-      else if (kicks.isEmpty)
-        const Text(
-          'No audio files in this folder.',
-          style: TextStyle(fontSize: 12, color: Color(0xFFCF6679)),
-        )
-      else ...[
-        Text(
-          '${kicks.length} samples found, $withKey with a key in the name '
-          '(e.g. "KICK - Name G 170" or "ZAAG_KICK_1_E_160"). Kicks without '
-          'one are tuned by ear.',
-          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            const Text('Kick', style: TextStyle(fontSize: 12)),
-            const SizedBox(width: 12),
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420),
-                child: ComboBox<String>(
-                  isExpanded: true,
-                  value: _z.kickChoice,
-                  items: [
-                    const ComboBoxItem(
-                      value: 'auto',
-                      child: Text('Auto: the kick closest to the song\'s key'),
-                    ),
-                    for (final k in kicks)
-                      ComboBoxItem(
-                        value: k.path,
-                        child: Text(
-                          k.keyPc == null
-                              ? k.name
-                              : '${k.name}  (${k.keyLabel})',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _z.busy ? null : (v) => _z.setKick(v ?? 'auto'),
-                ),
+          if (selectedMine) ...[
+            const SizedBox(width: 8),
+            Tooltip(
+              message: 'Delete this sound from your library',
+              child: Button(
+                onPressed: busy ? null : _confirmRemove,
+                child: const Text('Remove'),
               ),
             ),
           ],
-        ),
-      ],
+        ],
+      ),
     ]);
   }
 
@@ -208,7 +265,44 @@ class _ZaagPageState extends State<ZaagPage> {
             ),
         ],
       ),
+      const SizedBox(height: 12),
+      const Text(
+        'Style mixer: mix in other styles',
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+      ),
       const SizedBox(height: 6),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final p in zaagPresets)
+            Tooltip(
+              message: p.help,
+              child: ToggleButton(
+                checked: _z.styleMix.contains(p.name),
+                onChanged: busy ? null : (_) => _z.toggleMix(p.name),
+                child: Text(
+                  _z.styleMix.contains(p.name)
+                      ? '${_z.styleMix.indexOf(p.name) + 2}. ${p.name}'
+                      : p.name,
+                ),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Text(
+        _z.styleMix.isEmpty
+            ? 'Pick styles here and the kick parts take turns: part 1 in your '
+                  'style below, part 2 in the first style you picked, and so '
+                  'on. The song keeps one speed; each style brings its own '
+                  'kick tempo, pattern, fills and level.'
+            : 'Kick parts take turns: 1. your style → '
+                  '${[for (var i = 0; i < _z.styleMix.length; i++) '${i + 2}. ${_z.styleMix[i]}'].join(' → ')}'
+                  ' → again from 1.',
+        style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+      ),
+      const SizedBox(height: 10),
       Text(
         _summary(o),
         style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),

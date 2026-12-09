@@ -59,6 +59,8 @@ Source: "..\ViPER4WindowsAPO\build\Release\v4w-render.exe"; DestDir: "{app}"; Fl
 Source: "..\third_party\ffmpeg\bin\ffmpeg.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "..\third_party\ffmpeg\bin\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "..\third_party\ffmpeg\LICENSE.txt"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion skipifsourcedoesntexist
+; Zaagify built-in kicks (plain names, metadata stripped)
+Source: "..\kicks\*.wav"; DestDir: "{app}\kicks"; Flags: ignoreversion
 ; RNNoise (BSD) is built into the audio driver (mic noise suppression)
 Source: "..\ViPER4WindowsAPO\third_party\rnnoise\COPYING"; DestDir: "{app}\licenses"; DestName: "RNNoise-COPYING.txt"; Flags: ignoreversion
 ; Win11 repair script (also available as a button on the Devices page)

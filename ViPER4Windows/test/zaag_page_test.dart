@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
@@ -5,6 +7,15 @@ import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 void main() {
+  // Never read or write the real settings or the user's library.
+  setUpAll(() {
+    final d = Directory.systemTemp.createTempSync('zaag_page_');
+    ZaagService.instance
+      ..settingsPath = '${d.path}/zaag.json'
+      ..libraryDir = '${d.path}/library'
+      ..builtInDir = '${d.path}/builtin';
+  });
+
   test('presets set every option', () {
     for (final p in zaagPresets) {
       final a = ZaagOptions(
@@ -50,7 +61,7 @@ void main() {
   // 560 = a small window with the side menu open; 1700 = full HD.
   for (final width in [560.0, 1700.0]) {
     testWidgets('Zaagify page fits at $width px', (t) async {
-      t.view.physicalSize = Size(width, 900);
+      t.view.physicalSize = Size(width, 2600); // the whole page, no scroll
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       await t.pumpWidget(
@@ -58,10 +69,11 @@ void main() {
       );
       await t.pump();
       expect(t.takeException(), isNull);
-      expect(find.text('Choose folder…'), findsOneWidget);
+      expect(find.text('Add sounds…'), findsOneWidget);
       expect(find.text('Zaagify a song…'), findsOneWidget);
       for (final p in zaagPresets) {
-        expect(find.text(p.name), findsOneWidget);
+        // The style button and its style-mixer toggle.
+        expect(find.text(p.name), findsNWidgets(2));
       }
       // No kicks yet: the main button waits for them.
       if (ZaagService.instance.kicks.isEmpty) {
