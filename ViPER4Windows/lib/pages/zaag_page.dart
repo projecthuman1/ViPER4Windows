@@ -199,6 +199,12 @@ class _ZaagPageState extends State<ZaagPage> {
         busy ? null : _z.setUseBuiltIn,
         'Auto uses the built-in kicks too (off: only your own sounds)',
       ),
+      Text(
+        'Styles under 140 BPM (Slowtempo, Zaagahton, Downtempo) use slow '
+        'kicks: the built-in "Slow Kick" ones and any of yours with "slow" '
+        'in the name or in a "Slow" folder in the library.',
+        style: small,
+      ),
       const SizedBox(height: 10),
       Row(
         children: [

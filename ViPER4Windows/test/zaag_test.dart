@@ -542,4 +542,17 @@ void serviceJobTests() {
     skip: File(ffmpeg).existsSync() ? false : 'needs the installed ffmpeg',
     timeout: const Timeout(Duration(minutes: 2)),
   );
+
+  test('slow kicks: by name or in a Slow folder', () {
+    expect(
+      const ZaagKick(r'C:\k\Slow Kick 01 F.wav', 'Slow Kick 01 F', 5).slow,
+      isTrue,
+    );
+    expect(const ZaagKick(r'C:\lib\Slow\Big F.wav', 'Big F', 5).slow, isTrue);
+    expect(
+      const ZaagKick(r'C:\lib\Slower\Big F.wav', 'Big F', 5).slow,
+      isFalse,
+    );
+    expect(const ZaagKick(r'C:\k\Kick 01 F.wav', 'Kick 01 F', 5).slow, isFalse);
+  });
 }

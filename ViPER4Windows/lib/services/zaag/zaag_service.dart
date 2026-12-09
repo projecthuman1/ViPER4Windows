@@ -23,8 +23,11 @@ class ZaagKick {
   final bool builtIn; // comes with the app
   const ZaagKick(this.path, this.name, this.keyPc, {this.builtIn = false});
 
-  /// Made for slow styles ("Slow Kick 03 F#"): long tails for 90-130 BPM.
-  bool get slow => name.toLowerCase().contains('slow');
+  /// Made for slow styles ("Slow Kick 03 F#"): deeper, longer kicks for
+  /// 90-130 BPM. Also any kick in a "Slow" folder inside the kick library.
+  bool get slow =>
+      name.toLowerCase().contains('slow') ||
+      path.toLowerCase().contains(RegExp(r'[\\/]slow[\\/]'));
 
   bool get looksLikeKick {
     final n = name.toLowerCase();

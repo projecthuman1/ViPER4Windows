@@ -44,6 +44,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "addtopath"; Description: "Add v4w-cli to PATH (control ViPER4Windows from the command line)"; GroupDescription: "Command line"
 
+[InstallDelete]
+; Built-in kicks are replaced as a set (old ones may have other names)
+Type: files; Name: "{app}\kicks\*.wav"
+
 [Files]
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ViPER4Windows\build\windows\x64\runner\Release\v4w-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
