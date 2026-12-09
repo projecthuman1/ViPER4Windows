@@ -270,16 +270,68 @@ class _ZaagPageState extends State<ZaagPage> {
               },
               busy ? null : (v) => _z.update((o) => o.amount = v),
             ),
+            _comboRow<KickVariety>(
+              'Kick variety',
+              o.variety,
+              KickVariety.values,
+              (v) => v.label,
+              busy ? null : (v) => _z.update((o) => o.variety = v),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                _z.kickChoice == 'auto'
+                    ? 'With Auto, up to 3 kicks that suit the song\'s key '
+                          'take turns.'
+                    : 'Choose Auto as the kick to switch between kicks.',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+            ),
+            _comboRow<Fills>(
+              'Fills',
+              o.fills,
+              Fills.values,
+              (f) => f.label,
+              busy ? null : (v) => _z.update((o) => o.fills = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'Cuts, pickups, double-time rolls and off-beat pushes at the '
+                'end of a phrase, so the kick line breathes.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _check(
+                o.followChords,
+                busy ? null : (v) => _z.update((o) => o.followChords = v),
+                'Kick follows the chords (re-pitched to each bar\'s bass note)',
+              ),
+            ),
             _sliderRow(
-              'Kick volume',
-              '${(o.kickVolume * 100).round()}%',
+              'Kick level',
+              o.kickDb == 0
+                  ? 'balanced'
+                  : '${o.kickDb > 0 ? '+' : ''}${o.kickDb.round()} dB',
               Slider(
-                min: 0.3,
-                max: 1.5,
-                value: o.kickVolume.clamp(0.3, 1.5),
-                onChanged: busy
-                    ? null
-                    : (v) => _z.update((o) => o.kickVolume = v),
+                min: -9,
+                max: 6,
+                divisions: 15,
+                value: o.kickDb.clamp(-9, 6),
+                onChanged: busy ? null : (v) => _z.update((o) => o.kickDb = v),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'Kick against the song: below 0 the song stays on top, above 0 '
+                'the kick leads.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
             _sliderRow(
@@ -331,9 +383,15 @@ class _ZaagPageState extends State<ZaagPage> {
       TempoFeel.full => 'song sped up to kick tempo',
       TempoFeel.auto => 'song at full or half speed',
     };
-    final extras = [if (o.builds) 'rolls', if (o.dropStops) 'drop stops'];
+    final extras = [
+      if (o.followChords) 'kick follows the chords',
+      if (o.variety != KickVariety.one) 'kick switching',
+      if (o.fills != Fills.off) 'fills',
+      if (o.builds) 'rolls',
+      if (o.dropStops) 'drop stops',
+    ];
     return '${o.targetBpm.round()} BPM, $speed, $amount'
-        '${extras.isEmpty ? '' : ', ${extras.join(' and ')}'}.';
+        '${extras.isEmpty ? '' : ', ${extras.join(', ')}'}.';
   }
 
   // ---------------------------------------------------------------- song
@@ -426,7 +484,8 @@ class _ZaagPageState extends State<ZaagPage> {
           '${r.kickTimes.length} hits in ${r.sections} '
           'part${r.sections == 1 ? '' : 's'}'
           '${r.drops > 0 ? ', ${r.drops} drop${r.drops == 1 ? '' : 's'} with a roll' : ''}.',
-      'Kick: ${r.kickName}, $st.',
+      'Kick${r.kickName.contains(' / ') ? 's' : ''}: ${r.kickName}, $st'
+          '${r.kickNotes > 1 ? ', playing ${r.kickNotes} notes with the chords' : ''}.',
     ];
     return Container(
       padding: const EdgeInsets.all(12),

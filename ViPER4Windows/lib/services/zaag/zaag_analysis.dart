@@ -109,6 +109,9 @@ class Analysis {
 
   /// Loudness (dB) per bar below 150 Hz (kick drum and bass).
   final List<double> barLowDb;
+
+  /// Chord root (pitch class) per bar, for kicks that follow the bassline.
+  final List<int> barRoots;
   final double duration;
 
   /// false when the tempo drifts (live drums), so [beats] follow the song.
@@ -125,6 +128,7 @@ class Analysis {
     required this.key,
     required this.barDb,
     this.barLowDb = const [],
+    this.barRoots = const [],
     required this.duration,
     this.steady = true,
     this.tempoDrift = 0,
@@ -142,6 +146,7 @@ class Analysis {
     key: key,
     barDb: barDb,
     barLowDb: barLowDb,
+    barRoots: barRoots,
     duration: duration,
     steady: steady,
     tempoDrift: tempoDrift,
@@ -156,6 +161,7 @@ class Analysis {
     key: SongKey((key.root + semitones) % 12, key.minor, key.confidence),
     barDb: barDb,
     barLowDb: barLowDb,
+    barRoots: [for (final r in barRoots) (r + semitones % 12 + 12) % 12],
     duration: duration / speed,
     steady: steady,
     tempoDrift: tempoDrift * speed,
@@ -209,7 +215,8 @@ class _Features {
 const _cWin = 4096;
 const _cHop = 1024;
 
-/// Chroma (12 pitch classes) every [_cHop] samples from spectral peaks only,
+/// Chroma (12 pitch classes, then 12 more for bass notes below 260 Hz)
+/// every [_cHop] samples from spectral peaks only,
 /// each peak's frequency refined between bins, so bass notes are not
 /// smeared into their neighbours.
 List<Float64List> _chroma(Float32List x, int sr) {
@@ -238,7 +245,7 @@ List<Float64List> _chroma(Float32List x, int sr) {
       mag[b] = math.sqrt(re[b] * re[b] + im[b] * im[b]);
       if (mag[b] > maxMag) maxMag = mag[b];
     }
-    final ch = Float64List(12);
+    final ch = Float64List(24); // 0-11 all notes, 12-23 bass notes only
     final floor = maxMag * 0.01;
     for (var b = math.max(1, lo); b <= hi; b++) {
       final m = mag[b];
@@ -254,6 +261,7 @@ List<Float64List> _chroma(Float32List x, int sr) {
       // Skip peaks far between notes (noise, drums).
       if ((midi - near).abs() > 0.35) continue;
       ch[near % 12] += math.sqrt(m);
+      if (freq < 260) ch[12 + near % 12] += math.sqrt(m);
     }
     out.add(ch);
   }
@@ -790,6 +798,20 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     barLowDb.add(10 * math.log(sl / n + 1e-18) / math.ln10);
   }
 
+  // Chord root per bar, so the kick can follow the bassline.
+  final barRoots = <int>[];
+  for (var i = downbeat; i + 4 < beats.length; i += 4) {
+    final ca = math.max(0, ((beats[i] - cOff) / cSec).ceil());
+    final cb = math.min(chroma.length, ((beats[i + 4] - cOff) / cSec).ceil());
+    final c = Float64List(24);
+    for (var fr = ca; fr < cb; fr++) {
+      for (var k = 0; k < 24; k++) {
+        c[k] += chroma[fr][k];
+      }
+    }
+    barRoots.add(chordRoot(c, key));
+  }
+
   return Analysis(
     bpm: steady
         ? 60 / beatSec
@@ -799,6 +821,7 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     key: key,
     barDb: barDb,
     barLowDb: barLowDb,
+    barRoots: barRoots,
     duration: duration,
     steady: steady,
     tempoDrift: tempoDrift,
@@ -833,4 +856,43 @@ SongKey detectKey(Float64List chroma) {
     if (min > best.confidence) best = SongKey(r, true, min);
   }
   return best;
+}
+
+const _majorScale = [0, 2, 4, 5, 7, 9, 11];
+const _minorScale = [0, 2, 3, 5, 7, 8, 10];
+
+/// The chord root (pitch class) of one bar from its chroma (0-11 all notes,
+/// 12-23 bass notes). Scores each root by the bass note plus how well a
+/// major or minor triad on it fits, with a small bonus for chords in [key].
+/// Ambiguous bars return the song's root, so a wrong guess can't put the
+/// kick out of tune.
+int chordRoot(Float64List c, SongKey key) {
+  var fullSum = 0.0, bassSum = 0.0;
+  for (var k = 0; k < 12; k++) {
+    fullSum += c[k];
+    bassSum += c[12 + k];
+  }
+  if (fullSum <= 0) return key.root;
+  final scale = key.minor ? _minorScale : _majorScale;
+  double score(int r) {
+    final full = c.sublist(0, 12);
+    final third = math.max(full[(r + 3) % 12], full[(r + 4) % 12]);
+    final triad = (full[r] + full[(r + 7) % 12] + 0.7 * third) / fullSum;
+    final bass = bassSum > 0 ? c[12 + r] / bassSum : 0.0;
+    final inKey = scale.contains((r - key.root + 12) % 12) ? 0.08 : 0.0;
+    return triad + 1.2 * bass + inKey;
+  }
+
+  var best = key.root;
+  var bestScore = score(key.root);
+  final home = bestScore;
+  for (var r = 0; r < 12; r++) {
+    final s = score(r);
+    if (s > bestScore) {
+      bestScore = s;
+      best = r;
+    }
+  }
+  // Leave the tonic only when another root clearly wins.
+  return bestScore > home * 1.15 ? best : key.root;
 }

@@ -39,6 +39,7 @@ class ZaagResult {
   final String key;
   final String kickName;
   final double kickSemitones;
+  final int kickNotes; // different notes the kick plays (chords)
   final int sections;
   final int drops;
   final double seconds; // processing time
@@ -55,6 +56,7 @@ class ZaagResult {
     required this.key,
     required this.kickName,
     required this.kickSemitones,
+    this.kickNotes = 1,
     required this.sections,
     required this.drops,
     required this.seconds,
@@ -164,6 +166,25 @@ Future<void> encodeFile(
   }
 }
 
+/// True peak of an audio file in dBFS (ffmpeg's EBU R128 meter), or null.
+Future<double?> measureTruePeak(String ffmpeg, String path) async {
+  final r = await Process.run(ffmpeg, [
+    '-hide_banner',
+    '-nostats',
+    '-i',
+    path,
+    '-af',
+    'ebur128=peak=true',
+    '-f',
+    'null',
+    '-',
+  ]);
+  final m = RegExp(
+    r'Peak:\s+(-?[\d.]+|-inf) dBFS',
+  ).allMatches('${r.stderr}').lastOrNull;
+  return m == null ? null : double.tryParse(m.group(1)!);
+}
+
 // ---------------------------------------------------------------- worker
 /// Downmix + halve the rate (for analysis only).
 Float32List _monoHalf(Float32List stereo) {
@@ -235,45 +256,71 @@ Future<ZaagResult> runZaagify({
     shiftMs = d * 1000;
   }
 
-  step('Tuning the kick', 0.6);
-  // Pick the kick: fewest semitones away from the song's root.
-  ZaagKick kick = kicks.first;
-  if (kicks.length > 1) {
-    final named = kicks.where((k) => k.keyPc != null).toList();
-    if (named.isNotEmpty) {
-      named.sort((x, y) {
-        final dx = tuneSemitones(x.keyPc!, a.key.root).abs();
-        final dy = tuneSemitones(y.keyPc!, a.key.root).abs();
-        return dx != dy ? dx.compareTo(dy) : x.name.compareTo(y.name);
-      });
-      kick = named.first;
-    }
+  step('Tuning the kicks', 0.6);
+  // Kick pool: the kicks needing the least re-tuning for this song (within
+  // 2 semitones of the best), in a song-dependent order so different songs
+  // get different kicks. "Same kick all song" uses only the first.
+  final poolSize = o.variety == KickVariety.one ? 1 : 3;
+  final loaded = <(ZaagKick, Float32List, int?)>[];
+  for (final k in kicks.take(64)) {
+    final raw = await decodeFile(
+      ffmpeg,
+      k.path,
+      sr: zaagSampleRate,
+      channels: 2,
+    );
+    loaded.add((k, raw, k.keyPc ?? detectKickKey(raw, zaagSampleRate)));
   }
-  final raw = await decodeFile(
-    ffmpeg,
-    kick.path,
-    sr: zaagSampleRate,
-    channels: 2,
-  );
-  final kickPc = kick.keyPc ?? detectKickKey(raw, zaagSampleRate);
-  // To the song root, plus any fractional shift from "sped up" mode.
-  var semis = kickPc == null
-      ? 0.0
-      : tuneSemitones(kickPc, a0.key.root) + pitchShift;
-  semis = ((semis + 6) % 12 + 12) % 12 - 6;
-  final kickPcm = prepareKick(raw, semis);
+  int dist((ZaagKick, Float32List, int?) k) =>
+      k.$3 == null ? 7 : tuneSemitones(k.$3!, a0.key.root).abs();
+  int mix(String s) {
+    var h = (a0.bpm * 100).round() ^ (a0.key.root * 977) ^ a0.bars;
+    for (final c in s.codeUnits) {
+      h = (h * 31 + c) & 0x3fffffff;
+    }
+    return h;
+  }
+
+  final best = loaded.map(dist).reduce(math.min);
+  final pool = [
+    for (final k in loaded)
+      if (dist(k) <= best + 2) k,
+  ]..sort((x, y) => mix(x.$1.name).compareTo(mix(y.$1.name)));
+  final chosen = pool.take(poolSize).toList();
+
+  // One prepared copy per kick and pitch, made on first use. Each hit plays
+  // its bar's chord root (song root + step), tuned the short way round,
+  // plus any roll climb; "sped up" mode adds its fractional shift.
+  double tuneTo(int? kickPc, int notePc) {
+    if (kickPc == null) return pitchShift;
+    final s = tuneSemitones(kickPc, notePc) + pitchShift;
+    return ((s + 6) % 12 + 12) % 12 - 6;
+  }
+
+  final cache = <String, Float32List>{};
+  Float32List kickFor(KickHit h) {
+    final k = chosen[h.bank % chosen.length];
+    final semis = tuneTo(k.$3, (a0.key.root + h.step + 12) % 12) + h.rise;
+    return cache.putIfAbsent(
+      '${h.bank % chosen.length}:${semis.toStringAsFixed(3)}',
+      () => prepareKick(k.$2, semis),
+    );
+  }
 
   step('Placing the kicks', 0.65);
-  final plan = planKicks(a, tp.kicksPerBeat, o);
+  final plan = planKicks(a, tp.kicksPerBeat, o, banks: chosen.length);
   step('Mixing and mastering', 0.7);
-  final stats = renderZaag(music, zaagSampleRate, plan, kickPcm, o);
+  final stats = renderZaag(music, zaagSampleRate, plan, kickFor, o);
+  final usedBanks = {for (final h in plan.hits) h.bank % chosen.length};
+  final notes = {for (final h in plan.hits) h.step}.length;
+  final semis = tuneTo(chosen.first.$3, a0.key.root);
 
   step('Saving', 0.9);
   final base = input
       .split(RegExp(r'[\\/]'))
       .last
       .replaceAll(RegExp(r'\.[^.]+$'), '');
-  await encodeFile(
+  Future<void> save() => encodeFile(
     ffmpeg,
     music,
     zaagSampleRate,
@@ -281,6 +328,18 @@ Future<ZaagResult> runZaagify({
     title: '$base (Zaag Edit)',
     metadataFrom: input,
   );
+  await save();
+  // MP3 encoding can push loud, dense mixes over 0 dBFS between samples.
+  // Measure the saved file and, if needed, turn it down and save again.
+  final peak = await measureTruePeak(ffmpeg, output);
+  if (peak != null && peak > -0.5) {
+    step('Saving (level fix)', 0.95);
+    final g = math.pow(10, (-0.8 - peak) / 20).toDouble();
+    for (var i = 0; i < music.length; i++) {
+      music[i] *= g;
+    }
+    await save();
+  }
   step('Done', 1);
   return ZaagResult(
     output: output,
@@ -289,7 +348,10 @@ Future<ZaagResult> runZaagify({
     speed: tp.speed,
     kicksPerBeat: tp.kicksPerBeat,
     key: a.key.toString(),
-    kickName: kick.name,
+    kickName: [
+      for (final b in usedBanks.toList()..sort()) chosen[b].$1.name,
+    ].join(" / "),
+    kickNotes: notes,
     kickSemitones: semis,
     sections: plan.kickSections.length,
     drops: plan.dropTimes.length,
@@ -565,29 +627,37 @@ class ZaagPreset {
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
     'Uptempo',
-    '200 BPM, kicks in the drops and loud parts, rolls before every drop.',
+    '200 BPM, kicks follow the chords, a new kick each drop, fills every '
+        '8 bars, rolls before every drop.',
     (o) => o
       ..targetBpm = 200
       ..feel = TempoFeel.auto
       ..pitchWithSpeed = false
       ..amount = KickAmount.auto
-      ..kickVolume = 1.0
-      ..sidechain = 0.7
+      ..kickDb = 0
+      ..sidechain = 0.55
       ..builds = true
-      ..dropStops = true,
+      ..dropStops = true
+      ..followChords = true
+      ..variety = KickVariety.perDrop
+      ..fills = Fills.some,
   ),
   ZaagPreset(
     'Hard',
-    '210 BPM, kicks through the whole song, louder kicks, deep ducking.',
+    '210 BPM, kicks through the whole song, switching every 8 bars, lots of '
+        'fills, louder kicks, deeper ducking.',
     (o) => o
       ..targetBpm = 210
       ..feel = TempoFeel.auto
       ..pitchWithSpeed = false
       ..amount = KickAmount.whole
-      ..kickVolume = 1.2
-      ..sidechain = 0.85
+      ..kickDb = 2
+      ..sidechain = 0.75
       ..builds = true
-      ..dropStops = true,
+      ..dropStops = true
+      ..followChords = true
+      ..variety = KickVariety.perPhrase
+      ..fills = Fills.lots,
   ),
   ZaagPreset(
     'Sped up',
@@ -597,22 +667,29 @@ final zaagPresets = <ZaagPreset>[
       ..feel = TempoFeel.full
       ..pitchWithSpeed = true
       ..amount = KickAmount.auto
-      ..kickVolume = 1.0
-      ..sidechain = 0.7
+      ..kickDb = 0
+      ..sidechain = 0.55
       ..builds = true
-      ..dropStops = true,
+      ..dropStops = true
+      ..followChords = true
+      ..variety = KickVariety.perDrop
+      ..fills = Fills.some,
   ),
   ZaagPreset(
     'Drops only',
-    '200 BPM, kicks only in the biggest parts; the rest stays as it was.',
+    '200 BPM, kicks only in the biggest parts, a bit quieter; the rest stays '
+        'as it was.',
     (o) => o
       ..targetBpm = 200
       ..feel = TempoFeel.auto
       ..pitchWithSpeed = false
       ..amount = KickAmount.drops
-      ..kickVolume = 1.0
-      ..sidechain = 0.6
+      ..kickDb = -2
+      ..sidechain = 0.45
       ..builds = true
-      ..dropStops = true,
+      ..dropStops = true
+      ..followChords = true
+      ..variety = KickVariety.perDrop
+      ..fills = Fills.some,
   ),
 ];

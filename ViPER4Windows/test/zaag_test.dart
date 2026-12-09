@@ -100,6 +100,18 @@ void main() {
         final k = ((d - offset) / beat).round();
         expect(k % 4, 0, reason: 'downbeat');
         expect(a.key.toString(), 'Am', reason: 'key');
+        // Chord roots per bar follow Am Dm E Am.
+        const roots = [9, 2, 4, 9];
+        final m = ((a.beats[a.downbeat] - offset) / beat / 4).round();
+        var hits = 0;
+        for (var b = 0; b < a.barRoots.length; b++) {
+          if (a.barRoots[b] == roots[(m + b) % 4]) hits++;
+        }
+        expect(
+          hits / a.barRoots.length,
+          greaterThan(0.85),
+          reason: 'roots ${a.barRoots}',
+        );
       });
     }
 
@@ -301,9 +313,9 @@ void main() {
       }
       final o = ZaagOptions();
       final plan = planKicks(a, 1, o);
-      final stats = renderZaag(music, sr, plan, kick, o);
-      expect(stats.outPeak, lessThanOrEqualTo(0.8911));
-      expect(stats.outRmsDb, closeTo(-8, 1.5));
+      final stats = renderZaag(music, sr, plan, (_) => kick, o);
+      expect(stats.outPeak, lessThanOrEqualTo(0.8411));
+      expect(stats.outRmsDb, closeTo(-9, 1.5));
     });
   });
 }

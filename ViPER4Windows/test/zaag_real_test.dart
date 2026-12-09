@@ -77,7 +77,9 @@ const _ffmpeg = r'C:\Program Files\ViPER4Windows\ffmpeg\ffmpeg.exe';
   for (var b = 0; b < bins; b++) {
     if (out[b] > out[pk]) pk = b;
   }
-  final gap = gapMs.isEmpty ? 0.0 : gapMs.reduce((a, b) => a + b) / gapMs.length;
+  final gap = gapMs.isEmpty
+      ? 0.0
+      : gapMs.reduce((a, b) => a + b) / gapMs.length;
   return (out, ((pk + 0.5) / bins - 0.5) * gap);
 }
 
@@ -115,6 +117,12 @@ void main() {
           amount: KickAmount.values.firstWhere((a) => a.name == mode),
           feel: TempoFeel.values.firstWhere((f) => f.name == feel),
         );
+        if (Platform.environment['ZAAG_PLAIN'] == '1') {
+          o
+            ..variety = KickVariety.one
+            ..fills = Fills.off
+            ..followChords = false;
+        }
         final r = await runZaagify(
           ffmpeg: _ffmpeg,
           input: song,
@@ -164,7 +172,8 @@ void main() {
           'x${r.kicksPerBeat}, stretch fix ${r.alignShiftMs.toStringAsFixed(0)} ms)\n'
           '  kick "${r.kickName}" ${r.kickSemitones >= 0 ? '+' : ''}'
           '${r.kickSemitones.toStringAsFixed(1)} st, ${r.kickTimes.length} kicks, '
-          '${r.sections} kick sections, ${r.drops} drops\n'
+          '${r.sections} kick sections, ${r.drops} drops, kicks: ${r.kickName}, '
+          '${r.kickNotes} notes, old balance ${r.stats.oldKickVsSongDb.toStringAsFixed(1)} dB\n'
           '  song hits around the kicks (kick at centre), low peak at '
           '${lowPeak.toStringAsFixed(0)} ms:\n'
           '    low  |${_bar(fl)}|\n'

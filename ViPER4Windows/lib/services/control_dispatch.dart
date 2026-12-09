@@ -78,6 +78,8 @@ class ControlDispatch {
               '${r.kickTimes.length} hits, ${r.sections} sections, '
               '${r.drops} drops',
           'kick ${r.kickName} ${r.kickSemitones.toStringAsFixed(1)} st, '
+              '${r.kickNotes} notes, kick ${(7 + z.options.kickDb).toStringAsFixed(0)} dB over the song '
+              '(first version: ${r.stats.oldKickVsSongDb.toStringAsFixed(0)} dB), '
               'peak ${r.stats.outPeak.toStringAsFixed(3)}, '
               '${r.seconds.toStringAsFixed(1)} s',
         ],

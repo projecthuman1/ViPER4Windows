@@ -40,6 +40,24 @@ enum TempoFeel {
   };
 }
 
+enum KickVariety {
+  one('Same kick all song'),
+  perDrop('New kick each drop'),
+  perPhrase('Switch kicks every 8 bars');
+
+  final String label;
+  const KickVariety(this.label);
+}
+
+enum Fills {
+  off('Off (straight kicks)'),
+  some('Some (end of every 8 bars)'),
+  lots('Lots (every 4 bars)');
+
+  final String label;
+  const Fills(this.label);
+}
+
 class ZaagOptions {
   double targetBpm;
 
@@ -49,20 +67,30 @@ class ZaagOptions {
   /// false = keep the vocals at their original pitch.
   bool pitchWithSpeed;
   KickAmount amount;
-  double kickVolume; // 0..1.5
+
+  /// Kick loudness against the song in dB (0 = balanced, + = kick louder).
+  double kickDb;
   double sidechain; // 0..1, how far the song ducks under each kick
   bool builds; // kick roll before each drop
   bool dropStops; // short silence right before each drop
+
+  /// The kick plays the bassline: re-pitched to each bar's chord root.
+  bool followChords;
+  KickVariety variety;
+  Fills fills;
 
   ZaagOptions({
     this.targetBpm = 200,
     this.feel = TempoFeel.auto,
     this.pitchWithSpeed = false,
     this.amount = KickAmount.auto,
-    this.kickVolume = 1.0,
-    this.sidechain = 0.7,
+    this.kickDb = 0,
+    this.sidechain = 0.55,
     this.builds = true,
     this.dropStops = true,
+    this.followChords = true,
+    this.variety = KickVariety.perDrop,
+    this.fills = Fills.some,
   });
 
   Map<String, dynamic> toJson() => {
@@ -70,10 +98,13 @@ class ZaagOptions {
     'feel': feel.name,
     'pitchWithSpeed': pitchWithSpeed,
     'amount': amount.name,
-    'kickVolume': kickVolume,
+    'kickDb': kickDb,
     'sidechain': sidechain,
     'builds': builds,
     'dropStops': dropStops,
+    'followChords': followChords,
+    'variety': variety.name,
+    'fills': fills.name,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -87,10 +118,19 @@ class ZaagOptions {
       (a) => a.name == j['amount'],
       orElse: () => KickAmount.auto,
     ),
-    kickVolume: ((j['kickVolume'] as num?)?.toDouble() ?? 1).clamp(0, 1.5),
-    sidechain: ((j['sidechain'] as num?)?.toDouble() ?? 0.7).clamp(0, 1),
+    kickDb: ((j['kickDb'] as num?)?.toDouble() ?? 0).clamp(-12, 9),
+    sidechain: ((j['sidechain'] as num?)?.toDouble() ?? 0.55).clamp(0, 1),
     builds: j['builds'] as bool? ?? true,
     dropStops: j['dropStops'] as bool? ?? true,
+    followChords: j['followChords'] as bool? ?? true,
+    variety: KickVariety.values.firstWhere(
+      (v) => v.name == j['variety'],
+      orElse: () => KickVariety.perDrop,
+    ),
+    fills: Fills.values.firstWhere(
+      (v) => v.name == j['fills'],
+      orElse: () => Fills.some,
+    ),
   );
 }
 
@@ -255,7 +295,28 @@ class KickHit {
   final double gain;
   final double maxLen; // seconds (choke at next hit)
   final double duck; // sidechain depth for this hit
-  const KickHit(this.t, this.gain, this.maxLen, this.duck);
+
+  /// Which kick of the pool plays (see [ZaagPlan.banks]).
+  final int bank;
+
+  /// Semitones from the song's root to the note this hit plays (the bar's
+  /// chord root), -6..+5.
+  final int step;
+
+  /// Extra semitones on top (a roll climbing up to the drop's note).
+  final int rise;
+  const KickHit(
+    this.t,
+    this.gain,
+    this.maxLen,
+    this.duck, {
+    this.bank = 0,
+    this.step = 0,
+    this.rise = 0,
+  });
+
+  KickHit withLen(double len) =>
+      KickHit(t, gain, len, duck, bank: bank, step: step, rise: rise);
 }
 
 class Section {
@@ -269,7 +330,14 @@ class ZaagPlan {
   final List<Section> kickSections; // song gets its bass removed here
   final List<double> dropTimes; // start of each drop (after a build)
   final double kickBeat; // seconds between kicks
-  const ZaagPlan(this.hits, this.kickSections, this.dropTimes, this.kickBeat);
+  final int banks; // how many different kicks the plan uses
+  const ZaagPlan(
+    this.hits,
+    this.kickSections,
+    this.dropTimes,
+    this.kickBeat, {
+    this.banks = 1,
+  });
 }
 
 /// Which 4-bar blocks get kicks, from their scores (dB, higher = more
@@ -321,7 +389,12 @@ List<bool> chooseKickBlocks(List<double> blockDb, KickAmount amount) {
   return on;
 }
 
-ZaagPlan planKicks(Analysis a, int kicksPerBeat, ZaagOptions o) {
+ZaagPlan planKicks(
+  Analysis a,
+  int kicksPerBeat,
+  ZaagOptions o, {
+  int banks = 1,
+}) {
   final kb = a.beatSec / kicksPerBeat;
   // Blocks of 4 bars from the first downbeat, scored by loudness plus
   // kick/bass-band loudness: drops are loud AND heavy in the low end,
@@ -388,38 +461,133 @@ ZaagPlan planKicks(Analysis a, int kicksPerBeat, ZaagOptions o) {
   }
 
   final k = kicksPerBeat;
+  // Semitones from the song root to bar [bar]'s chord root, in -6..+5.
+  int chordStep(int bar) {
+    if (!o.followChords || a.barRoots.isEmpty) return 0;
+    final r = a.barRoots[bar.clamp(0, a.barRoots.length - 1)];
+    return ((r - a.key.root + 6) % 12 + 12) % 12 - 6;
+  }
+
+  int barOfBeat(double pos) => ((pos - a.downbeat) / 4).floor();
+
+  // Small deterministic dice, different per song, same on every run.
+  var seed =
+      (a.key.root * 7919 + a.bars * 104729 + a.beats.length) & 0x7fffffff;
+  int roll(int n) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return (seed >> 8) % n;
+  }
+
   final hits = <KickHit>[];
-  for (final sec in sections) {
+  for (var si = 0; si < sections.length; si++) {
+    final sec = sections[si];
     final b0 = beatIndex(sec.start);
+    final dropBank = o.variety == KickVariety.one ? 0 : si % banks;
     if (drops.contains(sec.start) && o.builds) {
       // Roll over the 8 kicks before the drop: 4 straight, then 8ths,
       // 16ths, and a short stop (the drop stop) right before the drop.
+      // The roll climbs up to the drop's note.
       const pattern = <double>[
         0, 1, 2, 3, //
         4, 4.5, 5, 5.5, //
         6, 6.25, 6.5, 6.75, //
         7, 7.25,
       ];
+      final target = chordStep(barOfBeat(b0.toDouble()));
       for (var p = 0; p < pattern.length; p++) {
         final t = beatTime(b0 + (pattern[p] - 8) / k);
         if (t < 0) continue;
-        final next = beatTime(
-          b0 + ((p + 1 < pattern.length ? pattern[p + 1] : 7.5) - 8) / k,
-        );
         final gain = 0.35 + 0.5 * pattern[p] / 7.25;
-        hits.add(KickHit(t, gain, next - t, o.sidechain * 0.5));
+        final rise = ((pattern[p] / 7.25 - 1) * 5).round();
+        hits.add(
+          KickHit(
+            t,
+            gain,
+            0,
+            o.sidechain * 0.5,
+            bank: dropBank,
+            step: target,
+            rise: rise,
+          ),
+        );
       }
     }
-    // Straight kicks on every beat (and half beat in half-time).
-    for (var q = 0; ; q++) {
-      final t = beatTime(b0 + q / k);
-      final next = beatTime(b0 + (q + 1) / k);
-      if (t >= sec.end - (next - t) * 0.5 || t >= a.duration) break;
-      hits.add(KickHit(t, 1.0, next - t, o.sidechain));
+
+    // Kicks bar by bar; the last bar of a phrase may get a fill.
+    final step = 1 / (4 * k); // one kick, as a fraction of a bar
+    final straight = [for (var q = 0; q < 4 * k; q++) q * step];
+    for (var bar = 0; ; bar++) {
+      final barBeat = b0 + bar * 4;
+      if (beatTime(barBeat.toDouble()) >= sec.end - kb * 0.5) break;
+      final lastBar = beatTime(barBeat + 4.0) >= sec.end - kb * 0.5;
+      final phraseLen = o.fills == Fills.lots ? 4 : 8;
+      var pos = straight;
+      var extraGain = <double, double>{};
+      if (o.fills != Fills.off &&
+          !lastBar &&
+          bar % phraseLen == phraseLen - 1) {
+        switch (roll(4)) {
+          case 0: // cut: the last beat is empty, the song breathes
+            pos = [
+              for (final p in straight)
+                if (p < 0.75) p,
+            ];
+          case 1: // gap with a pickup kick into the next bar
+            pos = [
+              for (final p in straight)
+                if (p < 0.5) p,
+              0.875,
+            ];
+            extraGain = {0.875: 0.85};
+          case 2: // double-time roll over the second half
+            pos = [
+              for (final p in straight)
+                if (p < 0.5) p,
+              for (var p = 0.5; p < 1 - 1e-9; p += step / 2) p,
+            ];
+            extraGain = {for (var p = 0.5; p < 1 - 1e-9; p += step / 2) p: 0.8};
+          default: // push: the last beat's kicks land on the off-beat
+            pos = [
+              for (final p in straight)
+                if (p < 0.75) p else p + step / 2,
+            ];
+        }
+      }
+      final int bank = switch (o.variety) {
+        KickVariety.one => 0,
+        KickVariety.perDrop => dropBank,
+        KickVariety.perPhrase => (si + bar ~/ 8) % math.min<int>(banks, 3),
+      };
+      final chord = chordStep(barOfBeat(barBeat.toDouble()));
+      for (final p in pos) {
+        final t = beatTime(barBeat + p * 4);
+        if (t >= sec.end - kb * 0.5 || t >= a.duration) continue;
+        hits.add(
+          KickHit(
+            t,
+            extraGain[p] ?? 1.0,
+            0,
+            o.sidechain,
+            bank: bank,
+            step: chord,
+          ),
+        );
+      }
     }
   }
   hits.sort((x, y) => x.t.compareTo(y.t));
-  return ZaagPlan(hits, sections, o.dropStops ? drops : const [], kb);
+  // Each kick rings until the next one (its tail fills a cut or gap).
+  for (var h = 0; h < hits.length; h++) {
+    final next = h + 1 < hits.length ? hits[h + 1].t : a.duration;
+    hits[h] = hits[h].withLen(math.min(next - hits[h].t, 2.0));
+  }
+  return ZaagPlan(
+    hits,
+    sections,
+    o.dropStops ? drops : const [],
+    kb,
+    banks: o.variety == KickVariety.one ? 1 : banks,
+  );
 }
 
 // ---------------------------------------------------------------- render
@@ -472,21 +640,31 @@ class RenderStats {
   final double maxReductionDb;
   final double outRmsDb; // in the kick sections
   final double outPeak;
+
+  /// Where the old fixed kick level (90% peak) would have put the kick
+  /// against the song, in dB (for comparing balance settings).
+  final double oldKickVsSongDb;
   const RenderStats(
     this.musicGainDb,
     this.masterGainDb,
     this.maxReductionDb,
     this.outRmsDb,
-    this.outPeak,
-  );
+    this.outPeak, {
+    this.oldKickVsSongDb = 0,
+  });
 }
+
+/// Kick track RMS over the song's, in dB, at "Kick level" 0. Kicks carry
+/// most of their energy in the low end, so this sounds balanced; the first
+/// version sat about 12 dB over the song, which buried it.
+const _kickRef = 7.0;
 
 /// Mixes the kicks into [music] (interleaved stereo at [sr]), in place.
 RenderStats renderZaag(
   Float32List music,
   int sr,
   ZaagPlan plan,
-  Float32List kick,
+  Float32List Function(KickHit h) kickFor,
   ZaagOptions o,
 ) {
   final frames = music.length ~/ 2;
@@ -572,30 +750,42 @@ RenderStats renderZaag(
     }
   }
 
-  // 3. Kicks: each one choked at the next hit with a 4 ms fade.
-  final kFrames = kick.length ~/ 2;
-  final kickGain = 0.9 * o.kickVolume;
+  // 3. Kicks on their own track first (each choked at the next hit with a
+  //    4 ms fade), then mixed in at [ZaagOptions.kickDb] against the song as
+  //    it now sounds under them: 0 dB = as loud as the song.
+  final kickTrack = Float32List(music.length);
   final fade = (0.004 * sr).round();
   for (final h in hits) {
+    final kick = kickFor(h);
+    final kFrames = kick.length ~/ 2;
     final s0 = (h.t * sr).round();
     final len = math.min(kFrames, (h.maxLen * sr).round());
     for (var n = 0; n < len; n++) {
       final i = s0 + n;
       if (i < 0) continue;
       if (i >= frames) break;
-      var g = kickGain * h.gain;
+      var g = h.gain;
       if (n > len - fade) g *= (len - n) / fade;
-      music[2 * i] += (kick[2 * n] * g).toDouble();
-      music[2 * i + 1] += (kick[2 * n + 1] * g).toDouble();
+      kickTrack[2 * i] += (kick[2 * n] * g).toDouble();
+      kickTrack[2 * i + 1] += (kick[2 * n + 1] * g).toDouble();
     }
   }
+  final songDb = _rmsDb(music, sections, sr);
+  final kickDb = _rmsDb(kickTrack, sections, sr);
+  final kickGain = kickDb < -90
+      ? 0.0
+      : math.pow(10, (songDb + _kickRef + o.kickDb - kickDb) / 20).toDouble();
+  for (var i = 0; i < music.length; i++) {
+    music[i] += kickTrack[i] * kickGain;
+  }
 
-  // 4. Master: bring the loud parts to about -8 dBFS RMS, then a lookahead
+  // 4. Master: bring the loud parts to about -9 dBFS RMS, then a lookahead
   //    limiter.
   final mixDb = _rmsDb(music, sections, sr);
-  final master = math.pow(10, (-8 - mixDb) / 20).toDouble().clamp(0.1, 4.0);
-  // -1 dBFS ceiling: MP3 encoding overshoots peaks by a few tenths of a dB.
-  final maxRed = _limit(music, sr, master, 0.891);
+  final master = math.pow(10, (-9 - mixDb) / 20).toDouble().clamp(0.1, 4.0);
+  // -1.5 dBFS ceiling: MP3 encoding overshoots peaks by up to about a dB on
+  // dense, limited material.
+  final maxRed = _limit(music, sr, master, 0.841);
   var peak = 0.0;
   for (final v in music) {
     peak = math.max(peak, v.abs());
@@ -606,6 +796,7 @@ RenderStats renderZaag(
     maxRed,
     _rmsDb(music, sections, sr),
     peak,
+    oldKickVsSongDb: kickDb - 0.92 - songDb,
   );
 }
 
