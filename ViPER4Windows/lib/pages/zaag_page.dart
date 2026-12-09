@@ -398,6 +398,22 @@ class _ZaagPageState extends State<ZaagPage> {
                 ),
               ),
             ),
+            _comboRow<Variation>(
+              'Variation',
+              o.variation,
+              Variation.values,
+              (v) => v.label,
+              busy ? null : (v) => _z.update((o) => o.variation = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'Riffs (the kick jumps to the fifth and octave), groove '
+                'switches every 8 bars, more fill types and a filter build '
+                'into every drop.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
             _comboRow<Fills>(
               'Fills',
               o.fills,
@@ -419,6 +435,26 @@ class _ZaagPageState extends State<ZaagPage> {
                 o.followChords,
                 busy ? null : (v) => _z.update((o) => o.followChords = v),
                 'Kick follows the chords (re-pitched to each bar\'s bass note)',
+              ),
+            ),
+            _sliderRow(
+              'Vocals',
+              o.vocalDb == 0 ? 'off' : '+${o.vocalDb.round()} dB',
+              Slider(
+                min: 0,
+                max: 9,
+                divisions: 9,
+                value: o.vocalDb.clamp(0, 9),
+                onChanged: busy ? null : (v) => _z.update((o) => o.vocalDb = v),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'Brings the voice forward under the kicks: lifts the song\'s '
+                'vocal range, keeps it out of the ducking and makes room for '
+                'it in the kick.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
             _sliderRow(

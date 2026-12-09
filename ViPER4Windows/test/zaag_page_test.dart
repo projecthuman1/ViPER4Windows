@@ -29,6 +29,8 @@ void main() {
         fills: Fills.off,
         pattern: KickPattern.bounce,
         ending: Ending.tapeStop,
+        variation: Variation.wild,
+        vocalDb: 8,
         sidechain: 0,
         builds: false,
         dropStops: false,
@@ -52,6 +54,8 @@ void main() {
       fills: Fills.lots,
       pattern: KickPattern.dembow,
       ending: Ending.lastKick,
+      variation: Variation.subtle,
+      vocalDb: 6,
       sidechain: 0.4,
       builds: false,
     );

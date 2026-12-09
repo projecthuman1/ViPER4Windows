@@ -254,6 +254,68 @@ void main() {
       ...List.filled(16, -12.0),
     ];
 
+    test('variation: riffs, groove switches, sweeps; subtle stays plain', () {
+      final a = fake(bars);
+      final lively = planKicks(a, 1, ZaagOptions(fills: Fills.off));
+      final inDrop2 = lively.hits.where(
+        (h) => h.t >= a.barStart(32) && h.t < a.barStart(48),
+      );
+      // Riffs: some kicks jump to the fifth / octave.
+      expect(inDrop2.where((h) => h.rise != 0).length, greaterThan(4));
+      // Groove switch: bars 8-15 of a part use double kicks (5 a bar).
+      int count(int bar) => lively.hits
+          .where((h) => h.t >= a.barStart(bar) && h.t < a.barStart(bar + 1))
+          .length;
+      expect(count(32 + 2), 4);
+      expect(count(32 + 10), 5);
+      // Filter build into drop 2, ending just before the drop.
+      expect(lively.sweeps.length, 2);
+      expect(lively.sweeps.last.end, lessThan(a.barStart(32)));
+
+      final subtle = planKicks(
+        a,
+        1,
+        ZaagOptions(fills: Fills.off, variation: Variation.subtle),
+      );
+      expect(subtle.sweeps, isEmpty);
+      int riffs(ZaagPlan p) =>
+          p.hits.where((h) => h.t >= a.barStart(8) && h.rise > 0).length;
+      expect(riffs(subtle), lessThan(riffs(lively) ~/ 2));
+    });
+
+    test('vocals: the voice range rises against the kicks', () {
+      final a = fake(bars);
+      const sr = 8000;
+      final n = (a.duration * sr).round();
+      double run(double vocalDb) {
+        final o = ZaagOptions(vocalDb: vocalDb, fills: Fills.off);
+        final plan = planKicks(a, 1, o);
+        final music = Float32List(n * 2);
+        final rnd = math.Random(3);
+        for (var i = 0; i < n; i++) {
+          // A "voice" at 1 kHz over noise.
+          final v =
+              0.2 * math.sin(2 * math.pi * 1000 * i / sr) +
+              0.1 * (rnd.nextDouble() * 2 - 1);
+          music[2 * i] = music[2 * i + 1] = v;
+        }
+        final kick = Float32List(sr);
+        for (var i = 0; i < sr ~/ 2; i++) {
+          // A distorted kick: 60 Hz plus a bright edge.
+          final v =
+              math.exp(-6 * i / sr) *
+              (math.sin(2 * math.pi * 60 * i / sr) +
+                  0.3 * math.sin(2 * math.pi * 2500 * i / sr));
+          kick[2 * i] = kick[2 * i + 1] = v;
+        }
+        return renderZaag(music, sr, plan, (_) => kick, o).vocalVsKickDb;
+      }
+
+      final off = run(0);
+      final on = run(6);
+      expect(on - off, greaterThan(6), reason: 'off $off, +6 dB: $on');
+    });
+
     test('style mix: parts take turns, each with its own kick tempo', () {
       // Song at 100 BPM: the main style doubles it (200), the mixed-in
       // slow style keeps one kick per beat and uses its own pattern.
@@ -266,7 +328,7 @@ void main() {
         pattern: KickPattern.halfTime,
         kickDb: -6,
       );
-      final plan = planKicks(a, 2, main, mix: [slow]);
+      final plan = planKicks(a, 2, main, mix: [slow], banks: 2, altBanks: 1);
       int count(int bar) => plan.hits
           .where((h) => h.t >= a.barStart(bar) && h.t < a.barStart(bar + 1))
           .length;
@@ -274,6 +336,12 @@ void main() {
       expect(count(36), 2, reason: 'part 2: half-time, 2 kicks a bar');
       final quiet = plan.hits.firstWhere((h) => h.t >= a.barStart(36));
       expect(quiet.gain, closeTo(0.5, 0.01), reason: '-6 dB');
+      // The slow part plays the slow kick (bank 2, after the 2 main ones).
+      expect(quiet.bank, 2);
+      expect(
+        plan.hits.where((h) => h.t < a.barStart(28)).every((h) => h.bank < 2),
+        isTrue,
+      );
     });
 
     test('kick patterns place kicks on their 16ths', () {
@@ -339,7 +407,7 @@ void main() {
 
     test('kicks only in the drops, with a roll and a stop before drop 2', () {
       final a = fake(bars);
-      final plan = planKicks(a, 1, ZaagOptions());
+      final plan = planKicks(a, 1, ZaagOptions(variation: Variation.subtle));
       expect(plan.kickSections.length, 2);
       expect(plan.kickSections[0].start, closeTo(a.barStart(8), 1e-9));
       expect(plan.kickSections[1].start, closeTo(a.barStart(32), 1e-9));

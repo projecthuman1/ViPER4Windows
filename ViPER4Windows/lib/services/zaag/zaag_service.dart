@@ -23,6 +23,9 @@ class ZaagKick {
   final bool builtIn; // comes with the app
   const ZaagKick(this.path, this.name, this.keyPc, {this.builtIn = false});
 
+  /// Made for slow styles ("Slow Kick 03 F#"): long tails for 90-130 BPM.
+  bool get slow => name.toLowerCase().contains('slow');
+
   bool get looksLikeKick {
     final n = name.toLowerCase();
     return n.contains('kick') || n.contains('zaag');
@@ -259,22 +262,22 @@ Future<ZaagResult> runZaagify({
   }
 
   step('Tuning the kicks', 0.6);
-  // Kick pool: the kicks needing the least re-tuning for this song (within
+  // Kick pools: the kicks needing the least re-tuning for this song (within
   // 2 semitones of the best), in a song-dependent order so different songs
-  // get different kicks. "Same kick all song" uses only the first.
+  // get different kicks. Slow styles (under [slowKickBpm]) take the slow
+  // kicks, fast styles the rest; a style mix with both gets both pools.
+  // Only the kicks that get picked are decoded (named kicks know their note;
+  // unnamed ones are decoded to find it).
   final poolSize = o.variety == KickVariety.one ? 1 : 3;
-  final loaded = <(ZaagKick, Float32List, int?)>[];
-  for (final k in kicks.take(64)) {
-    final raw = await decodeFile(
-      ffmpeg,
-      k.path,
-      sr: zaagSampleRate,
-      channels: 2,
-    );
-    loaded.add((k, raw, k.keyPc ?? detectKickKey(raw, zaagSampleRate)));
+  final keyed = <(ZaagKick, int?)>[];
+  final decoded = <String, Float32List>{};
+  Future<Float32List> raw(ZaagKick k) async => decoded[k.path] ??=
+      await decodeFile(ffmpeg, k.path, sr: zaagSampleRate, channels: 2);
+  for (final k in kicks.take(400)) {
+    keyed.add((k, k.keyPc ?? detectKickKey(await raw(k), zaagSampleRate)));
   }
-  int dist((ZaagKick, Float32List, int?) k) =>
-      k.$3 == null ? 7 : tuneSemitones(k.$3!, a0.key.root).abs();
+  int dist((ZaagKick, int?) k) =>
+      k.$2 == null ? 7 : tuneSemitones(k.$2!, a0.key.root).abs();
   int order(String s) {
     var h = (a0.bpm * 100).round() ^ (a0.key.root * 977) ^ a0.bars;
     for (final c in s.codeUnits) {
@@ -283,12 +286,29 @@ Future<ZaagResult> runZaagify({
     return h;
   }
 
-  final best = loaded.map(dist).reduce(math.min);
-  final pool = [
-    for (final k in loaded)
-      if (dist(k) <= best + 2) k,
-  ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name)));
-  final chosen = pool.take(poolSize).toList();
+  List<(ZaagKick, int?)> pick(bool slow) {
+    var from = [
+      for (final k in keyed)
+        if (k.$1.slow == slow) k,
+    ];
+    if (from.isEmpty) from = keyed; // no kicks of that kind: use any
+    final best = from.map(dist).reduce(math.min);
+    return ([
+          for (final k in from)
+            if (dist(k) <= best + 2) k,
+        ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name))))
+        .take(poolSize)
+        .toList();
+  }
+
+  final mainSlow = o.targetBpm < slowKickBpm;
+  final mainPool = pick(mainSlow);
+  final altPool = mix.any((m) => (m.targetBpm < slowKickBpm) != mainSlow)
+      ? pick(!mainSlow)
+      : <(ZaagKick, int?)>[];
+  final chosen = <(ZaagKick, Float32List, int?)>[
+    for (final k in [...mainPool, ...altPool]) (k.$1, await raw(k.$1), k.$2),
+  ];
 
   // One prepared copy per kick and pitch, made on first use. Each hit plays
   // its bar's chord root (song root + step), tuned the short way round,
@@ -302,7 +322,10 @@ Future<ZaagResult> runZaagify({
   final cache = <String, Float32List>{};
   Float32List kickFor(KickHit h) {
     final k = chosen[h.bank % chosen.length];
-    final semis = tuneTo(k.$3, (a0.key.root + h.step + 12) % 12) + h.rise;
+    var semis = tuneTo(k.$3, (a0.key.root + h.step + 12) % 12) + h.rise;
+    // Riff octaves on top of a high note would make the kick thin and
+    // clicky: play those an octave lower.
+    if (semis > 13) semis -= 12;
     return cache.putIfAbsent(
       '${h.bank % chosen.length}:${semis.toStringAsFixed(3)}',
       () => prepareKick(k.$2, semis),
@@ -310,7 +333,14 @@ Future<ZaagResult> runZaagify({
   }
 
   step('Placing the kicks', 0.65);
-  final plan = planKicks(a, tp.kicksPerBeat, o, banks: chosen.length, mix: mix);
+  final plan = planKicks(
+    a,
+    tp.kicksPerBeat,
+    o,
+    banks: mainPool.length,
+    altBanks: altPool.length,
+    mix: mix,
+  );
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(music, zaagSampleRate, plan, kickFor, o);
   // (stats.frames: the ending may trim the edit.)
@@ -771,6 +801,8 @@ void Function(ZaagOptions) _style({
   KickVariety variety = KickVariety.perDrop,
   Fills fills = Fills.some,
   Ending ending = Ending.natural,
+  Variation variation = Variation.lively,
+  double vocalDb = 4,
 }) =>
     (o) => o
       ..targetBpm = bpm
@@ -785,7 +817,9 @@ void Function(ZaagOptions) _style({
       ..followChords = true
       ..variety = variety
       ..fills = fills
-      ..ending = ending;
+      ..ending = ending
+      ..variation = variation
+      ..vocalDb = vocalDb;
 
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
@@ -805,6 +839,7 @@ final zaagPresets = <ZaagPreset>[
       sidechain: 0.75,
       variety: KickVariety.perPhrase,
       fills: Fills.lots,
+      variation: Variation.wild,
     ),
   ),
   ZaagPreset(
@@ -820,6 +855,7 @@ final zaagPresets = <ZaagPreset>[
       sidechain: 0.7,
       variety: KickVariety.perPhrase,
       ending: Ending.lastKick,
+      variation: Variation.wild,
     ),
   ),
   ZaagPreset(
@@ -849,6 +885,7 @@ final zaagPresets = <ZaagPreset>[
       kickDb: -1,
       sidechain: 0.45,
       ending: Ending.fade,
+      variation: Variation.subtle,
     ),
   ),
   ZaagPreset(
@@ -860,6 +897,12 @@ final zaagPresets = <ZaagPreset>[
     'Drops only',
     '200 BPM, kicks only in the biggest parts, a bit quieter; the rest stays '
         'as it was.',
-    _style(bpm: 200, amount: KickAmount.drops, kickDb: -2, sidechain: 0.45),
+    _style(
+      bpm: 200,
+      amount: KickAmount.drops,
+      kickDb: -2,
+      sidechain: 0.45,
+      variation: Variation.subtle,
+    ),
   ),
 ];

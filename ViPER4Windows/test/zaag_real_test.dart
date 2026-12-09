@@ -121,6 +121,8 @@ void main() {
         if (preset != null) {
           zaagPresets.firstWhere((p) => p.name == preset).apply(o);
         }
+        final vocals = Platform.environment['ZAAG_VOCALS'];
+        if (vocals != null) o.vocalDb = double.parse(vocals);
         if (Platform.environment['ZAAG_PLAIN'] == '1') {
           o
             ..variety = KickVariety.one
@@ -183,7 +185,7 @@ void main() {
           '  kick "${r.kickName}" ${r.kickSemitones >= 0 ? '+' : ''}'
           '${r.kickSemitones.toStringAsFixed(1)} st, ${r.kickTimes.length} kicks, '
           '${r.sections} kick sections, ${r.drops} drops, kicks: ${r.kickName}, '
-          '${r.kickNotes} notes, old balance ${r.stats.oldKickVsSongDb.toStringAsFixed(1)} dB\n'
+          '${r.kickNotes} notes, voice vs kick ${r.stats.vocalVsKickDb.toStringAsFixed(1)} dB\n'
           '  song hits around the kicks (kick at centre), low peak at '
           '${lowPeak.toStringAsFixed(0)} ms:\n'
           '    low  |${_bar(fl)}|\n'

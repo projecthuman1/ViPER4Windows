@@ -88,6 +88,16 @@ enum Ending {
   const Ending(this.label);
 }
 
+/// How much the kick line changes as the song goes on.
+enum Variation {
+  subtle('Subtle (a riff now and then)'),
+  lively('Lively (riffs, groove switches, breaths)'),
+  wild('Wild (something new every bar)');
+
+  final String label;
+  const Variation(this.label);
+}
+
 class ZaagOptions {
   double targetBpm;
 
@@ -110,6 +120,10 @@ class ZaagOptions {
   Fills fills;
   KickPattern pattern;
   Ending ending;
+  Variation variation;
+
+  /// Lift of the song's voice range under the kicks, dB (0 = off).
+  double vocalDb;
 
   ZaagOptions({
     this.targetBpm = 200,
@@ -125,6 +139,8 @@ class ZaagOptions {
     this.fills = Fills.some,
     this.pattern = KickPattern.straight,
     this.ending = Ending.natural,
+    this.variation = Variation.lively,
+    this.vocalDb = 4,
   });
 
   Map<String, dynamic> toJson() => {
@@ -141,6 +157,8 @@ class ZaagOptions {
     'fills': fills.name,
     'pattern': pattern.name,
     'ending': ending.name,
+    'variation': variation.name,
+    'vocalDb': vocalDb,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -175,6 +193,11 @@ class ZaagOptions {
       (v) => v.name == j['ending'],
       orElse: () => Ending.natural,
     ),
+    variation: Variation.values.firstWhere(
+      (v) => v.name == j['variation'],
+      orElse: () => Variation.lively,
+    ),
+    vocalDb: ((j['vocalDb'] as num?)?.toDouble() ?? 4).clamp(0, 9),
   );
 }
 
@@ -384,6 +407,12 @@ class ZaagPlan {
   /// Where the edit stops (last-kick and tape-stop endings), else null.
   final double? endTime;
   final double barSec;
+
+  /// Music drops out here (breath fills).
+  final List<Section> muteSpans;
+
+  /// Rising high-pass on the music (the roll into a drop).
+  final List<Section> sweeps;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -392,6 +421,8 @@ class ZaagPlan {
     this.banks = 1,
     this.endTime,
     this.barSec = 2,
+    this.muteSpans = const [],
+    this.sweeps = const [],
   });
 }
 
@@ -450,6 +481,7 @@ ZaagPlan planKicks(
   ZaagOptions o, {
   int banks = 1,
   List<ZaagOptions> mix = const [],
+  int altBanks = 0,
 }) {
   final kb = a.beatSec / kicksPerBeat;
   // Blocks of 4 bars from the first downbeat, scored by loudness plus
@@ -571,12 +603,19 @@ ZaagPlan planKicks(
   double levelOf(int si) =>
       math.pow(10, (styleOf(si).kickDb - o.kickDb) / 20).toDouble();
 
+  final mainSlow = o.targetBpm < slowKickBpm;
   final hits = <KickHit>[];
+  final mutes = <Section>[]; // breath fills
+  final sweeps = <Section>[]; // filter builds into drops
   for (var si = 0; si < sections.length; si++) {
     final level = levelOf(si);
     final k = kOf(si);
     final kb = a.beatSec / k;
     final o = styleOf(si); // this part's style (shadows the main one)
+    // A part whose style sits on the other side of [slowKickBpm] from the
+    // main style plays from the other kick pool (banks after the main ones).
+    final alt = altBanks > 0 && (o.targetBpm < slowKickBpm) != mainSlow;
+    int mapBank(int b) => alt ? banks + b % altBanks : b % math.max(1, banks);
     final sec = sections[si];
     final b0 = beatIndex(sec.start);
     final dropBank = o.variety == KickVariety.one ? 0 : si % banks;
@@ -590,6 +629,12 @@ ZaagPlan planKicks(
         6, 6.25, 6.5, 6.75, //
         7, 7.25,
       ];
+      // Filter build under the roll (not in "Subtle").
+      if (o.variation != Variation.subtle) {
+        sweeps.add(
+          Section(math.max(0, beatTime(b0 - 8 / k)), beatTime(b0 - 0.5 / k)),
+        );
+      }
       final target = chordStep(barOfBeat(b0.toDouble()));
       for (var p = 0; p < pattern.length; p++) {
         final t = beatTime(b0 + (pattern[p] - 8) / k);
@@ -602,7 +647,7 @@ ZaagPlan planKicks(
             gain,
             0,
             o.sidechain * 0.5,
-            bank: dropBank,
+            bank: mapBank(dropBank),
             step: target,
             rise: rise,
           ),
@@ -610,48 +655,135 @@ ZaagPlan planKicks(
       }
     }
 
-    // Kicks bar by bar; the last bar of a phrase may get a fill.
+    // Kicks bar by bar, with variation: riffs (the kick jumps to the fifth
+    // or the octave on some beats, as repeating 4-bar riffs), groove
+    // switches every 8 bars and fills at the end of phrases.
     final step = 1 / (4 * k); // one kick beat, as a fraction of a bar
-    // The pattern's kicks over one song bar (k bars of kick beats).
-    final straight = [
+    List<double> groove(KickPattern p) => [
       for (var j = 0; j < k; j++)
-        for (final s in o.pattern.sixteenths) (j + s / 16) / k,
+        for (final s in p.sixteenths) (j + s / 16) / k,
     ];
+    final mainGroove = groove(o.pattern);
+    final altGroove = switch (o.pattern) {
+      KickPattern.straight => groove(KickPattern.gallop),
+      KickPattern.gallop => groove(KickPattern.straight),
+      _ => mainGroove,
+    };
+    // Off-beat push: the 2nd and 4th kick beats land half a beat late.
+    final pushGroove = [
+      for (final p in mainGroove)
+        ((p * 4 * k).floor() % 2 == 1 && (p * 4 * k) % 1 == 0)
+            ? p + step / 2
+            : p,
+    ];
+    // Semitones per kick beat of a 4-beat kick bar. Fifths, fourths and
+    // octaves only: they fit any chord the kick is following.
+    const riffs = [
+      [0, 0, 0, 7],
+      [0, 0, 12, 0],
+      [0, 7, 0, 12],
+      [0, 0, 7, 5],
+      [0, 12, 0, 7],
+      [0, 0, -5, 0],
+      [0, 0, 0, 12],
+      [0, 5, 7, 12],
+    ];
+    final riffA = riffs[roll(riffs.length)];
+    final riffB = riffs[roll(riffs.length)];
+    List<int>? riffFor(int bar) => switch (o.variation) {
+      Variation.subtle => bar % 8 == 3 ? riffA : null,
+      // A 4-bar cell: plain, riff A, plain, riff B (the answer).
+      Variation.lively => switch (bar % 4) {
+        1 => riffA,
+        3 => riffB,
+        _ => null,
+      },
+      Variation.wild => roll(4) == 0 ? null : riffs[roll(riffs.length)],
+    };
+    List<double> grooveFor(int bar) => switch (o.variation) {
+      Variation.subtle => mainGroove,
+      Variation.lively => (bar ~/ 8).isOdd ? altGroove : mainGroove,
+      Variation.wild => switch ((bar ~/ 4 + si) % 3) {
+        0 => mainGroove,
+        1 => altGroove,
+        _ => pushGroove,
+      },
+    };
+    final phraseLen = o.fills == Fills.lots || o.variation == Variation.wild
+        ? 4
+        : 8;
+    final fillKinds = o.variation == Variation.subtle ? 4 : 8;
+
     for (var bar = 0; ; bar++) {
       final barBeat = b0 + bar * 4;
       if (beatTime(barBeat.toDouble()) >= sec.end - kb * 0.5) break;
       final lastBar = beatTime(barBeat + 4.0) >= sec.end - kb * 0.5;
-      final phraseLen = o.fills == Fills.lots ? 4 : 8;
-      var pos = straight;
+      final base = grooveFor(bar);
+      var pos = base;
       var extraGain = <double, double>{};
+      var extraRise = <double, int>{};
       if (o.fills != Fills.off &&
           !lastBar &&
           bar % phraseLen == phraseLen - 1) {
-        switch (roll(4)) {
+        switch (roll(fillKinds)) {
           case 0: // cut: the last beat is empty, the song breathes
             pos = [
-              for (final p in straight)
+              for (final p in base)
                 if (p < 0.75) p,
             ];
           case 1: // gap with a pickup kick into the next bar
             pos = [
-              for (final p in straight)
+              for (final p in base)
                 if (p < 0.5) p,
               0.875,
             ];
             extraGain = {0.875: 0.85};
           case 2: // double-time roll over the second half
             pos = [
-              for (final p in straight)
+              for (final p in base)
                 if (p < 0.5) p,
               for (var p = 0.5; p < 1 - 1e-9; p += step / 2) p,
             ];
             extraGain = {for (var p = 0.5; p < 1 - 1e-9; p += step / 2) p: 0.8};
-          default: // push: the last beat's kicks land on the off-beat
+          case 3: // push: the last beat's kicks land on the off-beat
             pos = [
-              for (final p in straight)
+              for (final p in base)
                 if (p < 0.75) p else p + step / 2,
             ];
+          case 4: // stutter: 16ths over the last beat, fading
+            final st = [for (var n = 0; n < 4; n++) 0.75 + n * 0.0625];
+            pos = [
+              for (final p in base)
+                if (p < 0.75) p,
+              ...st,
+            ];
+            extraGain = {for (var n = 0; n < 4; n++) st[n]: 1 - n * 0.15};
+          case 5: // triplets over the second half
+            final tr = [for (var n = 0; n < 6; n++) 0.5 + n / 12];
+            pos = [
+              for (final p in base)
+                if (p < 0.5) p,
+              ...tr,
+            ];
+            extraGain = {for (final p in tr) p: 0.85};
+          case 6: // dive: the last kicks slide down an octave
+            final last = [
+              for (final p in base)
+                if (p >= 0.5) p,
+            ];
+            pos = base;
+            extraRise = {
+              for (var n = 0; n < last.length; n++)
+                last[n]: -((n + 1) * 12 / last.length).round(),
+            };
+          default: // breath: kicks AND music drop out for the last beat
+            pos = [
+              for (final p in base)
+                if (p < 0.75) p,
+            ];
+            mutes.add(
+              Section(beatTime(barBeat + 3.0), beatTime(barBeat + 4.0)),
+            );
         }
       }
       final int bank = switch (o.variety) {
@@ -660,17 +792,22 @@ ZaagPlan planKicks(
         KickVariety.perPhrase => (si + bar ~/ 8) % math.min<int>(banks, 3),
       };
       final chord = chordStep(barOfBeat(barBeat.toDouble()));
+      final riff = riffFor(bar);
       for (final p in pos) {
         final t = beatTime(barBeat + p * 4);
         if (t >= sec.end - kb * 0.5 || t >= a.duration) continue;
+        final riffStep = riff == null
+            ? 0
+            : riff[(p * 4 * k + 1e-6).floor() % 4];
         hits.add(
           KickHit(
             t,
             (extraGain[p] ?? 1.0) * level,
             0,
             o.sidechain,
-            bank: bank,
+            bank: mapBank(bank),
             step: chord,
+            rise: extraRise[p] ?? riffStep,
           ),
         );
       }
@@ -699,6 +836,11 @@ ZaagPlan planKicks(
     kb,
     banks: o.variety == KickVariety.one ? 1 : banks,
     endTime: endTime,
+    muteSpans: [
+      for (final m in mutes)
+        if (endTime == null || m.end <= endTime) m,
+    ],
+    sweeps: sweeps,
     barSec: barSec,
   );
 }
@@ -710,7 +852,7 @@ class _Biquad {
   final _x1 = [0.0, 0.0], _x2 = [0.0, 0.0], _y1 = [0.0, 0.0], _y2 = [0.0, 0.0];
 
   _Biquad.highpass(double f, double q, int sr) {
-    final w = 2 * math.pi * f / sr;
+    final w = 2 * math.pi * math.min(f, 0.45 * sr) / sr;
     final alpha = math.sin(w) / (2 * q);
     final c = math.cos(w);
     final a0 = 1 + alpha;
@@ -719,6 +861,32 @@ class _Biquad {
     b2 = (1 + c) / 2 / a0;
     a1 = -2 * c / a0;
     a2 = (1 - alpha) / a0;
+  }
+
+  _Biquad.lowpass(double f, double q, int sr) {
+    final w = 2 * math.pi * math.min(f, 0.45 * sr) / sr;
+    final alpha = math.sin(w) / (2 * q);
+    final c = math.cos(w);
+    final a0 = 1 + alpha;
+    b0 = (1 - c) / 2 / a0;
+    b1 = (1 - c) / a0;
+    b2 = (1 - c) / 2 / a0;
+    a1 = -2 * c / a0;
+    a2 = (1 - alpha) / a0;
+  }
+
+  /// Peaking EQ (RBJ cookbook), [db] boost (+) or cut (-).
+  _Biquad.peaking(double f, double q, double db, int sr) {
+    final amp = math.pow(10, db / 40).toDouble();
+    final w = 2 * math.pi * math.min(f, 0.45 * sr) / sr;
+    final alpha = math.sin(w) / (2 * q);
+    final c = math.cos(w);
+    final a0 = 1 + alpha / amp;
+    b0 = (1 + alpha * amp) / a0;
+    b1 = -2 * c / a0;
+    b2 = (1 - alpha * amp) / a0;
+    a1 = -2 * c / a0;
+    a2 = (1 - alpha / amp) / a0;
   }
 
   double run(int ch, double x) {
@@ -747,6 +915,27 @@ double _rmsDb(Float32List x, Iterable<Section> where, int sr) {
   return 10 * math.log(ss / n + 1e-12) / math.ln10;
 }
 
+/// RMS (dB) of the centre channel between 300 Hz and 5 kHz (the voice
+/// range) inside [where].
+double _bandDb(Float32List x, Iterable<Section> where, int sr) {
+  final hp = _Biquad.highpass(300, 0.707, sr);
+  final lp = _Biquad.lowpass(5000, 0.707, sr);
+  var ss = 0.0;
+  var n = 0;
+  for (final s in where) {
+    final a = math.max(0, (s.start * sr).round());
+    final b = math.min(x.length ~/ 2, (s.end * sr).round());
+    for (var i = a; i < b; i++) {
+      final m = (x[2 * i] + x[2 * i + 1]) * 0.5;
+      final v = lp.run(0, hp.run(0, m));
+      ss += v * v;
+      n++;
+    }
+  }
+  if (n == 0) return -100;
+  return 10 * math.log(ss / n + 1e-12) / math.ln10;
+}
+
 class RenderStats {
   final double musicGainDb;
   final double masterGainDb;
@@ -758,6 +947,9 @@ class RenderStats {
   /// against the song, in dB (for comparing balance settings).
   final double oldKickVsSongDb;
 
+  /// Voice range (300 Hz-5 kHz, centre) of the song over the kicks', dB.
+  final double vocalVsKickDb;
+
   /// Stereo frames to keep (shorter than the input when the ending trims).
   final int frames;
   const RenderStats(
@@ -767,6 +959,7 @@ class RenderStats {
     this.outRmsDb,
     this.outPeak, {
     this.oldKickVsSongDb = 0,
+    this.vocalVsKickDb = 0,
     this.frames = 0,
   });
 }
@@ -775,6 +968,10 @@ class RenderStats {
 /// most of their energy in the low end, so this sounds balanced; the first
 /// version sat about 12 dB over the song, which buried it.
 const _kickRef = 7.0;
+
+/// Styles slower than this use the slow kicks (long tails), faster ones
+/// the regular uptempo / zaag kicks.
+const slowKickBpm = 140.0;
 
 /// Mixes the kicks into [music] (interleaved stereo at [sr]), in place.
 RenderStats renderZaag(
@@ -864,22 +1061,91 @@ RenderStats renderZaag(
     return 1;
   }
 
+  // Music breaths: the whole song drops out for a beat at some phrase ends
+  // (8 ms edges), so the next bar slams back in.
+  double mute(double t) {
+    for (final s in plan.muteSpans) {
+      if (t < s.start - 0.008 || t >= s.end + 0.008) continue;
+      if (t < s.start) return 1 - 0.9 * (t - (s.start - 0.008)) / 0.008;
+      if (t >= s.end) return 0.1 + 0.9 * (t - s.end) / 0.008;
+      return 0.1;
+    }
+    return 1;
+  }
+
+  // Build sweep: during the roll into a drop the music rises through a
+  // high-pass (150 Hz -> 1.8 kHz), like a DJ filter build.
+  double sweepHz(double t) {
+    for (final s in plan.sweeps) {
+      if (t >= s.start && t < s.end) {
+        final u = (t - s.start) / (s.end - s.start);
+        return 150 * math.pow(12, u * u).toDouble();
+      }
+    }
+    return 0;
+  }
+
+  final swX = [0.0, 0.0, 0.0, 0.0], swY = [0.0, 0.0, 0.0, 0.0];
+  double sweep(int c, double x, double fc) {
+    final rc = 1 / (2 * math.pi * fc);
+    final a = rc / (rc + 1 / sr);
+    // Two one-pole high-passes in a row (12 dB/octave).
+    var v = x;
+    for (var st = 0; st < 2; st++) {
+      final j = st * 2 + c;
+      final y = a * (swY[j] + v - swX[j]);
+      swX[j] = v;
+      swY[j] = y;
+      v = y;
+    }
+    return v;
+  }
+
+  // Vocals: the song's centre between 300 Hz and 5 kHz (where voices sit)
+  // is lifted under the kicks by [ZaagOptions.vocalDb], and the ducking
+  // pumps mostly the low end, so the voice doesn't dip with every kick.
+  final vocalLift = math.pow(10, o.vocalDb / 20).toDouble() - 1;
+  final highDuck = o.vocalDb > 0 ? math.max(0.3, 1 - o.vocalDb / 9) : 1.0;
+  final split = _Biquad.lowpass(250, 0.707, sr);
+  final vHp = _Biquad.highpass(300, 0.707, sr);
+  final vLp = _Biquad.lowpass(5000, 0.707, sr);
+  // The kicks are set against the song as it is before the vocal lift, so
+  // lifting the vocals doesn't lift the kicks with them.
+  var refSum = 0.0;
+  var refN = 0;
+  final out = [0.0, 0.0];
   for (var i = 0; i < frames; i++) {
     final t = i / sr;
     final w = weight(t);
+    final dk = duck(t);
     // Parts without kicks get +3 dB so breakdowns don't fall away after
     // mastering (the kicks add a lot of level to the drops).
-    final g = musicGain * (1.41 - 0.41 * w) * duck(t) * stop(t) * cutAt(t);
+    final base = musicGain * (1.41 - 0.41 * w) * stop(t) * cutAt(t) * mute(t);
+    final gLow = base * dk;
+    final gHigh = base * (1 - (1 - dk) * highDuck);
+    final fc = sweepHz(t);
     for (var c = 0; c < 2; c++) {
       final x = music[2 * i + c].toDouble();
       final y = hp.run(c, x);
-      music[2 * i + c] = ((x * (1 - w) + y * w) * g).toDouble();
+      final s = x * (1 - w) + y * w;
+      final lo = split.run(c, s);
+      var v = lo * gLow + (s - lo) * gHigh;
+      if (fc > 0) v = sweep(c, v, fc);
+      out[c] = v;
     }
+    if (w >= 1) {
+      refSum += out[0] * out[0] + out[1] * out[1];
+      refN += 2;
+    }
+    final band = vLp.run(0, vHp.run(0, (out[0] + out[1]) * 0.5));
+    final lift = band * vocalLift * w;
+    music[2 * i] = out[0] + lift;
+    music[2 * i + 1] = out[1] + lift;
   }
 
   // 3. Kicks on their own track first (each choked at the next hit with a
-  //    4 ms fade), then mixed in at [ZaagOptions.kickDb] against the song as
-  //    it now sounds under them: 0 dB = as loud as the song.
+  //    4 ms fade), then mixed in at [ZaagOptions.kickDb] against the song:
+  //    0 dB = balanced (see [_kickRef]).
   final kickTrack = Float32List(music.length);
   final fade = (0.004 * sr).round();
   for (final h in hits) {
@@ -897,11 +1163,33 @@ RenderStats renderZaag(
       kickTrack[2 * i + 1] += (kick[2 * n + 1] * g).toDouble();
     }
   }
-  final songDb = _rmsDb(music, sections, sr);
+  // Make room for the voice: dip the kick's 2.5 kHz range (distorted kicks
+  // are loud there) by up to 5 dB as the vocals go up.
+  if (o.vocalDb > 0) {
+    final carve = _Biquad.peaking(
+      2500,
+      0.9,
+      -math.min(5.0, o.vocalDb * 0.8),
+      sr,
+    );
+    for (var i = 0; i < frames; i++) {
+      for (var c = 0; c < 2; c++) {
+        kickTrack[2 * i + c] = carve.run(c, kickTrack[2 * i + c].toDouble());
+      }
+    }
+  }
+  final songDb = refN == 0
+      ? _rmsDb(music, sections, sr)
+      : 10 * math.log(refSum / refN + 1e-12) / math.ln10;
   final kickDb = _rmsDb(kickTrack, sections, sr);
   final kickGain = kickDb < -90
       ? 0.0
       : math.pow(10, (songDb + _kickRef + o.kickDb - kickDb) / 20).toDouble();
+  // Voice range of the song against the kicks' (dB), for the stats.
+  final vocalVsKick =
+      _bandDb(music, sections, sr) -
+      (_bandDb(kickTrack, sections, sr) +
+          20 * math.log(kickGain + 1e-12) / math.ln10);
   for (var i = 0; i < music.length; i++) {
     music[i] += kickTrack[i] * kickGain;
   }
@@ -971,6 +1259,7 @@ RenderStats renderZaag(
     peak,
     oldKickVsSongDb: kickDb - 0.92 - songDb,
     frames: keep,
+    vocalVsKickDb: vocalVsKick,
   );
 }
 
