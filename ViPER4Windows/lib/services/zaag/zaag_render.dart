@@ -310,6 +310,29 @@ int? detectKickKey(Float32List stereo, int sr) {
 int tuneSemitones(int kickPc, int songRoot) =>
     ((songRoot - kickPc + 6) % 12 + 12) % 12 - 6;
 
+/// Semitones that take a kick of note [kickPc] to [notePc] (plus [extra],
+/// the "sped up" fraction), keeping the tail between D1 and C#2 (37-69 Hz).
+/// Zaag kick tails sit in octave 1 (39-58 Hz); tuned lower than D1 they
+/// stop sounding like a note and only rattle ("brrr"), higher they thin out.
+double kickTuning(int kickPc, int notePc, [double extra = 0]) {
+  var s = tuneSemitones(kickPc, notePc) + extra;
+  while (kickPc + s < 1.5) {
+    s += 12;
+  }
+  while (kickPc + s > 13.5) {
+    s -= 12;
+  }
+  return s;
+}
+
+/// [base] (from [kickTuning]) plus a riff / dive [rise], kept playable: never
+/// below D1 (dives flatten out there), riffs above G2 drop an octave.
+double kickTuningWithRise(int kickPc, double base, int rise) {
+  var s = base + rise;
+  if (kickPc + s > 19.5) s -= 12;
+  return math.max(s, 2.0 - kickPc);
+}
+
 /// Re-pitches by resampling (zaag kicks are meant to be pitched this way;
 /// the tail note follows) and trims leading silence. Peak-normalised.
 Float32List prepareKick(Float32List stereo, double semitones) {

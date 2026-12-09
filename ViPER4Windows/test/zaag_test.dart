@@ -555,4 +555,23 @@ void serviceJobTests() {
     );
     expect(const ZaagKick(r'C:\k\Kick 01 F.wav', 'Kick 01 F', 5).slow, isFalse);
   });
+
+  test('kick tuning stays where the tail is a note (37-69 Hz)', () {
+    // F kick to C: up a fifth to C2, not down to C1 (33 Hz, rattles).
+    expect(kickTuning(5, 0), 7);
+    expect(kickTuning(3, 2), -1); // D# to D: one down to D1
+    expect(kickTuning(10, 0), 2); // A# to C: up to C2
+    expect(kickTuning(5, 11), 6); // F to B: B1, not B0
+    for (var k = 0; k < 12; k++) {
+      for (var n = 0; n < 12; n++) {
+        final s = kickTuning(k, n, 0.4);
+        expect(k + s, inInclusiveRange(1.5, 13.5));
+        final r = (k + s - n - 0.4) % 12;
+        expect(math.min(r, 12 - r), lessThan(1e-9));
+        // Dives never go below D1; riffs above G2 drop an octave.
+        expect(k + kickTuningWithRise(k, s, -12), greaterThanOrEqualTo(2));
+        expect(k + kickTuningWithRise(k, s, 12), lessThanOrEqualTo(19.5));
+      }
+    }
+  });
 }

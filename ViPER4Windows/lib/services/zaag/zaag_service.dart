@@ -279,8 +279,9 @@ Future<ZaagResult> runZaagify({
   for (final k in kicks.take(400)) {
     keyed.add((k, k.keyPc ?? detectKickKey(await raw(k), zaagSampleRate)));
   }
-  int dist((ZaagKick, int?) k) =>
-      k.$2 == null ? 7 : tuneSemitones(k.$2!, a0.key.root).abs();
+  int dist((ZaagKick, int?) k) => k.$2 == null
+      ? 7
+      : kickTuning(k.$2!, a0.key.root, pitchShift).abs().round();
   int order(String s) {
     var h = (a0.bpm * 100).round() ^ (a0.key.root * 977) ^ a0.bars;
     for (final c in s.codeUnits) {
@@ -314,21 +315,25 @@ Future<ZaagResult> runZaagify({
   ];
 
   // One prepared copy per kick and pitch, made on first use. Each hit plays
-  // its bar's chord root (song root + step), tuned the short way round,
-  // plus any roll climb; "sped up" mode adds its fractional shift.
-  double tuneTo(int? kickPc, int notePc) {
-    if (kickPc == null) return pitchShift;
-    final s = tuneSemitones(kickPc, notePc) + pitchShift;
-    return ((s + 6) % 12 + 12) % 12 - 6;
-  }
-
+  // its bar's chord root (song root + step), kept in the range where the
+  // tail sounds as a note (see [kickTuning]), plus any riff / roll climb;
+  // "sped up" mode adds its fractional shift.
   final cache = <String, Float32List>{};
   Float32List kickFor(KickHit h) {
     final k = chosen[h.bank % chosen.length];
-    var semis = tuneTo(k.$3, (a0.key.root + h.step + 12) % 12) + h.rise;
-    // Riff octaves on top of a high note would make the kick thin and
-    // clicky: play those an octave lower.
-    if (semis > 13) semis -= 12;
+    final note = (a0.key.root + h.step + 12) % 12;
+    final double semis;
+    if (k.$3 == null) {
+      var s = pitchShift + h.rise;
+      if (s > 13) s -= 12;
+      semis = s;
+    } else {
+      semis = kickTuningWithRise(
+        k.$3!,
+        kickTuning(k.$3!, note, pitchShift),
+        h.rise,
+      );
+    }
     return cache.putIfAbsent(
       '${h.bank % chosen.length}:${semis.toStringAsFixed(3)}',
       () => prepareKick(k.$2, semis),
@@ -349,7 +354,10 @@ Future<ZaagResult> runZaagify({
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) h.bank % chosen.length};
   final notes = {for (final h in plan.hits) h.step}.length;
-  final semis = tuneTo(chosen.first.$3, a0.key.root);
+  final first = chosen.first.$3;
+  final semis = first == null
+      ? pitchShift
+      : kickTuning(first, a0.key.root, pitchShift);
 
   step('Saving', 0.9);
   final base = input
