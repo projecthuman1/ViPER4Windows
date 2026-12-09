@@ -1,0 +1,305 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
+
+/// A synthetic pop-style loop: kick on every beat, snare on 2 and 4, a bass
+/// note and a chord per bar. [chords] are root pitch classes with minor flags.
+Float32List synthSong({
+  required double bpm,
+  required double offset,
+  required int sr,
+  required double seconds,
+  required List<(int, bool)> chords,
+  double Function(int bar)? barGain,
+}) {
+  final n = (seconds * sr).round();
+  final x = Float32List(n);
+  final beat = 60 / bpm;
+  final rnd = math.Random(7);
+  double hz(int midi) => 440 * math.pow(2, (midi - 69) / 12).toDouble();
+  for (var b = 0; ; b++) {
+    final t0 = offset + b * beat;
+    if (t0 >= seconds) break;
+    final bar = b ~/ 4;
+    final g = barGain?.call(bar) ?? 1.0;
+    final s0 = (t0 * sr).round();
+    // Kick: pitch-dropping sine, 150 ms.
+    for (var i = 0; i < (0.15 * sr) && s0 + i < n; i++) {
+      final t = i / sr;
+      final f = 50 + 120 * math.exp(-t * 40);
+      x[s0 + i] += (0.6 * g * math.exp(-t * 25) * math.sin(2 * math.pi * f * t))
+          .toDouble();
+    }
+    if (b % 4 == 1 || b % 4 == 3) {
+      for (var i = 0; i < (0.1 * sr) && s0 + i < n; i++) {
+        x[s0 + i] +=
+            (0.25 * g * math.exp(-i / sr * 35) * (rnd.nextDouble() * 2 - 1))
+                .toDouble();
+      }
+    }
+    if (b % 4 == 0) {
+      final (root, minor) = chords[bar % chords.length];
+      final notes = [
+        36 + root, // bass
+        60 + root,
+        60 + root + (minor ? 3 : 4),
+        60 + root + 7,
+      ];
+      final len = (4 * beat * sr).round();
+      for (var i = 0; i < len && s0 + i < n; i++) {
+        final t = i / sr;
+        final env = math.min(1, t / 0.01) * math.exp(-t * 0.6);
+        var v = 0.0;
+        for (var k = 0; k < notes.length; k++) {
+          v += (k == 0 ? 0.3 : 0.08) * math.sin(2 * math.pi * hz(notes[k]) * t);
+        }
+        x[s0 + i] += (g * env * v).toDouble();
+      }
+    }
+  }
+  return x;
+}
+
+void main() {
+  group('analysis', () {
+    const sr = 22050;
+    for (final (bpm, offset) in [
+      (128.0, 0.37),
+      (100.0, 0.81),
+      (95.0, 0.12),
+      (150.0, 0.5),
+    ]) {
+      test('finds $bpm BPM, the beat phase, the bar and the key', () {
+        // A minor: Am Dm E Am.
+        final x = synthSong(
+          bpm: bpm,
+          offset: offset,
+          sr: sr,
+          seconds: 40,
+          chords: const [(9, true), (2, true), (4, false), (9, true)],
+        );
+        final a = analyze(x, sr);
+        expect(a.bpm, closeTo(bpm, bpm * 0.004), reason: 'tempo');
+        final beat = 60 / bpm;
+        // Every detected beat lies on a true beat (within 20 ms).
+        var worst = 0.0;
+        for (final t in a.beats) {
+          final k = ((t - offset) / beat).round();
+          worst = math.max(worst, (t - (offset + k * beat)).abs());
+        }
+        expect(worst, lessThan(0.008), reason: 'beat phase');
+        // Downbeat: chords start at offset + 4k beats.
+        final d = a.beats[a.downbeat];
+        final k = ((d - offset) / beat).round();
+        expect(k % 4, 0, reason: 'downbeat');
+        expect(a.key.toString(), 'Am', reason: 'key');
+      });
+    }
+
+    test('follows a drifting tempo (118 -> 126 BPM, like a live band)', () {
+      const sr = 22050;
+      // Beat times with a smooth tempo ramp.
+      final times = <double>[];
+      var t = 0.4;
+      while (t < 45) {
+        times.add(t);
+        final bpm = 118 + 8 * (t / 45);
+        t += 60 / bpm;
+      }
+      final x = Float32List((46 * sr).round());
+      final rnd = math.Random(3);
+      for (var b = 0; b < times.length; b++) {
+        final s0 = (times[b] * sr).round();
+        for (var i = 0; i < 0.15 * sr && s0 + i < x.length; i++) {
+          final tt = i / sr;
+          final f = 50 + 120 * math.exp(-tt * 40);
+          x[s0 +
+              i] += (0.6 * math.exp(-tt * 25) * math.sin(2 * math.pi * f * tt))
+              .toDouble();
+          if (b.isOdd) {
+            x[s0 + i] += (0.2 * math.exp(-tt * 35) * (rnd.nextDouble() * 2 - 1))
+                .toDouble();
+          }
+        }
+      }
+      final a = analyze(x, sr);
+      expect(a.steady, isFalse, reason: 'drift ${a.tempoDrift}');
+      var worst = 0.0;
+      for (final bt in a.beats.where((v) => v > 2 && v < 43)) {
+        var d = double.infinity;
+        for (final tt in times) {
+          d = math.min(d, (bt - tt).abs());
+        }
+        worst = math.max(worst, d);
+      }
+      expect(worst, lessThan(0.012));
+    });
+    test('key: a major song', () {
+      // G major: G C D G.
+      final x = synthSong(
+        bpm: 120,
+        offset: 0.2,
+        sr: sr,
+        seconds: 30,
+        chords: const [(7, false), (0, false), (2, false), (7, false)],
+      );
+      expect(analyze(x, sr).key.toString(), 'G');
+    });
+  });
+
+  group('tempo plan', () {
+    test('pop songs are sped up to the target, slow ones go double time', () {
+      final p128 = chooseTempo(128, 200);
+      expect(p128.kicksPerBeat, 1);
+      expect(p128.kickBpm(128), closeTo(200, 0.01));
+      final p100 = chooseTempo(100, 200);
+      expect(p100.kicksPerBeat, 2);
+      expect(p100.speed, closeTo(1, 0.001));
+      final p90 = chooseTempo(90, 200);
+      expect(p90.kicksPerBeat, 2);
+      expect(p90.speed, closeTo(200 / 180, 0.001));
+      final p170 = chooseTempo(170, 200);
+      expect(p170.kicksPerBeat, 1);
+      expect(p170.speed, closeTo(200 / 170, 0.001));
+    });
+    test('feel: keep, half-time and full speed', () {
+      expect(chooseTempo(128, 200, feel: TempoFeel.keep).speed, 1);
+      expect(chooseTempo(90, 200, feel: TempoFeel.keep).kicksPerBeat, 2);
+      expect(chooseTempo(160, 200, feel: TempoFeel.keep).kicksPerBeat, 1);
+      final half = chooseTempo(128, 200, feel: TempoFeel.half);
+      expect(half.kicksPerBeat, 2);
+      expect(half.speed, closeTo(200 / 256, 1e-9));
+      final full = chooseTempo(124, 200, feel: TempoFeel.full);
+      expect(full.kicksPerBeat, 1);
+      expect(full.speed, closeTo(200 / 124, 1e-9));
+    });
+  });
+
+  group('kicks', () {
+    test('key from the file name', () {
+      expect(keyFromName('KICK - False G 170'), 7);
+      expect(keyFromName('OPS_YTFREE2_ZAAG_KICK_1_E_160'), 4);
+      expect(keyFromName('Uptempo Kick 10 D# 200'), 3);
+      expect(keyFromName('THE TUTORIAL KICK F 200'), 5);
+      expect(keyFromName('Srm_ - Init - _260115191553_F#2'), null);
+      expect(keyFromName('KICK - Bb 160'), 10);
+      expect(keyFromName('kick'), null);
+    });
+    test('tuning takes the shortest way', () {
+      expect(tuneSemitones(7, 9), 2); // G -> A
+      expect(tuneSemitones(9, 7), -2);
+      expect(tuneSemitones(0, 6), -6);
+      expect(tuneSemitones(0, 5), 5);
+      expect(tuneSemitones(4, 4), 0);
+    });
+    test('tail pitch is detected', () {
+      const sr = 44100;
+      final f = 440 * math.pow(2, (40 - 69) / 12); // E2
+      final x = Float32List(sr * 2);
+      for (var i = 0; i < sr; i++) {
+        final v = 0.8 * math.sin(2 * math.pi * f * i / sr);
+        x[2 * i] = v;
+        x[2 * i + 1] = v;
+      }
+      expect(detectKickKey(x, sr), 4);
+    });
+    test('re-pitching up shortens the kick by the ratio', () {
+      final x = Float32List(2000 * 2);
+      for (var i = 0; i < 2000; i++) {
+        x[2 * i] = x[2 * i + 1] = math.sin(i / 10);
+      }
+      final y = prepareKick(x, 12.0);
+      expect(y.length ~/ 2, closeTo(1000, 2));
+    });
+  });
+
+  group('plan', () {
+    Analysis fake(List<double> barDb, {double bpm = 200}) {
+      final beat = 60 / bpm;
+      final beats = [for (var i = 0; i < barDb.length * 4 + 1; i++) i * beat];
+      return Analysis(
+        bpm: bpm,
+        beats: beats,
+        downbeat: 0,
+        key: const SongKey(9, true, 0.8),
+        barDb: barDb,
+        duration: beats.last,
+      );
+    }
+
+    // intro 8 bars quiet, drop 16 loud, break 8 quiet, drop 16 loud.
+    final bars = [
+      ...List.filled(8, -30.0),
+      ...List.filled(16, -12.0),
+      ...List.filled(8, -26.0),
+      ...List.filled(16, -12.0),
+    ];
+
+    test('kicks only in the drops, with a roll and a stop before drop 2', () {
+      final a = fake(bars);
+      final plan = planKicks(a, 1, ZaagOptions());
+      expect(plan.kickSections.length, 2);
+      expect(plan.kickSections[0].start, closeTo(a.barStart(8), 1e-9));
+      expect(plan.kickSections[1].start, closeTo(a.barStart(32), 1e-9));
+      expect(plan.dropTimes, [
+        closeTo(a.barStart(8), 1e-9),
+        closeTo(a.barStart(32), 1e-9),
+      ]);
+      // Straight kicks on every beat inside the drops.
+      final inDrop = plan.hits.where(
+        (h) => h.t >= a.barStart(8) && h.t < a.barStart(24),
+      );
+      expect(inDrop.length, 64);
+      // No kicks in the quiet parts apart from the rolls (last 2 bars).
+      final breakHits = plan.hits.where(
+        (h) => h.t >= a.barStart(24) && h.t < a.barStart(32),
+      );
+      expect(breakHits.every((h) => h.t >= a.barStart(30)), isTrue);
+      // Nothing in the half beat before a drop (the stop).
+      final stop = plan.hits.where(
+        (h) => h.t > a.barStart(32) - a.beatSec * 0.5 && h.t < a.barStart(32),
+      );
+      expect(stop, isEmpty);
+    });
+
+    test('"Whole song" fills the break too', () {
+      final plan = planKicks(
+        fake(bars),
+        1,
+        ZaagOptions(amount: KickAmount.whole),
+      );
+      expect(plan.kickSections.length, 1);
+    });
+
+    test('render: kicks on the grid, music ducked, no clipping', () {
+      const sr = 44100;
+      final a = fake(bars);
+      final frames = (a.duration * sr).round();
+      final music = Float32List(frames * 2);
+      final rnd = math.Random(1);
+      for (var i = 0; i < frames; i++) {
+        final t = i / sr;
+        final bar = (t / (4 * a.beatSec)).floor().clamp(0, bars.length - 1);
+        final g = math.pow(10, bars[bar] / 20) * 1.7;
+        final v = g * (rnd.nextDouble() * 2 - 1);
+        music[2 * i] = v.toDouble();
+        music[2 * i + 1] = v.toDouble();
+      }
+      final kick = Float32List((0.5 * sr).round() * 2);
+      for (var i = 0; i < kick.length ~/ 2; i++) {
+        final t = i / sr;
+        final v = math.exp(-t * 6) * math.sin(2 * math.pi * 55 * t);
+        kick[2 * i] = v;
+        kick[2 * i + 1] = v;
+      }
+      final o = ZaagOptions();
+      final plan = planKicks(a, 1, o);
+      final stats = renderZaag(music, sr, plan, kick, o);
+      expect(stats.outPeak, lessThanOrEqualTo(0.8911));
+      expect(stats.outRmsDb, closeTo(-8, 1.5));
+    });
+  });
+}

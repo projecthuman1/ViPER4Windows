@@ -1,0 +1,185 @@
+// Zaagifies real songs and measures the result. Runs only when ZAAG_SONGS
+// (paths separated by |), ZAAG_KICKS (a kick folder) and ZAAG_OUT (an output
+// folder) are set, e.g. from a shell:
+//   ZAAG_SONGS="a.mp3|b.ogg" ZAAG_KICKS="D:\sound" ZAAG_OUT="C:\tmp" flutter test test/zaag_real_test.dart
+// Optional: ZAAG_MODE = drops | auto | whole, ZAAG_FEEL = auto | full | half | keep.
+
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
+
+const _ffmpeg = r'C:\Program Files\ViPER4Windows\ffmpeg\ffmpeg.exe';
+
+/// Low (kick drum) and high (hi-hat) band onset strength, 64-sample hop,
+/// timed like the analysis.
+(Float64List, Float64List) _bandOnsets(Float32List x) {
+  const win = 1024, hop = 64;
+  final fft = Fft(win);
+  final re = Float64List(win), im = Float64List(win);
+  final n = math.max(0, (x.length - win) ~/ hop);
+  final lo = Float64List(n), hi = Float64List(n);
+  final pl = Float64List(8), ph = Float64List(512);
+  for (var f = 0; f < n; f++) {
+    for (var i = 0; i < win; i++) {
+      re[i] = x[f * hop + i] * (0.5 - 0.5 * math.cos(2 * math.pi * i / win));
+      im[i] = 0;
+    }
+    fft.run(re, im);
+    var l = 0.0, h = 0.0;
+    for (var b = 1; b < 512; b++) {
+      final m = math.log(1 + 100 * math.sqrt(re[b] * re[b] + im[b] * im[b]));
+      if (b < 8) {
+        l += math.max(0, m - pl[b]);
+        pl[b] = m;
+      }
+      if (b > 232) {
+        h += math.max(0, m - ph[b]);
+        ph[b] = m;
+      }
+    }
+    lo[f] = l;
+    hi[f] = h;
+  }
+  return (lo, hi);
+}
+
+/// Folds [on] around the kicks: 48 bins from half a kick gap before each
+/// kick to half a gap after. Returns the bins and the peak offset in ms.
+(Float64List, double) _fold(Float64List on, List<double> kicks) {
+  const bins = 48;
+  final out = Float64List(bins);
+  final gapMs = <double>[];
+  for (var f = 0; f < on.length; f++) {
+    final t = (f * 64 + 512 + 220) / 22050;
+    var lo = 0, hi = kicks.length - 1;
+    if (hi < 1 || t < kicks.first || t > kicks.last) continue;
+    while (hi - lo > 1) {
+      final mid = (lo + hi) ~/ 2;
+      if (kicks[mid] <= t) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    final gap = kicks[hi] - kicks[lo];
+    if (gap <= 0 || gap > 0.5) continue; // skip breaks between sections
+    var ph = (t - kicks[lo]) / gap;
+    if (ph >= 0.5) ph -= 1;
+    out[((ph + 0.5) * bins).floor().clamp(0, bins - 1)] += on[f];
+    gapMs.add(gap * 1000);
+  }
+  var pk = 0;
+  for (var b = 0; b < bins; b++) {
+    if (out[b] > out[pk]) pk = b;
+  }
+  final gap = gapMs.isEmpty ? 0.0 : gapMs.reduce((a, b) => a + b) / gapMs.length;
+  return (out, ((pk + 0.5) / bins - 0.5) * gap);
+}
+
+String _bar(Float64List v) {
+  final mx = v.reduce(math.max);
+  if (mx <= 0) return '';
+  return [for (final e in v) ' ▁▂▃▄▅▆▇█'[(8 * e / mx).round()]].join();
+}
+
+void main() {
+  final songs = Platform.environment['ZAAG_SONGS'];
+  final kickDir = Platform.environment['ZAAG_KICKS'];
+  final outDir = Platform.environment['ZAAG_OUT'];
+  final skip = songs == null || kickDir == null || outDir == null;
+
+  test(
+    'zaagify real songs',
+    () async {
+      final kicks = <ZaagKick>[];
+      for (final f in Directory(kickDir!).listSync(recursive: true)) {
+        final name = f.uri.pathSegments.last;
+        if (f is File && name.toLowerCase().endsWith('.wav')) {
+          final base = Uri.decodeComponent(name).replaceAll('.wav', '');
+          final k = ZaagKick(f.path, base, keyFromName(base));
+          if (k.looksLikeKick) kicks.add(k);
+        }
+      }
+      final mode = Platform.environment['ZAAG_MODE'] ?? 'auto';
+      final feel = Platform.environment['ZAAG_FEEL'] ?? 'auto';
+      for (final song in songs!.split('|')) {
+        final name = song.split(RegExp(r'[\\/]')).last;
+        final out =
+            '$outDir\\${name.replaceAll(RegExp(r'\.[^.]+$'), '')} ($mode, $feel).mp3';
+        final o = ZaagOptions(
+          amount: KickAmount.values.firstWhere((a) => a.name == mode),
+          feel: TempoFeel.values.firstWhere((f) => f.name == feel),
+        );
+        final r = await runZaagify(
+          ffmpeg: _ffmpeg,
+          input: song,
+          output: out,
+          kicks: kicks,
+          o: o,
+        );
+
+        // The song's own hits around each kick (from the stretched original,
+        // without our kicks): a sharp peak at 0 ms = kicks on the beat.
+        final orig = await decodeFile(
+          _ffmpeg,
+          song,
+          sr: 22050,
+          channels: 1,
+          filter: speedFilter(r.speed, o.pitchWithSpeed),
+        );
+        final (lo, hi) = _bandOnsets(orig);
+        final (fl, lowPeak) = _fold(lo, r.kickTimes);
+        final (fh, _) = _fold(hi, r.kickTimes);
+
+        final lr = await Process.run(_ffmpeg, [
+          '-hide_banner',
+          '-nostats',
+          '-i',
+          out,
+          '-af',
+          'ebur128=peak=true',
+          '-f',
+          'null',
+          '-',
+        ]);
+        final txt = lr.stderr.toString();
+        final lufs = RegExp(
+          r'I:\s+(-?[\d.]+) LUFS',
+        ).allMatches(txt).last.group(1);
+        final tp = RegExp(
+          r'Peak:\s+(-?[\d.]+) dBFS',
+        ).allMatches(txt).last.group(1);
+
+        // ignore: avoid_print
+        print(
+          '$name\n'
+          '  song ${r.songBpm.toStringAsFixed(2)} BPM, key ${r.key}, '
+          '${r.steadyTempo ? 'steady' : 'drifting'} tempo -> kicks '
+          '${r.kickBpm.toStringAsFixed(1)} BPM (speed ${r.speed.toStringAsFixed(3)}, '
+          'x${r.kicksPerBeat}, stretch fix ${r.alignShiftMs.toStringAsFixed(0)} ms)\n'
+          '  kick "${r.kickName}" ${r.kickSemitones >= 0 ? '+' : ''}'
+          '${r.kickSemitones.toStringAsFixed(1)} st, ${r.kickTimes.length} kicks, '
+          '${r.sections} kick sections, ${r.drops} drops\n'
+          '  song hits around the kicks (kick at centre), low peak at '
+          '${lowPeak.toStringAsFixed(0)} ms:\n'
+          '    low  |${_bar(fl)}|\n'
+          '    high |${_bar(fh)}|\n'
+          '  music ${r.stats.musicGainDb.toStringAsFixed(1)} dB, master '
+          '${r.stats.masterGainDb.toStringAsFixed(1)} dB, limiter max '
+          '${r.stats.maxReductionDb.toStringAsFixed(1)} dB\n'
+          '  output $lufs LUFS, true peak $tp dBFS, '
+          '${r.seconds.toStringAsFixed(1)} s to make',
+        );
+        expect(File(out).existsSync(), isTrue);
+        expect(double.parse(tp!), lessThan(0.0));
+      }
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
+}

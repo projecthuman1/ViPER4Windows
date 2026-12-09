@@ -1,0 +1,606 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/theme/app_colors.dart';
+
+/// Zaagify: turns any song into an uptempo edit with the user's own zaag
+/// kicks (beat, key and drop detection, tuned kicks, rolls, sidechain,
+/// mastering). The work happens in ZaagService.
+class ZaagPage extends StatefulWidget {
+  const ZaagPage({super.key});
+
+  @override
+  State<ZaagPage> createState() => _ZaagPageState();
+}
+
+const _songExtensions = [
+  'mp3',
+  'wav',
+  'flac',
+  'ogg',
+  'opus',
+  'm4a',
+  'aac',
+  'wma',
+  'aiff',
+  'aif',
+  'alac',
+  'ape',
+  'wv',
+  'mka',
+  'mp4',
+  'mkv',
+  'webm',
+];
+
+class _ZaagPageState extends State<ZaagPage> {
+  final _z = ZaagService.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _z.load();
+    _z.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    _z.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _chooseFolder() async {
+    final dir = await FilePicker.getDirectoryPath(
+      dialogTitle: 'Choose the folder with your kicks',
+      initialDirectory: _z.kicksFolder,
+    );
+    if (dir != null) _z.setKicksFolder(dir);
+  }
+
+  Future<void> _chooseSong() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Choose a song to zaagify',
+      type: FileType.custom,
+      allowedExtensions: _songExtensions,
+    );
+    final path = files.isNotEmpty ? files.first.path : null;
+    if (path != null) await _z.zaagify(path);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final o = _z.options;
+    return ScaffoldPage.scrollable(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Text(
+          'Zaagify',
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            color: AppColors.accent,
+          ),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Turns any song into an uptempo edit with your own zaag kicks. It '
+          'finds the beat, bars, key and drops, tunes the kick to the song, '
+          'brings the song to kick tempo, adds a kick roll and a stop before '
+          'every drop, ducks the song under each kick and masters the result.',
+          style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+        ),
+        const SizedBox(height: 16),
+        _kicksCard(),
+        _styleCard(o),
+        _songCard(),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------- kicks
+
+  Widget _kicksCard() {
+    final kicks = _z.kicks;
+    final withKey = kicks.where((k) => k.keyPc != null).length;
+    return _card([
+      _label('1. Your kicks'),
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              _z.kicksFolder ?? 'No folder chosen',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                color: _z.kicksFolder == null
+                    ? AppColors.disabledText
+                    : AppColors.enabledText,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Button(
+            onPressed: _z.busy ? null : _chooseFolder,
+            child: const Text('Choose folder…'),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      if (_z.kicksFolder == null)
+        const Text(
+          'Pick the folder with your zaag / uptempo kick samples (WAV, FLAC, '
+          'MP3…). Subfolders are included. The kicks stay on your PC.',
+          style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+        )
+      else if (kicks.isEmpty)
+        const Text(
+          'No audio files in this folder.',
+          style: TextStyle(fontSize: 12, color: Color(0xFFCF6679)),
+        )
+      else ...[
+        Text(
+          '${kicks.length} samples found, $withKey with a key in the name '
+          '(e.g. "KICK - Name G 170" or "ZAAG_KICK_1_E_160"). Kicks without '
+          'one are tuned by ear.',
+          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            const Text('Kick', style: TextStyle(fontSize: 12)),
+            const SizedBox(width: 12),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: ComboBox<String>(
+                  isExpanded: true,
+                  value: _z.kickChoice,
+                  items: [
+                    const ComboBoxItem(
+                      value: 'auto',
+                      child: Text('Auto: the kick closest to the song\'s key'),
+                    ),
+                    for (final k in kicks)
+                      ComboBoxItem(
+                        value: k.path,
+                        child: Text(
+                          k.keyPc == null
+                              ? k.name
+                              : '${k.name}  (${k.keyLabel})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: _z.busy ? null : (v) => _z.setKick(v ?? 'auto'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    ]);
+  }
+
+  // ---------------------------------------------------------------- style
+
+  Widget _styleCard(ZaagOptions o) {
+    final busy = _z.busy;
+    return _card([
+      _label('2. Style'),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final p in zaagPresets)
+            Tooltip(
+              message: p.help,
+              child: Button(
+                onPressed: busy ? null : () => _z.update(p.apply),
+                child: Text(p.name),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Text(
+        _summary(o),
+        style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      ),
+      const SizedBox(height: 10),
+      Expander(
+        header: const Text('Fine-tune'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _sliderRow(
+              'Kick tempo',
+              '${o.targetBpm.round()} BPM',
+              Slider(
+                min: 160,
+                max: 240,
+                divisions: 16,
+                value: o.targetBpm,
+                onChanged: busy
+                    ? null
+                    : (v) => _z.update((o) => o.targetBpm = v),
+              ),
+            ),
+            _comboRow<TempoFeel>(
+              'Song tempo',
+              o.feel,
+              TempoFeel.values,
+              (f) => f.label,
+              busy ? null : (v) => _z.update((o) => o.feel = v),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                o.feel.help,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _check(
+                o.pitchWithSpeed,
+                busy || o.feel == TempoFeel.keep
+                    ? null
+                    : (v) => _z.update((o) => o.pitchWithSpeed = v),
+                'Sped up: the pitch rises with the speed (nightcore style)',
+              ),
+            ),
+            _comboRow<KickAmount>(
+              'Kicks in',
+              o.amount,
+              KickAmount.values,
+              (a) => switch (a) {
+                KickAmount.drops => 'Drops only (the biggest parts)',
+                KickAmount.auto => 'Auto (drops and loud parts)',
+                KickAmount.whole => 'Whole song',
+              },
+              busy ? null : (v) => _z.update((o) => o.amount = v),
+            ),
+            _sliderRow(
+              'Kick volume',
+              '${(o.kickVolume * 100).round()}%',
+              Slider(
+                min: 0.3,
+                max: 1.5,
+                value: o.kickVolume.clamp(0.3, 1.5),
+                onChanged: busy
+                    ? null
+                    : (v) => _z.update((o) => o.kickVolume = v),
+              ),
+            ),
+            _sliderRow(
+              'Ducking',
+              '${(o.sidechain * 100).round()}%',
+              Slider(
+                min: 0,
+                max: 1,
+                value: o.sidechain,
+                onChanged: busy
+                    ? null
+                    : (v) => _z.update((o) => o.sidechain = v),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'How far the song dips under each kick (sidechain pumping).',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
+            _check(
+              o.builds,
+              busy ? null : (v) => _z.update((o) => o.builds = v),
+              'Kick roll before each drop',
+            ),
+            const SizedBox(height: 8),
+            _check(
+              o.dropStops,
+              busy ? null : (v) => _z.update((o) => o.dropStops = v),
+              'Short stop right before each drop',
+            ),
+          ],
+        ),
+      ),
+    ]);
+  }
+
+  String _summary(ZaagOptions o) {
+    final amount = switch (o.amount) {
+      KickAmount.drops => 'kicks in the drops',
+      KickAmount.auto => 'kicks in the drops and loud parts',
+      KickAmount.whole => 'kicks through the whole song',
+    };
+    final speed = switch (o.feel) {
+      TempoFeel.keep => 'song keeps its speed',
+      _ when o.pitchWithSpeed => 'song sped up (pitch rises)',
+      TempoFeel.half => 'song at half-time',
+      TempoFeel.full => 'song sped up to kick tempo',
+      TempoFeel.auto => 'song at full or half speed',
+    };
+    final extras = [if (o.builds) 'rolls', if (o.dropStops) 'drop stops'];
+    return '${o.targetBpm.round()} BPM, $speed, $amount'
+        '${extras.isEmpty ? '' : ', ${extras.join(' and ')}'}.';
+  }
+
+  // ---------------------------------------------------------------- song
+
+  Widget _songCard() {
+    final busy = _z.busy;
+    final r = _z.result;
+    final canStart = !busy && _z.kicks.isNotEmpty;
+    return _card([
+      _label('3. Song'),
+      Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          FilledButton(
+            onPressed: canStart ? _chooseSong : null,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(FluentIcons.lightning_bolt, size: 14),
+                  SizedBox(width: 8),
+                  Text('Zaagify a song…'),
+                ],
+              ),
+            ),
+          ),
+          if (_z.input != null && !busy)
+            Tooltip(
+              message: _z.input!,
+              child: Button(
+                onPressed: canStart ? () => _z.zaagify(_z.input!) : null,
+                child: const Text('Redo with these settings'),
+              ),
+            ),
+        ],
+      ),
+      if (_z.kicks.isEmpty)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text(
+            'Choose your kick folder first.',
+            style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+        ),
+      if (busy) ...[
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(child: ProgressBar(value: _z.progress * 100)),
+            const SizedBox(width: 10),
+            Text(
+              '${_z.step}…',
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.subtitleText,
+              ),
+            ),
+          ],
+        ),
+      ],
+      if (_z.error != null) ...[
+        const SizedBox(height: 12),
+        InfoBar(
+          title: const Text('Zaagify failed'),
+          content: Text(_z.error!),
+          severity: InfoBarSeverity.error,
+        ),
+      ],
+      if (r != null && !busy) ...[const SizedBox(height: 12), _result(r)],
+    ]);
+  }
+
+  Widget _result(ZaagResult r) {
+    final name = r.output.split(r'\').last;
+    final speed = r.speed == 1
+        ? 'kept its speed'
+        : '${r.speed.toStringAsFixed(2)}× ${r.speed > 1 ? 'faster' : 'slower'}';
+    final st = r.kickSemitones.abs() < 0.05
+        ? 'already in key'
+        : 'tuned ${r.kickSemitones > 0 ? '+' : ''}'
+              '${r.kickSemitones.toStringAsFixed(r.kickSemitones == r.kickSemitones.roundToDouble() ? 0 : 1)} semitones';
+    final lines = [
+      'Song: ${r.songBpm.toStringAsFixed(1)} BPM in ${r.key}'
+          '${r.steadyTempo ? '' : ' (live tempo, kicks follow it)'}, $speed.',
+      'Kicks: ${r.kickBpm.round()} BPM'
+          '${r.kicksPerBeat == 2 ? ' (two per song beat, half-time feel)' : ''}, '
+          '${r.kickTimes.length} hits in ${r.sections} '
+          'part${r.sections == 1 ? '' : 's'}'
+          '${r.drops > 0 ? ', ${r.drops} drop${r.drops == 1 ? '' : 's'} with a roll' : ''}.',
+      'Kick: ${r.kickName}, $st.',
+    ];
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0x1400E676),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: const Color(0x5500E676)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                FluentIcons.completed,
+                size: 14,
+                color: Color(0xFF00E676),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Saved $name',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final l in lines)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Text(
+                l,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton(
+                onPressed: () => Process.run('explorer.exe', [r.output]),
+                child: const Text('Play'),
+              ),
+              Button(
+                onPressed: () =>
+                    Process.run('explorer.exe', ['/select,', r.output]),
+                child: const Text('Show in folder'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- bits
+
+  /// A checkbox whose label wraps (Fluent's own label can't).
+  Widget _check(bool value, void Function(bool)? onChanged, String label) =>
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Checkbox(
+            checked: value,
+            onChanged: onChanged == null ? null : (v) => onChanged(v ?? false),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: GestureDetector(
+              onTap: onChanged == null ? null : () => onChanged(!value),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: onChanged == null ? AppColors.disabledText : null,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+
+  Widget _sliderRow(String label, String value, Widget slider) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      children: [
+        SizedBox(
+          width: 100,
+          child: Text(label, style: const TextStyle(fontSize: 12)),
+        ),
+        const SizedBox(width: 12),
+        Expanded(child: slider),
+        const SizedBox(width: 10),
+        SizedBox(
+          width: 64,
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _comboRow<T>(
+    String label,
+    T value,
+    List<T> values,
+    String Function(T) text,
+    void Function(T)? onChanged,
+  ) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      children: [
+        SizedBox(
+          width: 100,
+          child: Text(label, style: const TextStyle(fontSize: 12)),
+        ),
+        const SizedBox(width: 12),
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 300),
+            child: ComboBox<T>(
+              isExpanded: true,
+              value: value,
+              items: [
+                for (final v in values)
+                  ComboBoxItem(
+                    value: v,
+                    child: Text(text(v), overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: onChanged == null
+                  ? null
+                  : (v) {
+                      if (v != null) onChanged(v);
+                    },
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _label(String s) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Text(
+      s,
+      style: const TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+        color: AppColors.enabledText,
+      ),
+    ),
+  );
+
+  Widget _card(List<Widget> children) => Container(
+    margin: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: AppColors.cardBackground,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: AppColors.cardBorder),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
+    ),
+  );
+}

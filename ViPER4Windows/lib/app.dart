@@ -13,6 +13,7 @@ import 'package:viper4windows/pages/dynamics_page.dart';
 import 'package:viper4windows/pages/equalizer_page.dart';
 import 'package:viper4windows/pages/mixer_page.dart';
 import 'package:viper4windows/pages/remaster_page.dart';
+import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/pages/output_page.dart';
 import 'package:viper4windows/pages/preset_page.dart';
 import 'package:viper4windows/pages/settings_page.dart';
@@ -149,7 +150,7 @@ class _ShellState extends State<_Shell> with WindowListener {
   }
 
   // Index of the Updates pane: 5 items + 9th footer item.
-  static const _updatesIndex = 13;
+  static const _updatesIndex = 14;
   bool _updatePrompted = false;
 
   /// Opens the Updates page and checks GitHub now (manual check).
@@ -772,6 +773,7 @@ class _ShellState extends State<_Shell> with WindowListener {
                 'Remaster File',
                 const RemasterPage(),
               ),
+              _nav(FluentIcons.lightning_bolt, 'Zaagify', const ZaagPage()),
               _nav(FluentIcons.speakers, l.navDevices, const DevicesPage()),
               _nav(FluentIcons.documentation, l.navPresets, const PresetPage()),
               _nav(FluentIcons.info, l.navDriverStatus, const DriverPage()),

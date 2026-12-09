@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/models/viper_state.dart';
 
 class ControlDispatch {
@@ -23,6 +26,8 @@ class ControlDispatch {
         return _mixer(tokens.sublist(1));
       case 'say':
         return _say(tokens.sublist(1));
+      case 'zaagify':
+        return _zaagify(tokens.sublist(1));
       case 'quit':
         // Reply first, then save and exit (used by the installer).
         Future.delayed(const Duration(milliseconds: 200), quitApp);
@@ -52,6 +57,41 @@ class ControlDispatch {
     final text = a.join(' ');
     tts.speak(text);
     return ['saying with ${v.engine.label} ${v.name}: $text'];
+  }
+
+  /// Zaagify a song with the settings and kicks chosen on the Zaagify page.
+  /// Runs in the background; `zaagify status` reports progress and result.
+  List<String> _zaagify(List<String> a) {
+    final z = ZaagService.instance..load();
+    if (a.isEmpty) return const ['ERR usage: zaagify <song file> | status'];
+    if (a.length == 1 && a.first == 'status') {
+      final r = z.result;
+      return [
+        if (z.busy) 'busy: ${z.step} ${(z.progress * 100).round()}%',
+        if (!z.busy && z.error != null) 'error: ${z.error}',
+        if (!z.busy && r != null) ...[
+          'saved: ${r.output}',
+          'song ${r.songBpm.toStringAsFixed(2)} BPM, key ${r.key}, '
+              '${r.steadyTempo ? 'steady' : 'drifting'} tempo',
+          'kicks ${r.kickBpm.toStringAsFixed(1)} BPM, speed '
+              '${r.speed.toStringAsFixed(3)}, x${r.kicksPerBeat}, '
+              '${r.kickTimes.length} hits, ${r.sections} sections, '
+              '${r.drops} drops',
+          'kick ${r.kickName} ${r.kickSemitones.toStringAsFixed(1)} st, '
+              'peak ${r.stats.outPeak.toStringAsFixed(3)}, '
+              '${r.seconds.toStringAsFixed(1)} s',
+        ],
+        if (!z.busy && z.error == null && r == null) 'idle',
+      ];
+    }
+    final path = a.join(' ');
+    if (!File(path).existsSync()) return ['ERR no such file: $path'];
+    if (z.busy) return const ['ERR already zaagifying a song'];
+    if (z.kicks.isEmpty) {
+      return const ['ERR choose a kick folder on the Zaagify page first'];
+    }
+    z.zaagify(path);
+    return ['zaagifying: $path'];
   }
 
   static const _mixerUsage =
