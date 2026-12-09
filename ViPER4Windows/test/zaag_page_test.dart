@@ -16,6 +16,8 @@ void main() {
         followChords: false,
         variety: KickVariety.one,
         fills: Fills.off,
+        pattern: KickPattern.bounce,
+        ending: Ending.tapeStop,
         sidechain: 0,
         builds: false,
         dropStops: false,
@@ -37,6 +39,8 @@ void main() {
       followChords: false,
       variety: KickVariety.perPhrase,
       fills: Fills.lots,
+      pattern: KickPattern.dembow,
+      ending: Ending.lastKick,
       sidechain: 0.4,
       builds: false,
     );

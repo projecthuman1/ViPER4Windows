@@ -254,6 +254,67 @@ void main() {
       ...List.filled(16, -12.0),
     ];
 
+    test('kick patterns place kicks on their 16ths', () {
+      final a = fake(bars);
+      for (final p in KickPattern.values) {
+        final o = ZaagOptions(fills: Fills.off, builds: false, pattern: p);
+        final plan = planKicks(a, 1, o);
+        // Bar 10 sits inside the first drop.
+        final t0 = a.barStart(10);
+        final got = [
+          for (final h in plan.hits)
+            if (h.t >= t0 - 1e-6 && h.t < a.barStart(11) - 1e-6)
+              ((h.t - t0) / (a.beatSec / 4)).round(),
+        ];
+        expect(got, p.sixteenths, reason: p.name);
+      }
+    });
+
+    test('endings: last kick rings alone, tape stop trims, fade keeps all', () {
+      final a = fake(bars);
+      const sr = 8000;
+      for (final e in Ending.values) {
+        final o = ZaagOptions(ending: e);
+        final plan = planKicks(a, 1, o);
+        // A 440 Hz tone for the song, a decaying 60 Hz tone for the kick.
+        final n = (a.duration * sr).round();
+        final music = Float32List(n * 2);
+        for (var i = 0; i < n; i++) {
+          music[2 * i] = music[2 * i + 1] =
+              0.3 * math.sin(2 * math.pi * 440 * i / sr);
+        }
+        final kick = Float32List(sr * 2);
+        for (var i = 0; i < sr; i++) {
+          kick[2 * i] = kick[2 * i + 1] =
+              math.exp(-3 * i / sr) * math.sin(2 * math.pi * 60 * i / sr);
+        }
+        final stats = renderZaag(music, sr, plan, (_) => kick, o);
+        switch (e) {
+          case Ending.natural || Ending.fade:
+            expect(plan.endTime, isNull, reason: e.name);
+            expect(stats.frames, music.length ~/ 2, reason: e.name);
+          case Ending.lastKick:
+            final end = plan.endTime!;
+            // The song ends right at bar 48, so the last kick goes on 47.
+            expect(end, closeTo(a.barStart(47), 1e-6));
+            expect(plan.hits.last.t, closeTo(end, 1e-9));
+            expect(plan.hits.last.maxLen, greaterThan(0.9));
+            // 50 ms after the cut the last kick still rings.
+            final i0 = ((end + 0.03) * sr).round();
+            var mx = 0.0;
+            for (var i = i0; i < i0 + sr ~/ 20; i++) {
+              mx = math.max(mx, music[2 * i].abs());
+            }
+            expect(mx, greaterThan(0.05));
+            expect(stats.frames, lessThanOrEqualTo(((end + 4) * sr).round()));
+          case Ending.tapeStop:
+            final end = plan.endTime!;
+            expect(plan.hits.every((h) => h.t < end), isTrue);
+            expect(stats.frames, closeTo(end * sr, 2));
+        }
+      }
+    });
+
     test('kicks only in the drops, with a roll and a stop before drop 2', () {
       final a = fake(bars);
       final plan = planKicks(a, 1, ZaagOptions());

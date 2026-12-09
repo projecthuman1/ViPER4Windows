@@ -112,11 +112,15 @@ void main() {
       for (final song in songs!.split('|')) {
         final name = song.split(RegExp(r'[\\/]')).last;
         final out =
-            '$outDir\\${name.replaceAll(RegExp(r'\.[^.]+$'), '')} ($mode, $feel).mp3';
+            '$outDir\\${name.replaceAll(RegExp(r'\.[^.]+$'), '')} (${Platform.environment['ZAAG_PRESET'] ?? '$mode, $feel'}).mp3';
         final o = ZaagOptions(
           amount: KickAmount.values.firstWhere((a) => a.name == mode),
           feel: TempoFeel.values.firstWhere((f) => f.name == feel),
         );
+        final preset = Platform.environment['ZAAG_PRESET'];
+        if (preset != null) {
+          zaagPresets.firstWhere((p) => p.name == preset).apply(o);
+        }
         if (Platform.environment['ZAAG_PLAIN'] == '1') {
           o
             ..variety = KickVariety.one

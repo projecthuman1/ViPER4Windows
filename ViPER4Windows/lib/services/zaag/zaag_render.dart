@@ -32,7 +32,7 @@ enum TempoFeel {
     TempoFeel.auto =>
       'Full speed or half-time, whichever changes the song least.',
     TempoFeel.full =>
-      'The song speeds up to the kick tempo (one kick per beat).',
+      'The song changes speed to the kick tempo (one kick beat per song beat).',
     TempoFeel.half =>
       'The song plays at half the kick tempo (two kicks per beat), so vocals stay closer to normal speed.',
     TempoFeel.keep =>
@@ -58,6 +58,36 @@ enum Fills {
   const Fills(this.label);
 }
 
+/// Where the kicks fall inside one bar of kick beats, in 16ths (0-15).
+enum KickPattern {
+  straight('Straight (every beat)', [0, 4, 8, 12]),
+  halfTime('Half-time (beats 1 and 3, slower kicks)', [0, 8]),
+  dembow('Dembow (3-3-2 reggaeton bounce, zaagahton)', [0, 3, 6, 8, 11, 14]),
+  bounce('Hip-hop bounce (1, and-of-2, and-of-3)', [0, 6, 10]),
+  gallop('Double kick at the end of each bar (uptempo / frenchcore)', [
+    0,
+    4,
+    8,
+    12,
+    14,
+  ]);
+
+  final String label;
+  final List<int> sixteenths;
+  const KickPattern(this.label, this.sixteenths);
+}
+
+/// How the edit ends.
+enum Ending {
+  natural('Let the song play out'),
+  fade('Fade out over the last 8 bars'),
+  lastKick('Music cuts out, one last kick rings'),
+  tapeStop('Tape stop (everything slows to a halt)');
+
+  final String label;
+  const Ending(this.label);
+}
+
 class ZaagOptions {
   double targetBpm;
 
@@ -78,6 +108,8 @@ class ZaagOptions {
   bool followChords;
   KickVariety variety;
   Fills fills;
+  KickPattern pattern;
+  Ending ending;
 
   ZaagOptions({
     this.targetBpm = 200,
@@ -91,6 +123,8 @@ class ZaagOptions {
     this.followChords = true,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
+    this.pattern = KickPattern.straight,
+    this.ending = Ending.natural,
   });
 
   Map<String, dynamic> toJson() => {
@@ -105,10 +139,12 @@ class ZaagOptions {
     'followChords': followChords,
     'variety': variety.name,
     'fills': fills.name,
+    'pattern': pattern.name,
+    'ending': ending.name,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
-    targetBpm: ((j['targetBpm'] as num?)?.toDouble() ?? 200).clamp(160, 240),
+    targetBpm: ((j['targetBpm'] as num?)?.toDouble() ?? 200).clamp(90, 240),
     feel: TempoFeel.values.firstWhere(
       (f) => f.name == j['feel'],
       orElse: () => TempoFeel.auto,
@@ -130,6 +166,14 @@ class ZaagOptions {
     fills: Fills.values.firstWhere(
       (v) => v.name == j['fills'],
       orElse: () => Fills.some,
+    ),
+    pattern: KickPattern.values.firstWhere(
+      (v) => v.name == j['pattern'],
+      orElse: () => KickPattern.straight,
+    ),
+    ending: Ending.values.firstWhere(
+      (v) => v.name == j['ending'],
+      orElse: () => Ending.natural,
     ),
   );
 }
@@ -176,11 +220,16 @@ TempoPlan chooseTempo(
           best = TempoPlan(s, k);
         }
       }
-      return best ??
-          TempoPlan(
-            fit(songBpm * 2 > target ? 1 : 2),
-            songBpm * 2 > target ? 1 : 2,
-          );
+      if (best != null) return best;
+      // Slow targets (slowtempo, downtempo) under a fast song: slow it down
+      // as far as still sounds natural; the kicks land a bit above target.
+      if (songBpm * 0.75 > target) {
+        return TempoPlan(math.max(0.75, target / songBpm), 1);
+      }
+      return TempoPlan(
+        fit(songBpm * 2 > target ? 1 : 2),
+        songBpm * 2 > target ? 1 : 2,
+      );
   }
 }
 
@@ -331,12 +380,18 @@ class ZaagPlan {
   final List<double> dropTimes; // start of each drop (after a build)
   final double kickBeat; // seconds between kicks
   final int banks; // how many different kicks the plan uses
+
+  /// Where the edit stops (last-kick and tape-stop endings), else null.
+  final double? endTime;
+  final double barSec;
   const ZaagPlan(
     this.hits,
     this.kickSections,
     this.dropTimes,
     this.kickBeat, {
     this.banks = 1,
+    this.endTime,
+    this.barSec = 2,
   });
 }
 
@@ -443,6 +498,29 @@ ZaagPlan planKicks(
     i = j;
   }
 
+  // Last-kick and tape-stop endings stop the edit on a downbeat: where the
+  // last kick part ends (or the last bar of the song), with nothing after.
+  final barSec = a.beatSec * 4;
+  double? endTime;
+  if (o.ending == Ending.lastKick || o.ending == Ending.tapeStop) {
+    final e = sections.isEmpty ? a.duration : sections.last.end;
+    for (var b = 0; b < a.bars && a.downbeatIndex(b) < a.beats.length; b++) {
+      final t = a.barStart(b);
+      if (t <= math.min(e, a.duration - 0.5) + 0.05 && t > 1) endTime = t;
+    }
+    if (endTime != null) {
+      final cut = endTime;
+      for (var s = sections.length - 1; s >= 0; s--) {
+        if (sections[s].start >= cut - 0.05) {
+          sections.removeAt(s);
+        } else if (sections[s].end > cut) {
+          sections[s] = Section(sections[s].start, cut);
+        }
+      }
+      drops.removeWhere((d) => d >= cut - 0.05);
+    }
+  }
+
   // Time of a (fractional) beat index, following the song's own beats.
   double beatTime(double pos) {
     final b = a.beats;
@@ -514,8 +592,12 @@ ZaagPlan planKicks(
     }
 
     // Kicks bar by bar; the last bar of a phrase may get a fill.
-    final step = 1 / (4 * k); // one kick, as a fraction of a bar
-    final straight = [for (var q = 0; q < 4 * k; q++) q * step];
+    final step = 1 / (4 * k); // one kick beat, as a fraction of a bar
+    // The pattern's kicks over one song bar (k bars of kick beats).
+    final straight = [
+      for (var j = 0; j < k; j++)
+        for (final s in o.pattern.sixteenths) (j + s / 16) / k,
+    ];
     for (var bar = 0; ; bar++) {
       final barBeat = b0 + bar * 4;
       if (beatTime(barBeat.toDouble()) >= sec.end - kb * 0.5) break;
@@ -575,11 +657,21 @@ ZaagPlan planKicks(
       }
     }
   }
+  if (endTime != null) {
+    final cut = endTime;
+    hits.removeWhere((h) => h.t >= cut - 0.005);
+    if (o.ending == Ending.lastKick) {
+      // One last kick on the song's home note, ringing out.
+      final bank = hits.isEmpty ? 0 : hits.last.bank;
+      hits.add(KickHit(cut, 1.0, 0, o.sidechain, bank: bank));
+    }
+  }
   hits.sort((x, y) => x.t.compareTo(y.t));
   // Each kick rings until the next one (its tail fills a cut or gap).
   for (var h = 0; h < hits.length; h++) {
     final next = h + 1 < hits.length ? hits[h + 1].t : a.duration;
-    hits[h] = hits[h].withLen(math.min(next - hits[h].t, 2.0));
+    final cap = h == hits.length - 1 && o.ending == Ending.lastKick ? 4.0 : 2.0;
+    hits[h] = hits[h].withLen(math.min(next - hits[h].t, cap));
   }
   return ZaagPlan(
     hits,
@@ -587,6 +679,8 @@ ZaagPlan planKicks(
     o.dropStops ? drops : const [],
     kb,
     banks: o.variety == KickVariety.one ? 1 : banks,
+    endTime: endTime,
+    barSec: barSec,
   );
 }
 
@@ -644,6 +738,9 @@ class RenderStats {
   /// Where the old fixed kick level (90% peak) would have put the kick
   /// against the song, in dB (for comparing balance settings).
   final double oldKickVsSongDb;
+
+  /// Stereo frames to keep (shorter than the input when the ending trims).
+  final int frames;
   const RenderStats(
     this.musicGainDb,
     this.masterGainDb,
@@ -651,6 +748,7 @@ class RenderStats {
     this.outRmsDb,
     this.outPeak, {
     this.oldKickVsSongDb = 0,
+    this.frames = 0,
   });
 }
 
@@ -726,8 +824,18 @@ RenderStats renderZaag(
     return g;
   }
 
+  // Last-kick ending: the music stops dead (10 ms) on the final kick, with
+  // the usual short stop just before it.
+  final cutT = o.ending == Ending.lastKick ? plan.endTime : null;
+  double cutAt(double t) {
+    if (cutT == null || t < cutT) return 1;
+    return t < cutT + 0.01 ? 1 - (t - cutT) / 0.01 : 0;
+  }
+
+  final stops = [...plan.dropTimes, if (cutT != null && o.dropStops) cutT];
+
   double stop(double t) {
-    for (final d in plan.dropTimes) {
+    for (final d in stops) {
       final a = d - plan.kickBeat * 0.5;
       if (t >= a - 0.01 && t < d) {
         // 10 ms fade down, music back at the drop.
@@ -742,7 +850,7 @@ RenderStats renderZaag(
     final w = weight(t);
     // Parts without kicks get +3 dB so breakdowns don't fall away after
     // mastering (the kicks add a lot of level to the drops).
-    final g = musicGain * (1.41 - 0.41 * w) * duck(t) * stop(t);
+    final g = musicGain * (1.41 - 0.41 * w) * duck(t) * stop(t) * cutAt(t);
     for (var c = 0; c < 2; c++) {
       final x = music[2 * i + c].toDouble();
       final y = hp.run(c, x);
@@ -786,6 +894,52 @@ RenderStats renderZaag(
   // -1.5 dBFS ceiling: MP3 encoding overshoots peaks by up to about a dB on
   // dense, limited material.
   final maxRed = _limit(music, sr, master, 0.841);
+
+  // 5. Ending, after mastering so it doesn't change the loudness.
+  var keep = frames;
+  final endT = plan.endTime;
+  if (o.ending == Ending.fade) {
+    final len = math.min(plan.barSec * 8, frames / sr * 0.3);
+    final a = ((frames / sr - len) * sr).round();
+    for (var i = math.max(0, a); i < frames; i++) {
+      final x = 1 - (i - a) / (frames - a);
+      final g = x * x; // fades like a fader, not a ramp
+      music[2 * i] *= g;
+      music[2 * i + 1] *= g;
+    }
+  } else if (o.ending == Ending.tapeStop && endT != null) {
+    // The last kick bar (at most 2 s) slows from full speed to a halt:
+    // speed 1 -> 0, so pitch drops with it; level follows the speed.
+    final tape = math.min(2.0, plan.kickBeat * 4);
+    final ts = endT - tape;
+    final src = Float32List.fromList(music);
+    final i0 = (ts * sr).round();
+    final n = (tape * sr).round();
+    for (var j = 0; j < n && i0 + j < frames; j++) {
+      final u = j / n;
+      final pos = i0 + (j - j * u / 2); // integral of speed (1 - u)
+      final p0 = pos.floor();
+      final fr = pos - p0;
+      final g = math.sqrt(1 - u);
+      for (var c = 0; c < 2; c++) {
+        final x0 = src[2 * p0 + c];
+        final x1 = src[2 * math.min<int>(frames - 1, p0 + 1) + c];
+        music[2 * (i0 + j) + c] = ((x0 + (x1 - x0) * fr) * g).toDouble();
+      }
+    }
+    keep = math.min(frames, i0 + n);
+  } else if (o.ending == Ending.lastKick && endT != null) {
+    // Music is already cut; keep the last kick's ring (as long as the kick
+    // sample, at most 4 s) plus a moment, then a short fade.
+    final ring = math.min(kickFor(hits.last).length ~/ 2, 4 * sr);
+    keep = math.min(frames, (endT * sr).round() + ring + (0.25 * sr).round());
+    final f = (0.3 * sr).round();
+    for (var i = math.max(0, keep - f); i < keep; i++) {
+      final g = (keep - i) / f;
+      music[2 * i] *= g;
+      music[2 * i + 1] *= g;
+    }
+  }
   var peak = 0.0;
   for (final v in music) {
     peak = math.max(peak, v.abs());
@@ -797,6 +951,7 @@ RenderStats renderZaag(
     _rmsDb(music, sections, sr),
     peak,
     oldKickVsSongDb: kickDb - 0.92 - songDb,
+    frames: keep,
   );
 }
 

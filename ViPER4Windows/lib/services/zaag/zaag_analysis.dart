@@ -137,6 +137,7 @@ class Analysis {
   double get beatSec => 60 / bpm;
   int get bars => barDb.length;
   double barStart(int bar) => beats[downbeat + bar * 4];
+  int downbeatIndex(int bar) => downbeat + bar * 4;
 
   /// The same analysis with every beat moved by [seconds].
   Analysis shifted(double seconds) => Analysis(

@@ -311,6 +311,7 @@ Future<ZaagResult> runZaagify({
   final plan = planKicks(a, tp.kicksPerBeat, o, banks: chosen.length);
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(music, zaagSampleRate, plan, kickFor, o);
+  // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) h.bank % chosen.length};
   final notes = {for (final h in plan.hits) h.step}.length;
   final semis = tuneTo(chosen.first.$3, a0.key.root);
@@ -322,7 +323,7 @@ Future<ZaagResult> runZaagify({
       .replaceAll(RegExp(r'\.[^.]+$'), '');
   Future<void> save() => encodeFile(
     ffmpeg,
-    music,
+    Float32List.sublistView(music, 0, stats.frames * 2),
     zaagSampleRate,
     output,
     title: '$base (Zaag Edit)',
@@ -624,72 +625,107 @@ class ZaagPreset {
 
 /// One-click styles. Each sets every option, so they don't depend on what
 /// was set before.
+/// Sets every option, so a style never depends on what was set before.
+void Function(ZaagOptions) _style({
+  required double bpm,
+  TempoFeel feel = TempoFeel.auto,
+  bool pitch = false,
+  KickAmount amount = KickAmount.auto,
+  KickPattern pattern = KickPattern.straight,
+  double kickDb = 0,
+  double sidechain = 0.55,
+  KickVariety variety = KickVariety.perDrop,
+  Fills fills = Fills.some,
+  Ending ending = Ending.natural,
+}) =>
+    (o) => o
+      ..targetBpm = bpm
+      ..feel = feel
+      ..pitchWithSpeed = pitch
+      ..amount = amount
+      ..pattern = pattern
+      ..kickDb = kickDb
+      ..sidechain = sidechain
+      ..builds = true
+      ..dropStops = true
+      ..followChords = true
+      ..variety = variety
+      ..fills = fills
+      ..ending = ending;
+
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
     'Uptempo',
     '200 BPM, kicks follow the chords, a new kick each drop, fills every '
         '8 bars, rolls before every drop.',
-    (o) => o
-      ..targetBpm = 200
-      ..feel = TempoFeel.auto
-      ..pitchWithSpeed = false
-      ..amount = KickAmount.auto
-      ..kickDb = 0
-      ..sidechain = 0.55
-      ..builds = true
-      ..dropStops = true
-      ..followChords = true
-      ..variety = KickVariety.perDrop
-      ..fills = Fills.some,
+    _style(bpm: 200),
   ),
   ZaagPreset(
     'Hard',
     '210 BPM, kicks through the whole song, switching every 8 bars, lots of '
         'fills, louder kicks, deeper ducking.',
-    (o) => o
-      ..targetBpm = 210
-      ..feel = TempoFeel.auto
-      ..pitchWithSpeed = false
-      ..amount = KickAmount.whole
-      ..kickDb = 2
-      ..sidechain = 0.75
-      ..builds = true
-      ..dropStops = true
-      ..followChords = true
-      ..variety = KickVariety.perPhrase
-      ..fills = Fills.lots,
+    _style(
+      bpm: 210,
+      amount: KickAmount.whole,
+      kickDb: 2,
+      sidechain: 0.75,
+      variety: KickVariety.perPhrase,
+      fills: Fills.lots,
+    ),
+  ),
+  ZaagPreset(
+    'Raw uptempo',
+    '205 BPM uptempo: double kicks at the end of every bar, kicks through '
+        'the whole song, switching every 8 bars; the music cuts out on one '
+        'last kick at the end.',
+    _style(
+      bpm: 205,
+      amount: KickAmount.whole,
+      pattern: KickPattern.gallop,
+      kickDb: 1,
+      sidechain: 0.7,
+      variety: KickVariety.perPhrase,
+      ending: Ending.lastKick,
+    ),
+  ),
+  ZaagPreset(
+    'Hardstyle',
+    '150 BPM, a kick on every beat, the song close to its own speed.',
+    _style(bpm: 150, kickDb: 1, sidechain: 0.6),
+  ),
+  ZaagPreset(
+    'Slowtempo',
+    '115 BPM slowtempo edit: zaag kicks at hip-hop / reggaeton tempo, the '
+        'song near its own speed.',
+    _style(bpm: 115, sidechain: 0.5),
+  ),
+  ZaagPreset(
+    'Zaagahton',
+    '105 BPM, the kick bounces on the reggaeton dembow rhythm (3-3-2).',
+    _style(bpm: 105, pattern: KickPattern.dembow, sidechain: 0.45),
+  ),
+  ZaagPreset(
+    'Downtempo',
+    '90 BPM slowed edit: the song slows down and gets deeper, kicks on '
+        'beats 1 and 3 only, fades out at the end.',
+    _style(
+      bpm: 90,
+      pitch: true,
+      pattern: KickPattern.halfTime,
+      kickDb: -1,
+      sidechain: 0.45,
+      ending: Ending.fade,
+    ),
   ),
   ZaagPreset(
     'Sped up',
     '200 BPM "sped up" edit: the song gets faster and higher, like nightcore.',
-    (o) => o
-      ..targetBpm = 200
-      ..feel = TempoFeel.full
-      ..pitchWithSpeed = true
-      ..amount = KickAmount.auto
-      ..kickDb = 0
-      ..sidechain = 0.55
-      ..builds = true
-      ..dropStops = true
-      ..followChords = true
-      ..variety = KickVariety.perDrop
-      ..fills = Fills.some,
+    _style(bpm: 200, feel: TempoFeel.full, pitch: true),
   ),
   ZaagPreset(
     'Drops only',
     '200 BPM, kicks only in the biggest parts, a bit quieter; the rest stays '
         'as it was.',
-    (o) => o
-      ..targetBpm = 200
-      ..feel = TempoFeel.auto
-      ..pitchWithSpeed = false
-      ..amount = KickAmount.drops
-      ..kickDb = -2
-      ..sidechain = 0.45
-      ..builds = true
-      ..dropStops = true
-      ..followChords = true
-      ..variety = KickVariety.perDrop
-      ..fills = Fills.some,
+    _style(bpm: 200, amount: KickAmount.drops, kickDb: -2, sidechain: 0.45),
   ),
 ];

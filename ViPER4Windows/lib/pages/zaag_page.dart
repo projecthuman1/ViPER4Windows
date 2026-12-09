@@ -223,9 +223,9 @@ class _ZaagPageState extends State<ZaagPage> {
               'Kick tempo',
               '${o.targetBpm.round()} BPM',
               Slider(
-                min: 160,
+                min: 90,
                 max: 240,
-                divisions: 16,
+                divisions: 30,
                 value: o.targetBpm,
                 onChanged: busy
                     ? null
@@ -269,6 +269,20 @@ class _ZaagPageState extends State<ZaagPage> {
                 KickAmount.whole => 'Whole song',
               },
               busy ? null : (v) => _z.update((o) => o.amount = v),
+            ),
+            _comboRow<KickPattern>(
+              'Kick pattern',
+              o.pattern,
+              KickPattern.values,
+              (p) => p.label,
+              busy ? null : (v) => _z.update((o) => o.pattern = v),
+            ),
+            _comboRow<Ending>(
+              'Ending',
+              o.ending,
+              Ending.values,
+              (e) => e.label,
+              busy ? null : (v) => _z.update((o) => o.ending = v),
             ),
             _comboRow<KickVariety>(
               'Kick variety',
@@ -384,11 +398,24 @@ class _ZaagPageState extends State<ZaagPage> {
       TempoFeel.auto => 'song at full or half speed',
     };
     final extras = [
+      if (o.pattern != KickPattern.straight)
+        switch (o.pattern) {
+          KickPattern.halfTime => 'half-time kicks',
+          KickPattern.dembow => 'dembow kicks',
+          KickPattern.gallop => 'double kicks',
+          _ => 'bouncing kicks',
+        },
       if (o.followChords) 'kick follows the chords',
       if (o.variety != KickVariety.one) 'kick switching',
       if (o.fills != Fills.off) 'fills',
       if (o.builds) 'rolls',
       if (o.dropStops) 'drop stops',
+      if (o.ending != Ending.natural)
+        switch (o.ending) {
+          Ending.fade => 'fade-out ending',
+          Ending.lastKick => 'ends on one last kick',
+          _ => 'tape-stop ending',
+        },
     ];
     return '${o.targetBpm.round()} BPM, $speed, $amount'
         '${extras.isEmpty ? '' : ', ${extras.join(', ')}'}.';
