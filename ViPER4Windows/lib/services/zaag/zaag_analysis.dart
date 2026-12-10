@@ -121,6 +121,32 @@ class Analysis {
   /// live recordings, near 0 for songs made on a grid.
   final double tempoDrift;
 
+  /// Share of 8-second windows where the beats sit on the song's hits
+  /// rather than beside them (see [beatLock]); 1 = locked everywhere.
+  /// 0 when not measured (results from older versions).
+  final double beatLock;
+
+  /// Onset strength on the beats over half a beat later (see
+  /// [lockOnHalf]); 0 when not measured.
+  final double lockOnHalf;
+
+  /// The song's bass note frequency in Hz: median and upper quartile of
+  /// the strongest 30-130 Hz peak in the bars with bass (0: no bass found,
+  /// or not measured).
+  final double bassHz;
+  final double bassHzQ75;
+
+  /// How clearly the bass plays one note: the median of [barBassClarity]
+  /// over the bars with bass. About 0.35 and up is a clear bassline that a
+  /// kick can match; low values mean a muddy or busy low end.
+  final double bassClarity;
+
+  /// Per bar: the strongest bass note's share of all bass notes (0..1),
+  /// and that note's pitch class (the bar's chord root when there is no
+  /// bass). Empty when not measured.
+  final List<double> barBassClarity;
+  final List<int> barBassPc;
+
   const Analysis({
     required this.bpm,
     required this.beats,
@@ -132,6 +158,13 @@ class Analysis {
     required this.duration,
     this.steady = true,
     this.tempoDrift = 0,
+    this.beatLock = 0,
+    this.lockOnHalf = 0,
+    this.bassHz = 0,
+    this.bassHzQ75 = 0,
+    this.bassClarity = 0,
+    this.barBassClarity = const [],
+    this.barBassPc = const [],
   });
 
   double get beatSec => 60 / bpm;
@@ -151,22 +184,43 @@ class Analysis {
     duration: duration,
     steady: steady,
     tempoDrift: tempoDrift,
+    beatLock: beatLock,
+    lockOnHalf: lockOnHalf,
+    bassHz: bassHz,
+    bassHzQ75: bassHzQ75,
+    bassClarity: bassClarity,
+    barBassClarity: barBassClarity,
+    barBassPc: barBassPc,
   );
 
   /// The same song played [speed] times faster, moved by [semitones].
-  /// Speed changes keep timing exact, so the beats just scale.
-  Analysis scaled(double speed, {int semitones = 0}) => Analysis(
-    bpm: bpm * speed,
-    beats: [for (final t in beats) t / speed],
-    downbeat: downbeat,
-    key: SongKey((key.root + semitones) % 12, key.minor, key.confidence),
-    barDb: barDb,
-    barLowDb: barLowDb,
-    barRoots: [for (final r in barRoots) (r + semitones % 12 + 12) % 12],
-    duration: duration / speed,
-    steady: steady,
-    tempoDrift: tempoDrift * speed,
-  );
+  /// Speed changes keep timing exact, so the beats just scale (and the
+  /// beat lock, a timing ratio, stays). The bass frequency follows the
+  /// pitch: [pitchRatio] when given (pitch moving with the speed, which
+  /// may be a fraction of a semitone), else exactly [semitones].
+  Analysis scaled(double speed, {int semitones = 0, double? pitchRatio}) {
+    final pitch = pitchRatio ?? math.pow(2, semitones / 12).toDouble();
+    int up(int pc) => (pc + semitones % 12 + 12) % 12;
+    return Analysis(
+      bpm: bpm * speed,
+      beats: [for (final t in beats) t / speed],
+      downbeat: downbeat,
+      key: SongKey((key.root + semitones) % 12, key.minor, key.confidence),
+      barDb: barDb,
+      barLowDb: barLowDb,
+      barRoots: [for (final r in barRoots) up(r)],
+      duration: duration / speed,
+      steady: steady,
+      tempoDrift: tempoDrift * speed,
+      beatLock: beatLock,
+      lockOnHalf: lockOnHalf,
+      bassHz: bassHz * pitch,
+      bassHzQ75: bassHzQ75 * pitch,
+      bassClarity: bassClarity,
+      barBassClarity: barBassClarity,
+      barBassPc: [for (final p in barBassPc) up(p)],
+    );
+  }
 
   /// For the editor (results cross isolates as plain values).
   Map<String, dynamic> toJson() => {
@@ -182,6 +236,13 @@ class Analysis {
     'duration': duration,
     'steady': steady,
     'tempoDrift': tempoDrift,
+    'beatLock': beatLock,
+    'lockOnHalf': lockOnHalf,
+    'bassHz': bassHz,
+    'bassHzQ75': bassHzQ75,
+    'bassClarity': bassClarity,
+    'barBassClarity': barBassClarity,
+    'barBassPc': barBassPc,
   };
 
   factory Analysis.fromJson(Map j) {
@@ -205,6 +266,15 @@ class Analysis {
       duration: (j['duration'] as num).toDouble(),
       steady: j['steady'] as bool? ?? true,
       tempoDrift: (j['tempoDrift'] as num?)?.toDouble() ?? 0,
+      beatLock: (j['beatLock'] as num?)?.toDouble() ?? 0,
+      lockOnHalf: (j['lockOnHalf'] as num?)?.toDouble() ?? 0,
+      bassHz: (j['bassHz'] as num?)?.toDouble() ?? 0,
+      bassHzQ75: (j['bassHzQ75'] as num?)?.toDouble() ?? 0,
+      bassClarity: (j['bassClarity'] as num?)?.toDouble() ?? 0,
+      barBassClarity: d('barBassClarity'),
+      barBassPc: [
+        for (final v in (j['barBassPc'] as List? ?? const [])) v as int,
+      ],
     );
   }
 }
@@ -640,6 +710,466 @@ double alignOffset(
   return best;
 }
 
+// ------------------------------------------------- beat fit and beat lock
+
+/// Clear hits in the onset envelope, in seconds: frames that are the
+/// loudest within +-40 ms and at least 2.5 times the mean. Used to score
+/// how well a beat grid matches the song.
+List<double> onsetPeaks(Float64List env, double frameSec, double frameOffset) {
+  final n = env.length;
+  if (n == 0) return const [];
+  var mean = 0.0;
+  for (final v in env) {
+    mean += v;
+  }
+  mean /= n;
+  final thr = 2.5 * mean;
+  final r = math.max(1, (0.04 / frameSec).round());
+  final out = <double>[];
+  for (var i = 0; i < n; i++) {
+    final v = env[i];
+    if (v <= 0 || v < thr) continue;
+    var top = true;
+    for (var j = math.max(0, i - r); j <= math.min(n - 1, i + r); j++) {
+      // Equal neighbours: only the first one counts as the peak.
+      if (env[j] > v || (env[j] == v && j < i)) {
+        top = false;
+        break;
+      }
+    }
+    if (top) out.add(i * frameSec + frameOffset);
+  }
+  return out;
+}
+
+/// First index in sorted [xs] whose value is >= [v].
+int _lowerBound(List<double> xs, double v) {
+  var lo = 0, hi = xs.length;
+  while (lo < hi) {
+    final m = (lo + hi) >> 1;
+    if (xs[m] < v) {
+      lo = m + 1;
+    } else {
+      hi = m;
+    }
+  }
+  return lo;
+}
+
+/// Distance from [v] to the nearest value in sorted [xs].
+double _nearest(List<double> xs, double v) {
+  final i = _lowerBound(xs, v);
+  var d = double.infinity;
+  if (i < xs.length) d = xs[i] - v;
+  if (i > 0) d = math.min(d, v - xs[i - 1]);
+  return d;
+}
+
+/// How well beat times [grid] (sorted) match the song's hits [peaks]
+/// (sorted, see [onsetPeaks]): the F-measure of beats that have a hit
+/// within 25 ms and hits that have a beat within 25 ms. Beats in quiet
+/// parts (fewer than 4 hits within 2 s) are left out, so intros and
+/// breakdowns don't count against a grid.
+double gridFit(List<double> grid, List<double> peaks) {
+  if (grid.isEmpty || peaks.isEmpty) return 0;
+  var active = 0, onHit = 0;
+  for (final t in grid) {
+    final count = _lowerBound(peaks, t + 2) - _lowerBound(peaks, t - 2);
+    if (count < 4) continue;
+    active++;
+    if (_nearest(peaks, t) <= 0.025) onHit++;
+  }
+  var near = 0;
+  for (final p in peaks) {
+    if (_nearest(grid, p) <= 0.025) near++;
+  }
+  final precision = active == 0 ? 0.0 : onHit / active;
+  final recall = near / peaks.length;
+  return precision + recall == 0
+      ? 0
+      : 2 * precision * recall / (precision + recall);
+}
+
+/// The strongest envelope value within +-[half] seconds of [t].
+double _envMax(
+  Float64List env,
+  double t,
+  double half,
+  double frameSec,
+  double frameOffset,
+) {
+  final a = (t - half - frameOffset) / frameSec;
+  final b = (t + half - frameOffset) / frameSec;
+  var m = math.max(_interp(env, a), _interp(env, b));
+  for (
+    var i = math.max(0, a.ceil());
+    i <= math.min(env.length - 1, b.floor());
+    i++
+  ) {
+    if (env[i] > m) m = env[i];
+  }
+  return m;
+}
+
+/// Beat lock in 8-second windows: (locked, counted). A window with at least
+/// 6 beats is tried with every offset up to half a beat either way; it
+/// counts when one offset clearly stands out (1.5 times the median), and
+/// it is locked when the beats themselves (within 12 ms) score at least
+/// 0.85 of the best offset. A wrong tempo or a grid beside the hits gives
+/// few locked windows even where a global score looks fine.
+(int, int) beatLockCounts(
+  List<double> beats,
+  double beatSec,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  if (beats.length < 6 || beatSec <= 0) return (0, 0);
+  const win = 8.0, step = 0.002;
+  final k = (beatSec / 2 / step).floor();
+  const near = 6; // 12 ms in 2 ms steps
+  final s = Float64List(2 * k + 1);
+  var locked = 0, counted = 0;
+  var i = 0;
+  for (var w0 = 0.0; w0 <= beats.last; w0 += win) {
+    while (i < beats.length && beats[i] < w0) {
+      i++;
+    }
+    var j = i;
+    while (j < beats.length && beats[j] < w0 + win) {
+      j++;
+    }
+    if (j - i < 6) continue;
+    for (var d = -k; d <= k; d++) {
+      var sum = 0.0;
+      for (var b = i; b < j; b++) {
+        sum += _envMax(env, beats[b] + d * step, 0.004, frameSec, frameOffset);
+      }
+      s[d + k] = sum;
+    }
+    final sorted = Float64List.fromList(s)..sort();
+    final median = sorted[sorted.length ~/ 2];
+    final best = sorted.last;
+    if (best <= 0 || best < 1.5 * median) continue;
+    counted++;
+    var bestNear = 0.0;
+    for (var d = -math.min(near, k); d <= math.min(near, k); d++) {
+      bestNear = math.max(bestNear, s[d + k]);
+    }
+    if (bestNear >= 0.85 * best) locked++;
+  }
+  return (locked, counted);
+}
+
+/// Share of the counted windows where [beats] are locked onto the song's
+/// hits (see [beatLockCounts]); 0 when no window has a clear rhythm.
+double beatLock(
+  List<double> beats,
+  double beatSec,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  final (locked, counted) = beatLockCounts(
+    beats,
+    beatSec,
+    env,
+    frameSec,
+    frameOffset,
+  );
+  return counted == 0 ? 0 : locked / counted;
+}
+
+/// Onset strength on the beats (within 12 ms) over the strength half a beat
+/// later. Above 1 the beats sit on the hits; near or below 1 the off-beats
+/// are as strong (busy hats, or a grid half a beat off).
+double lockOnHalf(
+  List<double> beats,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  if (beats.length < 2) return 0;
+  var on = 0.0, half = 0.0;
+  for (var i = 0; i < beats.length; i++) {
+    final gap = i + 1 < beats.length
+        ? beats[i + 1] - beats[i]
+        : beats[i] - beats[i - 1];
+    on += _envMax(env, beats[i], 0.012, frameSec, frameOffset);
+    half += _envMax(env, beats[i] + gap / 2, 0.012, frameSec, frameOffset);
+  }
+  return half > 0 ? on / half : 0;
+}
+
+/// The steady grid for a tempo near [bpm] over the whole song, and the
+/// tracked beats for it (in seconds; see [fitGrid] and [trackBeats]).
+(List<double> grid, List<double> tracked) _candidateBeats(
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+  double bpm,
+  double duration,
+) {
+  final (period, phase) = fitGrid(env, frameSec, bpm);
+  final beatSec = period * frameSec;
+  var t0 = phase * frameSec + frameOffset;
+  while (t0 - beatSec >= 0) {
+    t0 -= beatSec;
+  }
+  final grid = [for (var t = t0; t < duration; t += beatSec) t];
+  final tracked = smoothBeats([
+    for (final f in trackBeats(env, period, tightness: 1600))
+      f * frameSec + frameOffset,
+  ]);
+  return (grid, tracked);
+}
+
+/// Catches tempo errors that are not octaves: the autocorrelation can lock
+/// onto 2/3, 3/2, 3/4 or 4/3 of the real tempo when the kick and hat
+/// pattern lines up at those lags too (a plain four-on-the-floor at 165 BPM
+/// came out at 110). Each of those tempos is scored by how well its beats
+/// match the song's hits ([gridFit], the better of a steady grid and
+/// tracked beats). The best one replaces [bpm0] only when it fits clearly
+/// better (1.2 times) and its beats are locked onto the hits in at least as
+/// many windows ([beatLock]): the fit alone can't always tell a real tempo
+/// from its 4:3 neighbour, the lock can. Octave choices (half or double)
+/// are left to [estimateTempo] and the tempo plan. Returns the tempo to
+/// use: [bpm0] or the better candidate.
+double checkTempoFamily(
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+  double bpm0,
+  double duration,
+) {
+  final peaks = onsetPeaks(env, frameSec, frameOffset);
+  if (peaks.length < 8) return bpm0;
+  (double fit, double lock) score(double bpm) {
+    final (grid, tracked) = _candidateBeats(
+      env,
+      frameSec,
+      frameOffset,
+      bpm,
+      duration,
+    );
+    final beatSec = 60 / bpm;
+    return (
+      math.max(gridFit(grid, peaks), gridFit(tracked, peaks)),
+      math.max(
+        beatLock(grid, beatSec, env, frameSec, frameOffset),
+        beatLock(tracked, beatSec, env, frameSec, frameOffset),
+      ),
+    );
+  }
+
+  final (baseFit, baseLock) = score(bpm0);
+  var best = bpm0;
+  var bestFit = double.negativeInfinity;
+  var bestLock = 0.0;
+  for (final r in const [3 / 2, 2 / 3, 4 / 3, 3 / 4]) {
+    final c = bpm0 * r;
+    if (c < 60 || c > 200) continue;
+    final (fit, lock) = score(c);
+    if (fit > bestFit) {
+      bestFit = fit;
+      bestLock = lock;
+      best = c;
+    }
+  }
+  if (best != bpm0 && bestFit >= 1.2 * baseFit && bestLock >= baseLock) {
+    return best;
+  }
+  return bpm0;
+}
+
+/// Whether the [tracked] beats fit the song clearly better than the steady
+/// [grid] (see the steady-or-tracked choice in [analyze]): at least 2 more
+/// locked windows, an F-measure at least as high, every interval within
+/// 0.8-1.25 of the median (still one beat each, nothing skipped or
+/// inserted), and on the grid's phase rather than half a beat beside it.
+bool _trackedIsBetter(
+  List<double> tracked,
+  List<double> grid,
+  double beatSec,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  final gaps = [
+    for (var i = 1; i < tracked.length; i++) tracked[i] - tracked[i - 1],
+  ]..sort();
+  final median = gaps[gaps.length ~/ 2];
+  if (gaps.first < 0.8 * median || gaps.last > 1.25 * median) return false;
+  final off = [for (final t in tracked) _nearest(grid, t)]..sort();
+  if (off[off.length ~/ 2] > beatSec / 4) return false;
+  final (lockT, _) = beatLockCounts(
+    tracked,
+    beatSec,
+    env,
+    frameSec,
+    frameOffset,
+  );
+  final (lockG, _) = beatLockCounts(grid, beatSec, env, frameSec, frameOffset);
+  if (lockT < lockG + 2) return false;
+  final peaks = onsetPeaks(env, frameSec, frameOffset);
+  return gridFit(tracked, peaks) >= gridFit(grid, peaks);
+}
+
+// ------------------------------------------------------------------- bass
+
+/// The bass line per bar (see [Analysis.bassHz], [Analysis.bassClarity]).
+({
+  double hz,
+  double hzQ75,
+  double clarity,
+  List<double> barClarity,
+  List<int> barPc,
+})
+_bassAnalysis(
+  Float32List mono,
+  int sr,
+  List<double> beats,
+  int downbeat,
+  List<int> barRoots,
+) {
+  final bars = barRoots.length;
+  // Down to 4 kHz: first a plain average over f samples (its nulls fall
+  // exactly where higher frequencies would fold back onto the bass band),
+  // then a straight-line resample, which is exact enough this far below
+  // the new Nyquist. At 4 kHz the 2048-point window lasts 0.5 s and
+  // resolves bass notes a semitone apart; the clarity threshold of 0.35
+  // was measured with exactly this resolution.
+  const dsr = 4000.0;
+  final f = math.max(1, (sr / dsr).floor());
+  final avg = Float64List(mono.length ~/ f);
+  for (var i = 0; i < avg.length; i++) {
+    var s = 0.0;
+    for (var k = 0; k < f; k++) {
+      s += mono[i * f + k];
+    }
+    avg[i] = s / f;
+  }
+  final ratio = sr / f / dsr; // input samples per output sample
+  final x = Float64List(math.max(0, ((avg.length - 1) / ratio).floor()));
+  for (var i = 0; i < x.length; i++) {
+    final p = i * ratio;
+    final j = p.floor();
+    final fr = p - j;
+    x[i] = avg[j] * (1 - fr) + avg[math.min(j + 1, avg.length - 1)] * fr;
+  }
+  const n = 2048, hop = 200;
+  final fft = Fft(n);
+  final hann = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    hann[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / n);
+  }
+  final re = Float64List(n), im = Float64List(n);
+  final binHz = dsr / n;
+  final lo = (30 / binHz).ceil();
+  final hi = (130 / binHz).floor();
+  final mag = Float64List(hi + 2);
+  final chroma = [for (var b = 0; b < bars; b++) Float64List(12)];
+  final barEnergy = Float64List(bars);
+  final barFrames = Int32List(bars);
+  final frameBar = <int>[];
+  final frameHz = <double>[];
+  var bar = 0;
+  for (var o = 0; o + n <= x.length; o += hop) {
+    final t = (o + n / 2) / dsr;
+    while (bar < bars && beats[downbeat + 4 * bar + 4] <= t) {
+      bar++;
+    }
+    if (bar >= bars) break;
+    if (t < beats[downbeat + 4 * bar]) continue;
+    for (var i = 0; i < n; i++) {
+      re[i] = x[o + i] * hann[i];
+      im[i] = 0;
+    }
+    fft.run(re, im);
+    var top = 0.0, energy = 0.0;
+    for (var b = lo - 1; b <= hi + 1; b++) {
+      mag[b] = math.sqrt(re[b] * re[b] + im[b] * im[b]);
+      if (b >= lo && b <= hi) {
+        energy += mag[b] * mag[b];
+        if (mag[b] > top) top = mag[b];
+      }
+    }
+    barEnergy[bar] += energy;
+    barFrames[bar]++;
+    if (top <= 1e-9) continue;
+    var peakHz = 0.0, peakMag = 0.0;
+    for (var b = lo; b <= hi; b++) {
+      final m = mag[b];
+      if (m < 0.1 * top || m <= mag[b - 1] || m < mag[b + 1]) continue;
+      final a = math.log(mag[b - 1] + 1e-12);
+      final c = math.log(m + 1e-12);
+      final d = math.log(mag[b + 1] + 1e-12);
+      final den = a - 2 * c + d;
+      final delta = den < 0 ? 0.5 * (a - d) / den : 0.0;
+      final hz = (b + delta) * binHz;
+      if (m > peakMag) {
+        peakMag = m;
+        peakHz = hz;
+      }
+      final midi = 12 * math.log(hz / 440) / math.ln2 + 69;
+      final near = midi.round();
+      // Only peaks on a note: drums and noise fall between notes.
+      if ((midi - near).abs() > 0.35) continue;
+      // Square root, as in [_chroma], so a few loud frames don't decide the
+      // bar on their own (the 0.35 clarity threshold was set this way).
+      chroma[bar][near % 12] += math.sqrt(m);
+    }
+    if (peakMag > 0) {
+      frameBar.add(bar);
+      frameHz.add(peakHz);
+    }
+  }
+  final barClarity = <double>[];
+  final barPc = <int>[];
+  for (var b = 0; b < bars; b++) {
+    var sum = 0.0, best = 0.0, pc = barRoots[b];
+    for (var k = 0; k < 12; k++) {
+      sum += chroma[b][k];
+      if (chroma[b][k] > best) {
+        best = chroma[b][k];
+        pc = k;
+      }
+    }
+    barClarity.add(sum > 0 ? best / sum : 0);
+    barPc.add(pc);
+  }
+  // Bars with bass: within 20 dB of the loudest bar's bass band.
+  var loudest = 0.0;
+  final mean = Float64List(bars);
+  for (var b = 0; b < bars; b++) {
+    mean[b] = barFrames[b] == 0 ? 0 : barEnergy[b] / barFrames[b];
+    loudest = math.max(loudest, mean[b]);
+  }
+  final audible = [
+    for (var b = 0; b < bars; b++) loudest > 0 && mean[b] >= loudest / 100,
+  ];
+  double quantile(List<double> v, double q) {
+    if (v.isEmpty) return 0;
+    final s = [...v]..sort();
+    return s[((s.length - 1) * q).round()];
+  }
+
+  final hz = [
+    for (var i = 0; i < frameHz.length; i++)
+      if (audible[frameBar[i]]) frameHz[i],
+  ];
+  return (
+    hz: quantile(hz, 0.5),
+    hzQ75: quantile(hz, 0.75),
+    clarity: quantile([
+      for (var b = 0; b < bars; b++)
+        if (audible[b]) barClarity[b],
+    ], 0.5),
+    barClarity: barClarity,
+    barPc: barPc,
+  );
+}
+
 /// Full analysis of a mono signal at [sr] Hz.
 Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
   final feat = _features(mono, sr);
@@ -650,7 +1180,8 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
   for (var i = 0; i < env.length; i++) {
     mixEnv[i] = env[i] + lowEnv[i];
   }
-  final bpm0 = bpmHint != null
+  final duration = mono.length / sr;
+  var bpm0 = bpmHint != null
       ? estimateTempo(
           mixEnv,
           feat.frameSec,
@@ -658,9 +1189,28 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
           maxBpm: bpmHint * 1.15,
         )
       : estimateTempo(mixEnv, feat.frameSec);
+  if (bpmHint == null) {
+    // The autocorrelation sometimes picks 2/3 or 3/4 of the real tempo (or
+    // the reverse); check those neighbours against the song's hits and
+    // re-estimate around the better one, like a hint would.
+    final alt = checkTempoFamily(
+      mixEnv,
+      feat.frameSec,
+      feat.frameOffset,
+      bpm0,
+      duration,
+    );
+    if (alt != bpm0) {
+      bpm0 = estimateTempo(
+        mixEnv,
+        feat.frameSec,
+        minBpm: alt * 0.85,
+        maxBpm: alt * 1.15,
+      );
+    }
+  }
   final (period, phase) = fitGrid(mixEnv, feat.frameSec, bpm0);
   final beatSec = period * feat.frameSec;
-  final duration = mono.length / sr;
 
   // Grid over the whole song, starting at the first beat >= 0.
   var t0 = phase * feat.frameSec + feat.frameOffset;
@@ -702,6 +1252,26 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     for (final f in trackBeats(mixEnv, period, tightness: 1600))
       f * feat.frameSec + feat.frameOffset,
   ]);
+  // Follow the tracked beats over the whole song, extended to both ends
+  // with the edge intervals.
+  void useTracked() {
+    steady = false;
+    final first = tracked[1] - tracked[0];
+    final lastGap = tracked[tracked.length - 1] - tracked[tracked.length - 2];
+    beats = [
+      for (
+        var t = tracked.first - first * ((tracked.first / first).floor());
+        t < tracked.first - first * 0.5;
+        t += first
+      )
+        t,
+      ...tracked,
+    ];
+    while (beats.last + lastGap < duration) {
+      beats.add(beats.last + lastGap);
+    }
+  }
+
   final tempos = <double>[];
   for (var i = 0; i + 16 < tracked.length; i += 8) {
     tempos.add(60 * 16 / (tracked[i + 16] - tracked[i]));
@@ -723,24 +1293,24 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     noise = math.sqrt(noise / tempos.length);
     tempoDrift = smooth.reduce(math.max) - smooth.reduce(math.min);
     final bpmNow = 60 / beatSec;
-    if (tempoDrift > math.max(2.5 * noise, 0.012 * bpmNow)) {
-      steady = false;
-      // Extend to the whole song with the edge intervals.
-      final first = tracked[1] - tracked[0];
-      final lastGap = tracked[tracked.length - 1] - tracked[tracked.length - 2];
-      beats = [
-        for (
-          var t = tracked.first - first * ((tracked.first / first).floor());
-          t < tracked.first - first * 0.5;
-          t += first
-        )
-          t,
-        ...tracked,
-      ];
-      while (beats.last + lastGap < duration) {
-        beats.add(beats.last + lastGap);
-      }
-    }
+    if (tempoDrift > math.max(2.5 * noise, 0.012 * bpmNow)) useTracked();
+  }
+  // No clear drift, but the exact grid can still slip off the hits in
+  // places (a song whose tempo was nudged between parts). Follow the
+  // tracked beats when they are locked onto the hits in clearly more
+  // windows and match the hits at least as well, as long as they keep a
+  // plain beat (no skipped or doubled beats) on the grid's phase.
+  if (steady &&
+      tracked.length >= 16 &&
+      _trackedIsBetter(
+        tracked,
+        grid,
+        beatSec,
+        mixEnv,
+        feat.frameSec,
+        feat.frameOffset,
+      )) {
+    useTracked();
   }
 
   // Downbeat: chords change and low drums hit on beat 1.
@@ -853,10 +1423,12 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     barRoots.add(chordRoot(c, key));
   }
 
+  final bass = _bassAnalysis(mono, sr, beats, downbeat, barRoots);
+  final bpm = steady
+      ? 60 / beatSec
+      : 60 * (beats.length - 1) / (beats.last - beats.first);
   return Analysis(
-    bpm: steady
-        ? 60 / beatSec
-        : 60 * (beats.length - 1) / (beats.last - beats.first),
+    bpm: bpm,
     beats: beats,
     downbeat: downbeat,
     key: key,
@@ -866,6 +1438,19 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     duration: duration,
     steady: steady,
     tempoDrift: tempoDrift,
+    beatLock: beatLock(
+      beats,
+      60 / bpm,
+      mixEnv,
+      feat.frameSec,
+      feat.frameOffset,
+    ),
+    lockOnHalf: lockOnHalf(beats, mixEnv, feat.frameSec, feat.frameOffset),
+    bassHz: bass.hz,
+    bassHzQ75: bass.hzQ75,
+    bassClarity: bass.clarity,
+    barBassClarity: bass.barClarity,
+    barBassPc: bass.barPc,
   );
 }
 

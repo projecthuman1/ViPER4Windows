@@ -78,6 +78,11 @@ class ZaagResult {
   final bool steadyTempo; // false: kicks follow a drifting (live) tempo
   final double alignShiftMs; // timing fix applied after time-stretching
 
+  /// How well the beats sit on the song's hits (see [Analysis.beatLock]
+  /// and [Analysis.lockOnHalf]), for reports.
+  final double beatLock;
+  final double lockOnHalf;
+
   // For the editor: everything needed to plan the edit again without
   // rendering (see [planKicks]), and a picture of the result.
   final String input;
@@ -122,6 +127,8 @@ class ZaagResult {
     this.kickTimes = const [],
     this.steadyTempo = true,
     this.alignShiftMs = 0,
+    this.beatLock = 0,
+    this.lockOnHalf = 0,
     this.input = '',
     this.analysis,
     this.options,
@@ -307,8 +314,13 @@ Future<ZaagResult> runZaagify({
       ? 12 * math.log(tp.speed) / math.ln2
       : 0.0;
   // Speed changes keep timing exact: scale the beats instead of analysing
-  // the changed audio again (that would add drift).
-  var a = a0.scaled(tp.speed, semitones: pitchShift.round());
+  // the changed audio again (that would add drift). The bass frequency
+  // moves by the exact speed when the pitch follows it.
+  var a = a0.scaled(
+    tp.speed,
+    semitones: pitchShift.round(),
+    pitchRatio: o.pitchWithSpeed ? tp.speed : null,
+  );
 
   step(tp.speed == 1 ? 'Preparing the song' : 'Changing the speed', 0.3);
   final music = await decodeFile(
@@ -499,6 +511,8 @@ Future<ZaagResult> runZaagify({
     kickTimes: [for (final h in plan.hits) h.t],
     steadyTempo: a.steady,
     alignShiftMs: shiftMs,
+    beatLock: a.beatLock,
+    lockOnHalf: a.lockOnHalf,
     input: input,
     analysis: a.toJson(),
     options: o.toJson(),
