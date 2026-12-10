@@ -80,6 +80,37 @@ void main() {
     expect(pairs.length, greaterThanOrEqualTo(2));
   });
 
+  test('rolling: only 16ths inside a running roll lose the click', () {
+    final a = fake(flat);
+    final o = ZaagOptions.fromJson(plain.toJson())
+      ..pattern = KickPattern.roll
+      ..fills = Fills.lots
+      ..variation = Variation.lively;
+    final beat16 = a.beatSec / 4;
+    for (var t = 1; t <= 8; t++) {
+      final hits = planKicks(a, 1, o, take: t).hits;
+      for (var i = 0; i < hits.length; i++) {
+        final h = hits[i];
+        final pos = (h.t / beat16).round();
+        final afterGap = i == 0 || (hits[i - 1].t - (h.t - beat16)).abs() > 1e-6;
+        if (pos % 4 == 0 || afterGap) {
+          expect(h.skip, 0, reason: 'take $t, 16th $pos: whole kick');
+          expect(h.duck, greaterThan(0));
+        } else {
+          expect(h.skip, greaterThan(0), reason: 'take $t, 16th $pos');
+          expect(h.duck, 0);
+        }
+      }
+    }
+  });
+
+  test('rolling: no fake drop (that is for uptempo kicks)', () {
+    final a = fake(flat);
+    final o = ZaagOptions();
+    zaagPresets.firstWhere((p) => p.name == 'Terror').apply(o);
+    expect(planKicks(a, 1, o).hits.every((h) => h.hp != 180), isTrue);
+  });
+
   test('kick tone: the line\'s kicks get the low-pass', () {
     final a = fake(bars);
     for (final t in KickTone.values) {
@@ -219,7 +250,7 @@ void main() {
     expect(orders.length, 6, reason: 'every order shows up');
 
     // In a plan: part 1 four on the floor, part 2 rolls (16 a bar) on the
-    // gabber kicks, part 3 is muffled.
+    // same kicks, part 3 is muffled.
     final a = fake([
       ...bars,
       ...List.filled(8, -26.0),
@@ -238,23 +269,30 @@ void main() {
         for (final p in parts) p..fills = Fills.off,
       ],
       banks: 3,
-      otherBanks: {KickKind.oldschool: 3},
     );
     expect(plan.kickSections.length, 3);
     expect(inBar(plan, a, 12).length, 4);
     final rollBar = inBar(plan, a, 36);
     expect(rollBar.length, 16);
-    expect(rollBar.every((h) => h.bank >= 3), isTrue, reason: 'gabber pool');
+    expect(rollBar.every((h) => h.bank < 3), isTrue, reason: 'same kicks');
+    // Between the beats: the kick's tone without its click, darker, not
+    // ducking the song.
+    for (var i = 0; i < 16; i++) {
+      final h = rollBar[i];
+      expect(h.skip, i % 4 == 0 ? 0 : greaterThan(0), reason: '16th $i');
+      expect(h.duck, i % 4 == 0 ? greaterThan(0) : 0, reason: '16th $i');
+      if (i % 4 != 0) expect(h.lp, inInclusiveRange(1, 2000));
+    }
     final muffled = inBar(plan, a, 60);
     expect(muffled.length, 4);
     expect(muffled.every((h) => h.lp == 450), isTrue);
   });
 
-  test('presets: Terror rolls with gabber kicks and chops', () {
+  test('presets: Terror rolls the deep kick, with chops', () {
     final o = ZaagOptions();
     zaagPresets.firstWhere((p) => p.name == 'Terror').apply(o);
     expect(o.pattern, KickPattern.roll);
-    expect(o.kickKind, KickKind.oldschool);
+    expect(o.kickKind, KickKind.zaag);
     expect(o.pauses, Pauses.chops);
     expect(o.targetBpm, 160);
     // Every preset sets the new options too (no leftovers).

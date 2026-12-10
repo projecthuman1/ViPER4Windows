@@ -1010,7 +1010,6 @@ List<ZaagOptions> switchUpStyles(ZaagOptions main, int take) {
     part(
       (o) => o
         ..pattern = KickPattern.roll
-        ..kicks = KickKind.oldschool
         ..tone = KickTone.open
         ..sidechain = 0.7
         ..fills = Fills.some
@@ -1163,16 +1162,16 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Terror',
-    '160 BPM rolling kicks: a kick on every 16th, two notes per beat that '
-        'move as the bars go, tight gabber kicks, holes mid-bar, semitone '
-        'dives and pickup kicks into the drops, hard cuts.',
+    '160 BPM rolling kicks: the kick on every beat and its dark tone rolling '
+        'on the 16ths between, two notes per beat that move as the bars go, '
+        'holes mid-bar, semitone dives and pickup kicks into the drops, hard '
+        'cuts.',
     _style(
       bpm: 160,
       pattern: KickPattern.roll,
       kickDb: 1,
       sidechain: 0.7,
       variety: KickVariety.perPhrase,
-      kicks: KickKind.oldschool,
       structure: Structure.tight,
       pauses: Pauses.chops,
     ),

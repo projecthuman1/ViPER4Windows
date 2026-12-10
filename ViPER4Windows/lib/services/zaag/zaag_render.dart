@@ -72,10 +72,24 @@ enum KickPattern {
     12,
     14,
   ]),
-  roll(
-    'Rolling 16ths (terror: every 16th, two notes per beat)',
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-  );
+  roll('Rolling 16ths (terror: every 16th, two notes per beat)', [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+  ]);
 
   final String label;
   final List<int> sixteenths;
@@ -515,6 +529,11 @@ class KickHit {
   /// Low-pass on this hit in Hz (0 = open): the first build's kicks come in
   /// muffled out of the quiet intro and open up into the drop.
   final double lp;
+
+  /// Seconds into the kick where this hit starts (0 = the whole kick):
+  /// rolling 16ths between the beats play the kick's tone without its
+  /// click, like a bass line.
+  final double skip;
   const KickHit(
     this.t,
     this.gain,
@@ -526,6 +545,7 @@ class KickHit {
     this.hp = 0,
     this.shift = 0,
     this.lp = 0,
+    this.skip = 0,
   });
 
   KickHit withLen(double len) => KickHit(
@@ -539,6 +559,7 @@ class KickHit {
     hp: hp,
     shift: shift,
     lp: lp,
+    skip: skip,
   );
 
   KickHit withShift(int s) => KickHit(
@@ -552,6 +573,7 @@ class KickHit {
     hp: hp,
     shift: s,
     lp: lp,
+    skip: skip,
   );
 }
 
@@ -1251,9 +1273,7 @@ ZaagPlan planKicks(
                     lp: u < 0.3
                         ? toneLp
                         : dark *
-                              math
-                                  .pow(shut / dark, (u - 0.3) / 0.7)
-                                  .toDouble(),
+                              math.pow(shut / dark, (u - 0.3) / 0.7).toDouble(),
                   ),
                 );
               } else {
@@ -1390,6 +1410,7 @@ ZaagPlan planKicks(
         final kind = mainO.kickKind;
         if ((kind == KickKind.zaag || kind == KickKind.tekk) &&
             o.variation != Variation.subtle &&
+            o.pattern != KickPattern.roll &&
             sec.end - sec.start >= 64 * a.beatSec - 0.01) {
           final fe = beatTime(b0 + 4.0 * fakeBars);
           fakeEnd = fe;
@@ -1485,6 +1506,10 @@ ZaagPlan planKicks(
     // another), changing as the bars go. Pairs in semitones over the root.
     final rolling = o.pattern == KickPattern.roll;
     const rollGains = [1.0, 0.55, 0.8, 0.9];
+    // Between the beats: the kick's tone from 50 ms in (past the click),
+    // darker, and not ducking the song (only the beat pumps it).
+    const rollSkip = 0.05;
+    const rollLp = 1800.0;
     const pairs = [
       [0, 5],
       [7, 11],
@@ -1557,9 +1582,7 @@ ZaagPlan planKicks(
           !stopHere &&
           bar % phraseLen == phraseLen - 1) {
         // A rolling line keeps to fills that leave room or move the note.
-        final kind = rolling
-            ? const [0, 1, 6, 7, 8][roll(5)]
-            : roll(fillKinds);
+        final kind = rolling ? const [0, 1, 6, 7, 8][roll(5)] : roll(fillKinds);
         final half = [
           for (final p in base)
             if (p < 0.5) p,
@@ -1666,6 +1689,15 @@ ZaagPlan planKicks(
         final s16 = ((p * 4 * k) % 1 * 4).round() % 4;
         final onGrid = ((p * 16 * k) - (p * 16 * k).round()).abs() < 1e-6;
         final rollNote = rolling && onGrid && !extraRise.containsKey(p);
+        // Inside a running roll (the 16th before plays too), between the
+        // beats: the kick's dark tone without its click, not ducking. A hit
+        // after a gap keeps its whole kick.
+        final prev = p - 1 / (16 * k);
+        final between =
+            rolling &&
+            onGrid &&
+            s16 != 0 &&
+            pos.any((q) => (q - prev).abs() < 1e-9);
         hits.add(
           KickHit(
             t,
@@ -1673,14 +1705,19 @@ ZaagPlan planKicks(
                 level *
                 (fake ? 0.8 : 1.0),
             0,
-            rolling ? o.sidechain * 0.6 : o.sidechain,
+            !rolling ? o.sidechain : (between ? 0 : o.sidechain * 0.6),
             bank: mapBank(bank),
             step: chord,
             rise:
                 extraRise[p] ??
                 (rollNote ? rollPair[s16 < 2 ? 0 : 1] : riffStep),
             hp: fake ? 180 : 0,
-            lp: o.tone.lowPassHz,
+            lp: between
+                ? (o.tone.lowPassHz > 0
+                      ? math.min(o.tone.lowPassHz, rollLp)
+                      : rollLp)
+                : o.tone.lowPassHz,
+            skip: between ? rollSkip : 0,
           ),
         );
       }
@@ -1784,7 +1821,14 @@ ZaagPlan planKicks(
     if (o.ending == Ending.lastKick) {
       // One last kick on the song's home note, ringing out.
       final bank = hits.isEmpty ? 0 : hits.last.bank;
-      final lp = hits.isEmpty ? o.tone.lowPassHz : hits.last.lp;
+      // The tone of the last whole kick (not a rolling 16th's darker one).
+      final whole = hits.lastWhere(
+        (h) => h.skip == 0,
+        orElse: () => hits.isEmpty
+            ? KickHit(0, 0, 0, 0, lp: o.tone.lowPassHz)
+            : hits.last,
+      );
+      final lp = whole.lp;
       hits.add(KickHit(cut, 1.0, 0, o.sidechain, bank: bank, lp: lp));
     }
   }
@@ -2045,16 +2089,22 @@ RenderStats renderZaag(
   const pre = 0.003; // duck starts just before the kick
   var hi = 0;
   final hits = plan.hits;
+  // The last hit that ducks (rolling 16ths between the beats don't): its
+  // release keeps running under the hits after it.
+  var lastDuck = hits.isNotEmpty && hits[0].duck > 0 ? 0 : -1;
   double duck(double t) {
     while (hi < hits.length - 1 && hits[hi + 1].t - pre <= t) {
       hi++;
+      if (hits[hi].duck > 0) lastDuck = hi;
     }
     var g = 1.0;
+    final lo = math.max(0, hi - 1);
     for (
-      var k = math.max(0, hi - 1);
+      var k = lastDuck >= 0 && lastDuck < lo ? lastDuck : lo;
       k <= math.min(hits.length - 1, hi + 1);
       k++
     ) {
+      if (k < lo && k != lastDuck) continue;
       final h = hits[k];
       final d = t - h.t;
       double env;
@@ -2280,9 +2330,12 @@ RenderStats renderZaag(
   final fade = (0.004 * sr).round();
   for (final h in hits) {
     final kick = kickFor(h);
-    final kFrames = kick.length ~/ 2;
+    final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
+    final kFrames = kick.length ~/ 2 - skip;
     final s0 = (h.t * sr).round();
     final len = math.min(kFrames, (h.maxLen * sr).round());
+    // A hit that starts inside the kick fades in (no click).
+    final fadeIn = skip > 0 ? (0.003 * sr).round() : 0;
     // Per-hit high-pass (two one-pole sections), on a copy of the kick.
     final hpOn = h.hp > 0;
     final rc = hpOn ? 1 / (2 * math.pi * math.min(h.hp, 0.45 * sr)) : 0.0;
@@ -2297,8 +2350,9 @@ RenderStats renderZaag(
       if (i >= frames) break;
       var g = h.gain;
       if (n > len - fade) g *= (len - n) / fade;
+      if (n < fadeIn) g *= n / fadeIn;
       for (var c = 0; c < 2; c++) {
-        var v = kick[2 * n + c].toDouble();
+        var v = kick[2 * (n + skip) + c].toDouble();
         if (hpOn) {
           for (var st = 0; st < 2; st++) {
             final j = st * 2 + c;
