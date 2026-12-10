@@ -1506,6 +1506,28 @@ ZaagPlan planKicks(
     return d == 1 || d == 6 || d == 11 ? c : target;
   }
 
+  // A song whose bass rarely holds one clear note (a wide synth, a rumble,
+  // no bassline) gives the chord reading less to stand on. In its bars
+  // without a clear bass note, a fill's passing notes (2nds, 6ths, 7ths)
+  // could rub against what really plays low, so they move to the nearest
+  // safe note: root, fifth or octave. Chord tones (and thirds) stay. A song
+  // with a clear bass keeps every note.
+  bool looseBass(int bar) =>
+      a.bassClarity > 0 &&
+      a.bassClarity < 0.35 &&
+      a.barBassClarity.isNotEmpty &&
+      a.barBassClarity[bar.clamp(0, a.barBassClarity.length - 1)] < 0.35;
+  int plainRise(int chord, int rise) {
+    final r = (rise % 12 + 12) % 12;
+    final to = switch (r) {
+      1 || 2 => 0,
+      6 || 8 || 9 => 7,
+      10 || 11 => 12,
+      _ => r,
+    };
+    return aboveD1(chord, rise - r + to);
+  }
+
   // The chord's third in the key: major if the key has it, else minor.
   int thirdOver(int chord) => inKey(chord + 4) ? 4 : 3;
 
@@ -2126,6 +2148,16 @@ ZaagPlan planKicks(
             onGrid &&
             s16 != 0 &&
             pos.any((q) => (q - prev).abs() < 1e-9);
+        var rise =
+            (extraRise[p] == null ? null : keyRise(chord, extraRise[p]!)) ??
+            (rollNote
+                ? (rollPair[s16 < 2 ? 0 : 1] == third
+                      ? thirdOver(chord)
+                      : keyRise(chord, rollPair[s16 < 2 ? 0 : 1]))
+                : riffStep);
+        if (looseBass(barOfBeat(barBeat.toDouble()))) {
+          rise = plainRise(chord, rise);
+        }
         hits.add(
           KickHit(
             t,
@@ -2136,13 +2168,7 @@ ZaagPlan planKicks(
             !rolling ? o.sidechain : (between ? 0 : o.sidechain * 0.6),
             bank: mapBank(bank),
             step: chord,
-            rise:
-                (extraRise[p] == null ? null : keyRise(chord, extraRise[p]!)) ??
-                (rollNote
-                    ? (rollPair[s16 < 2 ? 0 : 1] == third
-                          ? thirdOver(chord)
-                          : keyRise(chord, rollPair[s16 < 2 ? 0 : 1]))
-                    : riffStep),
+            rise: rise,
             hp: fake ? 180 : 0,
             lp: between
                 ? (o.tone.lowPassHz > 0
@@ -2615,11 +2641,11 @@ const mixRefs = <String, MixRef>{
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 3.18,
-    voiceDb: 0.70,
-    residueDb: -12.93,
-    restGapLu: -1.50,
-    limitDb: 0.96,
+    hitK: 2.97,
+    voiceDb: 1.32,
+    residueDb: -12.97,
+    restGapLu: -1.70,
+    limitDb: 0.83,
   ),
   'Hard': MixRef(
     KickKind.zaag,
@@ -2665,11 +2691,11 @@ const mixRefs = <String, MixRef>{
     KickKind.oldschool,
     KickPattern.straight,
     kickDb: 1.0,
-    hitK: 4.98,
-    voiceDb: 1.08,
-    residueDb: -12.95,
-    restGapLu: -2.07,
-    limitDb: 0.59,
+    hitK: 5.24,
+    voiceDb: 1.56,
+    residueDb: -12.20,
+    restGapLu: -2.06,
+    limitDb: 0.64,
   ),
   'Terror': MixRef(
     KickKind.zaag,
@@ -2695,11 +2721,11 @@ const mixRefs = <String, MixRef>{
     KickKind.slow,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 4.79,
-    voiceDb: 5.37,
-    residueDb: -12.97,
+    hitK: 4.84,
+    voiceDb: 4.84,
+    residueDb: -13.00,
     restGapLu: -2.20,
-    limitDb: 0.86,
+    limitDb: 0.89,
   ),
   'Zaagahton': MixRef(
     KickKind.slow,
@@ -2725,21 +2751,21 @@ const mixRefs = <String, MixRef>{
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 2.56,
-    voiceDb: 2.82,
-    residueDb: -10.09,
-    restGapLu: -0.56,
-    limitDb: 0.77,
+    hitK: 3.11,
+    voiceDb: 1.73,
+    residueDb: -11.66,
+    restGapLu: -1.10,
+    limitDb: 1.09,
   ),
   'Drops only': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: -2.0,
-    hitK: 0.93,
-    voiceDb: -0.57,
-    residueDb: -12.96,
-    restGapLu: -1.78,
-    limitDb: 1.14,
+    hitK: 0.84,
+    voiceDb: -0.84,
+    residueDb: -13.00,
+    restGapLu: -1.28,
+    limitDb: 1.15,
   ),
 };
 
