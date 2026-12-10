@@ -200,9 +200,10 @@ class _ZaagPageState extends State<ZaagPage> {
         'Auto uses the built-in kicks too (off: only your own sounds)',
       ),
       Text(
-        'Styles under 140 BPM (Slowtempo, Zaagahton, Downtempo) use slow '
-        'kicks: the built-in "Slow Kick" ones and any of yours with "slow" '
-        'in the name or in a "Slow" folder in the library.',
+        'Each style plays its own kind of kick (Kick type in Fine-tune): '
+        'zaag, slow (styles under 140 BPM), hardstyle, hardtekk or oldschool. '
+        'Your own kicks count as one kind when the name or a library folder '
+        'says "Slow", "Hardstyle", "Tekk" or "Oldschool"; others are zaag.',
         style: small,
       ),
       const SizedBox(height: 10),
@@ -369,6 +370,13 @@ class _ZaagPageState extends State<ZaagPage> {
                 KickAmount.whole => 'Whole song',
               },
               busy ? null : (v) => _z.update((o) => o.amount = v),
+            ),
+            _comboRow<KickKind>(
+              'Kick type',
+              o.kicks,
+              KickKind.values,
+              (k) => k.label,
+              busy ? null : (v) => _z.update((o) => o.kicks = v),
             ),
             _comboRow<KickPattern>(
               'Kick pattern',

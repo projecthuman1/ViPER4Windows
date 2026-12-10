@@ -98,6 +98,19 @@ enum Variation {
   const Variation(this.label);
 }
 
+/// Which kicks a style plays (built-in ones are named "Hardstyle Kick 07 G#").
+enum KickKind {
+  auto('Auto (by tempo: slow under 140 BPM, zaag above)'),
+  zaag('Zaag / uptempo'),
+  slow('Slow (long ringing tails)'),
+  hardstyle('Hardstyle'),
+  tekk('Hardtekk (short, punchy)'),
+  oldschool('Oldschool hardcore / gabber');
+
+  final String label;
+  const KickKind(this.label);
+}
+
 class ZaagOptions {
   double targetBpm;
 
@@ -125,6 +138,14 @@ class ZaagOptions {
   /// Lift of the song's voice range under the kicks, dB (0 = off).
   double vocalDb;
 
+  /// Which kicks play; [KickKind.auto] picks by [targetBpm].
+  KickKind kicks;
+
+  /// [kicks] with auto resolved: slow kicks under [slowKickBpm], else zaag.
+  KickKind get kickKind => kicks != KickKind.auto
+      ? kicks
+      : (targetBpm < slowKickBpm ? KickKind.slow : KickKind.zaag);
+
   ZaagOptions({
     this.targetBpm = 200,
     this.feel = TempoFeel.auto,
@@ -141,6 +162,7 @@ class ZaagOptions {
     this.ending = Ending.natural,
     this.variation = Variation.lively,
     this.vocalDb = 4,
+    this.kicks = KickKind.auto,
   });
 
   Map<String, dynamic> toJson() => {
@@ -159,6 +181,7 @@ class ZaagOptions {
     'ending': ending.name,
     'variation': variation.name,
     'vocalDb': vocalDb,
+    'kicks': kicks.name,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -198,6 +221,10 @@ class ZaagOptions {
       orElse: () => Variation.lively,
     ),
     vocalDb: ((j['vocalDb'] as num?)?.toDouble() ?? 4).clamp(0, 9),
+    kicks: KickKind.values.firstWhere(
+      (v) => v.name == j['kicks'],
+      orElse: () => KickKind.auto,
+    ),
   );
 }
 
@@ -504,7 +531,7 @@ ZaagPlan planKicks(
   ZaagOptions o, {
   int banks = 1,
   List<ZaagOptions> mix = const [],
-  int altBanks = 0,
+  Map<KickKind, int> otherBanks = const {},
 }) {
   final kb = a.beatSec / kicksPerBeat;
   // Blocks of 4 bars from the first downbeat, scored by loudness plus
@@ -626,7 +653,16 @@ ZaagPlan planKicks(
   double levelOf(int si) =>
       math.pow(10, (styleOf(si).kickDb - o.kickDb) / 20).toDouble();
 
-  final mainSlow = o.targetBpm < slowKickBpm;
+  // Banks: the main style's kicks first, then one pool per other kick kind
+  // the mix uses, in [otherBanks] order.
+  final mainKind = o.kickKind;
+  final poolStart = <KickKind, int>{};
+  var nextBank = banks;
+  for (final e in otherBanks.entries) {
+    if (e.key == mainKind || e.value <= 0) continue;
+    poolStart[e.key] = nextBank;
+    nextBank += e.value;
+  }
   final hits = <KickHit>[];
   final mutes = <Section>[]; // breath fills
   final sweeps = <Section>[]; // filter builds into drops
@@ -635,10 +671,11 @@ ZaagPlan planKicks(
     final k = kOf(si);
     final kb = a.beatSec / k;
     final o = styleOf(si); // this part's style (shadows the main one)
-    // A part whose style sits on the other side of [slowKickBpm] from the
-    // main style plays from the other kick pool (banks after the main ones).
-    final alt = altBanks > 0 && (o.targetBpm < slowKickBpm) != mainSlow;
-    int mapBank(int b) => alt ? banks + b % altBanks : b % math.max(1, banks);
+    // A part whose style plays another kind of kick plays from that pool.
+    final pool = poolStart[o.kickKind];
+    int mapBank(int b) => pool == null
+        ? b % math.max(1, banks)
+        : pool + b % otherBanks[o.kickKind]!;
     final sec = sections[si];
     final b0 = beatIndex(sec.start);
     final dropBank = o.variety == KickVariety.one ? 0 : si % banks;

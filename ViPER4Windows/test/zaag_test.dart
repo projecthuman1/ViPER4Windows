@@ -328,7 +328,14 @@ void main() {
         pattern: KickPattern.halfTime,
         kickDb: -6,
       );
-      final plan = planKicks(a, 2, main, mix: [slow], banks: 2, altBanks: 1);
+      final plan = planKicks(
+        a,
+        2,
+        main,
+        mix: [slow],
+        banks: 2,
+        otherBanks: {KickKind.slow: 1},
+      );
       int count(int bar) => plan.hits
           .where((h) => h.t >= a.barStart(bar) && h.t < a.barStart(bar + 1))
           .length;
@@ -554,6 +561,40 @@ void serviceJobTests() {
       isFalse,
     );
     expect(const ZaagKick(r'C:\k\Kick 01 F.wav', 'Kick 01 F', 5).slow, isFalse);
+  });
+
+  test('kick kinds: by name or library folder; styles pick theirs', () {
+    KickKind kind(String path) {
+      final name = path.split('\\').last.replaceAll('.wav', '');
+      return ZaagKick(path, name, 5).kind;
+    }
+
+    expect(kind(r'C:\k\Hardstyle Kick 07 G#.wav'), KickKind.hardstyle);
+    expect(kind(r'C:\k\Tekk Kick 02 G.wav'), KickKind.tekk);
+    expect(kind(r'C:\k\Oldschool Kick 11 A.wav'), KickKind.oldschool);
+    expect(kind(r'C:\k\Slow Kick 03 F#.wav'), KickKind.slow);
+    expect(kind(r'C:\k\Kick 45 F.wav'), KickKind.zaag);
+    expect(kind(r'C:\lib\Gabber\Thump A.wav'), KickKind.oldschool);
+    expect(kind(r'C:\lib\HardTekk\sub\Punch.wav'), KickKind.tekk);
+    expect(kind(r'C:\lib\Hardstyles\Punch.wav'), KickKind.zaag);
+
+    expect(ZaagOptions(targetBpm: 115).kickKind, KickKind.slow);
+    expect(ZaagOptions(targetBpm: 200).kickKind, KickKind.zaag);
+    expect(
+      ZaagOptions(targetBpm: 115, kicks: KickKind.hardstyle).kickKind,
+      KickKind.hardstyle,
+    );
+    KickKind preset(String name) {
+      final o = ZaagOptions();
+      zaagPresets.firstWhere((p) => p.name == name).apply(o);
+      return o.kickKind;
+    }
+
+    expect(preset('Hardstyle'), KickKind.hardstyle);
+    expect(preset('Hardtekk'), KickKind.tekk);
+    expect(preset('Oldschool hardcore'), KickKind.oldschool);
+    expect(preset('Slowtempo'), KickKind.slow);
+    expect(preset('Uptempo'), KickKind.zaag);
   });
 
   test('kick tuning stays where the tail is a note (37-69 Hz)', () {

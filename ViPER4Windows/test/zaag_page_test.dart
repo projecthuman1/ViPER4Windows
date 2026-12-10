@@ -31,6 +31,7 @@ void main() {
         ending: Ending.tapeStop,
         variation: Variation.wild,
         vocalDb: 8,
+        kicks: KickKind.tekk,
         sidechain: 0,
         builds: false,
         dropStops: false,
@@ -56,6 +57,7 @@ void main() {
       ending: Ending.lastKick,
       variation: Variation.subtle,
       vocalDb: 6,
+      kicks: KickKind.oldschool,
       sidechain: 0.4,
       builds: false,
     );

@@ -23,11 +23,32 @@ class ZaagKick {
   final bool builtIn; // comes with the app
   const ZaagKick(this.path, this.name, this.keyPc, {this.builtIn = false});
 
-  /// Made for slow styles ("Slow Kick 03 F#"): deeper, longer kicks for
-  /// 90-130 BPM. Also any kick in a "Slow" folder inside the kick library.
-  bool get slow =>
-      name.toLowerCase().contains('slow') ||
-      path.toLowerCase().contains(RegExp(r'[\\/]slow[\\/]'));
+  /// The kind of kick, by a word in its name ("Slow Kick 03 F#", "Hardstyle
+  /// Kick 12 F") or a folder of that name inside the kick library ("Slow",
+  /// "Hardstyle", "Tekk" / "Hardtekk", "Oldschool" / "Gabber" / "Hardcore").
+  /// Anything else is a zaag kick.
+  KickKind get kind {
+    final n = name.toLowerCase();
+    final dir = File(path).parent.path.toLowerCase();
+    for (final (kind, words) in _kindWords) {
+      for (final w in words) {
+        if (n.contains(w) || dir.contains(RegExp('[\\\\/]$w(?=[\\\\/]|\$)'))) {
+          return kind;
+        }
+      }
+    }
+    return KickKind.zaag;
+  }
+
+  static const _kindWords = [
+    (KickKind.slow, ['slow']),
+    (KickKind.hardstyle, ['hardstyle']),
+    (KickKind.tekk, ['hardtekk', 'tekk']),
+    (KickKind.oldschool, ['oldschool', 'old school', 'gabber', 'hardcore']),
+  ];
+
+  /// Made for slow styles: deeper, longer kicks for 90-130 BPM.
+  bool get slow => kind == KickKind.slow;
 
   bool get looksLikeKick {
     final n = name.toLowerCase();
@@ -267,8 +288,8 @@ Future<ZaagResult> runZaagify({
   step('Tuning the kicks', 0.6);
   // Kick pools: the kicks needing the least re-tuning for this song (within
   // 2 semitones of the best), in a song-dependent order so different songs
-  // get different kicks. Slow styles (under [slowKickBpm]) take the slow
-  // kicks, fast styles the rest; a style mix with both gets both pools.
+  // get different kicks. Each style plays its kind of kick (see
+  // [ZaagOptions.kickKind]); a style mix gets a pool per kind it uses.
   // Only the kicks that get picked are decoded (named kicks know their note;
   // unnamed ones are decoded to find it).
   final poolSize = o.variety == KickVariety.one ? 1 : 3;
@@ -290,12 +311,17 @@ Future<ZaagResult> runZaagify({
     return h;
   }
 
-  List<(ZaagKick, int?)> pick(bool slow) {
-    var from = [
-      for (final k in keyed)
-        if (k.$1.slow == slow) k,
-    ];
-    if (from.isEmpty) from = keyed; // no kicks of that kind: use any
+  List<(ZaagKick, int?)> pick(KickKind kind) {
+    // No kicks of that kind: the nearest kind that has some, else any.
+    var from = <(ZaagKick, int?)>[];
+    for (final k in [kind, ..._kickFallback[kind]!]) {
+      from = [
+        for (final e in keyed)
+          if (e.$1.kind == k) e,
+      ];
+      if (from.isNotEmpty) break;
+    }
+    if (from.isEmpty) from = keyed;
     final best = from.map(dist).reduce(math.min);
     return ([
           for (final k in from)
@@ -305,13 +331,14 @@ Future<ZaagResult> runZaagify({
         .toList();
   }
 
-  final mainSlow = o.targetBpm < slowKickBpm;
-  final mainPool = pick(mainSlow);
-  final altPool = mix.any((m) => (m.targetBpm < slowKickBpm) != mainSlow)
-      ? pick(!mainSlow)
-      : <(ZaagKick, int?)>[];
+  final mainPool = pick(o.kickKind);
+  final otherPools = <KickKind, List<(ZaagKick, int?)>>{
+    for (final m in mix)
+      if (m.kickKind != o.kickKind) m.kickKind: pick(m.kickKind),
+  };
   final chosen = <(ZaagKick, Float32List, int?)>[
-    for (final k in [...mainPool, ...altPool]) (k.$1, await raw(k.$1), k.$2),
+    for (final k in [...mainPool, ...otherPools.values.expand((p) => p)])
+      (k.$1, await raw(k.$1), k.$2),
   ];
 
   // One prepared copy per kick and pitch, made on first use. Each hit plays
@@ -346,7 +373,7 @@ Future<ZaagResult> runZaagify({
     tp.kicksPerBeat,
     o,
     banks: mainPool.length,
-    altBanks: altPool.length,
+    otherBanks: {for (final e in otherPools.entries) e.key: e.value.length},
     mix: mix,
   );
   step('Mixing and mastering', 0.7);
@@ -789,6 +816,16 @@ class ZaagService extends ChangeNotifier {
   }
 }
 
+/// Kinds to fall back on, nearest first, when there are no kicks of a kind.
+const _kickFallback = <KickKind, List<KickKind>>{
+  KickKind.auto: [KickKind.zaag],
+  KickKind.zaag: [KickKind.hardstyle],
+  KickKind.slow: [KickKind.zaag],
+  KickKind.hardstyle: [KickKind.zaag],
+  KickKind.tekk: [KickKind.oldschool, KickKind.hardstyle, KickKind.zaag],
+  KickKind.oldschool: [KickKind.tekk, KickKind.hardstyle, KickKind.zaag],
+};
+
 // ---------------------------------------------------------------- presets
 
 class ZaagPreset {
@@ -814,6 +851,7 @@ void Function(ZaagOptions) _style({
   Ending ending = Ending.natural,
   Variation variation = Variation.lively,
   double vocalDb = 4,
+  KickKind kicks = KickKind.auto,
 }) =>
     (o) => o
       ..targetBpm = bpm
@@ -830,7 +868,8 @@ void Function(ZaagOptions) _style({
       ..fills = fills
       ..ending = ending
       ..variation = variation
-      ..vocalDb = vocalDb;
+      ..vocalDb = vocalDb
+      ..kicks = kicks;
 
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
@@ -871,8 +910,35 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Hardstyle',
-    '150 BPM, a kick on every beat, the song close to its own speed.',
-    _style(bpm: 150, kickDb: 1, sidechain: 0.6),
+    '150 BPM hardstyle kicks on every beat, the song close to its own speed.',
+    _style(bpm: 150, kickDb: 1, sidechain: 0.6, kicks: KickKind.hardstyle),
+  ),
+  ZaagPreset(
+    'Hardtekk',
+    '160 BPM hardtekk: short, punchy kicks on every beat through the whole '
+        'song, lots of fills.',
+    _style(
+      bpm: 160,
+      amount: KickAmount.whole,
+      kickDb: 1,
+      sidechain: 0.65,
+      variety: KickVariety.perPhrase,
+      fills: Fills.lots,
+      kicks: KickKind.tekk,
+    ),
+  ),
+  ZaagPreset(
+    'Oldschool hardcore',
+    '180 BPM gabber: distorted 909-style kicks on every beat through the '
+        'whole song.',
+    _style(
+      bpm: 180,
+      amount: KickAmount.whole,
+      kickDb: 1,
+      sidechain: 0.65,
+      variety: KickVariety.perPhrase,
+      kicks: KickKind.oldschool,
+    ),
   ),
   ZaagPreset(
     'Slowtempo',
