@@ -1162,6 +1162,18 @@ ZaagPlan planKicks(
     return aboveD1(chord, rise);
   }
 
+  // A build, dive or roll kick at song beat [pos] before a drop at beat
+  // [drop] plays the drop's chord [target], unless that would rub against
+  // the bar it sounds in (a semitone, tritone or major 7th from the bar's
+  // own chord): then it plays the bar's chord. The last kick beat before
+  // the drop ([lastKick] song beats) always leads into the drop's note.
+  int buildStep(int target, double pos, double drop, double lastKick) {
+    if (pos >= drop - lastKick - 1e-9) return target;
+    final c = chordStep(barOfBeat(pos));
+    final d = ((target - c) % 12 + 12) % 12;
+    return d == 1 || d == 6 || d == 11 ? c : target;
+  }
+
   // The chord's third in the key: major if the key has it, else minor.
   int thirdOver(int chord) => inKey(chord + 4) ? 4 : 3;
 
@@ -1322,11 +1334,14 @@ ZaagPlan planKicks(
           // Walks down the song's key from the fourth to just under the
           // drop's note (higher would fold an octave down on some notes,
           // see [kickTuningWithRise], and break the line).
-          final fall = keyFall(target, 5, 8, under: true);
+          final falls = <int, List<int>>{};
           final diveBeats = math.min(4.0, rollBeats);
           for (var q = 0.0; q < rollBeats - 1e-9;) {
-            final t = beatTime(b0 + (q - rollBeats - gap) / k);
+            final pos = b0 + (q - rollBeats - gap) / k;
+            final t = beatTime(pos);
             final inDive = q >= rollBeats - diveBeats - 1e-9;
+            final s = buildStep(target, pos, b0.toDouble(), 1 / k);
+            final fall = falls[s] ??= keyFall(s, 5, 8, under: true);
             if (t >= 0 && t >= prevEnd + 1e-3) {
               if (inDive) {
                 final n = ((q - (rollBeats - diveBeats)) * 2).round();
@@ -1340,7 +1355,7 @@ ZaagPlan planKicks(
                     0,
                     o.sidechain * 0.5,
                     bank: mapBank(dropBank),
-                    step: target,
+                    step: s,
                     rise: fall[n.clamp(0, 7)],
                     lp: u < 0.3
                         ? toneLp
@@ -1357,7 +1372,7 @@ ZaagPlan planKicks(
                     0,
                     o.sidechain * 0.5,
                     bank: mapBank(dropBank),
-                    step: target,
+                    step: s,
                     hp: 120,
                     lp: toneLp,
                   ),
@@ -1369,7 +1384,8 @@ ZaagPlan planKicks(
         }
         for (var q = 0.0; !dive && q < rollBeats - 1e-9;) {
           final f = q / rollBeats;
-          final t = beatTime(b0 + (q - rollBeats - gap) / k);
+          final pos = b0 + (q - rollBeats - gap) / k;
+          final t = beatTime(pos);
           if (t >= 0 && t >= prevEnd + 1e-3) {
             final u = (q / (rollBeats - 0.5)).clamp(0.0, 1.0);
             final double gain, hp, lp;
@@ -1399,7 +1415,7 @@ ZaagPlan planKicks(
                 0,
                 o.sidechain * 0.5,
                 bank: mapBank(dropBank),
-                step: target,
+                step: buildStep(target, pos, b0.toDouble(), 1 / k),
                 rise: (-(rollBars >= 8 ? 7 : 5) * (1 - u)).round(),
                 hp: hp,
                 lp: lp,
@@ -1521,7 +1537,8 @@ ZaagPlan planKicks(
       }
       final target = chordStep(barOfBeat(b0.toDouble()));
       for (var p = 0; p < pattern.length; p++) {
-        final t = beatTime(b0 + (pattern[p] - 8) / k);
+        final pos = b0 + (pattern[p] - 8) / k;
+        final t = beatTime(pos);
         if (t < 0) continue;
         final gain = (0.35 + 0.5 * pattern[p] / 7.25) * level;
         final rise = ((pattern[p] / 7.25 - 1) * 5).round();
@@ -1532,7 +1549,7 @@ ZaagPlan planKicks(
             0,
             o.sidechain * 0.5,
             bank: mapBank(dropBank),
-            step: target,
+            step: buildStep(target, pos, b0.toDouble(), 1 / k),
             rise: rise,
             lp: o.tone.lowPassHz,
           ),
