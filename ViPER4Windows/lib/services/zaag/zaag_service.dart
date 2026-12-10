@@ -287,6 +287,9 @@ Float32List _monoHalf(Float32List stereo) {
 String speedFilter(double speed, [double semitones = 0]) {
   final parts = <String>[];
   var rest = speed;
+  // The plan decides on the exact ratio; the filter follows it, so a tiny
+  // rate-rounding error never adds a stretch the plan doesn't align for.
+  final stretch = needsAtempo(speed / math.pow(2, semitones / 12));
   if (semitones != 0) {
     final rate = (zaagSampleRate * math.pow(2, semitones / 12)).round();
     // Resample first: asetrate scales whatever rate comes in.
@@ -296,7 +299,7 @@ String speedFilter(double speed, [double semitones = 0]) {
     // The rounded rate is the real speed-up of this stage.
     rest = speed * zaagSampleRate / rate;
   }
-  if (needsAtempo(rest)) parts.add('atempo=${rest.toStringAsFixed(5)}');
+  if (stretch) parts.add('atempo=${rest.toStringAsFixed(5)}');
   return parts.isEmpty ? 'anull' : parts.join(',');
 }
 

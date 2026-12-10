@@ -223,6 +223,14 @@ void main() {
       );
       expect(TempoPlan(1.5, 1, 12 * log2(1.5)).stretches, isFalse);
     });
+
+    test('a pure resample never gets a stray stretch (slow speeds too)', () {
+      for (var s = 0.5; s <= 2.0; s += 0.00037) {
+        final st = 12 * log2(s);
+        expect(speedFilter(s, st), isNot(contains('atempo')), reason: '$s');
+        expect(TempoPlan(s, 1, st).stretches, isFalse);
+      }
+    });
   });
 
   group('kick tempo range', () {

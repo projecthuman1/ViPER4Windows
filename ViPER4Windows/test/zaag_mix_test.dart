@@ -60,6 +60,22 @@ void main() {
 
     expect(y.length, closeTo(x.length, 8));
     expect(rms(y), closeTo(rms(x), 0.1));
+    // The attack starts where it did: no step from the DC removal.
+    expect(y[0].abs(), lessThan(0.01));
+    // ... and rises as smoothly as the kick itself.
+    double steepest(Float32List v) {
+      var m = 0.0;
+      for (var i = 1; i < 0.03 * sr; i++) {
+        m = math.max(m, (v[2 * i] - v[2 * i - 2]).abs());
+      }
+      return m;
+    }
+
+    double peak(Float32List v) => v.fold(0.0, (m, e) => math.max(m, e.abs()));
+    expect(
+      steepest(y) / peak(y),
+      lessThan(1.1 * steepest(x) / peak(x)),
+    );
   });
 
   final kickDir = Directory(

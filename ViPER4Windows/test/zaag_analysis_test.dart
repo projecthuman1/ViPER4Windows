@@ -18,6 +18,8 @@ Float32List fourOnTheFloor(
   double offset = 0.3,
   double hat = 0.1,
   List<double>? beatTimes,
+  bool hat16 = false,
+  double roll = 0,
 }) {
   final n = (seconds * _sr).round();
   final x = Float32List(n);
@@ -31,7 +33,16 @@ Float32List fourOnTheFloor(
       x[s0 + i] += 0.7 * math.exp(-t * 18) * math.sin(2 * math.pi * 55 * t);
     }
     final gap = b + 1 < times.length ? times[b + 1] - times[b] : beat;
-    for (final h in [0.0, gap / 2]) {
+    // A rolling bass: a lower hit on each 16th after the kick.
+    for (var q = 1; q < 4 && roll > 0; q++) {
+      final r0 = ((times[b] + gap * q / 4) * _sr).round();
+      for (var i = 0; i < 0.06 * _sr && r0 + i < n; i++) {
+        final t = i / _sr;
+        x[r0 + i] += roll * math.exp(-t * 40) * math.sin(2 * math.pi * 55 * t);
+      }
+    }
+    for (final h
+        in hat16 ? [0.0, gap / 4, gap / 2, gap * 3 / 4] : [0.0, gap / 2]) {
       final h0 = ((times[b] + h) * _sr).round();
       for (var i = 0; i < 0.04 * _sr && h0 + i < n; i++) {
         x[h0 + i] += hat * math.exp(-i / _sr * 90) * (rnd.nextDouble() * 2 - 1);
@@ -89,6 +100,27 @@ void main() {
       }
       expect(wrong, isEmpty);
     }, timeout: const Timeout(Duration(minutes: 5)));
+
+    // A hit on every 16th fits a beat every 3rd 16th (4:3) as well as the
+    // real one; only the real beats sit on the kicks.
+    for (final (bpm, hat16, roll) in [
+      (128.0, true, 0.0),
+      (90.0, true, 0.0),
+      (140.0, true, 0.0),
+      (145.0, false, 0.3),
+      (128.0, true, 0.3),
+    ]) {
+      test(
+        '16th hits at $bpm BPM (hats $hat16, roll $roll) keep the tempo',
+        () {
+          final found = analyze(
+            fourOnTheFloor(bpm, hat: 0.25, hat16: hat16, roll: roll),
+            _sr,
+          ).bpm;
+          expect(sameFamily(found, bpm), isTrue, reason: 'found $found');
+        },
+      );
+    }
 
     test('a hint skips the check (the user knows best)', () {
       // 110 is a 2:3 error for this song, but a hint keeps it.

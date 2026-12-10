@@ -932,7 +932,10 @@ double lockOnHalf(
 /// tracked beats). The best one replaces [bpm0] only when it fits clearly
 /// better (1.2 times) and its beats are locked onto the hits in at least as
 /// many windows ([beatLock]): the fit alone can't always tell a real tempo
-/// from its 4:3 neighbour, the lock can. Octave choices (half or double)
+/// from its 4:3 neighbour, the lock can. Its beats must also land on hits
+/// about as strong as [bpm0]'s do (90 %): with a hit on every 16th (16th
+/// hats, a rolling bass) every 3rd 16th fits as well as every 4th, but
+/// only the real beats sit on the kicks. Octave choices (half or double)
 /// are left to [estimateTempo] and the tempo plan. Returns the tempo to
 /// use: [bpm0] or the better candidate.
 double checkTempoFamily(
@@ -944,7 +947,17 @@ double checkTempoFamily(
 ) {
   final peaks = onsetPeaks(env, frameSec, frameOffset);
   if (peaks.length < 8) return bpm0;
-  (double fit, double lock) score(double bpm) {
+  // Mean onset strength on [beats].
+  double onBeat(List<double> beats) {
+    if (beats.isEmpty) return 0;
+    var s = 0.0;
+    for (final t in beats) {
+      s += _envMax(env, t, 0.012, frameSec, frameOffset);
+    }
+    return s / beats.length;
+  }
+
+  (double fit, double lock, double on) score(double bpm) {
     final (grid, tracked) = _candidateBeats(
       env,
       frameSec,
@@ -953,30 +966,40 @@ double checkTempoFamily(
       duration,
     );
     final beatSec = 60 / bpm;
+    final fitG = gridFit(grid, peaks);
+    final fitT = gridFit(tracked, peaks);
     return (
-      math.max(gridFit(grid, peaks), gridFit(tracked, peaks)),
+      math.max(fitG, fitT),
       math.max(
         beatLock(grid, beatSec, env, frameSec, frameOffset),
         beatLock(tracked, beatSec, env, frameSec, frameOffset),
       ),
+      onBeat(fitG >= fitT ? grid : tracked),
     );
   }
 
-  final (baseFit, baseLock) = score(bpm0);
+  final (baseFit, baseLock, baseOn) = score(bpm0);
   var best = bpm0;
   var bestFit = double.negativeInfinity;
   var bestLock = 0.0;
+  var bestOn = 0.0;
   for (final r in const [3 / 2, 2 / 3, 4 / 3, 3 / 4]) {
     final c = bpm0 * r;
     if (c < 60 || c > 200) continue;
-    final (fit, lock) = score(c);
+    final (fit, lock, on) = score(c);
     if (fit > bestFit) {
       bestFit = fit;
       bestLock = lock;
+      bestOn = on;
       best = c;
     }
   }
-  if (best != bpm0 && bestFit >= 1.2 * baseFit && bestLock >= baseLock) {
+  // With no locked window at all the lock can't vouch for either tempo.
+  if (best != bpm0 &&
+      bestFit >= 1.2 * baseFit &&
+      bestLock >= baseLock &&
+      (baseLock > 0 || bestLock > 0) &&
+      bestOn >= 0.9 * baseOn) {
     return best;
   }
   return bpm0;

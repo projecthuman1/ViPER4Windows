@@ -825,8 +825,12 @@ Float32List _removeDc(Float32List stereo, int start) {
     for (var n = 0; n < frames; n++) {
       sum[n + 1] = sum[n] + box[n];
     }
+    // Faded in over the first 30 ms: at the very start the "mean" is the
+    // attack's own first half-cycle, and taking it off would put a step
+    // there. The DC offsets this is for sit in the tail.
     for (var n = 0; n < frames; n++) {
-      out[2 * n + c] = x[n] - boxMean(n);
+      final ramp = math.min(1.0, n / (2 * half));
+      out[2 * n + c] = x[n] - boxMean(n) * ramp;
     }
   }
   return out;
@@ -1690,11 +1694,28 @@ ZaagPlan planKicks(
           // see [kickTuningWithRise], and break the line).
           final falls = <int, List<int>>{};
           final diveBeats = math.min(4.0, rollBeats);
+          // The falling line keeps one chord: the drop's, unless it rubs
+          // against a bar the dive sounds in, then one of those bars'
+          // chords that fits both. (Switching half way would break the
+          // line.) Only if none fits does each kick follow its own bar.
+          bool rubs(int x, int y) =>
+              const {1, 6, 11}.contains(((x - y) % 12 + 12) % 12);
+          final c1 = chordStep(barOfBeat(b0 - (diveBeats + gap) / k));
+          final c2 = chordStep(barOfBeat(b0 - gap / k - 1e-6));
+          int? diveStep;
+          for (final c in [target, c1, c2]) {
+            if (!rubs(c, c1) && !rubs(c, c2)) {
+              diveStep = c;
+              break;
+            }
+          }
           for (var q = 0.0; q < rollBeats - 1e-9;) {
             final pos = b0 + (q - rollBeats - gap) / k;
             final t = beatTime(pos);
             final inDive = q >= rollBeats - diveBeats - 1e-9;
-            final s = buildStep(target, pos, b0.toDouble(), 1 / k);
+            final s = inDive && diveStep != null
+                ? diveStep
+                : buildStep(target, pos, b0.toDouble(), 1 / k);
             final fall = falls[s] ??= keyFall(s, 5, 8, under: true);
             if (t >= 0 && t >= prevEnd + 1e-3) {
               if (inDive) {
@@ -2641,40 +2662,40 @@ const mixRefs = <String, MixRef>{
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 2.97,
-    voiceDb: 1.32,
+    hitK: 2.98,
+    voiceDb: 1.28,
     residueDb: -12.97,
     restGapLu: -1.70,
-    limitDb: 0.83,
+    limitDb: 0.80,
   ),
   'Hard': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 2.0,
     hitK: 5.48,
-    voiceDb: 4.67,
+    voiceDb: 4.63,
     residueDb: -13.00,
-    restGapLu: -0.86,
-    limitDb: 0.48,
+    restGapLu: -0.85,
+    limitDb: 0.46,
   ),
   'Raw uptempo': MixRef(
     KickKind.zaag,
     KickPattern.gallop,
     kickDb: 1.0,
-    hitK: 4.58,
-    voiceDb: 3.52,
+    hitK: 4.59,
+    voiceDb: 3.49,
     residueDb: -12.93,
-    restGapLu: -0.16,
-    limitDb: 0.61,
+    restGapLu: -0.14,
+    limitDb: 0.58,
   ),
   'Hardstyle': MixRef(
     KickKind.hardstyle,
     KickPattern.straight,
     kickDb: 1.0,
     hitK: 3.84,
-    voiceDb: 5.79,
+    voiceDb: 5.80,
     residueDb: -13.00,
-    restGapLu: -1.34,
+    restGapLu: -1.33,
     limitDb: 0.82,
   ),
   'Hardtekk': MixRef(
@@ -2692,9 +2713,9 @@ const mixRefs = <String, MixRef>{
     KickPattern.straight,
     kickDb: 1.0,
     hitK: 5.24,
-    voiceDb: 1.56,
+    voiceDb: 1.57,
     residueDb: -12.20,
-    restGapLu: -2.06,
+    restGapLu: -2.05,
     limitDb: 0.64,
   ),
   'Terror': MixRef(
@@ -2702,29 +2723,29 @@ const mixRefs = <String, MixRef>{
     KickPattern.roll,
     kickDb: 1.0,
     hitK: 6.22,
-    voiceDb: 3.05,
+    voiceDb: 3.02,
     residueDb: -13.00,
-    restGapLu: -1.70,
-    limitDb: 1.20,
+    restGapLu: -1.72,
+    limitDb: 1.03,
   ),
   'Switch-up': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 1.0,
-    hitK: 4.61,
-    voiceDb: 1.47,
+    hitK: 4.60,
+    voiceDb: 1.37,
     residueDb: -13.00,
     restGapLu: -1.19,
-    limitDb: 0.90,
+    limitDb: 0.85,
   ),
   'Slowtempo': MixRef(
     KickKind.slow,
     KickPattern.straight,
     kickDb: 0.0,
     hitK: 4.84,
-    voiceDb: 4.84,
+    voiceDb: 4.81,
     residueDb: -13.00,
-    restGapLu: -2.20,
+    restGapLu: -2.21,
     limitDb: 0.89,
   ),
   'Zaagahton': MixRef(
@@ -2732,9 +2753,9 @@ const mixRefs = <String, MixRef>{
     KickPattern.dembow,
     kickDb: 0.0,
     hitK: 4.65,
-    voiceDb: 5.26,
+    voiceDb: 5.23,
     residueDb: -13.00,
-    restGapLu: -2.13,
+    restGapLu: -2.14,
     limitDb: 0.89,
   ),
   'Downtempo': MixRef(
@@ -2742,30 +2763,30 @@ const mixRefs = <String, MixRef>{
     KickPattern.halfTime,
     kickDb: -1.0,
     hitK: 4.13,
-    voiceDb: 5.05,
+    voiceDb: 5.03,
     residueDb: -13.00,
-    restGapLu: -1.66,
-    limitDb: 1.11,
+    restGapLu: -1.18,
+    limitDb: 1.12,
   ),
   'Sped up': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 3.11,
-    voiceDb: 1.73,
+    hitK: 3.16,
+    voiceDb: 1.72,
     residueDb: -11.66,
-    restGapLu: -1.10,
-    limitDb: 1.09,
+    restGapLu: -1.11,
+    limitDb: 1.05,
   ),
   'Drops only': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: -2.0,
-    hitK: 0.84,
-    voiceDb: -0.84,
+    hitK: 0.86,
+    voiceDb: -0.88,
     residueDb: -13.00,
     restGapLu: -1.28,
-    limitDb: 1.15,
+    limitDb: 1.12,
   ),
 };
 
@@ -3588,8 +3609,23 @@ RenderStats renderZaag(
   for (final (a, b) in secSpans) {
     part.fillRange(math.max(0, a), math.min(b, frames), 1);
   }
+  // Only what the output keeps counts: not an outro the ending cuts off
+  // (tape stop, last kick) or fades out (see step 5).
+  final endT0 = plan.endTime;
+  final restEnd = switch (o.ending) {
+    Ending.fade => math.max(
+      0,
+      ((frames / sr - math.min(plan.barSec * 8, frames / sr * 0.3)) * sr)
+          .round(),
+    ),
+    Ending.tapeStop || Ending.lastKick when endT0 != null => math.min(
+      frames,
+      (endT0 * sr).round(),
+    ),
+    _ => frames,
+  };
   var restFrames = 0;
-  for (var i = 0; i < frames; i++) {
+  for (var i = 0; i < restEnd; i++) {
     if (part[i] == 0 && rest != null && rest[i] >= 0.999) {
       part[i] = 2;
       restFrames++;
@@ -3618,11 +3654,15 @@ RenderStats renderZaag(
       final c = (ref.restGapLu - gap).clamp(-3.0 - restCorr, 4.0 - restCorr);
       if (round > 0 && c.abs() < 0.2) break;
       restCorr += c;
+      // The music only: the kicks already in it (build rolls and pickups
+      // sit outside the kick sections) keep their level.
       final g = math.pow(10, c / 20).toDouble() - 1;
       for (var i = 0; i < frames; i++) {
         final m = 1 + g * rest[i];
-        music[2 * i] *= m;
-        music[2 * i + 1] *= m;
+        if (m == 1) continue;
+        final k = kickGain * (m - 1);
+        music[2 * i] = music[2 * i] * m - kickTrack[2 * i] * k;
+        music[2 * i + 1] = music[2 * i + 1] * m - kickTrack[2 * i + 1] * k;
       }
     }
   }
