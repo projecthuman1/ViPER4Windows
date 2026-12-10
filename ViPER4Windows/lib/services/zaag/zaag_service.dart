@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
 const _log = AppLogger('Zaag');
@@ -76,6 +77,28 @@ class ZaagResult {
   final List<double> kickTimes; // seconds, in the output
   final bool steadyTempo; // false: kicks follow a drifting (live) tempo
   final double alignShiftMs; // timing fix applied after time-stretching
+
+  // For the editor: everything needed to plan the edit again without
+  // rendering (see [planKicks]), and a picture of the result.
+  final String input;
+
+  /// The analysis the kicks were planned on (after speed and alignment).
+  final Map<String, dynamic>? analysis;
+  final Map<String, dynamic>? options;
+  final List<Map<String, dynamic>> mix;
+  final int banks; // kicks in the main pool
+  final Map<String, int> otherBanks; // KickKind name -> kicks in that pool
+  final List<String> bankNames; // kick name per bank
+
+  /// Output loudness, dB per [envelopeStep] seconds.
+  final List<double> envelope;
+  static const envelopeStep = 0.05;
+
+  /// The editor changes this was made with (null: none).
+  final Map<String, dynamic>? editsJson;
+
+  /// Changes were given but didn't fit the song (so they were not used).
+  final bool editsIgnored;
   const ZaagResult({
     required this.output,
     required this.songBpm,
@@ -94,6 +117,16 @@ class ZaagResult {
     this.kickTimes = const [],
     this.steadyTempo = true,
     this.alignShiftMs = 0,
+    this.input = '',
+    this.analysis,
+    this.options,
+    this.mix = const [],
+    this.banks = 1,
+    this.otherBanks = const {},
+    this.bankNames = const [],
+    this.envelope = const [],
+    this.editsJson,
+    this.editsIgnored = false,
   });
 }
 
@@ -248,6 +281,7 @@ Future<ZaagResult> runZaagify({
   required ZaagOptions o,
   List<ZaagOptions> mix = const [],
   void Function(String step, double fraction)? progress,
+  ZaagEdits? edits,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -351,18 +385,12 @@ Future<ZaagResult> runZaagify({
   Float32List kickFor(KickHit h) {
     final k = chosen[h.bank % chosen.length];
     final note = (a0.key.root + h.step + 12) % 12;
-    final double semis;
-    if (k.$3 == null) {
-      var s = pitchShift + h.rise;
-      if (s > 13) s -= 12;
-      semis = s;
-    } else {
-      semis = kickTuningWithRise(
-        k.$3!,
-        kickTuning(k.$3!, note, pitchShift),
-        h.rise,
-      );
-    }
+    final semis = kickSemis(
+      kickPc: k.$3,
+      notePc: note,
+      pitchShift: pitchShift,
+      h: h,
+    );
     return cache.putIfAbsent(
       '${h.bank % chosen.length}:${semis.toStringAsFixed(3)}',
       () => prepareKick(k.$2, semis),
@@ -370,6 +398,8 @@ Future<ZaagResult> runZaagify({
   }
 
   step('Placing the kicks', 0.65);
+  // The editor's changes, if they were made for this song as analysed.
+  final ed = edits != null && edits.fits(input, a.bars ~/ 4) ? edits : null;
   final plan = planKicks(
     a,
     tp.kicksPerBeat,
@@ -377,6 +407,7 @@ Future<ZaagResult> runZaagify({
     banks: mainPool.length,
     otherBanks: {for (final e in otherPools.entries) e.key: e.value.length},
     mix: mix,
+    edits: ed,
   );
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(music, zaagSampleRate, plan, kickFor, o);
@@ -393,18 +424,21 @@ Future<ZaagResult> runZaagify({
       .split(RegExp(r'[\\/]'))
       .last
       .replaceAll(RegExp(r'\.[^.]+$'), '');
+  // Saved next to the output first, then put in its place: a remake
+  // overwrites the edit only once the new one is complete.
+  final tmp = '$output.part.mp3';
   Future<void> save() => encodeFile(
     ffmpeg,
     Float32List.sublistView(music, 0, stats.frames * 2),
     zaagSampleRate,
-    output,
+    tmp,
     title: '$base (Zaag Edit)',
     metadataFrom: input,
   );
   await save();
   // MP3 encoding can push loud, dense mixes over 0 dBFS between samples.
   // Measure the saved file and, if needed, turn it down and save again.
-  final peak = await measureTruePeak(ffmpeg, output);
+  final peak = await measureTruePeak(ffmpeg, tmp);
   if (peak != null && peak > -0.5) {
     step('Saving (level fix)', 0.95);
     final g = math.pow(10, (-0.8 - peak) / 20).toDouble();
@@ -413,6 +447,28 @@ Future<ZaagResult> runZaagify({
     }
     await save();
   }
+  try {
+    final out = File(output);
+    if (out.existsSync()) out.deleteSync();
+    File(tmp).renameSync(output);
+  } on FileSystemException {
+    try {
+      File(tmp).deleteSync();
+    } on FileSystemException {
+      // left behind; harmless
+    }
+    throw StateError(
+      'Could not replace the edit: close it in your music player and try '
+      'again.',
+    );
+  }
+  // Output loudness for the editor's waveform.
+  final envelope = loudnessDb(
+    music,
+    zaagSampleRate,
+    stats.frames,
+    step: ZaagResult.envelopeStep,
+  );
   step('Done', 1);
   return ZaagResult(
     output: output,
@@ -434,6 +490,18 @@ Future<ZaagResult> runZaagify({
     kickTimes: [for (final h in plan.hits) h.t],
     steadyTempo: a.steady,
     alignShiftMs: shiftMs,
+    input: input,
+    analysis: a.toJson(),
+    options: o.toJson(),
+    mix: [for (final m in mix) m.toJson()],
+    banks: mainPool.length,
+    otherBanks: {
+      for (final e in otherPools.entries) e.key.name: e.value.length,
+    },
+    bankNames: [for (final c in chosen) c.$1.name],
+    envelope: envelope,
+    editsJson: ed?.toJson(),
+    editsIgnored: edits != null && ed == null,
   );
 }
 
@@ -450,6 +518,7 @@ Future<ZaagResult> runZaagifyInBackground({
   required ZaagOptions options,
   List<ZaagOptions> mix = const [],
   required SendPort progress,
+  Map<String, dynamic>? edits,
 }) {
   final kickData = [
     for (final k in kicks) [k.path, k.name, k.keyPc],
@@ -468,8 +537,18 @@ Future<ZaagResult> runZaagifyInBackground({
       o: ZaagOptions.fromJson(opts),
       mix: [for (final m in mixJson) ZaagOptions.fromJson(m)],
       progress: (s, f) => progress.send([s, f]),
+      edits: _editsFrom(edits),
     ),
   );
+}
+
+ZaagEdits? _editsFrom(Map<String, dynamic>? j) {
+  if (j == null) return null;
+  try {
+    return ZaagEdits.fromJson(j);
+  } on FormatException {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------- service
@@ -755,10 +834,51 @@ class ZaagService extends ChangeNotifier {
     }
   }
 
-  Future<void> zaagify(String song) async {
+  // ------------------------------------------------------------ editor
+
+  /// The editor's changes for the current result (kept in memory only).
+  ZaagEdits? edits;
+
+  /// The editor is folded away.
+  bool editorCollapsed = false;
+
+  /// The running job re-renders the edit in place (the editor stays).
+  bool remaking = false;
+
+  /// A one-off note for the editor (e.g. changes were reset).
+  String? editsNote;
+
+  /// Called before a job starts (the editor stops playback and lets go of
+  /// the file it may overwrite).
+  Future<void> Function()? beforeJob;
+
+  List<ZaagOptions> get sectionStyles => _sectionStyles;
+
+  void setEdits(ZaagEdits? e) {
+    edits = e;
+    notifyListeners();
+  }
+
+  /// Renders the current edit again with the editor's changes and the
+  /// current settings, over the same file.
+  Future<void> remake() async {
+    final r = result;
+    if (r == null) return;
+    await zaagify(r.input, output: r.output, keepEdits: true);
+  }
+
+  /// Makes a zaag edit of [song]. [output]: a file to (over)write instead of
+  /// a new one next to the song. [keepEdits]: use the editor's changes
+  /// (when it is the same song).
+  Future<void> zaagify(
+    String song, {
+    String? output,
+    bool keepEdits = false,
+  }) async {
     final input = song;
-    this.input = song;
     if (busy) return;
+    if (!keepEdits || edits?.input != song) edits = null;
+    this.input = song;
     final kicks = _kicksForJob;
     if (kicks.isEmpty) {
       error = 'Choose a folder with your kicks first.';
@@ -767,7 +887,11 @@ class ZaagService extends ChangeNotifier {
     }
     busy = true;
     error = null;
-    result = null;
+    remaking = output != null && result != null;
+    if (!remaking) {
+      result = null;
+      editorCollapsed = false;
+    }
     step = 'Starting';
     progress = 0;
     notifyListeners();
@@ -783,21 +907,29 @@ class ZaagService extends ChangeNotifier {
     final send = port.sendPort;
     final ffmpeg = ffmpegPath;
     final opts = ZaagOptions.fromJson(options.toJson());
-    final output = outputFor(input);
+    final out = output ?? outputFor(input);
+    final editsJson = edits?.toJson();
     try {
+      await beforeJob?.call();
       if (!File(ffmpeg).existsSync()) {
         throw StateError('ffmpeg is missing (reinstall ViPER4Windows).');
       }
       result = await runZaagifyInBackground(
         ffmpeg: ffmpeg,
         input: input,
-        output: output,
+        output: out,
         kicks: kicks,
         options: opts,
         mix: _sectionStyles,
         progress: send,
+        edits: editsJson,
       );
       final r = result!;
+      if (r.editsIgnored) {
+        edits = null;
+        editsNote =
+            'Your changes did not fit this version of the song and were reset.';
+      }
       _log.info(
         'zaagified "$input": song ${r.songBpm.toStringAsFixed(1)} BPM, '
         'kicks ${r.kickBpm.toStringAsFixed(1)} BPM (speed '
@@ -814,6 +946,7 @@ class ZaagService extends ChangeNotifier {
       await sub.cancel();
       port.close();
       busy = false;
+      remaking = false;
       notifyListeners();
     }
   }

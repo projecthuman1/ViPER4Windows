@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
 
 enum KickAmount {
   drops('Drops only'),
@@ -469,6 +470,10 @@ class KickHit {
   /// High-pass on this hit in Hz (0 = the full kick): rolls thin out as
   /// they speed up, a fake drop plays without its low end.
   final double hp;
+
+  /// The user's semitones from the editor, added after the octave folding
+  /// of the tuning (so +1 always sounds one semitone up).
+  final int shift;
   const KickHit(
     this.t,
     this.gain,
@@ -478,10 +483,32 @@ class KickHit {
     this.step = 0,
     this.rise = 0,
     this.hp = 0,
+    this.shift = 0,
   });
 
-  KickHit withLen(double len) =>
-      KickHit(t, gain, len, duck, bank: bank, step: step, rise: rise, hp: hp);
+  KickHit withLen(double len) => KickHit(
+    t,
+    gain,
+    len,
+    duck,
+    bank: bank,
+    step: step,
+    rise: rise,
+    hp: hp,
+    shift: shift,
+  );
+
+  KickHit withShift(int s) => KickHit(
+    t,
+    gain,
+    maxLen,
+    duck,
+    bank: bank,
+    step: step,
+    rise: rise,
+    hp: hp,
+    shift: s,
+  );
 }
 
 class Section {
@@ -562,6 +589,13 @@ class ZaagPlan {
 
   /// Music level ramps (the quiet intro).
   final List<GainRamp> levels;
+
+  // For the editor.
+  final List<bool> blockOn; // kicks per 4-bar block
+  final List<double> blockDb; // block scores (see [blockScores])
+  final List<Section> builds; // roll start to drop, per build
+  final bool introForced;
+  final double? fakeEnd;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -575,6 +609,11 @@ class ZaagPlan {
     this.pauses = const [],
     this.filters = const [],
     this.levels = const [],
+    this.blockOn = const [],
+    this.blockDb = const [],
+    this.builds = const [],
+    this.introForced = false,
+    this.fakeEnd,
   });
 }
 
@@ -665,20 +704,28 @@ class StructureShape {
 /// [StructureShape.maxDrop] with kickless breaks between them (on the
 /// quietest blocks), and an outro. [score]: block loudness (dB). With no
 /// shape, or a song under 8 blocks, the blocks stay as they are.
+/// [locks]: blocks the user pinned in the editor (true = kicks, false =
+/// none, null = automatic); they never change, the rest fits around them.
 ({List<bool> on, bool introForced}) arrangeBlocks(
   List<bool> input,
   List<double> score,
-  StructureShape? s,
-) {
+  StructureShape? s, {
+  List<bool?> locks = const [],
+}) {
   final n = input.length;
-  if (s == null || n < 8 || !input.contains(true)) {
-    return (on: input, introForced: false);
+  bool fixed(int k) => k < locks.length && locks[k] != null;
+  final seeded = [
+    for (var i = 0; i < n; i++)
+      (i < locks.length ? locks[i] : null) ?? input[i],
+  ];
+  if (s == null || n < 8 || !seeded.contains(true)) {
+    return (on: seeded, introForced: false);
   }
-  final on = [...input];
+  final on = [...seeded];
   final hi = ([...score]..sort())[((n - 1) * 0.9).round()];
   void setOff(int from, int to) {
     for (var k = from; k < to; k++) {
-      on[k] = false;
+      if (!fixed(k)) on[k] = false;
     }
   }
 
@@ -723,14 +770,25 @@ class StructureShape {
       if (on[k]) later++;
     }
     if (later >= 2) {
-      setOff(0, intro);
-      introForced = true;
+      var firstPinned = n;
+      for (var k = 0; k < n; k++) {
+        if (k < locks.length && locks[k] == true) {
+          firstPinned = k;
+          break;
+        }
+      }
+      setOff(0, math.min(intro, firstPinned));
+      introForced = !on[0];
     }
   }
 
   // 3. Outro: the song finishes without kicks (if the last drop stays long
   //    enough).
-  if (s.outro > 0 && on[n - 1] && n >= 12) {
+  var pinnedEnd = false;
+  for (var k = math.max(0, n - s.outro); k < n; k++) {
+    if (k < locks.length && locks[k] == true) pinnedEnd = true;
+  }
+  if (s.outro > 0 && on[n - 1] && n >= 12 && !pinnedEnd) {
     var r0 = n - 1;
     while (r0 > 0 && on[r0 - 1]) {
       r0--;
@@ -774,6 +832,11 @@ class StructureShape {
         double? bestCost;
         final top = math.min(start + s.maxDrop, j - md - bl);
         for (var c = start + md; c <= top; c += 2) {
+          var pinned = false;
+          for (var k = c; k < c + bl; k++) {
+            if (fixed(k)) pinned = true;
+          }
+          if (pinned) continue;
           var sum = 0.0;
           for (var k = c; k < c + bl; k++) {
             sum += score[k];
@@ -798,7 +861,9 @@ class StructureShape {
   // 5. A one-block break is too short to breathe: take one more block from
   //    the drop before it (the next drop keeps its start).
   for (var g = 1; g < n - 1; g++) {
-    if (on[g] || !on[g - 1] || !on[g + 1]) continue;
+    if (on[g] || !on[g - 1] || !on[g + 1] || fixed(g) || fixed(g - 1)) {
+      continue;
+    }
     var r0 = g - 1;
     while (r0 > 0 && on[r0 - 1]) {
       r0--;
@@ -822,11 +887,65 @@ class StructureShape {
   }
   if (runs.length > 1) {
     for (final (rs, re) in runs) {
-      if (re - rs == 1) on[rs] = false;
+      if (re - rs == 1 && !fixed(rs)) on[rs] = false;
     }
   }
-  if (!on.contains(true)) return (on: input, introForced: false);
+  if (!on.contains(true)) return (on: seeded, introForced: false);
+  assert(() {
+    for (var k = 0; k < n; k++) {
+      if (fixed(k) && on[k] != locks[k]) return false;
+    }
+    return true;
+  }(), 'a pinned block moved');
   return (on: on, introForced: introForced);
+}
+
+/// The automatic arrangement for [o], around the user's [locks].
+({List<bool> on, bool introForced}) autoArrange(
+  List<double> score,
+  ZaagOptions o,
+  double beatSec, [
+  List<bool?> locks = const [],
+]) => arrangeBlocks(
+  chooseKickBlocks(score, o.amount),
+  score,
+  o.structure == Structure.off ? null : StructureShape.of(o, beatSec),
+  locks: locks,
+);
+
+/// Whether a (frozen) arrangement starts with a forced intro: kicks start
+/// later than the song gets loud, so the intro gets the quiet, filtered
+/// treatment.
+bool introForcedFor(List<bool> on, List<double> score) {
+  final n = on.length;
+  final first = on.indexOf(true);
+  if (n == 0 || first <= 0) return false;
+  final hi = ([...score]..sort())[((n - 1) * 0.9).round()];
+  for (var k = 0; k < first; k++) {
+    if (score[k] >= hi - 8) return true;
+  }
+  return false;
+}
+
+/// 4-bar block scores: loudness plus kick/bass-band loudness (drops are loud
+/// AND heavy in the low end; breakdowns and intros lose their kick and
+/// bass).
+List<double> blockScores(Analysis a) {
+  double avgDb(List<double> v, int b) {
+    var p = 0.0;
+    for (var k = b; k < b + 4; k++) {
+      p += math.pow(10, v[k] / 10);
+    }
+    return 10 * math.log(p / 4) / math.ln10;
+  }
+
+  return [
+    for (var b = 0; b + 4 <= a.bars; b += 4)
+      avgDb(a.barDb, b) +
+          (a.barLowDb.length >= b + 4
+              ? avgDb(a.barLowDb, b)
+              : avgDb(a.barDb, b)),
+  ];
 }
 
 ZaagPlan planKicks(
@@ -836,35 +955,32 @@ ZaagPlan planKicks(
   int banks = 1,
   List<ZaagOptions> mix = const [],
   Map<KickKind, int> otherBanks = const {},
+  ZaagEdits? edits,
 }) {
   final kb = a.beatSec / kicksPerBeat;
-  // Blocks of 4 bars from the first downbeat, scored by loudness plus
-  // kick/bass-band loudness: drops are loud AND heavy in the low end,
-  // breakdowns and intros lose their kick and bass.
-  final blockDb = <double>[];
-  double avgDb(List<double> v, int b) {
-    var p = 0.0;
-    for (var k = b; k < b + 4; k++) {
-      p += math.pow(10, v[k] / 10);
-    }
-    return 10 * math.log(p / 4) / math.ln10;
+  // Blocks of 4 bars from the first downbeat (see [blockScores]).
+  final blockDb = blockScores(a);
+  final n = blockDb.length;
+  // The editor's changes (ignored if made for another version of the
+  // song): a frozen arrangement if it was made for this style, else the
+  // automatic one around the pinned blocks.
+  final e = edits != null && edits.blocks == n ? edits : null;
+  final ar = e?.arrangement;
+  final ({List<bool> on, bool introForced}) arr;
+  if (e != null &&
+      ar != null &&
+      ar.on.length == n &&
+      ar.basis == arrangementBasis(o, a)) {
+    final locks = e.locks;
+    final frozen = [for (var i = 0; i < n; i++) locks[i] ?? ar.on[i]];
+    arr = (on: frozen, introForced: introForcedFor(frozen, blockDb));
+  } else {
+    arr = autoArrange(blockDb, o, a.beatSec, e?.locks ?? const []);
   }
-
-  for (var b = 0; b + 4 <= a.bars; b += 4) {
-    final low = a.barLowDb.length >= b + 4
-        ? avgDb(a.barLowDb, b)
-        : avgDb(a.barDb, b);
-    blockDb.add(avgDb(a.barDb, b) + low);
-  }
-  final shape = o.structure == Structure.off
-      ? null
-      : StructureShape.of(o, a.beatSec);
-  final arr = arrangeBlocks(
-    chooseKickBlocks(blockDb, o.amount),
-    blockDb,
-    shape,
-  );
   final on = arr.on;
+  final starts = blockStarts(a);
+  final gapBlocks = <int>{}; // blocks ending in a drop's gap
+  final builds = <Section>[];
   double blockStart(int i) => a.barStart(i * 4);
   // End of block i: the next block's first beat, or the song's end.
   double blockEnd(int i) {
@@ -1023,7 +1139,16 @@ ZaagPlan planKicks(
         }
       }
       final rollBeats = 4.0 * rollBars;
-      final gapOn = mainO.pauses != Pauses.off && mainO.dropStops;
+      // The user's stop at the end of the block before the drop decides
+      // the gap: none, kicks only, or full silence.
+      final db = blockAt(starts, sec.start + 1e-3);
+      final us = e?.stopAt(db - 1) ?? PartStop.auto;
+      gapBlocks.add(db - 1);
+      final gapOn = switch (us) {
+        PartStop.auto => mainO.pauses != Pauses.off && mainO.dropStops,
+        PartStop.none => false,
+        _ => true,
+      };
       final isLast = drops.length >= 2 && sec.start == drops.last;
       final gap = !gapOn
           ? 0.5
@@ -1078,7 +1203,17 @@ ZaagPlan planKicks(
           ),
         );
       }
-      if (gapOn) pauses.add(Pause(gapStart, sec.start, cutKicks: false));
+      if (o.builds) builds.add(Section(rollStart, sec.start));
+      if (gapOn) {
+        pauses.add(
+          Pause(
+            gapStart,
+            sec.start,
+            cutKicks: us == PartStop.kicks,
+            cutMusic: us != PartStop.kicks,
+          ),
+        );
+      }
       if (si == 0) {
         // Intro: quiet and muffled, opening up and rising into the roll.
         final rise = o.builds ? rollStart : rampEnd;
@@ -1366,6 +1501,27 @@ ZaagPlan planKicks(
       }
     }
   }
+  // The user's stops (at the end of a block) replace the automatic ones
+  // there, even with Pauses off.
+  if (e != null) {
+    for (final MapEntry(key: i, value: be) in e.parts.entries) {
+      if (be.stop == PartStop.auto || i >= n || gapBlocks.contains(i)) {
+        continue;
+      }
+      final s0 = blockStart(i), end = blockEnd(i);
+      pauses.removeWhere(
+        (p) => p.cutKicks && p.end > s0 + 0.01 && p.end <= end + 0.01,
+      );
+      if (be.stop == PartStop.none || end >= a.duration - 0.5) continue;
+      addPause(
+        Pause(
+          beatTime((beatIndex(end) - stopBeats).toDouble()),
+          end,
+          cutMusic: be.stop == PartStop.silence,
+        ),
+      );
+    }
+  }
   // Endings keep their own last moments.
   bool beforeEnd(Section p) => switch (o.ending) {
     Ending.lastKick => endTime == null || p.end <= endTime - 0.05,
@@ -1397,6 +1553,27 @@ ZaagPlan planKicks(
     (h) => pauses.any((p) => h.t >= p.start - 0.002 && h.t < p.end - 0.002),
   );
   hits.sort((x, y) => x.t.compareTo(y.t));
+  // The user's kick pitch per block. Builds (rolls, sweeps) take the pitch
+  // of the drop they lead into; other kicks outside a drop (a drop's last
+  // ring, the ending) the drop before.
+  if (e != null && n > 0) {
+    final leadIns = structured ? builds : sweeps;
+    for (var h = 0; h < hits.length; h++) {
+      final t = hits[h].t;
+      var b = blockAt(starts, t);
+      if (!on[b]) {
+        final into = leadIns.where((s) => t >= s.start - 1e-6 && t < s.end);
+        if (into.isNotEmpty) {
+          b = blockAt(starts, into.first.end + 1e-3);
+        } else {
+          final pv = on.lastIndexOf(true, b);
+          b = pv >= 0 ? pv : math.max(0, on.indexOf(true, b));
+        }
+      }
+      final s = e.shiftAt(b);
+      if (s != 0) hits[h] = hits[h].withShift(s);
+    }
+  }
   // Each kick rings until the next one (its tail fills a cut or gap), or
   // until a full stop.
   final stopStarts = [
@@ -1429,7 +1606,36 @@ ZaagPlan planKicks(
     pauses: pauses,
     filters: filters,
     levels: levels,
+    blockOn: on,
+    blockDb: blockDb,
+    builds: structured ? builds : sweeps,
+    introForced: arr.introForced,
+    fakeEnd: fakeEnd,
   );
+}
+
+/// Semitones to play hit [h] of a kick whose tail is [kickPc] (null:
+/// unknown) when the bar's note is [notePc]: tuned into the playable range
+/// (see [kickTuning]), plus the roll climb, plus the user's shift on top.
+double kickSemis({
+  required int? kickPc,
+  required int notePc,
+  required double pitchShift,
+  required KickHit h,
+}) {
+  if (kickPc == null) {
+    var s = pitchShift + h.rise;
+    if (s > 13) s -= 12;
+    return (s + h.shift).clamp(-24.0, 24.0).toDouble();
+  }
+  final s =
+      kickTuningWithRise(
+        kickPc,
+        kickTuning(kickPc, notePc, pitchShift),
+        h.rise,
+      ) +
+      h.shift;
+  return s.clamp(-10.0 - kickPc, 30.0 - kickPc).toDouble();
 }
 
 // ---------------------------------------------------------------- render

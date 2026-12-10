@@ -1,0 +1,268 @@
+// The user's changes from the Zaagify editor: which 4-bar blocks have
+// kicks (pinned), kick pitch (whole song and per block) and stops. Plain
+// values, so they cross into the render isolate as JSON.
+
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'zaag_analysis.dart';
+import 'zaag_render.dart';
+
+/// What happens at the end of a block.
+enum PartStop {
+  auto('Auto'),
+  none('No stop'),
+  kicks('Kicks stop'),
+  silence('Full silence');
+
+  final String label;
+  const PartStop(this.label);
+}
+
+const _keep = Object();
+
+/// One block's changes.
+class BlockEdit {
+  /// null = chosen automatically; true/false = pinned by the user.
+  final bool? kicks;
+
+  /// Semitones on top of the whole-song pitch.
+  final int pitch;
+
+  /// Stop at the end of this block.
+  final PartStop stop;
+  const BlockEdit({this.kicks, this.pitch = 0, this.stop = PartStop.auto});
+
+  bool get isEmpty => kicks == null && pitch == 0 && stop == PartStop.auto;
+
+  BlockEdit copyWith({Object? kicks = _keep, int? pitch, PartStop? stop}) =>
+      BlockEdit(
+        kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
+        pitch: pitch ?? this.pitch,
+        stop: stop ?? this.stop,
+      );
+
+  Map<String, dynamic> toJson() => {
+    if (kicks != null) 'k': kicks,
+    if (pitch != 0) 'p': pitch,
+    if (stop != PartStop.auto) 's': stop.name,
+  };
+
+  factory BlockEdit.fromJson(Map j) => BlockEdit(
+    kicks: j['k'] as bool?,
+    pitch: ((j['p'] as num?)?.toInt() ?? 0).clamp(-12, 12),
+    stop: PartStop.values.firstWhere(
+      (s) => s.name == j['s'],
+      orElse: () => PartStop.auto,
+    ),
+  );
+}
+
+/// The kicks on/off of every block as the editor shows it, frozen so a
+/// change to one part doesn't move the others. [basis] says which style
+/// it was made for (see [arrangementBasis]).
+class Arrangement {
+  final List<bool> on;
+  final String basis;
+  const Arrangement(this.on, this.basis);
+
+  Map<String, dynamic> toJson() => {
+    'on': on.map((b) => b ? '#' : '.').join(),
+    'basis': basis,
+  };
+
+  factory Arrangement.fromJson(Map j) {
+    final s = j['on'];
+    if (s is! String || j['basis'] is! String) {
+      throw const FormatException('bad arrangement');
+    }
+    return Arrangement([for (final c in s.split('')) c == '#'], j['basis']);
+  }
+}
+
+class ZaagEdits {
+  static const version = 1;
+  final String input; // the song
+  final int blocks; // 4-bar blocks of the analysis
+  final int pitch; // whole song, semitones
+  final Map<int, BlockEdit> parts; // only blocks with changes
+  final Arrangement? arrangement; // null = arranged around the pins
+  const ZaagEdits({
+    required this.input,
+    required this.blocks,
+    this.pitch = 0,
+    this.parts = const {},
+    this.arrangement,
+  });
+
+  factory ZaagEdits.empty(String input, int blocks) =>
+      ZaagEdits(input: input, blocks: blocks);
+
+  /// Pinned kicks per block (null = automatic).
+  List<bool?> get locks => [for (var i = 0; i < blocks; i++) parts[i]?.kicks];
+
+  /// Semitones for the kicks in block [b] (whole song + the block's own).
+  int shiftAt(int b) => (pitch + (parts[b]?.pitch ?? 0)).clamp(-12, 12);
+  PartStop stopAt(int b) => parts[b]?.stop ?? PartStop.auto;
+
+  bool get isEmpty => pitch == 0 && parts.isEmpty && arrangement == null;
+  bool fits(String input, int blocks) =>
+      this.input == input && this.blocks == blocks;
+
+  ZaagEdits _with({
+    int? pitch,
+    Map<int, BlockEdit>? parts,
+    Object? arrangement = _keep,
+  }) => ZaagEdits(
+    input: input,
+    blocks: blocks,
+    pitch: pitch ?? this.pitch,
+    parts: parts ?? this.parts,
+    arrangement: identical(arrangement, _keep)
+        ? this.arrangement
+        : arrangement as Arrangement?,
+  );
+
+  /// Changes the given blocks (out-of-range ones are ignored; blocks left
+  /// without changes are dropped).
+  ZaagEdits updateBlocks(Iterable<int> idx, BlockEdit Function(BlockEdit) f) {
+    final next = {...parts};
+    for (final i in idx) {
+      if (i < 0 || i >= blocks) continue;
+      final e = f(next[i] ?? const BlockEdit());
+      if (e.isEmpty) {
+        next.remove(i);
+      } else {
+        next[i] = e;
+      }
+    }
+    return _with(parts: next);
+  }
+
+  ZaagEdits withPitch(int p) => _with(pitch: p.clamp(-12, 12));
+  ZaagEdits withArrangement(Arrangement? a) => _with(arrangement: a);
+
+  Map<String, dynamic> toJson() => {
+    'v': version,
+    'input': input,
+    'blocks': blocks,
+    'pitch': pitch,
+    'parts': {for (final e in parts.entries) '${e.key}': e.value.toJson()},
+    'arrangement': arrangement?.toJson(),
+  };
+
+  factory ZaagEdits.fromJson(Map j) {
+    if (j['v'] != version ||
+        j['input'] is! String ||
+        j['blocks'] is! int ||
+        j['parts'] is! Map) {
+      throw const FormatException('not Zaagify edits (version 1)');
+    }
+    final parts = <int, BlockEdit>{};
+    for (final e in (j['parts'] as Map).entries) {
+      final i = int.tryParse('${e.key}');
+      if (i == null || e.value is! Map) throw const FormatException('bad part');
+      final b = BlockEdit.fromJson(e.value as Map);
+      if (!b.isEmpty) parts[i] = b;
+    }
+    final ar = j['arrangement'];
+    return ZaagEdits(
+      input: j['input'] as String,
+      blocks: j['blocks'] as int,
+      pitch: ((j['pitch'] as num?)?.toInt() ?? 0).clamp(-12, 12),
+      parts: parts,
+      arrangement: ar is Map ? Arrangement.fromJson(ar) : null,
+    );
+  }
+}
+
+/// Which style an [Arrangement] was made for: a different structure,
+/// amount, ending or block length re-arranges around the pins.
+String arrangementBasis(ZaagOptions o, Analysis a) =>
+    '${o.structure.name}|${o.amount.name}|${o.ending.name}|'
+    '${(16 * a.beatSec).toStringAsFixed(2)}';
+
+/// Start time of each 4-bar block.
+List<double> blockStarts(Analysis a) => [
+  for (var i = 0; i < a.bars ~/ 4; i++) a.barStart(4 * i),
+];
+
+/// The block playing at [t] (clamped to the blocks).
+int blockAt(List<double> starts, double t) {
+  if (starts.isEmpty) return 0;
+  var lo = 0;
+  for (var i = 0; i < starts.length; i++) {
+    if (starts[i] <= t + 1e-3) lo = i;
+  }
+  return lo;
+}
+
+/// A named run of blocks for the editor ("Intro", "Drop 2", "Break 1").
+class Part {
+  final int from, to; // blocks [from, to)
+  final bool kicks;
+  final String label;
+  const Part(this.from, this.to, this.kicks, this.label);
+}
+
+List<Part> partsOf(List<bool> on, {double? endTime, List<double>? starts}) {
+  final n = on.length;
+  if (n == 0) return const [];
+  if (!on.contains(false)) return [Part(0, n, true, 'Whole song')];
+  // Blocks starting at or after the ending's cut.
+  var cut = n;
+  if (endTime != null && starts != null) {
+    for (var i = 0; i < n && i < starts.length; i++) {
+      if (starts[i] >= endTime - 1e-3) {
+        cut = i;
+        break;
+      }
+    }
+  }
+  final parts = <Part>[];
+  var drops = 0, breaks = 0;
+  for (var i = 0; i < cut;) {
+    var j = i;
+    while (j < cut && on[j] == on[i]) {
+      j++;
+    }
+    final String label;
+    if (on[i]) {
+      label = 'Drop ${++drops}';
+    } else if (i == 0) {
+      label = 'Intro';
+    } else if (j >= n) {
+      label = 'Outro';
+    } else {
+      label = 'Break ${++breaks}';
+    }
+    parts.add(Part(i, j, on[i], label));
+    i = j;
+  }
+  if (cut < n) parts.add(Part(cut, n, false, 'Cut (ending)'));
+  return parts;
+}
+
+/// Loudness in dB per [step] seconds (the last window may be shorter),
+/// shifted by [gainDb], kept in -60..0 and rounded to 0.1 dB.
+List<double> loudnessDb(
+  Float32List stereo,
+  int sr,
+  int frames, {
+  double step = 0.05,
+  double gainDb = 0,
+}) {
+  final n = math.max(1, (step * sr).round());
+  final out = <double>[];
+  for (var i = 0; i < frames; i += n) {
+    final e = math.min(frames, i + n);
+    var s = 0.0;
+    for (var j = i; j < e; j++) {
+      s +=
+          stereo[2 * j] * stereo[2 * j] + stereo[2 * j + 1] * stereo[2 * j + 1];
+    }
+    final db = 10 * math.log(s / (2 * (e - i)) + 1e-12) / math.ln10 + gainDb;
+    out.add((db.clamp(-60.0, 0.0) * 10).round() / 10);
+  }
+  return out;
+}

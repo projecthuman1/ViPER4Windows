@@ -1,0 +1,1350 @@
+// The Zaagify editor: shown under a finished edit. A timeline of the edit
+// (parts, waveform, kicks, stops, playhead) where you pick a part and
+// change it: kicks or none, kick pitch, the stop at its end, its length.
+// Auto-complete fills in the rest around your changes; Remake renders it.
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
+import 'package:viper4windows/services/zaag/zaag_player.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/theme/app_colors.dart';
+
+const _dropColor = AppColors.accent;
+const _breakColor = Color(0xFF3A4A6B);
+const _buildColor = Color(0xFFFFB74D);
+const _stopColor = Color(0xFFFF5252);
+const _kickColor = Color(0xFF00E676);
+const _waveColor = Color(0xFF5C6B8A);
+const _flashColor = Color(0xFFFFC107);
+
+String _time(double s) {
+  final t = s.isFinite ? s.clamp(0, 359999).round() : 0;
+  return '${t ~/ 60}:${(t % 60).toString().padLeft(2, '0')}';
+}
+
+String _st(int v) => v == 0 ? '0 st' : '${v > 0 ? '+' : ''}$v st';
+
+/// Lanes of the timeline (y in px).
+abstract final class _Lane {
+  static const rulerBottom = 18.0;
+  static const partsTop = 20.0, partsBottom = 64.0;
+  static const waveTop = 66.0, waveBottom = 130.0;
+  static const kicksTop = 132.0, kicksBottom = 180.0;
+  static const height = 180.0;
+}
+
+enum TimelineLane { ruler, parts, wave, kicks, none }
+
+/// Converts between time, x and blocks on the timeline.
+class TimelineGeometry {
+  final double pxPerSec;
+  final List<double> starts;
+  final double duration;
+  const TimelineGeometry(this.pxPerSec, this.starts, this.duration);
+
+  double timeToX(double t) => t * pxPerSec;
+  double xToTime(double x) => (x / pxPerSec).clamp(0, duration).toDouble();
+  int blockAtX(double x) => blockAt(starts, xToTime(x));
+  double blockEnd(int i) => i + 1 < starts.length ? starts[i + 1] : duration;
+  Rect blockRect(int i, double top, double bottom) =>
+      Rect.fromLTRB(timeToX(starts[i]), top, timeToX(blockEnd(i)), bottom);
+
+  static TimelineLane laneAt(double y) {
+    if (y < _Lane.rulerBottom + 1) return TimelineLane.ruler;
+    if (y < _Lane.partsBottom + 1) return TimelineLane.parts;
+    if (y < _Lane.waveBottom + 1) return TimelineLane.wave;
+    if (y <= _Lane.height) return TimelineLane.kicks;
+    return TimelineLane.none;
+  }
+}
+
+class ZaagEditor extends StatefulWidget {
+  const ZaagEditor({super.key, required this.service, this.player});
+  final ZaagService service;
+
+  /// For tests; the editor makes its own otherwise.
+  final ZaagPlayer? player;
+
+  @override
+  State<ZaagEditor> createState() => _ZaagEditorState();
+}
+
+class _ZaagEditorState extends State<ZaagEditor>
+    with SingleTickerProviderStateMixin {
+  late final ZaagEditorController c;
+  late final ZaagPlayer player;
+  final playhead = ValueNotifier<double>(0);
+  final _scroll = ScrollController();
+  final _focus = FocusNode(debugLabel: 'zaag editor');
+  late final AnimationController _flash;
+  Timer? _tick;
+  Timer? _statusTimer;
+  String? _status;
+  int _seenStatus = 0;
+  int _seenFlash = 0;
+  ZaagResult? _audioFor; // the result the player has decoded
+  double? _partEnd; // "Play this part" stops here
+  double zoom = 1;
+  double _pxPerSec = 1;
+  double _viewW = 1;
+  DateTime _userScrolled = DateTime(2000);
+  int? _dragAnchor;
+  bool _scrubbing = false;
+
+  ZaagService get z => widget.service;
+
+  @override
+  void initState() {
+    super.initState();
+    c = ZaagEditorController(z)..addListener(_changed);
+    player = widget.player ?? ZaagPlayer();
+    player.addListener(_playerChanged);
+    _flash = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+    z.beforeJob = _release;
+    _seenStatus = c.statusId;
+    _seenFlash = c.flashId;
+  }
+
+  Future<void> _release() async {
+    await player.stop();
+    _audioFor = null;
+  }
+
+  @override
+  void dispose() {
+    if (z.beforeJob == _release) z.beforeJob = null;
+    _tick?.cancel();
+    _statusTimer?.cancel();
+    c
+      ..removeListener(_changed)
+      ..dispose();
+    player.removeListener(_playerChanged);
+    if (widget.player == null) {
+      player.dispose();
+    } else {
+      player.stop();
+    }
+    _flash.dispose();
+    _scroll.dispose();
+    _focus.dispose();
+    playhead.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    if (c.statusId != _seenStatus) {
+      _seenStatus = c.statusId;
+      _status = c.status;
+      _statusTimer?.cancel();
+      _statusTimer = Timer(const Duration(seconds: 5), () {
+        if (mounted) setState(() => _status = null);
+      });
+    }
+    if (c.flashId != _seenFlash) {
+      _seenFlash = c.flashId;
+      if (c.flash.isNotEmpty) _flash.forward(from: 0);
+    }
+    if (c.ready && playhead.value > c.a.duration) playhead.value = 0;
+    setState(() {});
+  }
+
+  void _playerChanged() {
+    if (!mounted) return;
+    if (player.playing) {
+      _tick ??= Timer.periodic(const Duration(milliseconds: 33), (_) {
+        final p = player.position;
+        playhead.value = p;
+        final end = _partEnd;
+        if (end != null && p >= end) {
+          _partEnd = null;
+          player.pause();
+        }
+        _follow(p);
+      });
+    } else if (_tick != null) {
+      // Just stopped: the playhead stays where the sound stopped.
+      _tick?.cancel();
+      _tick = null;
+      if (player.ready) playhead.value = player.position;
+    }
+    setState(() {});
+  }
+
+  void _follow(double t) {
+    if (!_scroll.hasClients) return;
+    if (DateTime.now().difference(_userScrolled).inSeconds < 3) return;
+    final x = t * _pxPerSec;
+    final off = _scroll.offset;
+    if (x < off || x > off + _viewW - 8) {
+      _scroll.jumpTo(
+        (x - 0.1 * _viewW).clamp(0, _scroll.position.maxScrollExtent),
+      );
+    }
+  }
+
+  // --------------------------------------------------------------- playing
+
+  Future<bool> _ensureAudio() async {
+    final r = c.result;
+    if (r == null) return false;
+    if (identical(_audioFor, r) && player.ready) return true;
+    _audioFor = r;
+    try {
+      await player.load(z.ffmpegPath, r.output);
+    } catch (_) {
+      _audioFor = null;
+      if (mounted) {
+        setState(() => _status = 'Could not open the edit for playing.');
+      }
+      return false;
+    }
+    return player.ready;
+  }
+
+  Future<void> _playPause() async {
+    if (player.playing) {
+      _partEnd = null;
+      await player.pause();
+      return;
+    }
+    if (!await _ensureAudio()) return;
+    var from = playhead.value;
+    if (from >= player.duration - 0.05) from = 0;
+    await player.play(from: from);
+  }
+
+  Future<void> _seek(double t) async {
+    playhead.value = t;
+    _partEnd = null;
+    if (player.playing) {
+      await player.play(from: t);
+    } else if (player.ready) {
+      await player.seek(t);
+    }
+  }
+
+  Future<void> _playSelection() async {
+    final s = c.selection;
+    if (s == null) return;
+    final from = c.blockStart(s.$1);
+    final end = c.blockEnd(s.$2 - 1);
+    if (!await _ensureAudio()) return;
+    playhead.value = from;
+    await player.play(from: from);
+    _partEnd = end;
+  }
+
+  Future<void> _remake() async {
+    if (z.busy) return;
+    final keep = playhead.value;
+    await z.remake();
+    if (mounted) playhead.value = keep;
+  }
+
+  // -------------------------------------------------------------- keyboard
+
+  KeyEventResult _key(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (!c.ready || z.busy) return KeyEventResult.ignored;
+    final kb = HardwareKeyboard.instance;
+    final ctrl = kb.isControlPressed;
+    final k = e.logicalKey;
+    void run(void Function() f) => f();
+    if (ctrl) {
+      if (k == LogicalKeyboardKey.keyZ) {
+        kb.isShiftPressed ? c.redo() : c.undo();
+      } else if (k == LogicalKeyboardKey.keyY) {
+        c.redo();
+      } else if (k == LogicalKeyboardKey.enter) {
+        c.autoComplete();
+      } else if (k == LogicalKeyboardKey.keyR) {
+        _remake();
+      } else {
+        return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
+    if (e is KeyRepeatEvent && k == LogicalKeyboardKey.space) {
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.space) {
+      _playPause();
+    } else if (k == LogicalKeyboardKey.escape) {
+      c.clearSelection();
+    } else if (k == LogicalKeyboardKey.arrowLeft) {
+      c.selectNextPart(-1);
+    } else if (k == LogicalKeyboardKey.arrowRight) {
+      c.selectNextPart(1);
+    } else if (k == LogicalKeyboardKey.keyK) {
+      run(() => c.setKicks(true));
+    } else if (k == LogicalKeyboardKey.keyN) {
+      run(() => c.setKicks(false));
+    } else if (k == LogicalKeyboardKey.equal ||
+        k == LogicalKeyboardKey.add ||
+        k == LogicalKeyboardKey.numpadAdd) {
+      c.nudgePitch(1);
+    } else if (k == LogicalKeyboardKey.minus ||
+        k == LogicalKeyboardKey.numpadSubtract) {
+      c.nudgePitch(-1);
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  // ----------------------------------------------------------------- build
+
+  @override
+  Widget build(BuildContext context) {
+    if (!c.ready) return const SizedBox.shrink();
+    final r = c.result!;
+    final collapsed = z.editorCollapsed;
+    final remaking = z.busy && z.remaking;
+    final name = r.output.split(RegExp(r'[\\/]')).last;
+    return Focus(
+      focusNode: _focus,
+      onKeyEvent: _key,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppColors.cardBackground,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppColors.cardBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  '4. Edit this zaag',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.enabledText,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '$name · key ${r.key} · kicks ${_st(c.edits.pitch)}',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.subtitleText,
+                    ),
+                  ),
+                ),
+                Tooltip(
+                  message: collapsed ? 'Show the editor' : 'Hide the editor',
+                  child: IconButton(
+                    icon: Icon(
+                      collapsed
+                          ? FluentIcons.chevron_down
+                          : FluentIcons.chevron_up,
+                      size: 12,
+                    ),
+                    onPressed: () =>
+                        setState(() => z.editorCollapsed = !z.editorCollapsed),
+                  ),
+                ),
+              ],
+            ),
+            if (!collapsed) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'Click a part to change it: kicks or a break, kick pitch, the '
+                'stop at its end. Drag across the top row to pick several '
+                'blocks; click the waveform to play from there. '
+                'Auto-complete fills in the rest around your changes, Remake '
+                'renders it.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+              const SizedBox(height: 10),
+              if (c.tempoStale)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: InfoBar(
+                    title: Text('Tempo settings changed'),
+                    content: Text(
+                      'The timeline shows the last render\'s timing. Remake '
+                      'to use the new tempo; your changes are kept.',
+                    ),
+                    severity: InfoBarSeverity.warning,
+                  ),
+                ),
+              if (z.editsNote != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: InfoBar(
+                    title: const Text('Changes reset'),
+                    content: Text(z.editsNote!),
+                    onClose: () => setState(() => z.editsNote = null),
+                  ),
+                ),
+              if (z.error != null && !z.busy)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: InfoBar(
+                    title: const Text('Remake failed'),
+                    content: Text(z.error!),
+                    severity: InfoBarSeverity.error,
+                  ),
+                ),
+              AbsorbPointer(
+                absorbing: remaking,
+                child: Opacity(
+                  opacity: remaking ? 0.5 : 1,
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      if (box.maxWidth >= 940) {
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: _timelineArea()),
+                            const SizedBox(width: 16),
+                            SizedBox(width: 300, child: _panel()),
+                          ],
+                        );
+                      }
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _timelineArea(),
+                          const SizedBox(height: 12),
+                          _panel(),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              remaking ? _progress() : _bottomBar(),
+              _statusLine(),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _progress() => Row(
+    children: [
+      Expanded(child: ProgressBar(value: z.progress * 100)),
+      const SizedBox(width: 10),
+      Text(
+        'Remaking: ${z.step}…',
+        style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      ),
+    ],
+  );
+
+  Widget _statusLine() {
+    final s =
+        _status ??
+        (c.settingsChanged && c.unheard == 0
+            ? 'Settings changed since the last render: Remake to hear them.'
+            : null);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: AnimatedOpacity(
+        opacity: s == null ? 0 : 1,
+        duration: const Duration(milliseconds: 200),
+        child: Text(
+          s ?? ' ',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+    );
+  }
+
+  // -------------------------------------------------------------- timeline
+
+  Widget _timelineArea() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [_timeline(), const SizedBox(height: 6), _legend()],
+  );
+
+  Widget _legend() {
+    Widget item(Color col, String s, {bool outline = false}) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(
+            color: outline ? col.withValues(alpha: 0.2) : col,
+            border: outline ? Border.all(color: col) : null,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        const SizedBox(width: 5),
+        Text(s, style: const TextStyle(fontSize: 11)),
+      ],
+    );
+    return Wrap(
+      spacing: 14,
+      runSpacing: 4,
+      children: [
+        item(_dropColor, 'Drop (kicks)'),
+        item(_breakColor, 'Intro / break'),
+        item(_buildColor, 'Build'),
+        item(_stopColor, 'Kick stop', outline: true),
+        item(_stopColor, 'Silence'),
+        item(_kickColor, 'Kicks (higher = higher note)'),
+        item(const Color(0xFFFFFFFF), 'Set by you (pinned)'),
+      ],
+    );
+  }
+
+  Widget _timeline() => LayoutBuilder(
+    builder: (context, box) {
+      final dur = math.max(1.0, c.a.duration);
+      final vw = box.maxWidth;
+      final pps = vw / dur * zoom;
+      _pxPerSec = pps;
+      _viewW = vw;
+      final g = TimelineGeometry(pps, c.starts, dur);
+      final contentW = math.max(vw, dur * pps);
+      return Listener(
+        onPointerDown: (_) => _focus.requestFocus(),
+        onPointerSignal: (e) {
+          if (e is! PointerScrollEvent) return;
+          if (HardwareKeyboard.instance.isControlPressed) {
+            GestureBinding.instance.pointerSignalResolver.register(e, (_) {
+              final t = (_scroll.offset + e.localPosition.dx) / pps;
+              _zoomTo(e.scrollDelta.dy < 0 ? zoom * 2 : zoom / 2, t, vw);
+            });
+          } else {
+            _userScrolled = DateTime.now();
+          }
+        },
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (n) {
+            if (n is UserScrollNotification ||
+                (n is ScrollUpdateNotification && n.dragDetails != null)) {
+              _userScrolled = DateTime.now();
+            }
+            return false;
+          },
+          child: Scrollbar(
+            controller: _scroll,
+            child: SingleChildScrollView(
+              controller: _scroll,
+              scrollDirection: Axis.horizontal,
+              physics: const ClampingScrollPhysics(),
+              child: SizedBox(
+                width: contentW,
+                height: _Lane.height + 10,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: contentW,
+                    height: _Lane.height,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: (d) => _tap(g, d.localPosition),
+                      onHorizontalDragStart: (d) =>
+                          _dragStart(g, d.localPosition),
+                      onHorizontalDragUpdate: (d) =>
+                          _dragUpdate(g, d.localPosition),
+                      onHorizontalDragEnd: (_) => _dragEnd(),
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          key: const ValueKey('zaag-timeline'),
+                          painter: TimelinePainter(c, g),
+                          foregroundPainter: _OverlayPainter(
+                            c,
+                            g,
+                            playhead,
+                            _flash,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  void _zoomTo(double next, double keepT, double vw) {
+    final zNew = next.clamp(1.0, 16.0);
+    if (zNew == zoom) return;
+    final screenX =
+        keepT * _pxPerSec - (_scroll.hasClients ? _scroll.offset : 0);
+    setState(() => zoom = zNew);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final x = keepT * _pxPerSec - screenX;
+      _scroll.jumpTo(x.clamp(0, _scroll.position.maxScrollExtent));
+    });
+  }
+
+  void _zoomCenter(double next) {
+    final off = _scroll.hasClients ? _scroll.offset : 0;
+    final t = (off + _viewW / 2) / _pxPerSec;
+    _zoomTo(next, t, _viewW);
+  }
+
+  void _tap(TimelineGeometry g, Offset p) {
+    final lane = TimelineGeometry.laneAt(p.dy);
+    if (lane == TimelineLane.parts) {
+      final b = g.blockAtX(p.dx);
+      final s = c.selection;
+      if (HardwareKeyboard.instance.isShiftPressed && s != null) {
+        c.selectRange(b < s.$1 ? s.$2 - 1 : s.$1, b);
+      } else {
+        c.selectPartAt(b);
+      }
+    } else if (lane != TimelineLane.none) {
+      _seek(g.xToTime(p.dx));
+    }
+  }
+
+  void _dragStart(TimelineGeometry g, Offset p) {
+    if (TimelineGeometry.laneAt(p.dy) == TimelineLane.parts) {
+      _dragAnchor = g.blockAtX(p.dx);
+      c.selectRange(_dragAnchor!, _dragAnchor!);
+    } else {
+      _scrubbing = true;
+      playhead.value = g.xToTime(p.dx);
+    }
+  }
+
+  void _dragUpdate(TimelineGeometry g, Offset p) {
+    final a = _dragAnchor;
+    if (a != null) {
+      final b = g.blockAtX(p.dx);
+      final s = c.selection;
+      if (s == null || s != (math.min(a, b), math.max(a, b) + 1)) {
+        c.selectRange(a, b);
+      }
+    } else if (_scrubbing) {
+      playhead.value = g.xToTime(p.dx);
+    }
+  }
+
+  void _dragEnd() {
+    if (_scrubbing) _seek(playhead.value);
+    _scrubbing = false;
+    _dragAnchor = null;
+  }
+
+  // ----------------------------------------------------------------- panel
+
+  Widget _section(String s) => Padding(
+    padding: const EdgeInsets.only(top: 12, bottom: 6),
+    child: Text(
+      s,
+      style: const TextStyle(
+        fontSize: 10,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.8,
+        color: AppColors.subtitleText,
+      ),
+    ),
+  );
+
+  Widget _pitchRow(int value, {required bool part}) {
+    final root = c.a.key.root;
+    final note = noteNames[((root + value) % 12 + 12) % 12];
+    final total = part ? value : c.edits.pitch;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Tooltip(
+              message: 'A semitone lower (−)',
+              child: Button(
+                onPressed: total > -12 ? () => c.nudgePitch(-1) : null,
+                child: const SizedBox(
+                  width: 22,
+                  child: Center(child: Text('−')),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 74,
+              child: Center(
+                child: Text(
+                  _st(value),
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: 'A semitone higher (+)',
+              child: Button(
+                onPressed: total < 12 ? () => c.nudgePitch(1) : null,
+                child: const SizedBox(
+                  width: 22,
+                  child: Center(child: Text('+')),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            HyperlinkButton(
+              onPressed: value != 0 ? c.resetPitch : null,
+              child: const Text('Reset'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Kick note: $note (song: ${noteNames[root]})'
+          '${z.options.followChords ? ' · follows the chords' : ''}',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ],
+    );
+  }
+
+  Widget _panel() {
+    final s = c.selection;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0x08FFFFFF),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: s == null ? _wholePanel() : _partPanel(s),
+    );
+  }
+
+  Widget _wholePanel() {
+    final drops = c.parts.where((p) => p.kicks).length;
+    final breaks = c.parts.where((p) => p.label.startsWith('Break')).length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Whole song',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '$drops drop${drops == 1 ? '' : 's'}, $breaks '
+          'break${breaks == 1 ? '' : 's'}, ${c.stopCount} '
+          'stop${c.stopCount == 1 ? '' : 's'}',
+          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+        ),
+        _section('KICK PITCH FOR THE WHOLE SONG'),
+        _pitchRow(c.edits.pitch, part: false),
+        const SizedBox(height: 14),
+        Button(
+          onPressed: c.edits.isEmpty ? null : c.resetAll,
+          child: const Text('Reset all changes'),
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          'Click a part on the timeline to change it.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ],
+    );
+  }
+
+  Widget _partPanel((int, int) s) {
+    final from = c.blockStart(s.$1), to = c.blockEnd(s.$2 - 1);
+    final kicks = c.selectionKicks;
+    final part = c.selectedPart;
+    final stop = c.shownStop;
+    Widget toggle(String label, bool on, VoidCallback f, String tip) => Tooltip(
+      message: tip,
+      child: ToggleButton(
+        checked: on,
+        onChanged: (_) => f(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(label),
+        ),
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                c.selectionTitle,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            HyperlinkButton(
+              onPressed: c.clearSelection,
+              child: const Text('Whole song'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(
+          'bars ${4 * s.$1 + 1}-${4 * s.$2} · ${_time(from)} to ${_time(to)}',
+          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+        ),
+        const SizedBox(height: 8),
+        Button(
+          onPressed: _playSelection,
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(FluentIcons.play, size: 12),
+              SizedBox(width: 6),
+              Text('Play this part'),
+            ],
+          ),
+        ),
+        _section('WHAT HAPPENS HERE'),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            toggle(
+              'Kicks (drop)',
+              kicks == true,
+              () => c.setKicks(true),
+              'Kicks play here (K)',
+            ),
+            toggle(
+              'No kicks (break)',
+              kicks == false,
+              () => c.setKicks(false),
+              'The song plays on its own here (N)',
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              c.pinnedIn ? 'Set by you' : 'Chosen automatically',
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.subtitleText,
+              ),
+            ),
+            if (c.pinnedIn) ...[
+              const SizedBox(width: 6),
+              HyperlinkButton(
+                onPressed: c.letAutoDecide,
+                child: const Text(
+                  'Let Auto-complete decide',
+                  style: TextStyle(fontSize: 11),
+                ),
+              ),
+            ],
+          ],
+        ),
+        _section('KICK PITCH IN THIS PART'),
+        _pitchRow(c.shownPitch, part: true),
+        _section('STOP AT THE END'),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final p in PartStop.values)
+              toggle(p.label, stop == p, () => c.setStop(p), switch (p) {
+                PartStop.auto => 'As the Pauses setting decides',
+                PartStop.none => 'No stop here',
+                PartStop.kicks =>
+                  'The kicks stop for a beat or two, the song plays on',
+                PartStop.silence => 'Everything goes silent for a moment',
+              }),
+          ],
+        ),
+        const SizedBox(height: 6),
+        HyperlinkButton(
+          onPressed: c.removeStops,
+          child: const Text(
+            'Remove all stops in this part',
+            style: TextStyle(fontSize: 11),
+          ),
+        ),
+        if (part != null) ...[
+          _section('LENGTH'),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              Button(
+                onPressed: c.canShorter ? () => c.resize(-2) : null,
+                child: const Text('8 bars shorter'),
+              ),
+              Button(
+                onPressed: c.canLonger ? () => c.resize(2) : null,
+                child: const Text('8 bars longer'),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------ bottom bar
+
+  Widget _bottomBar() {
+    final pending = c.pendingAuto;
+    final unheard = c.unheard;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        FilledButton(
+          onPressed: player.loading ? null : _playPause,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                player.playing ? FluentIcons.pause : FluentIcons.play,
+                size: 12,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                player.loading
+                    ? 'Loading…'
+                    : player.playing
+                    ? 'Pause'
+                    : 'Play',
+              ),
+            ],
+          ),
+        ),
+        ValueListenableBuilder<double>(
+          valueListenable: playhead,
+          builder: (_, t, _) => Text(
+            '${_time(t)} / ${_time(c.a.duration)}',
+            style: const TextStyle(
+              fontSize: 12,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Tooltip(
+          message: 'Undo (Ctrl+Z)',
+          child: IconButton(
+            icon: const Icon(FluentIcons.undo, size: 14),
+            onPressed: c.canUndo ? c.undo : null,
+          ),
+        ),
+        Tooltip(
+          message: 'Redo (Ctrl+Y)',
+          child: IconButton(
+            icon: const Icon(FluentIcons.redo, size: 14),
+            onPressed: c.canRedo ? c.redo : null,
+          ),
+        ),
+        const SizedBox(width: 4),
+        const Text('Zoom', style: TextStyle(fontSize: 12)),
+        Button(
+          onPressed: zoom > 1 ? () => _zoomCenter(zoom / 2) : null,
+          child: const Text('−'),
+        ),
+        Button(
+          onPressed: zoom != 1 ? () => setState(() => zoom = 1) : null,
+          child: const Text('Fit'),
+        ),
+        Button(
+          onPressed: zoom < 16 ? () => _zoomCenter(zoom * 2) : null,
+          child: const Text('+'),
+        ),
+        const SizedBox(width: 4),
+        Tooltip(
+          message: pending == 0
+              ? 'Nothing to fill in: everything already fits'
+              : 'Fill in the parts you didn\'t set yourself, around the ones '
+                    'you did (Ctrl+Enter)',
+          child: Button(
+            onPressed: pending == 0 ? null : c.autoComplete,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(FluentIcons.auto_enhance_on, size: 14),
+                const SizedBox(width: 6),
+                Text(
+                  pending == 0
+                      ? 'Auto-complete'
+                      : 'Auto-complete ($pending block${pending == 1 ? '' : 's'})',
+                ),
+              ],
+            ),
+          ),
+        ),
+        Tooltip(
+          message:
+              'Render the edit again with your changes and the Style '
+              'settings (replaces this file) · Ctrl+R',
+          child: FilledButton(
+            onPressed: z.busy ? null : _remake,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(FluentIcons.refresh, size: 12),
+                const SizedBox(width: 6),
+                Text(
+                  unheard > 0
+                      ? 'Remake ($unheard change${unheard == 1 ? '' : 's'})'
+                      : 'Remake',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------- painting
+
+class TimelinePainter extends CustomPainter {
+  TimelinePainter(this.c, this.g)
+    : revision = c.revision,
+      selection = c.selection;
+  final ZaagEditorController c;
+  final TimelineGeometry g;
+  final int revision;
+  final (int, int)? selection;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final plan = c.plan;
+    final n = c.starts.length;
+    final w = size.width;
+    final env = c.result!.envelope;
+    final dirty = c.unheard > 0;
+
+    // Grid on block starts (stronger every 4 blocks).
+    final grid = Paint()..strokeWidth = 1;
+    for (var i = 0; i < n; i++) {
+      final x = g.timeToX(c.starts[i]);
+      grid.color = Color(i % 4 == 0 ? 0x33FFFFFF : 0x18FFFFFF);
+      canvas.drawLine(Offset(x, _Lane.partsTop), Offset(x, _Lane.height), grid);
+    }
+
+    // Ruler.
+    final step = g.pxPerSec < 4 ? 30 : (g.pxPerSec > 40 ? 5 : 10);
+    for (var t = 0; t <= g.duration; t += step) {
+      final x = g.timeToX(t.toDouble());
+      canvas.drawLine(
+        Offset(x, _Lane.rulerBottom - 5),
+        Offset(x, _Lane.rulerBottom),
+        Paint()..color = const Color(0x66FFFFFF),
+      );
+      _text(
+        canvas,
+        _time(t.toDouble()),
+        Offset(x + 3, 2),
+        10,
+        AppColors.subtitleText,
+      );
+    }
+
+    // Parts.
+    final cut = plan.endTime;
+    for (final p in c.parts) {
+      for (var i = p.from; i < p.to; i++) {
+        final pinned = c.edits.parts[i]?.kicks != null;
+        final faded = p.label == 'Cut (ending)';
+        final base = p.kicks ? _dropColor : _breakColor;
+        final r = g.blockRect(i, _Lane.partsTop, _Lane.partsBottom);
+        canvas.drawRect(
+          r.deflate(0.5),
+          Paint()
+            ..color = base.withValues(
+              alpha: faded ? 0.25 : (pinned ? 1.0 : 0.7),
+            ),
+        );
+        if (pinned) {
+          canvas.drawRect(
+            Rect.fromLTWH(r.left, r.top, r.width, 2),
+            Paint()..color = const Color(0xFFFFFFFF),
+          );
+          if (r.width > 10) {
+            canvas.drawCircle(
+              Offset(r.right - 5, r.top + 6),
+              2.5,
+              Paint()..color = const Color(0xFFFFFFFF),
+            );
+          }
+        }
+      }
+      final r = Rect.fromLTRB(
+        g.timeToX(c.starts[p.from]),
+        _Lane.partsTop,
+        g.timeToX(g.blockEnd(p.to - 1)),
+        _Lane.partsBottom,
+      );
+      // Part outline and label.
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(r.deflate(0.5), const Radius.circular(4)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..color = const Color(0x40FFFFFF),
+      );
+      if (r.width >= 36) {
+        final sh = c.edits.shiftAt(p.from);
+        _text(
+          canvas,
+          '${p.label}${sh != 0 && p.kicks ? '  ${_st(sh)}' : ''}',
+          Offset(r.left + 6, _Lane.partsTop + 6),
+          12,
+          const Color(0xFFFFFFFF),
+          maxWidth: r.width - 10,
+          bold: true,
+        );
+      }
+    }
+    if (cut != null && cut < g.duration) {
+      canvas.drawRect(
+        Rect.fromLTRB(g.timeToX(cut), _Lane.partsTop, w, _Lane.height),
+        Paint()..color = const Color(0x66000000),
+      );
+    }
+
+    // Builds (rolls) leading into drops.
+    for (final b in plan.builds) {
+      final r = Rect.fromLTRB(
+        g.timeToX(b.start),
+        _Lane.partsBottom - 12,
+        g.timeToX(b.end),
+        _Lane.partsBottom,
+      );
+      canvas.drawRect(r, Paint()..color = _buildColor.withValues(alpha: 0.55));
+      canvas.save();
+      canvas.clipRect(r);
+      final hatch = Paint()
+        ..color = const Color(0x55000000)
+        ..strokeWidth = 1.5;
+      for (var x = r.left - 12; x < r.right; x += 6) {
+        canvas.drawLine(Offset(x, r.bottom), Offset(x + 12, r.top), hatch);
+      }
+      canvas.restore();
+    }
+
+    // Kick sections tinted behind the waveform.
+    for (final s in plan.kickSections) {
+      canvas.drawRect(
+        Rect.fromLTRB(
+          g.timeToX(s.start),
+          _Lane.waveTop,
+          g.timeToX(s.end),
+          _Lane.waveBottom,
+        ),
+        Paint()..color = _dropColor.withValues(alpha: 0.10),
+      );
+    }
+
+    // Waveform (output loudness of the last render).
+    if (env.isNotEmpty) {
+      final mid = (_Lane.waveTop + _Lane.waveBottom) / 2;
+      final half = (_Lane.waveBottom - _Lane.waveTop) / 2 - 2;
+      final path = Path();
+      const stepS = ZaagResult.envelopeStep;
+      final cols = math.min(w, g.timeToX(env.length * stepS)).floor();
+      // Scaled to this song's own range (its quiet 10% to its loudest), so
+      // drops, breaks and stops stand apart even in a loud master.
+      final sorted = [...env]..sort();
+      final top = sorted.last;
+      final floor = math.min(sorted[(sorted.length * 0.1).floor()], top - 12);
+      for (var x = 0; x < cols; x++) {
+        final i0 = (x / g.pxPerSec / stepS).floor();
+        final i1 = math.max(i0 + 1, ((x + 1) / g.pxPerSec / stepS).ceil());
+        var m = -60.0;
+        for (var i = i0; i < i1 && i < env.length; i++) {
+          if (env[i] > m) m = env[i];
+        }
+        final u = ((m - floor) / (top - floor)).clamp(0.0, 1.0);
+        final h = (0.06 + 0.94 * u * u) * half * (m <= -59 ? 0 : 1);
+        if (h < 0.5) continue;
+        path
+          ..moveTo(x + 0.5, mid - h)
+          ..lineTo(x + 0.5, mid + h);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1
+          ..color = _waveColor.withValues(alpha: dirty ? 0.45 : 1),
+      );
+      if (dirty) {
+        _text(
+          canvas,
+          'waveform: last render',
+          Offset(4, _Lane.waveTop + 2),
+          10,
+          AppColors.subtitleText,
+        );
+      }
+    }
+
+    // Kicks: one tick per hit, higher notes higher up.
+    final midK = (_Lane.kicksTop + _Lane.kicksBottom) / 2 + 6;
+    canvas.drawLine(
+      Offset(0, midK),
+      Offset(w, midK),
+      Paint()
+        ..color = const Color(0x22FFFFFF)
+        ..strokeWidth = 1,
+    );
+    final kp = Paint();
+    for (final h in plan.hits) {
+      final note = (h.step + h.rise + h.shift).clamp(-12, 24);
+      final y = midK - note * 1.4;
+      kp.color = _kickColor.withValues(
+        alpha: (h.gain.clamp(0.3, 1.0)) * (h.hp > 0 ? 0.5 : 1),
+      );
+      canvas.drawRect(Rect.fromLTWH(g.timeToX(h.t) - 0.75, y - 3, 1.5, 6), kp);
+    }
+
+    // Stops over the waveform and kicks.
+    for (final p in plan.pauses) {
+      final x0 = g.timeToX(p.start);
+      final x1 = math.max(g.timeToX(p.end), x0 + 3);
+      final r = Rect.fromLTRB(x0, _Lane.waveTop, x1, _Lane.kicksBottom);
+      if (p.cutMusic) {
+        canvas.drawRect(r, Paint()..color = _stopColor.withValues(alpha: 0.4));
+        canvas.save();
+        canvas.clipRect(r);
+        final st = Paint()
+          ..color = _stopColor.withValues(alpha: 0.6)
+          ..strokeWidth = 1;
+        for (var y = r.top - r.width; y < r.bottom; y += 5) {
+          canvas.drawLine(Offset(r.left, y + r.width), Offset(r.right, y), st);
+        }
+        canvas.restore();
+      } else {
+        canvas.drawRect(r, Paint()..color = _stopColor.withValues(alpha: 0.18));
+        canvas.drawRect(
+          r,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1
+            ..color = _stopColor.withValues(alpha: 0.7),
+        );
+      }
+    }
+
+    // Selection.
+    final s = selection;
+    if (s != null && s.$1 < n) {
+      final r = Rect.fromLTRB(
+        g.timeToX(c.starts[s.$1]),
+        _Lane.partsTop - 1,
+        g.timeToX(g.blockEnd(math.min(n - 1, s.$2 - 1))),
+        _Lane.height,
+      );
+      canvas.drawRect(r, Paint()..color = const Color(0x1AFFFFFF));
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(r.deflate(1), const Radius.circular(4)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = const Color(0xFFFFFFFF),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(TimelinePainter old) =>
+      old.revision != revision ||
+      old.g.pxPerSec != g.pxPerSec ||
+      old.selection != selection ||
+      !identical(old.c, c);
+}
+
+void _text(
+  Canvas canvas,
+  String s,
+  Offset at,
+  double size,
+  Color color, {
+  double? maxWidth,
+  bool bold = false,
+}) {
+  final tp = TextPainter(
+    text: TextSpan(
+      text: s,
+      style: TextStyle(
+        fontSize: size,
+        color: color,
+        fontWeight: bold ? FontWeight.w600 : FontWeight.normal,
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+    maxLines: 1,
+    ellipsis: '…',
+  )..layout(maxWidth: maxWidth ?? double.infinity);
+  tp.paint(canvas, at);
+}
+
+class _OverlayPainter extends CustomPainter {
+  _OverlayPainter(this.c, this.g, this.playhead, this.flash)
+    : super(repaint: Listenable.merge([playhead, flash]));
+  final ZaagEditorController c;
+  final TimelineGeometry g;
+  final ValueNotifier<double> playhead;
+  final Animation<double> flash;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = flash.value;
+    if (flash.isAnimating && c.flash.isNotEmpty) {
+      final p = Paint()..color = _flashColor.withValues(alpha: (1 - t) * 0.45);
+      for (final i in c.flash) {
+        if (i < c.starts.length) {
+          canvas.drawRect(g.blockRect(i, _Lane.partsTop, _Lane.partsBottom), p);
+        }
+      }
+    }
+    final x = g.timeToX(playhead.value);
+    final white = Paint()
+      ..color = const Color(0xFFFFFFFF)
+      ..strokeWidth = 1.5;
+    canvas.drawLine(Offset(x, 0), Offset(x, size.height), white);
+    canvas.drawPath(
+      Path()
+        ..moveTo(x - 5, 0)
+        ..lineTo(x + 5, 0)
+        ..lineTo(x, 7)
+        ..close(),
+      white,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_OverlayPainter old) =>
+      old.g.pxPerSec != g.pxPerSec || !identical(old.c, c);
+}

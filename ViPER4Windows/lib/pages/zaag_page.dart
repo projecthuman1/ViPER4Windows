@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -38,6 +39,8 @@ const _songExtensions = [
 
 class _ZaagPageState extends State<ZaagPage> {
   final _z = ZaagService.instance;
+  final _editorKey = GlobalKey();
+  bool _wasBusy = false;
 
   @override
   void initState() {
@@ -53,7 +56,24 @@ class _ZaagPageState extends State<ZaagPage> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    // A fresh edit is done: bring its editor into view.
+    final done = _wasBusy && !_z.busy && !_z.remaking && _z.result != null;
+    _wasBusy = _z.busy;
+    setState(() {});
+    if (done) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _showEditor());
+    }
+  }
+
+  void _showEditor() {
+    final ctx = _editorKey.currentContext;
+    if (ctx == null || !mounted) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 300),
+      alignment: 0.05,
+    );
   }
 
   String? _added; // "Added 3 sounds." after an add
@@ -150,6 +170,8 @@ class _ZaagPageState extends State<ZaagPage> {
         _kicksCard(),
         _styleCard(o),
         _songCard(),
+        if (_z.result?.analysis != null)
+          ZaagEditor(key: _editorKey, service: _z),
       ],
     );
   }
@@ -635,9 +657,13 @@ class _ZaagPageState extends State<ZaagPage> {
           ),
           if (_z.input != null && !busy)
             Tooltip(
-              message: _z.input!,
+              message:
+                  'Makes a new file of ${_z.input!.split(RegExp(r'[\\/]')).last} with '
+                  'these settings (and your editor changes)',
               child: Button(
-                onPressed: canStart ? () => _z.zaagify(_z.input!) : null,
+                onPressed: canStart
+                    ? () => _z.zaagify(_z.input!, keepEdits: true)
+                    : null,
                 child: const Text('Redo with these settings'),
               ),
             ),
@@ -752,6 +778,23 @@ class _ZaagPageState extends State<ZaagPage> {
                     Process.run('explorer.exe', ['/select,', r.output]),
                 child: const Text('Show in folder'),
               ),
+              if (r.analysis != null)
+                Button(
+                  onPressed: () {
+                    setState(() => _z.editorCollapsed = false);
+                    WidgetsBinding.instance.addPostFrameCallback(
+                      (_) => _showEditor(),
+                    );
+                  },
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(FluentIcons.edit, size: 12),
+                      SizedBox(width: 6),
+                      Text('Edit'),
+                    ],
+                  ),
+                ),
             ],
           ),
         ],

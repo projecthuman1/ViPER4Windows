@@ -1,8 +1,13 @@
 import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
@@ -107,5 +112,267 @@ void main() {
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
     });
+  }
+
+  group('editor', () {
+    late ZaagService z;
+    setUp(() {
+      z = ZaagService.instance;
+      z.options = ZaagOptions();
+      z.edits = null;
+      z.editsNote = null;
+      z.error = null;
+      z.editorCollapsed = false;
+      z.result = _fakeResult(z.options);
+    });
+    tearDown(() {
+      z.result = null;
+      z.edits = null;
+    });
+
+    for (final width in [560.0, 900.0, 1280.0, 1700.0]) {
+      testWidgets('the page with an edit fits at $width px', (t) async {
+        t.view.physicalSize = Size(width, 4200);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        await t.pumpWidget(
+          FluentApp(theme: FluentThemeData.dark(), home: const ZaagPage()),
+        );
+        await t.pump();
+        expect(t.takeException(), isNull);
+        expect(find.text('4. Edit this zaag'), findsOneWidget);
+        expect(find.text('Whole song'), findsOneWidget);
+        expect(find.text('Edit'), findsOneWidget);
+        final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+        final panel = t.getRect(
+          find
+              .ancestor(
+                of: find.text('Whole song'),
+                matching: find.byType(Container),
+              )
+              .first,
+        );
+        if (width >= 1700) {
+          expect(panel.left, greaterThan(tl.right));
+        } else if (width <= 900) {
+          expect(panel.top, greaterThan(tl.bottom));
+        }
+        await t.pumpWidget(const SizedBox());
+        await t.pump(const Duration(seconds: 1));
+      });
+    }
+
+    testWidgets('pick a part, change it, undo, play', (t) async {
+      t.view.physicalSize = const Size(1500, 1400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final player = _FakePlayer();
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: player)],
+          ),
+        ),
+      );
+      await t.pump();
+      expect(t.takeException(), isNull);
+      final a = Analysis.fromJson(z.result!.analysis!);
+      final starts = blockStarts(a);
+      final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      Offset at(double sec, double y) =>
+          Offset(tl.left + sec / a.duration * tl.width, tl.top + y);
+
+      // Click the first drop in the parts row.
+      final plan = planKicks(a, 1, z.options);
+      final first = plan.blockOn.indexOf(true);
+      await t.tapAt(at(starts[first + 1] + 0.5, 40));
+      await t.pump();
+      expect(find.text('Drop 1'), findsWidgets);
+      expect(find.text('Remake'), findsOneWidget);
+
+      // Make it a break: one change waiting for a remake.
+      await t.tap(find.text('No kicks (break)'));
+      await t.pump();
+      expect(find.textContaining('Remake ('), findsOneWidget);
+      expect(find.text('Set by you'), findsOneWidget);
+
+      // Kick pitch up a semitone in this part.
+      await t.tap(find.text('+').first);
+      await t.pump();
+      expect(find.text('+1 st'), findsOneWidget);
+      expect(z.edits!.shiftAt(first), 1);
+
+      // Ctrl+Z takes it back (the editor handles it, not the app).
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pump();
+      expect(find.text('+1 st'), findsNothing);
+      expect(z.edits!.shiftAt(first), 0);
+
+      // Click the waveform: the playhead moves; Space plays from there.
+      final t0 = starts[first + 2];
+      await t.tapAt(at(t0, 100));
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pump();
+      expect(player.calls.first, 'load');
+      expect(player.calls.last, startsWith('play '));
+      final from = double.parse(player.calls.last.substring(5));
+      expect(from, closeTo(t0, a.duration / tl.width * 2));
+      await t.pump(const Duration(milliseconds: 100));
+      // A click elsewhere while playing jumps there.
+      await t.tapAt(at(starts[1], 160));
+      await t.pump();
+      expect(player.calls.last, startsWith('play '));
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pump();
+      expect(player.calls.last, 'pause');
+
+      // Esc: back to the whole song.
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      expect(find.text('KICK PITCH FOR THE WHOLE SONG'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('remake lets go of the player first; a failure keeps it all', (
+      t,
+    ) async {
+      t.view.physicalSize = const Size(1500, 1400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final player = _FakePlayer();
+      final ff = z.ffmpegPath;
+      z.ffmpegPath = '${Directory.systemTemp.path}/no-ffmpeg-here.exe';
+      addTearDown(() => z.ffmpegPath = ff);
+      z.kicks = [ZaagKick('k.wav', 'Kick 01', 0)];
+      final choice = z.kickChoice;
+      z.kickChoice = 'k.wav';
+      addTearDown(() {
+        z.kicks = const [];
+        z.kickChoice = choice;
+      });
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: player)],
+          ),
+        ),
+      );
+      await t.pump();
+      z.setEdits(
+        ZaagEdits.empty(
+          z.result!.input,
+          z.result!.analysis!['barDb'].length ~/ 4,
+        ).withPitch(2),
+      );
+      await t.pump();
+      final before = z.result;
+      await t.runAsync(() => z.remake());
+      await t.pump();
+      expect(player.calls, contains('stop'));
+      expect(z.result, same(before));
+      expect(z.edits!.pitch, 2);
+      expect(find.text('Remake failed'), findsOneWidget);
+      expect(find.text('4. Edit this zaag'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+  });
+}
+
+ZaagResult _fakeResult(ZaagOptions o) {
+  const bpm = 150.0;
+  final barDb = [
+    ...List.filled(16, -30.0),
+    ...List.filled(32, -12.0),
+    ...List.filled(16, -26.0),
+    ...List.filled(32, -12.0),
+    ...List.filled(8, -28.0),
+  ];
+  final beats = [for (var i = 0; i < barDb.length * 4 + 1; i++) i * 60 / bpm];
+  final a = Analysis(
+    bpm: bpm,
+    beats: beats,
+    downbeat: 0,
+    key: const SongKey(9, true, 0.8),
+    barDb: barDb,
+    duration: beats.last,
+  );
+  final tmp = Directory.systemTemp.path;
+  return ZaagResult(
+    output: '$tmp/Song (Zaag Edit).mp3',
+    songBpm: bpm,
+    kickBpm: bpm,
+    speed: 1,
+    kicksPerBeat: 1,
+    key: 'Am',
+    kickName: 'Kick 01',
+    kickSemitones: 0,
+    sections: 2,
+    drops: 2,
+    seconds: 1,
+    stats: const RenderStats(0, 0, 0, 0, 0),
+    input: '$tmp/Song.mp3',
+    analysis: a.toJson(),
+    options: o.toJson(),
+    envelope: [
+      for (var i = 0; i < a.duration / 0.05; i++) -30 + 20 * ((i ~/ 40) % 2),
+    ],
+  );
+}
+
+class _FakePlayer extends ZaagPlayer {
+  final calls = <String>[];
+  bool _playing = false, _ready = false;
+  double _pos = 0;
+  @override
+  bool get ready => _ready;
+  @override
+  bool get playing => _playing;
+  @override
+  bool get loading => false;
+  @override
+  double get position => _pos;
+  @override
+  double get duration => 1000;
+  @override
+  Future<void> load(String ffmpeg, String file) async {
+    calls.add('load');
+    _ready = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> play({double? from}) async {
+    _pos = from ?? _pos;
+    calls.add('play ${_pos.toStringAsFixed(2)}');
+    _playing = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> pause() async {
+    calls.add('pause');
+    _playing = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> seek(double seconds) async {
+    _pos = seconds;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
+    calls.add('stop');
+    _playing = false;
+    notifyListeners();
   }
 }

@@ -167,6 +167,46 @@ class Analysis {
     steady: steady,
     tempoDrift: tempoDrift * speed,
   );
+
+  /// For the editor (results cross isolates as plain values).
+  Map<String, dynamic> toJson() => {
+    'bpm': bpm,
+    'beats': beats,
+    'downbeat': downbeat,
+    'keyRoot': key.root,
+    'keyMinor': key.minor,
+    'keyConf': key.confidence,
+    'barDb': barDb,
+    'barLowDb': barLowDb,
+    'barRoots': barRoots,
+    'duration': duration,
+    'steady': steady,
+    'tempoDrift': tempoDrift,
+  };
+
+  factory Analysis.fromJson(Map j) {
+    List<double> d(String k) => [
+      for (final v in (j[k] as List? ?? const [])) (v as num).toDouble(),
+    ];
+    return Analysis(
+      bpm: (j['bpm'] as num).toDouble(),
+      beats: d('beats'),
+      downbeat: j['downbeat'] as int,
+      key: SongKey(
+        j['keyRoot'] as int,
+        j['keyMinor'] as bool,
+        (j['keyConf'] as num).toDouble(),
+      ),
+      barDb: d('barDb'),
+      barLowDb: d('barLowDb'),
+      barRoots: [
+        for (final v in (j['barRoots'] as List? ?? const [])) v as int,
+      ],
+      duration: (j['duration'] as num).toDouble(),
+      steady: j['steady'] as bool? ?? true,
+      tempoDrift: (j['tempoDrift'] as num?)?.toDouble() ?? 0,
+    );
+  }
 }
 
 // ---------------------------------------------------------------- analysis
