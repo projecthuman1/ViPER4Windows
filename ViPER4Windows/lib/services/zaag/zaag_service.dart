@@ -289,6 +289,7 @@ Future<ZaagResult> runZaagify({
   void Function(String step, double fraction)? progress,
   ZaagEdits? edits,
   int take = 0,
+  bool adaptiveMix = true,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -419,7 +420,14 @@ Future<ZaagResult> runZaagify({
     take: take,
   );
   step('Mixing and mastering', 0.7);
-  final stats = renderZaag(music, zaagSampleRate, plan, kickFor, o);
+  final stats = renderZaag(
+    music,
+    zaagSampleRate,
+    plan,
+    kickFor,
+    o,
+    adaptiveMix: adaptiveMix,
+  );
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) h.bank % chosen.length};
   final notes = {for (final h in plan.hits) h.step}.length;
@@ -989,8 +997,15 @@ const _kickFallback = <KickKind, List<KickKind>>{
 class ZaagPreset {
   final String name;
   final String help;
-  final void Function(ZaagOptions o) apply;
-  const ZaagPreset(this.name, this.help, this.apply);
+  final void Function(ZaagOptions o) _set;
+  const ZaagPreset(this.name, this.help, this._set);
+
+  /// Sets every option to this style's, and remembers the style (the mix
+  /// uses its reference balance, see [mixRefFor]).
+  void apply(ZaagOptions o) {
+    _set(o);
+    o.style = name;
+  }
 }
 
 /// One-click styles. Each sets every option, so they don't depend on what

@@ -141,6 +141,7 @@ void main() {
             ))
               if (name.isNotEmpty) _styleOptions(name),
           ],
+          adaptiveMix: Platform.environment['ZAAG_ADAPT'] != '0',
         );
 
         // The song's own hits around each kick (from the stretched original,
@@ -175,6 +176,24 @@ void main() {
           r'Peak:\s+(-?[\d.]+) dBFS',
         ).allMatches(txt).last.group(1);
 
+        final s = r.stats;
+        String f(double v, [int d = 2]) => v.toStringAsFixed(d);
+        // The balance as heard (see RenderStats) and what the adaptive mix
+        // rules did; ZAAG_ADAPT=0 renders without them.
+        final balance =
+            '  mix: master ${f(s.masterGainDb, 3)} dB (trim '
+            '${f(s.masterTrimDb)}), kick track ${f(s.kickTrackDb)} dB, '
+            '${s.hits} hits measured\n'
+            '  hit vs music K ${f(s.kickHitVsMusicK)} dB (raw ${f(s.rawHitK)}, '
+            'corr ${f(s.kickCorrDb)}), on-hit voice ${f(s.onHitVoiceDb)} dB '
+            '(raw ${f(s.rawVoiceDb)}, carve ${f(s.carveDb)}), on-hit bass '
+            '${f(s.onHitBassDb)} dB\n'
+            '  HP ${s.hpHz.toStringAsFixed(0)} Hz (residue '
+            '${f(s.bassResidueDb)} dB, at 150 Hz ${f(s.rawResidueDb)}; body '
+            '${f(s.bodyLossDb)} dB), '
+            'limiter on hits ${f(s.limOnHitDb)} dB, punch ${f(s.punchDb)} dB, '
+            'rest gap ${f(s.restGapLu)} LU (raw ${f(s.rawRestGapLu)}, corr '
+            '${f(s.restCorrDb)}), voice vs kick ${f(s.vocalVsKickDb)} dB';
         // ignore: avoid_print
         print(
           '$name\n'
@@ -194,7 +213,8 @@ void main() {
           '${r.stats.masterGainDb.toStringAsFixed(1)} dB, limiter max '
           '${r.stats.maxReductionDb.toStringAsFixed(1)} dB\n'
           '  output $lufs LUFS, true peak $tp dBFS, '
-          '${r.seconds.toStringAsFixed(1)} s to make',
+          '${r.seconds.toStringAsFixed(1)} s to make\n'
+          '$balance',
         );
         expect(File(out).existsSync(), isTrue);
         expect(double.parse(tp!), lessThan(0.0));

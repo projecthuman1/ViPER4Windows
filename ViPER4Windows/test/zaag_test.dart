@@ -518,7 +518,9 @@ void main() {
       final plan = planKicks(a, 1, o);
       final stats = renderZaag(music, sr, plan, (_) => kick, o);
       expect(stats.outPeak, lessThanOrEqualTo(0.8411));
-      expect(stats.outRmsDb, closeTo(-9, 1.5));
+      // About -9 dBFS, less what the master gives up so the limiter does
+      // not flatten the hits (see RenderStats.masterTrimDb).
+      expect(stats.outRmsDb, closeTo(-9 + stats.masterTrimDb, 1.5));
     });
 
     // ------------------------------------------------------ structure
