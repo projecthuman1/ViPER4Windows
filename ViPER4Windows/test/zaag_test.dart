@@ -610,9 +610,12 @@ void main() {
       expect(gaps[0].end, closeTo(a.barStart(16), 1e-6));
       expect(gaps[0].end - gaps[0].start, closeTo(2 * a.beatSec, 1e-6));
       expect(gaps[1].end - gaps[1].start, closeTo(4 * a.beatSec, 1e-6));
-      // Full stops: the fake drop's, phrase ends, the end of each drop.
+      // Kick stops: the fake drop's, phrase ends, the end of each drop. The
+      // song plays on through them; only the gaps before drops silence it.
       final stops = plan.pauses.where((p) => p.cutKicks).toList();
       expect(stops.length, greaterThanOrEqualTo(4));
+      expect(stops.every((p) => !p.cutMusic), isTrue);
+      expect(gaps.every((p) => p.cutMusic), isTrue);
       expect(
         stops.any((p) => (p.end - a.barStart(48)).abs() < 1e-6),
         isTrue,
@@ -804,19 +807,44 @@ void main() {
         lessThan(rms(a.barStart(40), a.barStart(44)) - 2),
         reason: 'break quieter than the drop',
       );
-      for (final p in plan.pauses.where((p) => p.cutKicks)) {
+      // The song plays on through kick stops.
+      for (final p in plan.pauses.where((p) => !p.cutMusic)) {
+        expect(
+          rms(p.start + 0.01, p.end - 0.01),
+          greaterThan(-30),
+          reason: 'kick stop at ${p.start}',
+        );
+      }
+      expect(stats.outPeak, lessThanOrEqualTo(0.8411));
+      expect(stats.outRmsDb, closeTo(-9, 1.5));
+
+      // Without kicks: the gap before each drop is silent, kick stops not.
+      final song = Float32List(frames * 2);
+      for (var i = 0; i < frames; i++) {
+        final v = 0.4 * (rnd.nextDouble() * 2 - 1);
+        song[2 * i] = v;
+        song[2 * i + 1] = v;
+      }
+      renderZaag(song, sr, plan, (_) => Float32List(2), o);
+      double peakIn(Pause p) {
         var peak = 0.0;
         for (
           var i = ((p.start + 0.008) * sr).round();
           i < ((p.end - 0.003) * sr).round();
           i++
         ) {
-          peak = math.max(peak, music[2 * i].abs());
+          peak = math.max(peak, song[2 * i].abs());
         }
-        expect(peak, lessThan(1e-4), reason: 'stop at ${p.start}');
+        return peak;
       }
-      expect(stats.outPeak, lessThanOrEqualTo(0.8411));
-      expect(stats.outRmsDb, closeTo(-9, 1.5));
+
+      for (final p in plan.pauses) {
+        if (p.cutMusic) {
+          expect(peakIn(p), lessThan(1e-4), reason: 'gap at ${p.start}');
+        } else {
+          expect(peakIn(p), greaterThan(0.01), reason: 'stop at ${p.start}');
+        }
+      }
     });
   });
 }

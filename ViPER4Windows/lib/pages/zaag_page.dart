@@ -469,8 +469,9 @@ class _ZaagPageState extends State<ZaagPage> {
             const Padding(
               padding: EdgeInsets.only(left: 112, bottom: 8),
               child: Text(
-                'Moments of full silence: stops at phrase ends and at the end '
-                'of each drop, and with a Structure a gap before each drop '
+                'The kicks stop for a beat or two at phrase ends and at the '
+                'end of each drop while the song plays on. With a Structure '
+                'the song goes silent only in the gap before each drop '
                 '(longer before the last).',
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),

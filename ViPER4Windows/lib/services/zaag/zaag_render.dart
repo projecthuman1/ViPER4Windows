@@ -111,8 +111,8 @@ enum Structure {
 /// Moments of full silence.
 enum Pauses {
   off('Off'),
-  some('Some: a gap before each drop, stops at phrase ends'),
-  lots('Lots: also a short stop every 8 bars');
+  some('Some: a gap before each drop, kick stops at phrase ends'),
+  lots('Lots: also a kick stop every 8 bars');
 
   final String label;
   const Pauses(this.label);
@@ -490,11 +490,19 @@ class Section {
   const Section(this.start, this.end);
 }
 
-/// Full silence of the music; [cutKicks] silences the kicks too (a gap
-/// before a drop keeps the last roll kick ringing).
+/// A pause: [cutKicks] stops the kicks (and their tails), [cutMusic]
+/// silences the song too. Phrase stops cut only the kicks (the song plays
+/// on); the gap before a drop silences the song and lets the last roll kick
+/// ring.
 class Pause extends Section {
   final bool cutKicks;
-  const Pause(super.start, super.end, {this.cutKicks = true});
+  final bool cutMusic;
+  const Pause(
+    super.start,
+    super.end, {
+    this.cutKicks = true,
+    this.cutMusic = true,
+  });
 }
 
 /// A filter moving from [fromHz] to [toHz] (exponentially, shaped by
@@ -1091,7 +1099,7 @@ ZaagPlan planKicks(
           levels.add(GainRamp(0, rampEnd, -3, 0));
         }
         // Fake drop (zaag and tekk): the first bars hit without their low
-        // end, stop, and then the real drop comes in.
+        // end, the kicks stop while the song opens up, then the real drop.
         final kind = mainO.kickKind;
         if ((kind == KickKind.zaag || kind == KickKind.tekk) &&
             o.variation != Variation.subtle &&
@@ -1101,7 +1109,7 @@ ZaagPlan planKicks(
           var holdEnd = fe;
           if (mainO.pauses != Pauses.off) {
             final ps = beatTime(b0 + 4.0 * fakeBars - stopBeats);
-            pauses.add(Pause(ps, fe));
+            pauses.add(Pause(ps, fe, cutMusic: false));
             holdEnd = (ps + fe) / 2;
           }
           filters.add(
@@ -1317,9 +1325,10 @@ ZaagPlan planKicks(
       }
     }
   }
-  // Stops: everything goes silent for a beat or two at phrase ends inside
-  // the drops (every 8 or 16 bars, 4 or 8 with "Lots"; the longer stop on
-  // 16-bar boundaries) and at the end of each drop, before the break.
+  // Stops: the kicks drop out for a beat or two (the song plays on) at
+  // phrase ends inside the drops (every 8 or 16 bars, 4 or 8 with "Lots";
+  // the longer stop on 16-bar boundaries) and at the end of each drop,
+  // before the break.
   bool overlaps(Section p) =>
       pauses.any((q) => p.start < q.end && q.start < p.end);
   void addPause(Pause p) {
@@ -1338,11 +1347,21 @@ ZaagPlan planKicks(
         if (beatTime(barBeat + 4.0) >= sec.end - kbS * 0.5) break; // last bar
         if ((r + 1) % every != 0) continue;
         final len = (r + 1) % 16 == 0 ? stopBeats : 1;
-        addPause(Pause(beatTime(barBeat + 4.0 - len), beatTime(barBeat + 4.0)));
+        addPause(
+          Pause(
+            beatTime(barBeat + 4.0 - len),
+            beatTime(barBeat + 4.0),
+            cutMusic: false,
+          ),
+        );
       }
       if (sec.end < a.duration - 0.5) {
         addPause(
-          Pause(beatTime((beatIndex(sec.end) - stopBeats).toDouble()), sec.end),
+          Pause(
+            beatTime((beatIndex(sec.end) - stopBeats).toDouble()),
+            sec.end,
+            cutMusic: false,
+          ),
         );
       }
     }
@@ -1662,17 +1681,17 @@ RenderStats renderZaag(
     return g;
   }
 
-  // Full stops: the music fades out over 6 ms into each pause and comes
-  // back over 2 ms at its end (on the drop kick).
+  // Pauses: the music (or the kicks) fade out over 6 ms into each pause
+  // and come back over 2 ms at its end (on the next kick).
   final pz = plan.pauses;
   var pi = 0;
-  double gate(double t, bool kicksOnly) {
+  double gate(double t, bool kicks) {
     while (pi < pz.length && pz[pi].end <= t) {
       pi++;
     }
     for (var k = pi; k < pz.length && pz[k].start - 0.006 <= t; k++) {
       final p = pz[k];
-      if (kicksOnly && !p.cutKicks) continue;
+      if (kicks ? !p.cutKicks : !p.cutMusic) continue;
       if (t < p.start) return (p.start - t) / 0.006;
       if (t < p.end - 0.002) return 0;
       if (t < p.end) return 1 - (p.end - t) / 0.002;
