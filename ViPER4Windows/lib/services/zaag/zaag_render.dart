@@ -217,6 +217,10 @@ class ZaagOptions {
   /// in an order that changes with each take.
   bool switchUp;
 
+  /// The one-click style these options came from ('' = none), so the mix
+  /// can be steered toward how that style should sound (see [mixRefFor]).
+  String style;
+
   /// [kicks] with auto resolved: slow kicks under [slowKickBpm], else zaag.
   KickKind get kickKind => kicks != KickKind.auto
       ? kicks
@@ -245,6 +249,7 @@ class ZaagOptions {
     this.pauses = Pauses.some,
     this.tone = KickTone.open,
     this.switchUp = false,
+    this.style = '',
   }) : minBpm = minBpm ?? targetBpm * 0.94,
        maxBpm = maxBpm ?? targetBpm * 1.06;
 
@@ -279,6 +284,7 @@ class ZaagOptions {
     'pauses': pauses.name,
     'tone': tone.name,
     'switchUp': switchUp,
+    'style': style,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -335,6 +341,7 @@ class ZaagOptions {
       orElse: () => KickTone.open,
     ),
     switchUp: j['switchUp'] as bool? ?? false,
+    style: j['style'] as String? ?? '',
   ).._readRange(j);
 
   /// The saved kick tempo range. Settings saved before ranges existed, or a
@@ -736,13 +743,16 @@ double kickTuningWithRise(int kickPc, double base, int rise) {
 /// Re-pitches by resampling (zaag kicks are meant to be pitched this way;
 /// the tail note follows) and trims leading silence. Peak-normalised.
 Float32List prepareKick(Float32List stereo, double semitones) {
-  final frames = stereo.length ~/ 2;
+  var frames = stereo.length ~/ 2;
   var start = 0;
   while (start < frames &&
       stereo[2 * start].abs() < 0.003 &&
       stereo[2 * start + 1].abs() < 0.003) {
     start++;
   }
+  stereo = _removeDc(stereo, start);
+  frames = stereo.length ~/ 2;
+  start = 0;
   final r = math.pow(2, semitones / 12).toDouble();
   final outFrames = ((frames - start) / r).floor();
   final out = Float32List(math.max(0, outFrames) * 2);
@@ -778,6 +788,45 @@ Float32List prepareKick(Float32List stereo, double semitones) {
   if (peak > 0) {
     for (var i = 0; i < out.length; i++) {
       out[i] /= peak;
+    }
+  }
+  return out;
+}
+
+/// The kick from frame [start] on, without DC: its running mean (a 60 ms
+/// triangle, centred) taken off. Several kick samples end in a long flat
+/// offset (up to full scale) instead of silence; choked by the next hit it
+/// turns into a low thump, and it eats level the kick's real body should
+/// get. A centred mean leaves the attack where it was (no phase shift)
+/// and passes everything from 28 Hz up (the lowest kick note is 37 Hz)
+/// within 0.2 dB; a one-pole high-pass gentle enough for the body leaves
+/// a slow tail after each jump of the offset.
+Float32List _removeDc(Float32List stereo, int start) {
+  final frames = math.max(0, stereo.length ~/ 2 - start);
+  final out = Float32List(frames * 2);
+  // Kicks are decoded at 44.1 kHz (the render rate); elsewhere the window
+  // is only a little longer or shorter.
+  const half = 661; // 15 ms each side: two 30 ms boxcars, a 60 ms triangle
+  final sum = Float64List(frames + 1);
+  final box = Float64List(frames);
+  double boxMean(int i) {
+    final a = math.max(0, i - half), b = math.min(frames, i + half + 1);
+    return (sum[b] - sum[a]) / (b - a);
+  }
+
+  for (var c = 0; c < 2; c++) {
+    final x = [for (var n = 0; n < frames; n++) stereo[2 * (start + n) + c]];
+    for (var n = 0; n < frames; n++) {
+      sum[n + 1] = sum[n] + x[n];
+    }
+    for (var n = 0; n < frames; n++) {
+      box[n] = boxMean(n);
+    }
+    for (var n = 0; n < frames; n++) {
+      sum[n + 1] = sum[n] + box[n];
+    }
+    for (var n = 0; n < frames; n++) {
+      out[2 * n + c] = x[n] - boxMean(n);
     }
   }
   return out;
@@ -2335,6 +2384,21 @@ class _Biquad {
     a2 = (1 - alpha) / a0;
   }
 
+  /// High shelf (RBJ cookbook), [db] above [f].
+  _Biquad.highShelf(double f, double q, double db, int sr) {
+    final amp = math.pow(10, db / 40).toDouble();
+    final w = 2 * math.pi * math.min(f, 0.45 * sr) / sr;
+    final alpha = math.sin(w) / (2 * q);
+    final c = math.cos(w);
+    final sq = 2 * math.sqrt(amp) * alpha;
+    final a0 = (amp + 1) - (amp - 1) * c + sq;
+    b0 = amp * ((amp + 1) + (amp - 1) * c + sq) / a0;
+    b1 = -2 * amp * ((amp - 1) + (amp + 1) * c) / a0;
+    b2 = amp * ((amp + 1) + (amp - 1) * c - sq) / a0;
+    a1 = 2 * ((amp - 1) - (amp + 1) * c) / a0;
+    a2 = ((amp + 1) - (amp - 1) * c - sq) / a0;
+  }
+
   /// Peaking EQ (RBJ cookbook), [db] boost (+) or cut (-).
   _Biquad.peaking(double f, double q, double db, int sr) {
     final amp = math.pow(10, db / 40).toDouble();
@@ -2412,6 +2476,67 @@ class RenderStats {
 
   /// Stereo frames to keep (shorter than the input when the ending trims).
   final int frames;
+
+  // The balance as heard, measured on the ducking kicks that sit at least
+  // 60 ms inside the kick parts ([hits] of them). musicGainDb above only
+  // levels the input and cancels out; these are what differ between songs.
+
+  /// Ducking kicks the measurements below are taken on.
+  final int hits;
+
+  /// Kick hits (first 50 ms) over the music in the kick parts, K-weighted
+  /// (what a loudness meter hears), dB.
+  final double kickHitVsMusicK;
+
+  /// Kick minus music on the hits (first 60 ms) in the voice range
+  /// (300 Hz-5 kHz, centre), dB.
+  final double onHitVoiceDb;
+
+  /// Kick minus music on the hits (first 60 ms) at 60-150 Hz, dB.
+  final double onHitBassDb;
+
+  /// Mean limiter gain reduction on the hits (first 50 ms), dB.
+  final double limOnHitDb;
+
+  /// Output on the hits (first 50 ms) over the same output between them
+  /// (50-90% of the way to the next kick), K-weighted, dB.
+  final double punchDb;
+
+  /// Output loudness of the parts without kicks minus the kick parts, LU
+  /// (gated like a loudness meter; 0 when there are no such parts).
+  final double restGapLu;
+
+  /// Corner of the high-pass on the song under the kicks, Hz.
+  final double hpHz;
+
+  /// The song's 30-130 Hz left under the kicks by that high-pass, dB.
+  final double bassResidueDb;
+
+  /// What that high-pass takes from the music's body (130-300 Hz) under
+  /// the kicks, dB (negative).
+  final double bodyLossDb;
+
+  /// Extra cut on the kicks' mids (1.2 kHz) so the voice comes through, dB.
+  final double carveDb;
+
+  /// Kick level change from the K-weighted hit loudness, dB.
+  final double kickCorrDb;
+
+  /// Master level change so the limiter does not flatten the hits, dB.
+  final double masterTrimDb;
+
+  /// Level change of the parts without kicks, dB.
+  final double restCorrDb;
+
+  // The same measurements before the rules acted (the calibration reads
+  // them; see [MixRef]).
+  final double rawHitK;
+  final double rawVoiceDb;
+  final double rawResidueDb;
+  final double rawRestGapLu;
+
+  /// Kick track RMS before its level is set, in the kick parts, dB.
+  final double kickTrackDb;
   const RenderStats(
     this.musicGainDb,
     this.masterGainDb,
@@ -2421,7 +2546,452 @@ class RenderStats {
     this.oldKickVsSongDb = 0,
     this.vocalVsKickDb = 0,
     this.frames = 0,
+    this.hits = 0,
+    this.kickHitVsMusicK = 0,
+    this.onHitVoiceDb = 0,
+    this.onHitBassDb = 0,
+    this.limOnHitDb = 0,
+    this.punchDb = 0,
+    this.restGapLu = 0,
+    this.hpHz = 150,
+    this.bassResidueDb = 0,
+    this.bodyLossDb = 0,
+    this.carveDb = 0,
+    this.kickCorrDb = 0,
+    this.masterTrimDb = 0,
+    this.restCorrDb = 0,
+    this.rawHitK = 0,
+    this.rawVoiceDb = 0,
+    this.rawResidueDb = 0,
+    this.rawRestGapLu = 0,
+    this.kickTrackDb = 0,
   });
+}
+
+/// How the reference song ("Claim it", the edit that sounds right) comes
+/// out in one style with the adaptive mix rules off. The rules steer every
+/// other song toward these numbers, so the reference itself stays as it is
+/// in every style. Measured by the calibration in test/zaag_mix_test.dart.
+class MixRef {
+  /// The style's kicks and rhythm: options set by hand use the reference
+  /// of the closest style (see [mixRefFor]).
+  final KickKind kind;
+  final KickPattern pattern;
+
+  /// The style's own "Kick level": a different one moves the kick targets
+  /// ([hitK], [voiceDb]) with it, so the rules never undo the user's choice.
+  final double kickDb;
+
+  /// Kick hits over the music, K-weighted, dB.
+  final double hitK;
+
+  /// Kick minus music on the hits in the voice range, dB.
+  final double voiceDb;
+
+  /// The most of the song's 30-130 Hz the high-pass under the kicks may
+  /// leave, dB: the reference's at 150 Hz, and never under -13 dB.
+  final double residueDb;
+
+  /// Parts without kicks minus the kick parts, LU.
+  final double restGapLu;
+
+  /// Mean limiting on the kick hits, dB.
+  final double limitDb;
+  const MixRef(
+    this.kind,
+    this.pattern, {
+    required this.kickDb,
+    required this.hitK,
+    required this.voiceDb,
+    required this.residueDb,
+    required this.restGapLu,
+    required this.limitDb,
+  });
+}
+
+/// The reference per style (by [ZaagPreset] name).
+const mixRefs = <String, MixRef>{
+  'Uptempo': MixRef(
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 3.18,
+    voiceDb: 0.70,
+    residueDb: -12.93,
+    restGapLu: -1.50,
+    limitDb: 0.96,
+  ),
+  'Hard': MixRef(
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: 2.0,
+    hitK: 5.48,
+    voiceDb: 4.67,
+    residueDb: -13.00,
+    restGapLu: -0.86,
+    limitDb: 0.48,
+  ),
+  'Raw uptempo': MixRef(
+    KickKind.zaag,
+    KickPattern.gallop,
+    kickDb: 1.0,
+    hitK: 4.58,
+    voiceDb: 3.52,
+    residueDb: -12.93,
+    restGapLu: -0.16,
+    limitDb: 0.61,
+  ),
+  'Hardstyle': MixRef(
+    KickKind.hardstyle,
+    KickPattern.straight,
+    kickDb: 1.0,
+    hitK: 3.84,
+    voiceDb: 5.79,
+    residueDb: -13.00,
+    restGapLu: -1.34,
+    limitDb: 0.82,
+  ),
+  'Hardtekk': MixRef(
+    KickKind.tekk,
+    KickPattern.straight,
+    kickDb: 1.0,
+    hitK: 5.85,
+    voiceDb: 6.51,
+    residueDb: -13.00,
+    restGapLu: -1.87,
+    limitDb: 0.48,
+  ),
+  'Oldschool hardcore': MixRef(
+    KickKind.oldschool,
+    KickPattern.straight,
+    kickDb: 1.0,
+    hitK: 4.98,
+    voiceDb: 1.08,
+    residueDb: -12.95,
+    restGapLu: -2.07,
+    limitDb: 0.59,
+  ),
+  'Terror': MixRef(
+    KickKind.zaag,
+    KickPattern.roll,
+    kickDb: 1.0,
+    hitK: 6.22,
+    voiceDb: 3.05,
+    residueDb: -13.00,
+    restGapLu: -1.70,
+    limitDb: 1.20,
+  ),
+  'Switch-up': MixRef(
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: 1.0,
+    hitK: 4.61,
+    voiceDb: 1.47,
+    residueDb: -13.00,
+    restGapLu: -1.19,
+    limitDb: 0.90,
+  ),
+  'Slowtempo': MixRef(
+    KickKind.slow,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 4.79,
+    voiceDb: 5.37,
+    residueDb: -12.97,
+    restGapLu: -2.20,
+    limitDb: 0.86,
+  ),
+  'Zaagahton': MixRef(
+    KickKind.slow,
+    KickPattern.dembow,
+    kickDb: 0.0,
+    hitK: 4.65,
+    voiceDb: 5.26,
+    residueDb: -13.00,
+    restGapLu: -2.13,
+    limitDb: 0.89,
+  ),
+  'Downtempo': MixRef(
+    KickKind.slow,
+    KickPattern.halfTime,
+    kickDb: -1.0,
+    hitK: 4.13,
+    voiceDb: 5.05,
+    residueDb: -13.00,
+    restGapLu: -1.66,
+    limitDb: 1.11,
+  ),
+  'Sped up': MixRef(
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 2.56,
+    voiceDb: 2.82,
+    residueDb: -10.09,
+    restGapLu: -0.56,
+    limitDb: 0.77,
+  ),
+  'Drops only': MixRef(
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: -2.0,
+    hitK: 0.93,
+    voiceDb: -0.57,
+    residueDb: -12.96,
+    restGapLu: -1.78,
+    limitDb: 1.14,
+  ),
+};
+
+/// [o]'s reference: its style's, unless its kicks or rhythm were changed
+/// by hand since; then (or with no style) the style with the same kind of
+/// kick, preferably the same rhythm too.
+MixRef mixRefFor(ZaagOptions o) {
+  final kind = o.kickKind;
+  final own = mixRefs[o.style];
+  if (own != null && own.kind == kind && own.pattern == o.pattern) return own;
+  MixRef? best;
+  var bestScore = -1;
+  for (final r in mixRefs.values) {
+    final score = (r.kind == kind ? 2 : 0) + (r.pattern == o.pattern ? 1 : 0);
+    if (score > bestScore) {
+      best = r;
+      bestScore = score;
+    }
+  }
+  return best!;
+}
+
+/// K-weighting (ITU-R BS.1770, the loudness meters' ear): +4 dB above
+/// 1.7 kHz, rolled off under 38 Hz.
+List<_Biquad> _kWeight(int sr) => [
+  _Biquad.highShelf(1681.97, 0.7072, 4.0, sr),
+  _Biquad.highpass(38.135, 0.5003, sr),
+];
+
+/// Fourth-order (two Butterworth sections each side) band [lo]-[hi] Hz.
+List<_Biquad> _band(double lo, double hi, int sr) => [
+  _Biquad.highpass(lo, 0.707, sr),
+  _Biquad.highpass(lo, 0.707, sr),
+  _Biquad.lowpass(hi, 0.707, sr),
+  _Biquad.lowpass(hi, 0.707, sr),
+];
+
+/// Mean power (dB) of [x] through the filters [chain] makes, over the frame
+/// ranges [spans]. [mid]: the centre (L+R)/2; else both channels added, as
+/// loudness meters do. Each span gets fresh filters started [pre] frames
+/// early, so they have settled.
+double _spansDb(
+  Float32List x,
+  List<(int, int)> spans,
+  List<_Biquad> Function() chain, {
+  required bool mid,
+  int pre = 0,
+  double gain = 1,
+}) {
+  final frames = x.length ~/ 2;
+  var ss = 0.0;
+  var n = 0;
+  for (final (a, b) in spans) {
+    final fs = chain();
+    final e = math.min(b, frames);
+    for (var i = math.max(0, a - pre); i < e; i++) {
+      if (mid) {
+        var v = (x[2 * i] + x[2 * i + 1]) * 0.5;
+        for (final f in fs) {
+          v = f.run(0, v);
+        }
+        if (i >= a) ss += v * v;
+      } else {
+        for (var c = 0; c < 2; c++) {
+          var v = x[2 * i + c].toDouble();
+          for (final f in fs) {
+            v = f.run(c, v);
+          }
+          if (i >= a) ss += v * v;
+        }
+      }
+      if (i >= a) n++;
+    }
+  }
+  if (n == 0) return -100;
+  return 10 * math.log(ss * gain * gain / n + 1e-20) / math.ln10;
+}
+
+/// Per-frame K-weighted power (left + right) of [x].
+Float32List _kPower(Float32List x, int sr) {
+  final frames = x.length ~/ 2;
+  final p = Float32List(frames);
+  final fs = _kWeight(sr);
+  for (var i = 0; i < frames; i++) {
+    var s = 0.0;
+    for (var c = 0; c < 2; c++) {
+      var v = x[2 * i + c].toDouble();
+      for (final f in fs) {
+        v = f.run(c, v);
+      }
+      s += v * v;
+    }
+    p[i] = s;
+  }
+  return p;
+}
+
+/// Loudness (dB) of the frames of [p] (per-frame power) that [take] picks,
+/// gated like a loudness meter: 400 ms blocks, quiet blocks (under -70 dB
+/// or 10 dB under the mean) left out, so silences and stops don't count.
+double _gatedDb(Float32List p, int sr, bool Function(int i) take) {
+  final len = (0.4 * sr).round();
+  final blocks = <double>[];
+  var s = 0.0;
+  var n = 0;
+  for (var i = 0; i < p.length; i++) {
+    if (!take(i)) continue;
+    s += p[i];
+    if (++n == len) {
+      blocks.add(10 * math.log(s / n + 1e-20) / math.ln10);
+      s = 0;
+      n = 0;
+    }
+  }
+  double meanDb(Iterable<double> bs) {
+    var e = 0.0;
+    var k = 0;
+    for (final b in bs) {
+      e += math.pow(10, b / 10);
+      k++;
+    }
+    return k == 0 ? -100 : 10 * math.log(e / k) / math.ln10;
+  }
+
+  final loud = blocks.where((b) => b > -70);
+  final rel = meanDb(loud) - 10;
+  return meanDb(loud.where((b) => b > rel));
+}
+
+/// Mean of [p] (per-frame power) over [spans], dB.
+double _powerDb(Float32List p, Iterable<(int, int)> spans) {
+  var s = 0.0;
+  var n = 0;
+  for (final (a, b) in spans) {
+    for (var i = math.max(0, a); i < math.min(b, p.length); i++) {
+      s += p[i];
+      n++;
+    }
+  }
+  return n == 0 ? -100 : 10 * math.log(s / n + 1e-20) / math.ln10;
+}
+
+/// For each corner in [corners]: how much of the song's 30-130 Hz power
+/// inside [where] a 12 dB/octave high-pass there lets through, dB (power
+/// weighted by the filter's response, from a long-window spectrum).
+/// Null when the parts are too short to measure.
+List<double>? bassResidue(
+  Float32List x,
+  int sr,
+  List<Section> where,
+  List<double> corners,
+) {
+  // Down to about 1 kHz first (a 4th-order low-pass at 250 Hz keeps the
+  // folded-down highs 40 dB under), then 1024-point windows: ~1 Hz bins.
+  final spec = _lowSpectrum(
+    x,
+    sr,
+    where,
+    dec: math.max(1, sr ~/ 1000),
+    lpHz: 250,
+    n: 1024,
+  );
+  if (spec == null) return null;
+  final out = <double>[];
+  for (final fc in corners) {
+    final db = _passedDb(spec, 30, 130, fc);
+    if (db == null) return null;
+    out.add(db);
+  }
+  return out;
+}
+
+/// The spectrum the music's body (130-300 Hz) is measured on: about
+/// 2 kHz after a low-pass at 700 Hz, so the band stays flat.
+(Float64List, double)? _bodySpectrum(
+  Float32List x,
+  int sr,
+  List<Section> where,
+) => _lowSpectrum(
+  x,
+  sr,
+  where,
+  dec: math.max(1, sr ~/ 2000),
+  lpHz: 700,
+  n: 2048,
+);
+
+/// Power spectrum (summed over 50%-overlapping Hann windows of [n] points)
+/// of the centre of [x] inside [where], after a 4th-order low-pass at
+/// [lpHz] and taking every [dec]th sample; with the bin width in Hz. Null
+/// when the parts are too short for one window.
+(Float64List, double)? _lowSpectrum(
+  Float32List x,
+  int sr,
+  List<Section> where, {
+  required int dec,
+  required double lpHz,
+  required int n,
+}) {
+  final fft = Fft(n);
+  final re = Float64List(n), im = Float64List(n);
+  final win = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    win[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / n);
+  }
+  final pow = Float64List(n ~/ 2);
+  var windows = 0;
+  final frames = x.length ~/ 2;
+  for (final s in where) {
+    final a = math.max(0, (s.start * sr).round());
+    final b = math.min(frames, (s.end * sr).round());
+    if (b - a < n * dec) continue;
+    final lp = [
+      _Biquad.lowpass(lpHz, 0.707, sr),
+      _Biquad.lowpass(lpHz, 0.707, sr),
+    ];
+    final d = Float64List((b - a) ~/ dec);
+    for (var i = a; i < a + d.length * dec; i++) {
+      var v = (x[2 * i] + x[2 * i + 1]) * 0.5;
+      for (final f in lp) {
+        v = f.run(0, v);
+      }
+      if ((i - a) % dec == 0) d[(i - a) ~/ dec] = v;
+    }
+    for (var o = 0; o + n <= d.length; o += n ~/ 2) {
+      for (var i = 0; i < n; i++) {
+        re[i] = d[o + i] * win[i];
+        im[i] = 0;
+      }
+      fft.run(re, im);
+      for (var k = 0; k < n ~/ 2; k++) {
+        pow[k] += re[k] * re[k] + im[k] * im[k];
+      }
+      windows++;
+    }
+  }
+  if (windows == 0) return null;
+  return (pow, sr / dec / n);
+}
+
+/// Share (dB) of the [lo]-[hi] Hz power in [spec] that a 12 dB/octave
+/// high-pass at [fc] lets through.
+double? _passedDb((Float64List, double) spec, double lo, double hi, double fc) {
+  final (pow, bin) = spec;
+  var total = 0.0, left = 0.0;
+  for (var k = (lo / bin).ceil(); k <= (hi / bin).floor(); k++) {
+    final r4 = math.pow(k * bin / fc, 4);
+    total += pow[k];
+    left += pow[k] * r4 / (1 + r4);
+  }
+  if (total <= 0) return null;
+  return 10 * math.log(left / total) / math.ln10;
 }
 
 /// Kick track RMS over the song's, in dB, at "Kick level" 0. Kicks carry
@@ -2434,17 +3004,25 @@ const _kickRef = 7.0;
 const slowKickBpm = 140.0;
 
 /// Mixes the kicks into [music] (interleaved stereo at [sr]), in place.
+///
+/// [adaptiveMix] (on in the app) fits the mix to the song: the high-pass
+/// under the kicks, a mid cut and the level of the kicks, the master level
+/// against the limiter and the level of the parts without kicks are each
+/// steered toward how the reference song comes out in this style (see
+/// [MixRef]). Off, every song gets the same fixed mix.
 RenderStats renderZaag(
   Float32List music,
   int sr,
   ZaagPlan plan,
   Float32List Function(KickHit h) kickFor,
-  ZaagOptions o,
-) {
+  ZaagOptions o, {
+  bool adaptiveMix = true,
+}) {
   final frames = music.length ~/ 2;
   final sections = plan.kickSections.isEmpty
       ? [Section(0, frames / sr)]
       : plan.kickSections;
+  final ref = adaptiveMix ? mixRefFor(o) : null;
 
   // 1. Music level: about -15 dBFS RMS where the kicks play.
   final musicDb = _rmsDb(music, sections, sr);
@@ -2455,7 +3033,30 @@ RenderStats renderZaag(
 
   // 2. High-pass under the kicks (ramped in over a kick beat), sidechain
   //    ducking after every hit, short stop before each drop.
-  final hp = _Biquad.highpass(150, 0.707, sr);
+  //    The corner follows the song's bass: songs whose bass sits higher
+  //    (around 100 Hz instead of 50) leave more of it under a 150 Hz
+  //    high-pass, and it rumbles against the kick. Take the lowest corner
+  //    (150-260 Hz) that leaves no more than the reference does; going
+  //    higher than needed thins the music's body. (Running the filter
+  //    twice instead cleared more bass but took 5-6 dB off the body,
+  //    against 2-4 dB for the higher corner, which already keeps the
+  //    kicks' low end 13 dB over the song's on the hits.)
+  final corners = [for (var f = 150; f <= 260; f += 10) f.toDouble()];
+  final residue = plan.kickSections.isEmpty
+      ? null
+      : bassResidue(music, sr, plan.kickSections, corners);
+  // What the high-pass costs the music's body (for the stats).
+  final body = plan.kickSections.isEmpty
+      ? null
+      : _bodySpectrum(music, sr, plan.kickSections);
+  var hpAt = 0;
+  if (ref != null && residue != null) {
+    while (hpAt < corners.length - 1 && residue[hpAt] > ref.residueDb) {
+      hpAt++;
+    }
+  }
+  final hpHz = corners[hpAt];
+  final hp = _Biquad.highpass(hpHz, 0.707, sr);
   final ramp = plan.kickBeat;
   double weight(double t) {
     for (final s in plan.kickSections) {
@@ -2628,10 +3229,19 @@ RenderStats renderZaag(
   var refSum = 0.0;
   var refN = 0;
   final out = [0.0, 0.0];
+  // How much each frame belongs to the parts without kicks (1 - weight),
+  // left out where the plan makes the music quiet on purpose (the intro
+  // ramps): the breakdown level rule (step 4) works only on these.
+  final rest = plan.kickSections.isNotEmpty ? Float32List(frames) : null;
   for (var i = 0; i < frames; i++) {
     final t = i / sr;
     final w = weight(t);
     final dk = duck(t);
+    final lv = levelAt(t);
+    if (rest != null) {
+      // Fully in from 0 dB, out by -3 dB, so the rule never makes a step.
+      rest[i] = (1 - w) * ((lv - 0.7) / 0.3).clamp(0.0, 1.0);
+    }
     // Parts without kicks get +3 dB so breakdowns don't fall away after
     // mastering (the kicks add a lot of level to the drops).
     final base =
@@ -2640,7 +3250,7 @@ RenderStats renderZaag(
         stop(t) *
         cutAt(t) *
         mute(t) *
-        levelAt(t) *
+        lv *
         gate(t, false);
     final gLow = base * dk;
     final gHigh = base * (1 - (1 - dk) * highDuck);
@@ -2784,14 +3394,126 @@ RenderStats renderZaag(
       ? _rmsDb(music, sections, sr)
       : 10 * math.log(refSum / refN + 1e-12) / math.ln10;
   final kickDb = _rmsDb(kickTrack, sections, sr);
-  final kickGain = kickDb < -90
+  final kickGain0 = kickDb < -90
       ? 0.0
       : math.pow(10, (songDb + _kickRef + o.kickDb - kickDb) / 20).toDouble();
+
+  // The kicks the balance is measured on: the ducking ones (on the beat)
+  // whose first 60 ms lie inside a kick part and outside the kick stops.
+  // Too few of them (a short edit) and the rules leave the mix alone.
+  final probes = [
+    for (final h in hits)
+      if (h.duck > 0 &&
+          sections.any((s) => h.t >= s.start && h.t + 0.06 <= s.end) &&
+          !pz.any(
+            (p) => p.cutKicks && h.t + 0.06 > p.start - 0.006 && h.t < p.end,
+          ))
+        h.t,
+  ];
+  List<(int, int)> onHits(double len) => [
+    for (final t in probes) ((t * sr).round(), ((t + len) * sr).round()),
+  ];
+  final secSpans = [
+    for (final s in sections) ((s.start * sr).round(), (s.end * sr).round()),
+  ];
+  final enough = probes.length >= 16 && kickGain0 > 0;
+  final settle = (0.08 * sr).round();
+  double db(double g) => 20 * math.log(g + 1e-12) / math.ln10;
+
+  // The user's "Kick level" against the style's moves the kick targets.
+  final kickOffset = o.kickDb - (ref?.kickDb ?? o.kickDb);
+
+  // Mid cut: kicks loud in the voice range (distorted, clicky ones) cover
+  // the singer on every hit. When the kicks' 300 Hz-5 kHz beats the music's
+  // on the hits by more than the reference does, dip the kicks around
+  // 1.2 kHz (wide) and measure again, at most 3 times and 10 dB.
+  // Kick level by ear: the RMS match above weighs the kick's sub, which
+  // the ear (and a loudness meter) hardly hears, so kicks with a different
+  // balance of sub and punch come out too soft or too loud. Steer the
+  // K-weighted loudness of the hits over the music to the reference's,
+  // by at most 1.5 dB, and never so far up that the kicks pass the voice.
+  // The cut counts the level change it will get, so a kick turned up
+  // does not end up over the voice again.
+  final voiceOn = onHits(0.06);
+  final kOn = onHits(0.05);
+  List<_Biquad> voiceBand() => _band(300, 5000, sr);
+  List<_Biquad> kWeight() => _kWeight(sr);
+  final musicVoice = enough
+      ? _spansDb(music, voiceOn, voiceBand, mid: true, pre: settle)
+      : 0.0;
+  final musicK = enough ? _spansDb(music, secSpans, kWeight, mid: false) : 0.0;
+  final musicBand = _bandDb(music, sections, sr);
+  double kickVoice() =>
+      _spansDb(
+        kickTrack,
+        voiceOn,
+        voiceBand,
+        mid: true,
+        pre: settle,
+        gain: kickGain0,
+      ) -
+      musicVoice;
+  double kickK() =>
+      _spansDb(
+        kickTrack,
+        kOn,
+        kWeight,
+        mid: false,
+        pre: settle,
+        gain: kickGain0,
+      ) -
+      musicK;
+  final rawVoice = enough ? kickVoice() : 0.0;
+  final rawHitK = enough ? kickK() : 0.0;
+  var voiceNow = rawVoice;
+  var hitKNow = rawHitK;
+  var kickBand = _bandDb(kickTrack, sections, sr);
+  var carveDb = 0.0;
+  var kickCorr = 0.0;
+  if (ref != null && enough) {
+    double corrNow() {
+      var c = (ref.hitK + kickOffset - hitKNow).clamp(-1.5, 1.5);
+      if (c > 0) {
+        final voiceOver = musicBand - (kickBand + db(kickGain0));
+        c = math.min(c, math.max(0.0, voiceOver - 1.0));
+      }
+      return c;
+    }
+
+    kickCorr = corrNow();
+    for (var round = 0; round < 3; round++) {
+      final excess = voiceNow + kickCorr - ref.voiceDb - kickOffset;
+      if (excess <= 0.3 || carveDb >= 10) break;
+      final depth = math.min(1.3 * excess, 10 - carveDb);
+      final cut = _Biquad.peaking(1200, 0.5, -depth, sr);
+      for (var i = 0; i < frames; i++) {
+        for (var c = 0; c < 2; c++) {
+          kickTrack[2 * i + c] = cut.run(c, kickTrack[2 * i + c].toDouble());
+        }
+      }
+      carveDb += depth;
+      voiceNow = kickVoice();
+      hitKNow = kickK();
+      kickBand = _bandDb(kickTrack, sections, sr);
+      kickCorr = corrNow();
+    }
+  }
+  final kickGain = kickGain0 * math.pow(10, kickCorr / 20).toDouble();
   // Voice range of the song against the kicks' (dB), for the stats.
-  final vocalVsKick =
-      _bandDb(music, sections, sr) -
-      (_bandDb(kickTrack, sections, sr) +
-          20 * math.log(kickGain + 1e-12) / math.ln10);
+  final vocalVsKick = musicBand - (kickBand + db(kickGain));
+  final bassOn = onHits(0.06);
+  List<_Biquad> bassBand() => _band(60, 150, sr);
+  final onHitBass = enough
+      ? _spansDb(
+              kickTrack,
+              bassOn,
+              bassBand,
+              mid: true,
+              pre: settle,
+              gain: kickGain,
+            ) -
+            _spansDb(music, bassOn, bassBand, mid: true, pre: settle)
+      : 0.0;
   for (var i = 0; i < music.length; i++) {
     music[i] += kickTrack[i] * kickGain;
   }
@@ -2799,10 +3521,114 @@ RenderStats renderZaag(
   // 4. Master: bring the loud parts to about -9 dBFS RMS, then a lookahead
   //    limiter.
   final mixDb = _rmsDb(music, sections, sr);
-  final master = math.pow(10, (-9 - mixDb) / 20).toDouble().clamp(0.1, 4.0);
+  final master0 = math.pow(10, (-9 - mixDb) / 20).toDouble().clamp(0.1, 4.0);
+  var master = master0;
   // -1.5 dBFS ceiling: MP3 encoding overshoots peaks by up to about a dB on
   // dense, limited material.
-  final maxRed = _limit(music, sr, master, 0.841);
+  const ceiling = 0.841;
+  double onHitRed(Float32List gains) {
+    var s = 0.0;
+    var n = 0;
+    for (final (a, b) in kOn) {
+      for (var i = math.max(0, a); i < math.min(b, frames); i++) {
+        s -= db(gains[i]);
+        n++;
+      }
+    }
+    return n == 0 ? 0 : s / n;
+  }
+
+  // Trial passes of the limiter on a copy. A dense song pushed to the
+  // same RMS gets its kick hits flattened (up to 2 dB of limiting where
+  // the reference gets about 1): turn the master down until the hits get
+  // no more than 1 dB, or the reference's own amount if that is more.
+  Float32List? trial;
+  var trialMaster = 0.0;
+  if (ref != null && enough) {
+    final allowed = math.max(1.0, ref.limitDb);
+    for (var round = 0; round < 4; round++) {
+      final gains = Float32List(frames);
+      trial = Float32List.fromList(music);
+      _limit(trial, sr, master, ceiling, gains: gains);
+      trialMaster = master;
+      final red = onHitRed(gains);
+      if (red <= allowed + 0.1) break;
+      master *= math.pow(10, -(red - allowed) / 20).toDouble();
+    }
+  }
+
+  // Parts without kicks: frames fully in them (2), in the kick parts (1).
+  final part = Uint8List(frames);
+  for (final (a, b) in secSpans) {
+    part.fillRange(math.max(0, a), math.min(b, frames), 1);
+  }
+  var restFrames = 0;
+  for (var i = 0; i < frames; i++) {
+    if (part[i] == 0 && rest != null && rest[i] >= 0.999) {
+      part[i] = 2;
+      restFrames++;
+    }
+  }
+  double gapLu(Float32List p) =>
+      _gatedDb(p, sr, (i) => part[i] == 2) -
+      _gatedDb(p, sr, (i) => part[i] == 1);
+
+  // Breakdown level: the fixed +3 dB in step 2 leaves the parts without
+  // kicks 0.7 to 3.3 LU under the drops on different songs, depending on
+  // how much the kicks add (and the master trim above widens it). Set the
+  // gap to the reference's (with at least 8 s of such parts), before the
+  // final limiter so raised peaks are caught. A second look catches what
+  // the limiter takes back from a loud breakdown.
+  var rawGap = 0.0;
+  var restCorr = 0.0;
+  if (ref != null && rest != null && restFrames >= 8 * sr) {
+    for (var round = 0; round < 2; round++) {
+      if (round > 0 || trial == null || trialMaster != master) {
+        trial = Float32List.fromList(music);
+        _limit(trial, sr, master, ceiling);
+      }
+      final gap = gapLu(_kPower(trial, sr));
+      if (round == 0) rawGap = gap;
+      final c = (ref.restGapLu - gap).clamp(-3.0 - restCorr, 4.0 - restCorr);
+      if (round > 0 && c.abs() < 0.2) break;
+      restCorr += c;
+      final g = math.pow(10, c / 20).toDouble() - 1;
+      for (var i = 0; i < frames; i++) {
+        final m = 1 + g * rest[i];
+        music[2 * i] *= m;
+        music[2 * i + 1] *= m;
+      }
+    }
+  }
+  trial = null;
+
+  final gains = Float32List(frames);
+  final maxRed = _limit(music, sr, master, ceiling, gains: gains);
+
+  // The balance as it came out (for the stats).
+  final limOnHit = enough ? onHitRed(gains) : 0.0;
+  final outK = _kPower(music, sr);
+  final restGap = restFrames >= 8 * sr ? gapLu(outK) : 0.0;
+  var punch = 0.0;
+  if (enough) {
+    final ducks = [
+      for (final h in hits)
+        if (h.duck > 0) h.t,
+    ];
+    final on = <(int, int)>[], off = <(int, int)>[];
+    var j = 0;
+    for (final t in probes) {
+      while (j < ducks.length && ducks[j] <= t + 1e-6) {
+        j++;
+      }
+      if (j >= ducks.length) break;
+      final gap = ducks[j] - t;
+      if (gap > 0.5) continue;
+      on.add(((t * sr).round(), ((t + 0.05) * sr).round()));
+      off.add((((t + 0.5 * gap) * sr).round(), ((t + 0.9 * gap) * sr).round()));
+    }
+    if (on.isNotEmpty) punch = _powerDb(outK, on) - _powerDb(outK, off);
+  }
 
   // 5. Ending, after mastering so it doesn't change the loudness.
   var keep = frames;
@@ -2862,11 +3688,37 @@ RenderStats renderZaag(
     oldKickVsSongDb: kickDb - 0.92 - songDb,
     frames: keep,
     vocalVsKickDb: vocalVsKick,
+    hits: enough ? probes.length : 0,
+    kickHitVsMusicK: enough ? hitKNow + kickCorr : 0,
+    onHitVoiceDb: enough ? voiceNow + kickCorr : 0,
+    onHitBassDb: onHitBass,
+    limOnHitDb: limOnHit,
+    punchDb: punch,
+    restGapLu: restGap,
+    hpHz: hpHz,
+    bassResidueDb: residue?[hpAt] ?? 0,
+    bodyLossDb: body == null ? 0 : _passedDb(body, 130, 300, hpHz) ?? 0,
+    carveDb: carveDb,
+    kickCorrDb: kickCorr,
+    masterTrimDb: 20 * math.log(master / master0) / math.ln10,
+    restCorrDb: restCorr,
+    rawHitK: rawHitK,
+    rawVoiceDb: rawVoice,
+    rawResidueDb: residue?[0] ?? 0,
+    rawRestGapLu: ref == null ? restGap : rawGap,
+    kickTrackDb: kickDb,
   );
 }
 
 /// Lookahead peak limiter, in place. Returns the largest gain reduction (dB).
-double _limit(Float32List x, int sr, double preGain, double ceiling) {
+/// [gains], when given, gets the limiter's gain per frame (1 = untouched).
+double _limit(
+  Float32List x,
+  int sr,
+  double preGain,
+  double ceiling, {
+  Float32List? gains,
+}) {
   final frames = x.length ~/ 2;
   final look = (0.003 * sr).round();
   final relCoef = math.exp(-1 / (0.06 * sr));
@@ -2933,6 +3785,7 @@ double _limit(Float32List x, int sr, double preGain, double ceiling) {
       g = target + (g - target) * relCoef;
     }
     maxRed = math.min(maxRed, g);
+    if (gains != null) gains[i] = g;
     final gg = preGain * g;
     final l = x[2 * i] * gg;
     final r = x[2 * i + 1] * gg;
