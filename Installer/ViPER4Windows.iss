@@ -1,5 +1,5 @@
 ﻿#define MyAppName "ViPER4Windows"
-#define MyAppVersion "2.11.0"
+#define MyAppVersion "2.12.0"
 #define MyAppPublisher "ViPER4Windows"
 #define MyAppExeName "ViPER4Windows.exe"
 ; The APO DLL gets a new file name for every build, so an update never has to
