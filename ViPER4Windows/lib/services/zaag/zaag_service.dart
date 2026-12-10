@@ -64,6 +64,11 @@ class ZaagResult {
   final double songBpm;
   final double kickBpm;
   final double speed;
+
+  /// The time-stretched part of [speed] (1 = none) and the song's pitch
+  /// shift in semitones (see [TempoPlan]).
+  final double atempo;
+  final double songSemitones;
   final int kicksPerBeat;
   final String key;
   final String kickName;
@@ -114,6 +119,8 @@ class ZaagResult {
     required this.songBpm,
     required this.kickBpm,
     required this.speed,
+    this.atempo = 1,
+    this.songSemitones = 0,
     required this.kicksPerBeat,
     required this.key,
     required this.kickName,
@@ -273,15 +280,24 @@ Float32List _monoHalf(Float32List stereo) {
   return out;
 }
 
-String speedFilter(double speed, bool pitchWithSpeed) {
-  if (speed == 1) return 'anull';
-  if (pitchWithSpeed) {
+/// The ffmpeg filter that plays a song at [speed] with its pitch moved by
+/// [semitones] (see [TempoPlan]): resampling for the pitch part, then a
+/// time-stretch (atempo) for whatever speed is left. A pure resample has no
+/// atempo stage, and an unchanged song gets none at all.
+String speedFilter(double speed, [double semitones = 0]) {
+  final parts = <String>[];
+  var rest = speed;
+  if (semitones != 0) {
+    final rate = (zaagSampleRate * math.pow(2, semitones / 12)).round();
     // Resample first: asetrate scales whatever rate comes in.
-    return 'aresample=$zaagSampleRate,'
-        'asetrate=${(zaagSampleRate * speed).round()},'
-        'aresample=$zaagSampleRate';
+    parts.add(
+      'aresample=$zaagSampleRate,asetrate=$rate,aresample=$zaagSampleRate',
+    );
+    // The rounded rate is the real speed-up of this stage.
+    rest = speed * zaagSampleRate / rate;
   }
-  return 'atempo=${speed.toStringAsFixed(5)}';
+  if (needsAtempo(rest)) parts.add('atempo=${rest.toStringAsFixed(5)}');
+  return parts.isEmpty ? 'anull' : parts.join(',');
 }
 
 /// The whole job. [kicks] holds one kick, or several for "Auto" (the one
@@ -308,11 +324,11 @@ Future<ZaagResult> runZaagify({
   }
   step('Finding the beat, key and drops', 0.12);
   final a0 = analyze(mono, 22050);
-  final tp = chooseTempo(a0.bpm, o.targetBpm, feel: o.feel);
-  // Pitch moves with the speed only in "sped up" mode (may be fractional).
-  final pitchShift = o.pitchWithSpeed
-      ? 12 * math.log(tp.speed) / math.ln2
-      : 0.0;
+  final tp = tempoPlanFor(a0.bpm, o);
+  // The song's pitch shift: whole semitones when a pitch-kept style takes
+  // part of a speed-up as resampling, fractional in "sped up" mode. The
+  // kicks are tuned to the shifted key.
+  final pitchShift = tp.semitones;
   // Speed changes keep timing exact: scale the beats instead of analysing
   // the changed audio again (that would add drift). The bass frequency
   // moves by the exact speed when the pitch follows it.
@@ -328,12 +344,13 @@ Future<ZaagResult> runZaagify({
     input,
     sr: zaagSampleRate,
     channels: 2,
-    filter: speedFilter(tp.speed, o.pitchWithSpeed),
+    filter: speedFilter(tp.speed, tp.semitones),
   );
 
-  // atempo (pitch kept) moves hits by ~20 ms; find and undo that shift.
+  // atempo moves hits by ~20 ms; find and undo that shift (resampling alone
+  // keeps them in place).
   var shiftMs = 0.0;
-  if (tp.speed != 1 && !o.pitchWithSpeed) {
+  if (tp.stretches) {
     step('Lining up the beat', 0.5);
     final d = alignOffset(a.beats, _monoHalf(music), zaagSampleRate ~/ 2);
     a = a.shifted(d);
@@ -496,6 +513,8 @@ Future<ZaagResult> runZaagify({
     songBpm: a0.bpm,
     kickBpm: tp.kickBpm(a0.bpm),
     speed: tp.speed,
+    atempo: tp.stretches ? tp.atempo : 1,
+    songSemitones: tp.semitones,
     kicksPerBeat: tp.kicksPerBeat,
     key: a.key.toString(),
     kickName: [
@@ -969,7 +988,9 @@ class ZaagService extends ChangeNotifier {
       _log.info(
         'zaagified "$input": song ${r.songBpm.toStringAsFixed(1)} BPM, '
         'kicks ${r.kickBpm.toStringAsFixed(1)} BPM (speed '
-        '${r.speed.toStringAsFixed(3)}, x${r.kicksPerBeat}), key ${r.key}, '
+        '${r.speed.toStringAsFixed(3)} = atempo '
+        '${r.atempo.toStringAsFixed(3)} + ${r.songSemitones.toStringAsFixed(1)} st, '
+        'x${r.kicksPerBeat}), key ${r.key}, '
         'kick ${r.kickName} ${r.kickSemitones >= 0 ? '+' : ''}${r.kickSemitones.toStringAsFixed(1)} st, '
         '${r.sections} kick sections, ${r.drops} drops, ${r.pauses} pauses, '
         'limiter ${r.stats.maxReductionDb.toStringAsFixed(1)} dB, '
@@ -1055,8 +1076,11 @@ List<ZaagOptions> switchUpStyles(ZaagOptions main, int take) {
   return [first, ...(r.isOdd ? parts.reversed : parts)];
 }
 
+/// [range]: the kick tempos the style still sounds right at (see
+/// [ZaagOptions.minBpm]); null = [bpm] +-6 %.
 void Function(ZaagOptions) _style({
   required double bpm,
+  (double, double)? range,
   TempoFeel feel = TempoFeel.auto,
   bool pitch = false,
   KickAmount amount = KickAmount.auto,
@@ -1075,7 +1099,9 @@ void Function(ZaagOptions) _style({
   bool switchUp = false,
 }) =>
     (o) => o
-      ..targetBpm = bpm
+      ..setKickTempo(bpm)
+      ..minBpm = range?.$1 ?? bpm * 0.94
+      ..maxBpm = range?.$2 ?? bpm * 1.06
       ..feel = feel
       ..pitchWithSpeed = pitch
       ..amount = amount
@@ -1102,7 +1128,7 @@ final zaagPresets = <ZaagPreset>[
     '200 BPM: a quiet filtered intro that builds up, drops with breaks '
         'between, kicks follow the chords, a new kick each drop, fills every '
         '8 bars, rolls and a stop before every drop.',
-    _style(bpm: 200),
+    _style(bpm: 200, range: (190, 220)),
   ),
   ZaagPreset(
     'Hard',
@@ -1111,6 +1137,7 @@ final zaagPresets = <ZaagPreset>[
         'ducking.',
     _style(
       bpm: 210,
+      range: (200, 230),
       amount: KickAmount.whole,
       kickDb: 2,
       sidechain: 0.75,
@@ -1128,6 +1155,7 @@ final zaagPresets = <ZaagPreset>[
         'the music cuts out on one last kick at the end.',
     _style(
       bpm: 205,
+      range: (195, 225),
       amount: KickAmount.whole,
       pattern: KickPattern.gallop,
       kickDb: 1,
@@ -1142,7 +1170,13 @@ final zaagPresets = <ZaagPreset>[
   ZaagPreset(
     'Hardstyle',
     '150 BPM hardstyle kicks on every beat, the song close to its own speed.',
-    _style(bpm: 150, kickDb: 1, sidechain: 0.6, kicks: KickKind.hardstyle),
+    _style(
+      bpm: 150,
+      range: (145, 160),
+      kickDb: 1,
+      sidechain: 0.6,
+      kicks: KickKind.hardstyle,
+    ),
   ),
   ZaagPreset(
     'Hardtekk',
@@ -1150,6 +1184,7 @@ final zaagPresets = <ZaagPreset>[
         'breaks, frequent stops, lots of fills.',
     _style(
       bpm: 160,
+      range: (150, 180),
       amount: KickAmount.whole,
       kickDb: 1,
       sidechain: 0.65,
@@ -1166,6 +1201,7 @@ final zaagPresets = <ZaagPreset>[
         'drops after a quiet intro.',
     _style(
       bpm: 180,
+      range: (165, 200),
       amount: KickAmount.whole,
       kickDb: 1,
       sidechain: 0.65,
@@ -1182,6 +1218,7 @@ final zaagPresets = <ZaagPreset>[
         'cuts.',
     _style(
       bpm: 160,
+      range: (150, 200),
       pattern: KickPattern.roll,
       kickDb: 1,
       sidechain: 0.7,
@@ -1198,6 +1235,7 @@ final zaagPresets = <ZaagPreset>[
         'shuffles the order.',
     _style(
       bpm: 160,
+      range: (150, 180),
       kickDb: 1,
       sidechain: 0.6,
       fills: Fills.lots,
@@ -1209,12 +1247,17 @@ final zaagPresets = <ZaagPreset>[
     'Slowtempo',
     '115 BPM slowtempo edit: zaag kicks at hip-hop / reggaeton tempo, the '
         'song near its own speed.',
-    _style(bpm: 115, sidechain: 0.5),
+    _style(bpm: 115, range: (100, 130), sidechain: 0.5),
   ),
   ZaagPreset(
     'Zaagahton',
     '105 BPM, the kick bounces on the reggaeton dembow rhythm (3-3-2).',
-    _style(bpm: 105, pattern: KickPattern.dembow, sidechain: 0.45),
+    _style(
+      bpm: 105,
+      range: (95, 115),
+      pattern: KickPattern.dembow,
+      sidechain: 0.45,
+    ),
   ),
   ZaagPreset(
     'Downtempo',
@@ -1233,7 +1276,7 @@ final zaagPresets = <ZaagPreset>[
   ZaagPreset(
     'Sped up',
     '200 BPM "sped up" edit: the song gets faster and higher, like nightcore.',
-    _style(bpm: 200, feel: TempoFeel.full, pitch: true),
+    _style(bpm: 200, range: (170, 220), feel: TempoFeel.full, pitch: true),
   ),
   ZaagPreset(
     'Drops only',
@@ -1241,6 +1284,7 @@ final zaagPresets = <ZaagPreset>[
         'and a stop before each; the rest of the song plays on its own.',
     _style(
       bpm: 200,
+      range: (190, 220),
       amount: KickAmount.drops,
       kickDb: -2,
       sidechain: 0.45,

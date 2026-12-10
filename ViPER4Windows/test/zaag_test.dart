@@ -168,18 +168,21 @@ void main() {
 
   group('tempo plan', () {
     test('pop songs are sped up to the target, slow ones go double time', () {
-      final p128 = chooseTempo(128, 200);
+      // Kick tempos within the range (+-6 % by default) count as the target.
+      final p128 = chooseTempo(128, 160, minBpm: 150, maxBpm: 200);
       expect(p128.kicksPerBeat, 1);
-      expect(p128.kickBpm(128), closeTo(200, 0.01));
+      expect(p128.kickBpm(128), closeTo(160, 0.01));
       final p100 = chooseTempo(100, 200);
       expect(p100.kicksPerBeat, 2);
-      expect(p100.speed, closeTo(1, 0.001));
+      expect(p100.speed, 1);
       final p90 = chooseTempo(90, 200);
       expect(p90.kicksPerBeat, 2);
-      expect(p90.speed, closeTo(200 / 180, 0.001));
+      expect(p90.speed, greaterThan(1));
+      expect(p90.kickBpm(90), inInclusiveRange(188, 212));
       final p170 = chooseTempo(170, 200);
       expect(p170.kicksPerBeat, 1);
-      expect(p170.speed, closeTo(200 / 170, 0.001));
+      expect(p170.speed, greaterThan(1));
+      expect(p170.kickBpm(170), inInclusiveRange(188, 212));
     });
     test('feel: keep, half-time and full speed', () {
       expect(chooseTempo(128, 200, feel: TempoFeel.keep).speed, 1);
@@ -187,7 +190,8 @@ void main() {
       expect(chooseTempo(160, 200, feel: TempoFeel.keep).kicksPerBeat, 1);
       final half = chooseTempo(128, 200, feel: TempoFeel.half);
       expect(half.kicksPerBeat, 2);
-      expect(half.speed, closeTo(200 / 256, 1e-9));
+      expect(half.speed, lessThan(1));
+      expect(half.kickBpm(128), inInclusiveRange(188, 212));
       final full = chooseTempo(124, 200, feel: TempoFeel.full);
       expect(full.kicksPerBeat, 1);
       expect(full.speed, closeTo(200 / 124, 1e-9));

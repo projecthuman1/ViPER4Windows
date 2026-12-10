@@ -170,6 +170,13 @@ enum KickKind {
 class ZaagOptions {
   double targetBpm;
 
+  /// The kick tempos the planner may use instead of [targetBpm]: it moves
+  /// the kick tempo a little when that spares the song a time-stretch. Each
+  /// style sets its own; a tempo picked by hand gets +-6 % (see
+  /// [setKickTempo]).
+  double minBpm;
+  double maxBpm;
+
   TempoFeel feel;
 
   /// true = speed up like a "sped up" edit (pitch rises with the tempo);
@@ -217,6 +224,8 @@ class ZaagOptions {
 
   ZaagOptions({
     this.targetBpm = 200,
+    double? minBpm,
+    double? maxBpm,
     this.feel = TempoFeel.auto,
     this.pitchWithSpeed = false,
     this.amount = KickAmount.auto,
@@ -236,10 +245,21 @@ class ZaagOptions {
     this.pauses = Pauses.some,
     this.tone = KickTone.open,
     this.switchUp = false,
-  });
+  }) : minBpm = minBpm ?? targetBpm * 0.94,
+       maxBpm = maxBpm ?? targetBpm * 1.06;
+
+  /// A kick tempo picked by hand is meant fairly exactly: the planner may
+  /// only move it by +-6 %.
+  void setKickTempo(double bpm) {
+    targetBpm = bpm;
+    minBpm = bpm * 0.94;
+    maxBpm = bpm * 1.06;
+  }
 
   Map<String, dynamic> toJson() => {
     'targetBpm': targetBpm,
+    'minBpm': minBpm,
+    'maxBpm': maxBpm,
     'feel': feel.name,
     'pitchWithSpeed': pitchWithSpeed,
     'amount': amount.name,
@@ -315,7 +335,24 @@ class ZaagOptions {
       orElse: () => KickTone.open,
     ),
     switchUp: j['switchUp'] as bool? ?? false,
-  );
+  ).._readRange(j);
+
+  /// The saved kick tempo range. Settings saved before ranges existed, or a
+  /// range that doesn't hold the kick tempo, get +-6 % (like a tempo picked
+  /// by hand).
+  void _readRange(Map j) {
+    final lo = (j['minBpm'] as num?)?.toDouble();
+    final hi = (j['maxBpm'] as num?)?.toDouble();
+    if (lo != null &&
+        hi != null &&
+        lo <= targetBpm &&
+        targetBpm <= hi &&
+        lo >= 40 &&
+        hi <= 320) {
+      minBpm = lo;
+      maxBpm = hi;
+    }
+  }
 }
 
 // ---------------------------------------------------------------- tempo
@@ -323,19 +360,265 @@ class ZaagOptions {
 class TempoPlan {
   final double speed; // playback speed factor for the song
   final int kicksPerBeat; // kicks per song beat (1 or 2)
-  const TempoPlan(this.speed, this.kicksPerBeat);
+
+  /// How far the song's pitch moves, in semitones (0 = it keeps its pitch).
+  /// Pitch-kept styles may take a big speed-up partly as whole semitones of
+  /// resampling, which does less damage than time-stretching all of it;
+  /// "sped up" mode resamples the whole speed change (a fractional shift).
+  final double semitones;
+  const TempoPlan(this.speed, this.kicksPerBeat, [this.semitones = 0]);
   double kickBpm(double songBpm) => songBpm * speed * kicksPerBeat;
+
+  /// The time-stretched part of [speed] (1 = no time-stretch at all).
+  double get atempo => speed / math.pow(2, semitones / 12);
+
+  /// Whether the song goes through a time-stretch. That moves its hits by a
+  /// few ms, so the beat grid has to be lined up again afterwards.
+  bool get stretches => needsAtempo(atempo);
+
+  @override
+  String toString() =>
+      'TempoPlan(speed ${speed.toStringAsFixed(4)}, x$kicksPerBeat, '
+      '${semitones.toStringAsFixed(2)} st, atempo ${atempo.toStringAsFixed(4)})';
 }
 
-/// How a song at [songBpm] reaches [target] BPM: one kick per song beat
-/// (song sped up to the kick tempo) or two (song at half the kick tempo).
-/// Auto keeps the speed change small and leans towards speeding up, since
-/// slowing a song down drains its energy.
+/// Whether a time-stretch by [ratio] is worth running. Resampling rates are
+/// whole numbers, so a pure resample can be off by up to 1 / 88200 from the
+/// exact ratio; a stretch that small is left out.
+bool needsAtempo(double ratio) => (ratio - 1).abs() > 2e-5;
+
+// Measured damage of an ffmpeg atempo time-stretch: the median round-trip
+// log-spectral distance (dB) over 12 excerpts of 6 songs, as (ratio, dB).
+// Slowing down does less damage than speeding up by the same factor.
+final _stretchUp = [
+  for (final (r, db) in const [
+    (1.02, 2.85),
+    (1.1, 4.71),
+    (1.172, 5.61),
+    (1.2, 5.93),
+    (1.25, 6.23),
+    (1.29, 6.45),
+    (1.33, 6.64),
+    (1.391, 6.92),
+    (1.455, 7.13),
+    (1.6, 7.81),
+  ])
+    (math.log(r), db),
+];
+final _stretchDown = [
+  for (final (r, db) in const [(1 / 1.02, 2.85), (0.9, 3.48), (0.8, 4.0)])
+    (-math.log(r), db),
+];
+
+/// Damage (dB) of time-stretching a song by [r]. Any stretch at all costs a
+/// lot (2.5 dB and up; 2.85 dB at only 2 %), so leaving the song at its own
+/// speed is worth moving the kick tempo a little. Between the measured
+/// ratios it is linear in ln r; past the ends it keeps the last slope.
+double stretchDamageDb(double r) {
+  if (!(r > 0) || !r.isFinite) return double.infinity;
+  final x = math.log(r);
+  if (x == 0) return 0;
+  final ax = x.abs();
+  final pts = x > 0 ? _stretchUp : _stretchDown;
+  if (ax < pts.first.$1) return 2.5 + (pts.first.$2 - 2.5) * ax / pts.first.$1;
+  for (var i = 1; i < pts.length; i++) {
+    if (ax <= pts[i].$1 || i == pts.length - 1) {
+      final (x1, y1) = pts[i - 1];
+      final (x2, y2) = pts[i];
+      return y1 + (y2 - y1) * (ax - x1) / (x2 - x1);
+    }
+  }
+  return pts.last.$2;
+}
+
+/// Cost of moving the kick tempo off the style's target, per unit of
+/// |ln(kick / target)|. It is steeper than the damage table past a 10 %
+/// stretch (about 8.3), so a song that needs a big stretch anyway keeps the
+/// style's tempo (Claim it stays at 160 on Terror).
+const kickFlexCost = 18.0;
+
+/// Extra cost of slowing a song down, per unit of |ln speed|: it drains the
+/// song's energy, even though the stretch itself does less damage.
+const slowDownCost = 13.5;
+
+/// Cost of raising a pitch-kept song by one semitone to stretch it less
+/// (only for speed-ups past [maxAtempo]).
+const semitoneCost = 1.0;
+
+/// The time-stretch that sounds fine: Claim it on Terror is stretched by
+/// 1.25, and past that the damage grows on most songs. Plans inside these
+/// limits win over any plan outside them.
+const maxAtempo = 1.255;
+const minAtempo = 0.8;
+
+/// Pitch-kept styles raise the song by at most this many whole semitones,
+/// so it still sounds like itself.
+const maxSplitSemitones = 2;
+
+/// "Sped up" mode raises the pitch by at most this much; further up, the
+/// bass leaves the kick's range.
+const maxPitchUp = 5.0;
+
+/// The tempo plan for [o]'s style (its kick tempo, range, feel and pitch
+/// mode) on a song at [songBpm].
+TempoPlan tempoPlanFor(double songBpm, ZaagOptions o) => chooseTempo(
+  songBpm,
+  o.targetBpm,
+  feel: o.feel,
+  minBpm: o.minBpm,
+  maxBpm: o.maxBpm,
+  pitchWithSpeed: o.pitchWithSpeed,
+);
+
+/// How a song at [songBpm] reaches a kick tempo near [target], anywhere in
+/// [minBpm]..[maxBpm] (default +-6 %): one kick per song beat or two, the
+/// song sped up or slowed down, and for pitch-kept styles possibly raised
+/// by up to [maxSplitSemitones] whole semitones so it needs less
+/// time-stretching. Auto picks the plan with the least measured damage
+/// (see [stretchDamageDb]) plus costs for moving the kick tempo, slowing
+/// the song down and shifting its pitch; a song whose own tempo (or double)
+/// is in range plays at exactly its own speed. Full speed always plays one
+/// kick per beat, half-time two, keep never changes the speed.
+/// [pitchWithSpeed]: "sped up" mode, the pitch moves with the speed (at
+/// most [maxPitchUp] semitones up).
 TempoPlan chooseTempo(
   double songBpm,
   double target, {
   TempoFeel feel = TempoFeel.auto,
+  double? minBpm,
+  double? maxBpm,
+  bool pitchWithSpeed = false,
 }) {
+  // A broken analysis must still give a playable plan.
+  if (!(songBpm.isFinite && songBpm > 0 && target.isFinite && target > 0)) {
+    return const TempoPlan(1, 1);
+  }
+  var lo = minBpm ?? target * 0.94, hi = maxBpm ?? target * 1.06;
+  if (!(lo <= target && target <= hi)) {
+    lo = target * 0.94;
+    hi = target * 1.06;
+  }
+  if (feel == TempoFeel.keep) {
+    final k = (songBpm * 2 - target).abs() < (songBpm - target).abs() ? 2 : 1;
+    return TempoPlan(1, k);
+  }
+  final ks = switch (feel) {
+    TempoFeel.full => const [1],
+    TempoFeel.half => const [2],
+    _ => const [1, 2],
+  };
+  if (pitchWithSpeed) return _pitchedTempo(songBpm, target, feel, ks, lo, hi);
+  // Without the limits, auto keeps the speed change in the range it always
+  // allowed; an explicit full / half-time may go as far as 0.5..2.
+  final auto = feel == TempoFeel.auto;
+  return _searchTempo(
+        songBpm,
+        target,
+        ks,
+        lo,
+        hi,
+        auto ? 0.75 : 0.5,
+        auto ? 1.7 : 2.0,
+      ) ??
+      _plainTempo(songBpm, target, feel);
+}
+
+/// Searches kick tempos in [lo]..[hi] (0.5 BPM steps, plus the ends, the
+/// target and the song's own tempo) for each kicks-per-beat in [ks] and
+/// each semitone split. First only plans whose time-stretch stays within
+/// [minAtempo]..[maxAtempo]; if there are none, any speed in
+/// [sMin]..[sMax]. null when nothing fits even then.
+TempoPlan? _searchTempo(
+  double songBpm,
+  double target,
+  List<int> ks,
+  double lo,
+  double hi,
+  double sMin,
+  double sMax,
+) {
+  TempoPlan? best;
+  var bestCost = double.infinity;
+  for (final limited in [true, false]) {
+    void consider(double kick, int k, double s) {
+      if (!limited && (s < sMin || s > sMax)) return;
+      final flex = kickFlexCost * math.log(kick / target).abs();
+      final slow = s < 1 ? slowDownCost * math.log(s).abs() : 0.0;
+      for (var n = 0; n <= maxSplitSemitones; n++) {
+        // Semitones only take some of a big speed-up (one the stretch alone
+        // can't do within [maxAtempo]) off the stretch: by the damage
+        // table even a 1.15 speed-up would "gain" from +2 semitones and a
+        // 2 % stretch, but the song would change key for little reason.
+        if (n > 0 && s <= maxAtempo) break;
+        final shift = math.pow(2, n / 12).toDouble();
+        final r = s / shift;
+        if (limited && (r < minAtempo || r > maxAtempo)) continue;
+        final cost = stretchDamageDb(r) + semitoneCost * n + flex + slow;
+        if (cost < bestCost - 1e-9) {
+          bestCost = cost;
+          best = TempoPlan(s, k, n.toDouble());
+        }
+      }
+    }
+
+    for (final k in ks) {
+      final own = songBpm * k;
+      // The song's own tempo (or double) in range: no stretch at all.
+      if (own >= lo - 1e-9 && own <= hi + 1e-9) consider(own, k, 1.0);
+      final steps = ((hi - lo) * 2).floor();
+      for (final kick in {
+        target,
+        lo,
+        hi,
+        for (var i = 0; i <= steps; i++) (lo * 2).ceilToDouble() / 2 + i * 0.5,
+      }) {
+        if (kick < lo - 1e-9 || kick > hi + 1e-9) continue;
+        consider(kick, k, kick / own);
+      }
+    }
+    if (best != null) return best;
+  }
+  return null;
+}
+
+/// "Sped up" mode: the pitch moves with the speed, so there is no
+/// time-stretch to weigh; the plan goes straight to the target, but never
+/// more than [maxPitchUp] semitones up. Past that, the kick tempo comes
+/// down (within the range, if it can) or, in auto, the kicks go two per
+/// song beat; the song is never slowed down instead.
+TempoPlan _pitchedTempo(
+  double songBpm,
+  double target,
+  TempoFeel feel,
+  List<int> ks,
+  double lo,
+  double hi,
+) {
+  TempoPlan pitched(double s, int k) =>
+      TempoPlan(s, k, 12 * math.log(s) / math.ln2);
+  final p = _plainTempo(songBpm, target, feel);
+  final cap = math.pow(2, maxPitchUp / 12).toDouble();
+  if (p.speed <= cap) return pitched(p.speed, p.kicksPerBeat);
+  var best = pitched(cap, ks.first);
+  var bestCost = double.infinity;
+  for (final k in ks) {
+    final s = (target / (songBpm * k)).clamp(1.0, cap);
+    final kick = songBpm * s * k;
+    final outside = kick < lo - 1e-9 || kick > hi + 1e-9;
+    final cost = (outside ? 100 : 0) + math.log(kick / target).abs();
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = pitched(s, k);
+    }
+  }
+  return best;
+}
+
+/// The plan straight to [target] (the planner before kick ranges): used by
+/// "sped up" mode, and as the last resort when no kick tempo in range is
+/// playable. Auto keeps the speed change small and leans towards speeding
+/// up, since slowing a song down drains its energy.
+TempoPlan _plainTempo(double songBpm, double target, TempoFeel feel) {
   // Speed factors outside this range sound broken; a song far outside it
   // was probably detected at half or double its tempo.
   double fit(int k) => (target / (songBpm * k)).clamp(0.5, 2.0);

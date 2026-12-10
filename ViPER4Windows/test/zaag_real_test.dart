@@ -150,7 +150,7 @@ void main() {
           song,
           sr: 22050,
           channels: 1,
-          filter: speedFilter(r.speed, o.pitchWithSpeed),
+          filter: speedFilter(r.speed, r.songSemitones),
         );
         final (lo, hi) = _bandOnsets(orig);
         final (fl, lowPeak) = _fold(lo, r.kickTimes);
@@ -181,6 +181,7 @@ void main() {
           '  song ${r.songBpm.toStringAsFixed(2)} BPM, key ${r.key}, '
           '${r.steadyTempo ? 'steady' : 'drifting'} tempo -> kicks '
           '${r.kickBpm.toStringAsFixed(1)} BPM (speed ${r.speed.toStringAsFixed(3)}, '
+          'atempo ${r.atempo.toStringAsFixed(3)}, ${r.songSemitones.toStringAsFixed(1)} st, '
           'x${r.kicksPerBeat}, stretch fix ${r.alignShiftMs.toStringAsFixed(0)} ms)\n'
           '  kick "${r.kickName}" ${r.kickSemitones >= 0 ? '+' : ''}'
           '${r.kickSemitones.toStringAsFixed(1)} st, ${r.kickTimes.length} kicks, '
