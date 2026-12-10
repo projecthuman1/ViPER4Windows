@@ -356,7 +356,9 @@ class _ZaagPageState extends State<ZaagPage> {
                 value: o.targetBpm,
                 onChanged: busy
                     ? null
-                    : (v) => _z.update((o) => o.targetBpm = v),
+                    // A tempo set by hand replaces the style's range: the
+                    // kicks stay within 6 % of it.
+                    : (v) => _z.update((o) => o.setKickTempo(v)),
               ),
             ),
             _comboRow<TempoFeel>(
@@ -737,13 +739,20 @@ class _ZaagPageState extends State<ZaagPage> {
     final speed = r.speed == 1
         ? 'kept its speed'
         : '${r.speed.toStringAsFixed(2)}× ${r.speed > 1 ? 'faster' : 'slower'}';
+    // A big speed-up may raise the song a semitone or two (it needs less
+    // time-stretching that way); say so, the key changes with it.
+    final up = r.songSemitones;
+    final pitch = up.abs() < 0.05
+        ? ''
+        : ', ${up.abs().toStringAsFixed(up == up.roundToDouble() ? 0 : 1)} '
+              'semitone${up.abs() == 1 ? '' : 's'} ${up > 0 ? 'higher' : 'lower'}';
     final st = r.kickSemitones.abs() < 0.05
         ? 'already in key'
         : 'tuned ${r.kickSemitones > 0 ? '+' : ''}'
               '${r.kickSemitones.toStringAsFixed(r.kickSemitones == r.kickSemitones.roundToDouble() ? 0 : 1)} semitones';
     final lines = [
       'Song: ${r.songBpm.toStringAsFixed(1)} BPM in ${r.key}'
-          '${r.steadyTempo ? '' : ' (live tempo, kicks follow it)'}, $speed.',
+          '${r.steadyTempo ? '' : ' (live tempo, kicks follow it)'}, $speed$pitch.',
       'Kicks: ${r.kickBpm.round()} BPM'
           '${r.kicksPerBeat == 2 ? ' (two per song beat, half-time feel)' : ''}, '
           '${r.kickTimes.length} hits in ${r.sections} '

@@ -104,12 +104,17 @@ class ZaagEditorController extends ChangeNotifier {
     final ro = result?.options;
     if (ro != null) {
       final r = ZaagOptions.fromJson(ro);
+      // The range can move the kick tempo too (see [chooseTempo]).
       tempoStale =
           r.targetBpm != o.targetBpm ||
+          r.minBpm != o.minBpm ||
+          r.maxBpm != o.maxBpm ||
           r.feel != o.feel ||
           r.pitchWithSpeed != o.pitchWithSpeed;
       o
         ..targetBpm = r.targetBpm
+        ..minBpm = r.minBpm
+        ..maxBpm = r.maxBpm
         ..feel = r.feel
         ..pitchWithSpeed = r.pitchWithSpeed;
     }
