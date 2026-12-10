@@ -49,7 +49,9 @@ void main() {
     final a = fake(flat);
     final o = ZaagOptions(targetBpm: 160);
     expect(key(planKicks(a, 1, o, take: 0)), key(planKicks(a, 1, o)));
-    final keys = {for (var t = 1; t <= 6; t++) key(planKicks(a, 1, o, take: t))};
+    final keys = {
+      for (var t = 1; t <= 6; t++) key(planKicks(a, 1, o, take: t)),
+    };
     expect(keys.length, greaterThanOrEqualTo(4), reason: 'takes vary');
     expect(key(planKicks(a, 1, o, take: 5)), key(planKicks(a, 1, o, take: 5)));
   });
@@ -92,7 +94,8 @@ void main() {
       for (var i = 0; i < hits.length; i++) {
         final h = hits[i];
         final pos = (h.t / beat16).round();
-        final afterGap = i == 0 || (hits[i - 1].t - (h.t - beat16)).abs() > 1e-6;
+        final afterGap =
+            i == 0 || (hits[i - 1].t - (h.t - beat16)).abs() > 1e-6;
         if (pos % 4 == 0 || afterGap) {
           expect(h.skip, 0, reason: 'take $t, 16th $pos: whole kick');
           expect(h.duck, greaterThan(0));
@@ -109,6 +112,76 @@ void main() {
     final o = ZaagOptions();
     zaagPresets.firstWhere((p) => p.name == 'Terror').apply(o);
     expect(planKicks(a, 1, o).hits.every((h) => h.hp != 180), isTrue);
+  });
+
+  test('rolling notes, fills and dives stay in the song\'s key', () {
+    for (final (root, minor, roots) in [
+      (4, true, [4, 0, 7, 2]), // E minor: Em C G D
+      (0, false, [0, 5, 7, 9]), // C major: C F G Am
+      (0, false, [0, 5, 10, 7]), // C major with a borrowed Bb
+      (9, true, [9, 5, 0, 7]), // A minor: Am F C G
+      (3, true, [3, 11, 6, 1]), // Eb minor: Ebm B Gb Db (low tails)
+      (2, false, [2, 7, 9, 2]), // D major: D G A D
+    ]) {
+      final n = 96;
+      final beat = 60 / 160;
+      final beats = [for (var i = 0; i < n * 4 + 1; i++) i * beat];
+      final a = Analysis(
+        bpm: 160,
+        beats: beats,
+        downbeat: 0,
+        key: SongKey(root, minor, 0.8),
+        barDb: List.filled(n, -12.0),
+        duration: beats.last,
+        barRoots: [for (var b = 0; b < n; b++) roots[(b ~/ 2) % 4]],
+      );
+      final scale = minor ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11];
+      var seenMajorThird = false;
+      for (final name in ['Terror', 'Switch-up']) {
+        final o = ZaagOptions();
+        zaagPresets.firstWhere((p) => p.name == name).apply(o);
+        o.fills = Fills.lots;
+        for (var t = 1; t <= 6; t++) {
+          final mix = o.switchUp ? switchUpStyles(o, t) : <ZaagOptions>[];
+          final plan = planKicks(a, 1, o, mix: mix, take: t);
+          for (final h in plan.hits) {
+            // The speeding-up roll builds climb in semitones on purpose (a
+            // riser into the drop).
+            if (plan.builds.any((b) => h.t >= b.start && h.t < b.end) &&
+                h.rise < 0) {
+              continue;
+            }
+            final why =
+                '$name take $t at ${h.t.toStringAsFixed(2)}: '
+                'step ${h.step} rise ${h.rise}';
+            // Never under D1 (the tuning would clamp it onto D).
+            var tail = ((root + h.step) % 12 + 12) % 12;
+            if (tail < 2) tail += 12;
+            expect(tail + h.rise, greaterThanOrEqualTo(2), reason: why);
+            final r = (h.rise % 12 + 12) % 12;
+            final chordInKey = scale.contains((h.step % 12 + 12) % 12);
+            // A borrowed chord keeps its own root, fourth and fifth.
+            if (!chordInKey) {
+              expect(
+                [0, 5, 7].contains(r) ||
+                    scale.contains(((h.step + h.rise) % 12 + 12) % 12),
+                isTrue,
+                reason: why,
+              );
+              continue;
+            }
+            final pc = ((h.step + h.rise) % 12 + 12) % 12;
+            expect(scale.contains(pc), isTrue, reason: why);
+            // Over a major chord in a minor key the third is major, never
+            // a whole step (the old A over G).
+            if (minor && scale.contains((h.step + 4) % 12 + 0) && r == 4) {
+              seenMajorThird = true;
+            }
+          }
+        }
+      }
+      if (minor) expect(seenMajorThird, isTrue, reason: 'key $root minor');
+    }
   });
 
   test('kick tone: the line\'s kicks get the low-pass', () {
@@ -182,7 +255,8 @@ void main() {
       final plan = planKicks(a, 1, o, take: t);
       final rises = [for (final h in plan.hits) h.rise];
       final s = rises.join(',');
-      if (s.contains('6,5,4,3,2,1,1,-1')) found = true;
+      // E minor: down the key from the fourth to under the root.
+      if (s.contains('5,3,3,2,2,0,0,-2')) found = true;
     }
     expect(found, isTrue);
   });
@@ -217,9 +291,10 @@ void main() {
       ..variation = Variation.lively;
     final seen = <String>{};
     for (var t = 1; t <= 12; t++) {
-      final s = [for (final h in planKicks(a, 1, o, take: t).hits) h.rise]
-          .join(',');
-      if (s.contains('4,3,2,1')) seen.add('run');
+      final s = [
+        for (final h in planKicks(a, 1, o, take: t).hits) h.rise,
+      ].join(',');
+      if (s.contains('5,3,2,0')) seen.add('run');
       if (s.contains('3,5,3,5')) seen.add('trill');
       if (s.contains('3,3,3,0')) seen.add('minor third');
     }
@@ -232,16 +307,14 @@ void main() {
     expect(main.switchUp, isTrue);
     expect(main.pauses, Pauses.chops);
     final parts = switchUpStyles(main, 0);
-    expect([for (final p in parts) p.pattern], [
-      KickPattern.roll,
-      KickPattern.straight,
-      KickPattern.straight,
-    ]);
-    expect([for (final p in parts) p.tone], [
-      KickTone.open,
-      KickTone.muffled,
-      KickTone.dark,
-    ]);
+    expect(
+      [for (final p in parts) p.pattern],
+      [KickPattern.roll, KickPattern.straight, KickPattern.straight],
+    );
+    expect(
+      [for (final p in parts) p.tone],
+      [KickTone.open, KickTone.muffled, KickTone.dark],
+    );
     expect(parts.every((p) => !p.switchUp && p.targetBpm == 160), isTrue);
     final orders = {
       for (var t = 1; t <= 6; t++)
@@ -265,9 +338,7 @@ void main() {
       a,
       1,
       o,
-      mix: [
-        for (final p in parts) p..fills = Fills.off,
-      ],
+      mix: [for (final p in parts) p..fills = Fills.off],
       banks: 3,
     );
     expect(plan.kickSections.length, 3);

@@ -1126,6 +1126,77 @@ ZaagPlan planKicks(
 
   int barOfBeat(double pos) => ((pos - a.downbeat) / 4).floor();
 
+  // The song's scale from its root (major, or natural minor). The rolling
+  // notes, pitched fills and dives keep to it so they never clash.
+  final scale = a.key.minor
+      ? const [0, 2, 3, 5, 7, 8, 10]
+      : const [0, 2, 4, 5, 7, 9, 11];
+  bool inKey(int fromRoot) => scale.contains((fromRoot % 12 + 12) % 12);
+  // The kick tail's note over [chord] in semitones above C1 (D1..C#2, see
+  // [kickTuning]); nothing goes under D1 (it would be clamped onto D).
+  int tailOf(int chord) {
+    final pc = ((a.key.root + chord) % 12 + 12) % 12;
+    return pc < 2 ? pc + 12 : pc;
+  }
+
+  // Under D1 the note goes an octave up instead (same note).
+  int aboveD1(int chord, int rise) =>
+      tailOf(chord) + rise < 2 ? rise + 12 : rise;
+
+  // [rise] over a chord [chord] semitones from the root, kept in the key.
+  // The chord's own root, octave, fourth and fifth fit any chord (also one
+  // borrowed from outside the key), so only the other notes move to the
+  // nearest note of the key (down first); a fifth that isn't in the key
+  // (over the diminished chord) becomes the root.
+  int keyRise(int chord, int rise) {
+    final r = (rise % 12 + 12) % 12;
+    if (r == 0 ||
+        inKey(chord + rise) ||
+        (!inKey(chord) && (r == 5 || r == 7))) {
+      return aboveD1(chord, rise);
+    }
+    if (r == 7) return aboveD1(chord, rise - 7);
+    for (final d in const [-1, 1, -2, 2]) {
+      if (inKey(chord + rise + d)) return aboveD1(chord, rise + d);
+    }
+    return aboveD1(chord, rise);
+  }
+
+  // The chord's third in the key: major if the key has it, else minor.
+  int thirdOver(int chord) => inKey(chord + 4) ? 4 : 3;
+
+  // The next note of the key above [rise] over [chord].
+  int stepUp(int chord, int rise) {
+    for (var d = 1; d <= 3; d++) {
+      if (inKey(chord + rise + d)) return rise + d;
+    }
+    return rise + 2;
+  }
+
+  // [count] notes walking down the key from [top] over [chord] to the
+  // chord's root (always, in the key or not), or one step under it with
+  // [under] when that stays above D1.
+  List<int> keyFall(int chord, int top, int count, {bool under = false}) {
+    final tones = <int>[];
+    for (var t = top; t >= -4; t--) {
+      if (t == 0) {
+        tones.add(0);
+        if (!under) break;
+        continue;
+      }
+      if (!inKey(chord + t)) continue;
+      if (t < 0) {
+        if (tailOf(chord) + t >= 2) tones.add(t);
+        break;
+      }
+      tones.add(t);
+    }
+    return [
+      for (var i = 0; i < count; i++)
+        tones[count < 2 ? 0 : (i * (tones.length - 1) / (count - 1)).round()],
+    ];
+  }
+
   // Small deterministic dice, different per song and per [take] (0: the
   // same on every run; each Redo makes a new take).
   var seed =
@@ -1248,9 +1319,10 @@ ZaagPlan planKicks(
         // just under the drop's note, fading and darkening into the gap.
         final dive = chops && !first && roll(2) == 0;
         if (dive) {
-          // Starts a tritone up: higher would fold an octave down on some
-          // notes (see [kickTuningWithRise]) and break the line.
-          const fall = [6, 5, 4, 3, 2, 1, 1, -1];
+          // Walks down the song's key from the fourth to just under the
+          // drop's note (higher would fold an octave down on some notes,
+          // see [kickTuningWithRise], and break the line).
+          final fall = keyFall(target, 5, 8, under: true);
           final diveBeats = math.min(4.0, rollBeats);
           for (var q = 0.0; q < rollBeats - 1e-9;) {
             final t = beatTime(b0 + (q - rollBeats - gap) / k);
@@ -1506,19 +1578,22 @@ ZaagPlan planKicks(
     // another), changing as the bars go. Pairs in semitones over the root.
     final rolling = o.pattern == KickPattern.roll;
     const rollGains = [1.0, 0.55, 0.8, 0.9];
-    // Between the beats: the kick's tone from 50 ms in (past the click),
+    // Between the beats: the kick's tone from 80 ms in (past the click),
     // darker, and not ducking the song (only the beat pumps it).
-    const rollSkip = 0.05;
+    const rollSkip = 0.08; // every kick has settled on its note by then
     const rollLp = 1800.0;
+    // Root, fourth, fifth, octave and the key's third (each note moved
+    // into the key over the bar's chord when played).
+    const third = -100; // the chord's own third, worked out per bar
     const pairs = [
       [0, 5],
-      [7, 11],
-      [6, 11],
-      [5, 10],
       [0, 7],
-      [0, 3],
-      [7, 3],
+      [7, 12],
       [5, 0],
+      [0, third],
+      [third, 7],
+      [7, 5],
+      [0, 12],
     ];
     final pairA = rolling ? pairs[roll(4)] : pairs[0]; // a calm one first
     final pairB = rolling ? pairs[roll(pairs.length)] : pairs[0];
@@ -1582,11 +1657,14 @@ ZaagPlan planKicks(
           !stopHere &&
           bar % phraseLen == phraseLen - 1) {
         // A rolling line keeps to fills that leave room or move the note.
-        final kind = rolling ? const [0, 1, 6, 7, 8][roll(5)] : roll(fillKinds);
+        final kind = rolling
+            ? const [0, 1, 7, 8, 10][roll(5)]
+            : roll(fillKinds);
         final half = [
           for (final p in base)
             if (p < 0.5) p,
         ];
+        final barChord = chordStep(barOfBeat(barBeat.toDouble()));
         switch (kind) {
           case 0: // cut: the last beat is empty, the song breathes
             pos = [
@@ -1638,27 +1716,26 @@ ZaagPlan planKicks(
               for (var n = 0; n < last.length; n++)
                 last[n]: -((n + 1) * 12 / last.length).round(),
             };
-          case 8: // semitone run: 8ths walking down to the next bar's note
+          case 8: // run: 8ths walking down the key to the bar's note
             final run = [for (var p = 0.5; p < 1 - 1e-9; p += step / 2) p];
+            final notes = keyFall(barChord, 5, run.length);
             pos = [...half, ...run];
-            extraRise = {
-              for (var n = 0; n < run.length; n++)
-                run[n]: run.length < 2
-                    ? 1
-                    : (4 - 3 * n / (run.length - 1)).round(),
-            };
+            extraRise = {for (var n = 0; n < run.length; n++) run[n]: notes[n]};
             extraGain = {for (final p in run) p: 0.9};
-          case 9: // trill: 16ths a minor third and a fourth up, then home
+          case 9: // trill: 16ths between the third and the next note up
             final tr = [for (var p = 0.5; p < 0.875 - 1e-9; p += step / 4) p];
+            final lo = thirdOver(barChord);
+            final hi = stepUp(barChord, lo);
             pos = [...half, ...tr, 0.875];
             extraRise = {
-              for (var n = 0; n < tr.length; n++) tr[n]: n.isEven ? 3 : 5,
+              for (var n = 0; n < tr.length; n++) tr[n]: n.isEven ? lo : hi,
             };
             extraGain = {for (final p in tr) p: 0.85};
-          case 10: // minor-third pickups: 8ths up a minor third, then home
+          case 10: // third pickups: 8ths up the chord's third, then home
             final up = [for (var p = 0.5; p < 0.875 - 1e-9; p += step / 2) p];
+            final th = thirdOver(barChord);
             pos = [...half, ...up, 0.875];
-            extraRise = {for (final p in up) p: 3};
+            extraRise = {for (final p in up) p: th};
             extraGain = {for (final p in up) p: 0.9};
           default: // breath: kicks AND music drop out for the last beat
             pos = [
@@ -1681,9 +1758,11 @@ ZaagPlan planKicks(
       for (final p in pos) {
         final t = beatTime(barBeat + p * 4);
         if (t >= sec.end - kb * 0.5 || t >= a.duration) continue;
+        // Riff notes kept in the song's key (a fourth over some chords
+        // would fall outside it).
         final riffStep = riff == null
             ? 0
-            : riff[(p * 4 * k + 1e-6).floor() % 4];
+            : keyRise(chord, riff[(p * 4 * k + 1e-6).floor() % 4]);
         final fake = fakeEnd != null && si == 0 && t < fakeEnd - 1e-6;
         // Rolling: the 16th inside the kick beat sets accent and note.
         final s16 = ((p * 4 * k) % 1 * 4).round() % 4;
@@ -1709,8 +1788,12 @@ ZaagPlan planKicks(
             bank: mapBank(bank),
             step: chord,
             rise:
-                extraRise[p] ??
-                (rollNote ? rollPair[s16 < 2 ? 0 : 1] : riffStep),
+                (extraRise[p] == null ? null : keyRise(chord, extraRise[p]!)) ??
+                (rollNote
+                    ? (rollPair[s16 < 2 ? 0 : 1] == third
+                          ? thirdOver(chord)
+                          : keyRise(chord, rollPair[s16 < 2 ? 0 : 1]))
+                    : riffStep),
             hp: fake ? 180 : 0,
             lp: between
                 ? (o.tone.lowPassHz > 0
