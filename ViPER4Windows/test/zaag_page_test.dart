@@ -32,6 +32,8 @@ void main() {
         variation: Variation.wild,
         vocalDb: 8,
         kicks: KickKind.tekk,
+        structure: Structure.off,
+        pauses: Pauses.off,
         sidechain: 0,
         builds: false,
         dropStops: false,
@@ -58,6 +60,8 @@ void main() {
       variation: Variation.subtle,
       vocalDb: 6,
       kicks: KickKind.oldschool,
+      structure: Structure.tight,
+      pauses: Pauses.lots,
       sidechain: 0.4,
       builds: false,
     );

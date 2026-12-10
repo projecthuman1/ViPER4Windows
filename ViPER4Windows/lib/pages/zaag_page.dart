@@ -371,6 +371,22 @@ class _ZaagPageState extends State<ZaagPage> {
               },
               busy ? null : (v) => _z.update((o) => o.amount = v),
             ),
+            _comboRow<Structure>(
+              'Structure',
+              o.structure,
+              Structure.values,
+              (s) => s.label,
+              busy ? null : (v) => _z.update((o) => o.structure = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'The start stays quiet and filtered and builds into the first '
+                'drop; long kick parts get kickless breaks (the song\'s own '
+                'quiet parts first).',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
             _comboRow<KickKind>(
               'Kick type',
               o.kicks,
@@ -440,6 +456,22 @@ class _ZaagPageState extends State<ZaagPage> {
               child: Text(
                 'Cuts, pickups, double-time rolls and off-beat pushes at the '
                 'end of a phrase, so the kick line breathes.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
+            _comboRow<Pauses>(
+              'Pauses',
+              o.pauses,
+              Pauses.values,
+              (p) => p.label,
+              busy ? null : (v) => _z.update((o) => o.pauses = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'Moments of full silence: stops at phrase ends and at the end '
+                'of each drop, and with a Structure a gap before each drop '
+                '(longer before the last).',
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
@@ -520,7 +552,7 @@ class _ZaagPageState extends State<ZaagPage> {
             _check(
               o.dropStops,
               busy ? null : (v) => _z.update((o) => o.dropStops = v),
-              'Short stop right before each drop',
+              'Stop right before each drop',
             ),
           ],
         ),
@@ -532,6 +564,8 @@ class _ZaagPageState extends State<ZaagPage> {
     final amount = switch (o.amount) {
       KickAmount.drops => 'kicks in the drops',
       KickAmount.auto => 'kicks in the drops and loud parts',
+      KickAmount.whole when o.structure != Structure.off =>
+        'kicks through most of the song',
       KickAmount.whole => 'kicks through the whole song',
     };
     final speed = switch (o.feel) {
@@ -542,6 +576,12 @@ class _ZaagPageState extends State<ZaagPage> {
       TempoFeel.auto => 'song at full or half speed',
     };
     final extras = [
+      if (o.structure != Structure.off)
+        o.structure == Structure.tight
+            ? 'short drops and breaks'
+            : 'quiet intro and breaks',
+      if (o.pauses != Pauses.off)
+        o.pauses == Pauses.lots ? 'lots of stops' : 'stops',
       if (o.pattern != KickPattern.straight)
         switch (o.pattern) {
           KickPattern.halfTime => 'half-time kicks',

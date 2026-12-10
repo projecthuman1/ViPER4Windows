@@ -70,6 +70,7 @@ class ZaagResult {
   final int kickNotes; // different notes the kick plays (chords)
   final int sections;
   final int drops;
+  final int pauses; // full stops
   final double seconds; // processing time
   final RenderStats stats;
   final List<double> kickTimes; // seconds, in the output
@@ -87,6 +88,7 @@ class ZaagResult {
     this.kickNotes = 1,
     required this.sections,
     required this.drops,
+    this.pauses = 0,
     required this.seconds,
     required this.stats,
     this.kickTimes = const [],
@@ -426,6 +428,7 @@ Future<ZaagResult> runZaagify({
     kickSemitones: semis,
     sections: plan.kickSections.length,
     drops: plan.dropTimes.length,
+    pauses: plan.pauses.length,
     seconds: watch.elapsedMilliseconds / 1000,
     stats: stats,
     kickTimes: [for (final h in plan.hits) h.t],
@@ -800,7 +803,7 @@ class ZaagService extends ChangeNotifier {
         'kicks ${r.kickBpm.toStringAsFixed(1)} BPM (speed '
         '${r.speed.toStringAsFixed(3)}, x${r.kicksPerBeat}), key ${r.key}, '
         'kick ${r.kickName} ${r.kickSemitones >= 0 ? '+' : ''}${r.kickSemitones.toStringAsFixed(1)} st, '
-        '${r.sections} kick sections, ${r.drops} drops, '
+        '${r.sections} kick sections, ${r.drops} drops, ${r.pauses} pauses, '
         'limiter ${r.stats.maxReductionDb.toStringAsFixed(1)} dB, '
         '${r.seconds.toStringAsFixed(1)} s',
       );
@@ -852,6 +855,8 @@ void Function(ZaagOptions) _style({
   Variation variation = Variation.lively,
   double vocalDb = 4,
   KickKind kicks = KickKind.auto,
+  Structure structure = Structure.built,
+  Pauses pauses = Pauses.some,
 }) =>
     (o) => o
       ..targetBpm = bpm
@@ -869,19 +874,23 @@ void Function(ZaagOptions) _style({
       ..ending = ending
       ..variation = variation
       ..vocalDb = vocalDb
-      ..kicks = kicks;
+      ..kicks = kicks
+      ..structure = structure
+      ..pauses = pauses;
 
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
     'Uptempo',
-    '200 BPM, kicks follow the chords, a new kick each drop, fills every '
-        '8 bars, rolls before every drop.',
+    '200 BPM: a quiet filtered intro that builds up, drops with breaks '
+        'between, kicks follow the chords, a new kick each drop, fills every '
+        '8 bars, rolls and a stop before every drop.',
     _style(bpm: 200),
   ),
   ZaagPreset(
     'Hard',
-    '210 BPM, kicks through the whole song, switching every 8 bars, lots of '
-        'fills, louder kicks, deeper ducking.',
+    '210 BPM: short 16-bar drops with breaks between, a stop every 8 bars, '
+        'kicks switching every 8 bars, lots of fills, louder kicks, deeper '
+        'ducking.',
     _style(
       bpm: 210,
       amount: KickAmount.whole,
@@ -890,13 +899,15 @@ final zaagPresets = <ZaagPreset>[
       variety: KickVariety.perPhrase,
       fills: Fills.lots,
       variation: Variation.wild,
+      structure: Structure.tight,
+      pauses: Pauses.lots,
     ),
   ),
   ZaagPreset(
     'Raw uptempo',
-    '205 BPM uptempo: double kicks at the end of every bar, kicks through '
-        'the whole song, switching every 8 bars; the music cuts out on one '
-        'last kick at the end.',
+    '205 BPM uptempo: double kicks at the end of every bar, quick 16-bar '
+        'drops and short breaks, lots of stops, kicks switching every 8 bars; '
+        'the music cuts out on one last kick at the end.',
     _style(
       bpm: 205,
       amount: KickAmount.whole,
@@ -906,6 +917,8 @@ final zaagPresets = <ZaagPreset>[
       variety: KickVariety.perPhrase,
       ending: Ending.lastKick,
       variation: Variation.wild,
+      structure: Structure.tight,
+      pauses: Pauses.lots,
     ),
   ),
   ZaagPreset(
@@ -915,8 +928,8 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Hardtekk',
-    '160 BPM hardtekk: short, punchy kicks on every beat through the whole '
-        'song, lots of fills.',
+    '160 BPM hardtekk: short, punchy kicks on every beat, short drops and '
+        'breaks, frequent stops, lots of fills.',
     _style(
       bpm: 160,
       amount: KickAmount.whole,
@@ -925,12 +938,14 @@ final zaagPresets = <ZaagPreset>[
       variety: KickVariety.perPhrase,
       fills: Fills.lots,
       kicks: KickKind.tekk,
+      structure: Structure.tight,
+      pauses: Pauses.lots,
     ),
   ),
   ZaagPreset(
     'Oldschool hardcore',
-    '180 BPM gabber: distorted 909-style kicks on every beat through the '
-        'whole song.',
+    '180 BPM gabber: distorted 909-style kicks on every beat, in 16-bar '
+        'drops after a quiet intro.',
     _style(
       bpm: 180,
       amount: KickAmount.whole,
@@ -938,6 +953,7 @@ final zaagPresets = <ZaagPreset>[
       sidechain: 0.65,
       variety: KickVariety.perPhrase,
       kicks: KickKind.oldschool,
+      structure: Structure.tight,
     ),
   ),
   ZaagPreset(
@@ -972,8 +988,8 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Drops only',
-    '200 BPM, kicks only in the biggest parts, a bit quieter; the rest stays '
-        'as it was.',
+    '200 BPM, kicks only in the biggest parts, a bit quieter, with a build '
+        'and a stop before each; the rest of the song plays on its own.',
     _style(
       bpm: 200,
       amount: KickAmount.drops,

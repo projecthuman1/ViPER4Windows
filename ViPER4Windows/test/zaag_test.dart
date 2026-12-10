@@ -256,7 +256,15 @@ void main() {
 
     test('variation: riffs, groove switches, sweeps; subtle stays plain', () {
       final a = fake(bars);
-      final lively = planKicks(a, 1, ZaagOptions(fills: Fills.off));
+      final lively = planKicks(
+        a,
+        1,
+        ZaagOptions(
+          fills: Fills.off,
+          structure: Structure.off,
+          pauses: Pauses.off,
+        ),
+      );
       final inDrop2 = lively.hits.where(
         (h) => h.t >= a.barStart(32) && h.t < a.barStart(48),
       );
@@ -275,7 +283,12 @@ void main() {
       final subtle = planKicks(
         a,
         1,
-        ZaagOptions(fills: Fills.off, variation: Variation.subtle),
+        ZaagOptions(
+          fills: Fills.off,
+          variation: Variation.subtle,
+          structure: Structure.off,
+          pauses: Pauses.off,
+        ),
       );
       expect(subtle.sweeps, isEmpty);
       int riffs(ZaagPlan p) =>
@@ -288,7 +301,12 @@ void main() {
       const sr = 8000;
       final n = (a.duration * sr).round();
       double run(double vocalDb) {
-        final o = ZaagOptions(vocalDb: vocalDb, fills: Fills.off);
+        final o = ZaagOptions(
+          vocalDb: vocalDb,
+          fills: Fills.off,
+          structure: Structure.off,
+          pauses: Pauses.off,
+        );
         final plan = planKicks(a, 1, o);
         final music = Float32List(n * 2);
         final rnd = math.Random(3);
@@ -320,7 +338,12 @@ void main() {
       // Song at 100 BPM: the main style doubles it (200), the mixed-in
       // slow style keeps one kick per beat and uses its own pattern.
       final a = fake(bars, bpm: 100);
-      final main = ZaagOptions(fills: Fills.off, builds: false);
+      final main = ZaagOptions(
+        fills: Fills.off,
+        builds: false,
+        structure: Structure.off,
+        pauses: Pauses.off,
+      );
       final slow = ZaagOptions(
         targetBpm: 105,
         fills: Fills.off,
@@ -354,7 +377,13 @@ void main() {
     test('kick patterns place kicks on their 16ths', () {
       final a = fake(bars);
       for (final p in KickPattern.values) {
-        final o = ZaagOptions(fills: Fills.off, builds: false, pattern: p);
+        final o = ZaagOptions(
+          fills: Fills.off,
+          builds: false,
+          pattern: p,
+          structure: Structure.off,
+          pauses: Pauses.off,
+        );
         final plan = planKicks(a, 1, o);
         // Bar 10 sits inside the first drop.
         final t0 = a.barStart(10);
@@ -371,7 +400,11 @@ void main() {
       final a = fake(bars);
       const sr = 8000;
       for (final e in Ending.values) {
-        final o = ZaagOptions(ending: e);
+        final o = ZaagOptions(
+          ending: e,
+          structure: Structure.off,
+          pauses: Pauses.off,
+        );
         final plan = planKicks(a, 1, o);
         // A 440 Hz tone for the song, a decaying 60 Hz tone for the kick.
         final n = (a.duration * sr).round();
@@ -414,7 +447,15 @@ void main() {
 
     test('kicks only in the drops, with a roll and a stop before drop 2', () {
       final a = fake(bars);
-      final plan = planKicks(a, 1, ZaagOptions(variation: Variation.subtle));
+      final plan = planKicks(
+        a,
+        1,
+        ZaagOptions(
+          variation: Variation.subtle,
+          structure: Structure.off,
+          pauses: Pauses.off,
+        ),
+      );
       expect(plan.kickSections.length, 2);
       expect(plan.kickSections[0].start, closeTo(a.barStart(8), 1e-9));
       expect(plan.kickSections[1].start, closeTo(a.barStart(32), 1e-9));
@@ -443,7 +484,11 @@ void main() {
       final plan = planKicks(
         fake(bars),
         1,
-        ZaagOptions(amount: KickAmount.whole),
+        ZaagOptions(
+          amount: KickAmount.whole,
+          structure: Structure.off,
+          pauses: Pauses.off,
+        ),
       );
       expect(plan.kickSections.length, 1);
     });
@@ -472,6 +517,304 @@ void main() {
       final o = ZaagOptions();
       final plan = planKicks(a, 1, o);
       final stats = renderZaag(music, sr, plan, (_) => kick, o);
+      expect(stats.outPeak, lessThanOrEqualTo(0.8411));
+      expect(stats.outRmsDb, closeTo(-9, 1.5));
+    });
+
+    // ------------------------------------------------------ structure
+    String pattern(List<bool> on) => [for (final b in on) b ? '#' : '.'].join();
+    List<bool> allOn(int n) => List.filled(n, true);
+
+    test('structure: intro, drops of at most 8 blocks, breaks, outro', () {
+      final flat = List.filled(24, 0.0);
+      final built = StructureShape.of(ZaagOptions(), 0.3);
+      final r = arrangeBlocks(allOn(24), flat, built);
+      expect(pattern(r.on), '....########....######..');
+      expect(r.introForced, isTrue);
+      final tight = StructureShape.of(
+        ZaagOptions(structure: Structure.tight, amount: KickAmount.whole),
+        0.3,
+      );
+      expect(
+        pattern(arrangeBlocks(allOn(24), flat, tight).on),
+        '....####..####..######..',
+      );
+      // Too short to arrange: unchanged.
+      final short = arrangeBlocks(allOn(7), List.filled(7, 0.0), built);
+      expect(pattern(short.on), '#######');
+      expect(short.introForced, isFalse);
+      // The break lands on the quieter blocks.
+      final dip = [for (var i = 0; i < 24; i++) i >= 8 && i < 12 ? -6.0 : 0.0];
+      expect(
+        pattern(arrangeBlocks(allOn(24), dip, built).on),
+        '....####....####..####..',
+      );
+      // "Whole song" gives the song's own breakdowns back.
+      final pop = [
+        ...List.filled(2, -36.0),
+        for (var k = 0; k < 3; k++) ...[
+          ...List.filled(4, -30.0),
+          ...List.filled(4, -24.0),
+        ],
+        ...List.filled(2, -30.0),
+      ];
+      final whole = StructureShape.of(
+        ZaagOptions(amount: KickAmount.whole),
+        0.3,
+      );
+      final wholeOn = chooseKickBlocks(pop, KickAmount.whole);
+      expect(
+        pattern(arrangeBlocks(wholeOn, pop, whole).on),
+        '..########....####....####..',
+      );
+      // Never everything off.
+      for (var n = 8; n <= 60; n++) {
+        final o = arrangeBlocks(allOn(n), List.filled(n, 0.0), built).on;
+        expect(o.contains(true), isTrue, reason: 'n=$n');
+      }
+    });
+
+    final flatBars = List.filled(96, -12.0);
+    test('structure: quiet intro, roll into the drop, gaps and stops', () {
+      final a = fake(flatBars);
+      final plan = planKicks(a, 1, ZaagOptions());
+      final s = plan.kickSections;
+      expect(s.length, 2);
+      expect(s[0].start, closeTo(a.barStart(16), 1e-6));
+      expect(s[0].end, closeTo(a.barStart(48), 1e-6));
+      expect(s[1].start, closeTo(a.barStart(64), 1e-6));
+      expect(s[1].end, closeTo(a.barStart(88), 1e-6));
+      expect(plan.dropTimes.length, 2);
+      // The intro is the song alone; the roll fills its second half (and
+      // the gap after the roll reaches half a bar further back).
+      expect(plan.hits.first.t, greaterThanOrEqualTo(a.barStart(7) - 1e-6));
+      final roll = plan.hits.where((h) => h.t < a.barStart(16)).toList();
+      int count(int bar) => plan.hits
+          .where((h) => h.t >= a.barStart(bar) && h.t < a.barStart(bar + 1))
+          .length;
+      expect(count(8), 4, reason: 'quarters');
+      expect(count(12), 8, reason: '8ths');
+      expect(count(14), 16, reason: '16ths');
+      for (var k = 1; k < roll.length; k++) {
+        expect(roll[k].hp, greaterThanOrEqualTo(roll[k - 1].hp - 1e-9));
+        expect(roll[k].gain, greaterThanOrEqualTo(roll[k - 1].gain - 1e-9));
+      }
+      // The intro starts quiet and muffled.
+      expect(plan.levels.first.fromDb, -9);
+      expect(plan.levels.first.start, 0);
+      expect(plan.filters.any((f) => f.lowPass && f.start == 0), isTrue);
+      expect(plan.sweeps, isEmpty);
+      // A gap before each drop (kicks ring), longer before the last one.
+      final gaps = plan.pauses.where((p) => !p.cutKicks).toList();
+      expect(gaps.length, 2);
+      expect(gaps[0].end, closeTo(a.barStart(16), 1e-6));
+      expect(gaps[0].end - gaps[0].start, closeTo(2 * a.beatSec, 1e-6));
+      expect(gaps[1].end - gaps[1].start, closeTo(4 * a.beatSec, 1e-6));
+      // Full stops: the fake drop's, phrase ends, the end of each drop.
+      final stops = plan.pauses.where((p) => p.cutKicks).toList();
+      expect(stops.length, greaterThanOrEqualTo(4));
+      expect(
+        stops.any((p) => (p.end - a.barStart(48)).abs() < 1e-6),
+        isTrue,
+        reason: 'stop at the end of drop 1',
+      );
+      // Fake drop: the first bars of drop 1 hit without their low end.
+      expect(plan.hits.firstWhere((h) => h.t >= a.barStart(16) - 1e-6).hp, 180);
+      expect(plan.hits.firstWhere((h) => h.t >= a.barStart(20) - 1e-6).hp, 0);
+      // No kick starts inside a pause; none rings into a full stop.
+      for (final h in plan.hits) {
+        for (final p in plan.pauses) {
+          expect(
+            h.t >= p.start - 0.002 && h.t < p.end - 0.002,
+            isFalse,
+            reason: 'hit at ${h.t} in pause ${p.start}-${p.end}',
+          );
+          if (p.cutKicks && h.t < p.start) {
+            expect(h.t + h.maxLen, lessThanOrEqualTo(p.start + 1e-6));
+          }
+        }
+      }
+      expect(plan.hits.last.t, lessThan(a.barStart(88)));
+      // Same song, same edit.
+      final again = planKicks(a, 1, ZaagOptions());
+      expect(again.hits.length, plan.hits.length);
+      for (var k = 0; k < plan.hits.length; k++) {
+        expect(again.hits[k].t, plan.hits[k].t);
+        expect(again.hits[k].rise, plan.hits[k].rise);
+        expect(again.hits[k].hp, plan.hits[k].hp);
+      }
+      expect(again.pauses.length, plan.pauses.length);
+    });
+
+    test('structure: every roll speeds up fully, the last one too', () {
+      final a = fake(flatBars);
+      for (final o in [
+        ZaagOptions(),
+        ZaagOptions(structure: Structure.tight, amount: KickAmount.whole),
+      ]) {
+        final plan = planKicks(a, 1, o);
+        for (final d in plan.dropTimes) {
+          final gap = plan.pauses.firstWhere(
+            (p) => !p.cutKicks && (p.end - d).abs() < 1e-6,
+          );
+          final roll = plan.hits
+              .where((h) => h.t < gap.start && h.t > d - 8 * 4 * a.beatSec)
+              .toList();
+          // 16ths at the end, right up to the gap.
+          final last = roll.last.t;
+          final prev = roll[roll.length - 2].t;
+          expect(last - prev, closeTo(a.beatSec / 4, 1e-6), reason: 'at $d');
+          expect(gap.start - last, closeTo(a.beatSec / 4, 1e-6));
+        }
+      }
+    });
+
+    test('structure: tight splits long kick parts', () {
+      final tight = StructureShape.of(
+        ZaagOptions(structure: Structure.tight),
+        0.3,
+      );
+      for (final run in [7, 8, 9]) {
+        final on = [
+          ...List.filled(4, false),
+          ...List.filled(run, true),
+          ...List.filled(4, false),
+        ];
+        final out = arrangeBlocks(on, List.filled(on.length, 0.0), tight).on;
+        var longest = 0, cur = 0;
+        for (final b in out) {
+          cur = b ? cur + 1 : 0;
+          longest = math.max(longest, cur);
+        }
+        expect(longest, lessThanOrEqualTo(tight.maxDrop + 1), reason: '$run');
+      }
+    });
+
+    test('structure: no drop stops: the build filter ends on the drop', () {
+      final a = fake(flatBars);
+      final plan = planKicks(a, 1, ZaagOptions(dropStops: false));
+      expect(plan.pauses.where((p) => !p.cutKicks), isEmpty);
+      // (No drop stops: dropTimes is empty; every kick part is a drop.)
+      final drops = [for (final s in plan.kickSections) s.start];
+      expect(drops.length, 2);
+      for (final d in drops) {
+        expect(
+          plan.filters.any((f) => !f.lowPass && (f.end - d).abs() < 1e-6),
+          isTrue,
+        );
+      }
+      expect(plan.levels.last.end, closeTo(drops.first, 1e-6));
+    });
+
+    test('structure: pauses off and tight + lots', () {
+      final a = fake(flatBars);
+      final off = planKicks(a, 1, ZaagOptions(pauses: Pauses.off));
+      expect(off.pauses, isEmpty);
+      expect(off.kickSections.length, 2);
+      final some = planKicks(a, 1, ZaagOptions());
+      final lots = planKicks(
+        a,
+        1,
+        ZaagOptions(
+          structure: Structure.tight,
+          pauses: Pauses.lots,
+          amount: KickAmount.whole,
+        ),
+      );
+      expect(lots.kickSections.length, 3);
+      expect(lots.pauses.length, greaterThan(some.pauses.length));
+      // Old layout: kicks wherever the song is loud, as before.
+      final legacy = planKicks(
+        a,
+        1,
+        ZaagOptions(structure: Structure.off, pauses: Pauses.off),
+      );
+      expect(legacy.kickSections.length, 1);
+      expect(legacy.levels, isEmpty);
+      expect(legacy.filters, isEmpty);
+    });
+
+    test('structure: endings keep their last moments', () {
+      final a = fake(flatBars);
+      for (final e in Ending.values) {
+        final plan = planKicks(a, 1, ZaagOptions(ending: e));
+        final end = plan.endTime;
+        for (final p in plan.pauses) {
+          switch (e) {
+            case Ending.lastKick:
+              expect(p.end, lessThanOrEqualTo(end! - 0.05));
+            case Ending.tapeStop:
+              expect(p.end, lessThanOrEqualTo(end! - 4 * a.beatSec));
+            case Ending.fade:
+              expect(p.start, lessThan(a.duration - 8 * 4 * a.beatSec));
+            case Ending.natural:
+              break;
+          }
+        }
+        if (e == Ending.lastKick) expect(plan.hits.last.t, end);
+      }
+    });
+
+    test('structure: a short song keeps its own shape', () {
+      final a = fake(List.filled(20, -12.0));
+      final plan = planKicks(a, 1, ZaagOptions());
+      expect(plan.kickSections.first.start, 0);
+      expect(plan.levels, isEmpty);
+      expect(plan.filters, isEmpty);
+    });
+
+    test('structure: render: quiet intro, silent stops, drops at level', () {
+      const sr = 8000;
+      final a = fake(flatBars);
+      final frames = (a.duration * sr).round();
+      final music = Float32List(frames * 2);
+      final rnd = math.Random(2);
+      for (var i = 0; i < frames; i++) {
+        final v = 0.4 * (rnd.nextDouble() * 2 - 1);
+        music[2 * i] = v;
+        music[2 * i + 1] = v;
+      }
+      final kick = Float32List((0.5 * sr).round() * 2);
+      for (var i = 0; i < kick.length ~/ 2; i++) {
+        final t = i / sr;
+        final v = math.exp(-t * 6) * math.sin(2 * math.pi * 55 * t);
+        kick[2 * i] = v;
+        kick[2 * i + 1] = v;
+      }
+      final o = ZaagOptions();
+      final plan = planKicks(a, 1, o);
+      final stats = renderZaag(music, sr, plan, (_) => kick, o);
+      double rms(double t0, double t1) {
+        var s = 0.0;
+        var n = 0;
+        for (var i = (t0 * sr).round(); i < (t1 * sr).round(); i++) {
+          s += music[2 * i] * music[2 * i];
+          n++;
+        }
+        return 10 * math.log(s / n + 1e-20) / math.ln10;
+      }
+
+      expect(
+        rms(0, a.barStart(4)),
+        lessThan(rms(a.barStart(24), a.barStart(28)) - 6),
+        reason: 'intro quieter than the drop',
+      );
+      expect(
+        rms(a.barStart(52), a.barStart(56)),
+        lessThan(rms(a.barStart(40), a.barStart(44)) - 2),
+        reason: 'break quieter than the drop',
+      );
+      for (final p in plan.pauses.where((p) => p.cutKicks)) {
+        var peak = 0.0;
+        for (
+          var i = ((p.start + 0.008) * sr).round();
+          i < ((p.end - 0.003) * sr).round();
+          i++
+        ) {
+          peak = math.max(peak, music[2 * i].abs());
+        }
+        expect(peak, lessThan(1e-4), reason: 'stop at ${p.start}');
+      }
       expect(stats.outPeak, lessThanOrEqualTo(0.8411));
       expect(stats.outRmsDb, closeTo(-9, 1.5));
     });
