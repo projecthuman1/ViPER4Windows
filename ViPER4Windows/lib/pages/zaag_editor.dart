@@ -1224,7 +1224,10 @@ class TimelinePainter extends CustomPainter {
       final note = (h.step + h.rise + h.shift).clamp(-12, 24);
       final y = midK - note * 1.4;
       kp.color = _kickColor.withValues(
-        alpha: (h.gain.clamp(0.3, 1.0)) * (h.hp > 0 ? 0.5 : 1),
+        alpha:
+            (h.gain.clamp(0.15, 1.0)) *
+            (h.hp > 0 ? 0.5 : 1) *
+            (h.lp > 0 && h.lp < 4000 ? 0.6 : 1),
       );
       canvas.drawRect(Rect.fromLTWH(g.timeToX(h.t) - 0.75, y - 3, 1.5, 6), kp);
     }

@@ -474,6 +474,10 @@ class KickHit {
   /// The user's semitones from the editor, added after the octave folding
   /// of the tuning (so +1 always sounds one semitone up).
   final int shift;
+
+  /// Low-pass on this hit in Hz (0 = open): the first build's kicks come in
+  /// muffled out of the quiet intro and open up into the drop.
+  final double lp;
   const KickHit(
     this.t,
     this.gain,
@@ -484,6 +488,7 @@ class KickHit {
     this.rise = 0,
     this.hp = 0,
     this.shift = 0,
+    this.lp = 0,
   });
 
   KickHit withLen(double len) => KickHit(
@@ -496,6 +501,7 @@ class KickHit {
     rise: rise,
     hp: hp,
     shift: shift,
+    lp: lp,
   );
 
   KickHit withShift(int s) => KickHit(
@@ -508,6 +514,7 @@ class KickHit {
     rise: rise,
     hp: hp,
     shift: s,
+    lp: lp,
   );
 }
 
@@ -1164,27 +1171,50 @@ ZaagPlan planKicks(
       if (o.builds) {
         final allow32 = kb / 8 >= 0.045;
         final target = chordStep(barOfBeat(b0.toDouble()));
+        // The first build comes out of the quiet intro: its kicks fade in
+        // from far away (quiet, low-passed, full-bodied), start with half
+        // notes, and open up and thin out only towards the drop. Later
+        // builds come out of a playing song and start at roll level.
+        final first = si == 0;
         for (var q = 0.0; q < rollBeats - 1e-9;) {
           final f = q / rollBeats;
           final t = beatTime(b0 + (q - rollBeats - gap) / k);
           if (t >= 0 && t >= prevEnd + 1e-3) {
             final u = (q / (rollBeats - 0.5)).clamp(0.0, 1.0);
+            final double gain, hp, lp;
+            if (first) {
+              gain = 0.15 + 0.7 * math.pow(u, 1.4).toDouble();
+              // Thins out gradually from a barely audible 30 Hz (no step).
+              hp = u < 0.4
+                  ? 0
+                  : 30 * math.pow(400 / 30, (u - 0.4) / 0.6).toDouble();
+              final open =
+                  250 * math.pow(80, math.pow(u, 1.6)).toDouble(); // to 20k
+              lp = open >= 16000 ? 0 : open;
+            } else {
+              gain = 0.35 + 0.5 * u;
+              hp = u < 0.5
+                  ? 120
+                  : 120 * math.pow(400 / 120, (u - 0.5) / 0.5).toDouble();
+              lp = 0;
+            }
             hits.add(
               KickHit(
                 t,
-                (0.35 + 0.5 * u) * level,
+                gain * level,
                 0,
                 o.sidechain * 0.5,
                 bank: mapBank(dropBank),
                 step: target,
                 rise: (-(rollBars >= 8 ? 7 : 5) * (1 - u)).round(),
-                hp: u < 0.5
-                    ? 120
-                    : 120 * math.pow(400 / 120, (u - 0.5) / 0.5).toDouble(),
+                hp: hp,
+                lp: lp,
               ),
             );
           }
-          q += f < 0.5
+          q += first && f < 0.25
+              ? 2
+              : f < 0.5
               ? 1
               : f < 0.75
               ? 0.5
@@ -2048,6 +2078,10 @@ RenderStats renderZaag(
     final rc = hpOn ? 1 / (2 * math.pi * math.min(h.hp, 0.45 * sr)) : 0.0;
     final ha = hpOn ? rc / (rc + 1 / sr) : 0.0;
     final kx = [0.0, 0.0, 0.0, 0.0], ky = [0.0, 0.0, 0.0, 0.0];
+    // Per-hit low-pass (two one-pole sections), after the high-pass.
+    final lpOn = h.lp > 0 && h.lp < 0.45 * sr;
+    final la = lpOn ? 1 - math.exp(-2 * math.pi * h.lp / sr) : 0.0;
+    final ly = [0.0, 0.0, 0.0, 0.0];
     for (var n = 0; n < len; n++) {
       final i = s0 + n;
       if (i >= frames) break;
@@ -2063,6 +2097,11 @@ RenderStats renderZaag(
             ky[j] = y;
             v = y;
           }
+        }
+        if (lpOn) {
+          ly[c] += la * (v - ly[c]);
+          ly[2 + c] += la * (ly[c] - ly[2 + c]);
+          v = ly[2 + c];
         }
         if (i >= 0) kickTrack[2 * i + c] += v * g;
       }

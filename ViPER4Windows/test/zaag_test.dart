@@ -592,13 +592,42 @@ void main() {
       int count(int bar) => plan.hits
           .where((h) => h.t >= a.barStart(bar) && h.t < a.barStart(bar + 1))
           .length;
-      expect(count(8), 4, reason: 'quarters');
+      // Out of the quiet intro it eases in: half notes, then quarters, 8ths,
+      // 16ths.
+      expect(count(8), 2, reason: 'halves');
+      expect(count(10), 4, reason: 'quarters');
       expect(count(12), 8, reason: '8ths');
       expect(count(14), 16, reason: '16ths');
+      double openHz(KickHit h) => h.lp == 0 ? 20000 : h.lp;
       for (var k = 1; k < roll.length; k++) {
         expect(roll[k].hp, greaterThanOrEqualTo(roll[k - 1].hp - 1e-9));
         expect(roll[k].gain, greaterThanOrEqualTo(roll[k - 1].gain - 1e-9));
+        expect(openHz(roll[k]), greaterThanOrEqualTo(openHz(roll[k - 1])));
       }
+      // It fades in from far away: quiet, muffled, full-bodied, and is open
+      // and at roll level by the end.
+      expect(roll.first.gain, lessThan(0.2));
+      expect(roll.first.lp, inInclusiveRange(200, 300));
+      expect(roll.first.hp, 0);
+      // It thins out gradually: no jump in the high-pass from hit to hit.
+      final hps = [
+        for (final h in roll)
+          if (h.hp > 0) h.hp,
+      ];
+      expect(hps.first, lessThan(40));
+      for (var k = 1; k < hps.length; k++) {
+        expect(hps[k] / hps[k - 1], lessThan(1.5), reason: 'hp step at $k');
+      }
+      expect(roll.last.lp, 0);
+      expect(roll.last.gain, greaterThan(0.8));
+      // The build into drop 2 comes out of the playing song: no fade-in.
+      final roll2 = plan.hits
+          .where(
+            (h) => h.t > a.barStart(48) + 1e-6 && h.t < a.barStart(64) - 1e-6,
+          )
+          .toList();
+      expect(roll2.first.gain, closeTo(0.35, 1e-9));
+      expect(roll2.every((h) => h.lp == 0), isTrue);
       // The intro starts quiet and muffled.
       expect(plan.levels.first.fromDb, -9);
       expect(plan.levels.first.start, 0);
