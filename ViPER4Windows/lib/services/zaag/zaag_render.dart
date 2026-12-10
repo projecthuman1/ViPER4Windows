@@ -71,11 +71,28 @@ enum KickPattern {
     8,
     12,
     14,
-  ]);
+  ]),
+  roll(
+    'Rolling 16ths (terror: every 16th, two notes per beat)',
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+  );
 
   final String label;
   final List<int> sixteenths;
   const KickPattern(this.label, this.sixteenths);
+}
+
+/// The kick's colour: a low-pass on every kick of the kick line.
+enum KickTone {
+  open('Open (as the kick sounds)', 0),
+  dark('Dark (heavier, less fizz)', 2500),
+  muffled('Muffled (like through a wall)', 450);
+
+  final String label;
+
+  /// Low-pass corner in Hz (0 = none).
+  final double lowPassHz;
+  const KickTone(this.label, this.lowPassHz);
 }
 
 /// How the edit ends.
@@ -113,7 +130,11 @@ enum Structure {
 enum Pauses {
   off('Off'),
   some('Some: a gap before each drop, kick stops at phrase ends'),
-  lots('Lots: also a kick stop every 8 bars');
+  lots('Lots: also a kick stop every 8 bars'),
+  chops(
+    'Chops: kick holes mid-bar, dives and pickup kicks into drops, '
+    'hard cuts',
+  );
 
   final String label;
   const Pauses(this.label);
@@ -168,6 +189,13 @@ class ZaagOptions {
   /// Full stops: before drops, at phrase ends, at the end of each drop.
   Pauses pauses;
 
+  /// Colour of the kick line (a low-pass on its kicks).
+  KickTone tone;
+
+  /// Each kick part plays a different kick style (see [switchUpStyles]),
+  /// in an order that changes with each take.
+  bool switchUp;
+
   /// [kicks] with auto resolved: slow kicks under [slowKickBpm], else zaag.
   KickKind get kickKind => kicks != KickKind.auto
       ? kicks
@@ -192,6 +220,8 @@ class ZaagOptions {
     this.kicks = KickKind.auto,
     this.structure = Structure.built,
     this.pauses = Pauses.some,
+    this.tone = KickTone.open,
+    this.switchUp = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -213,6 +243,8 @@ class ZaagOptions {
     'kicks': kicks.name,
     'structure': structure.name,
     'pauses': pauses.name,
+    'tone': tone.name,
+    'switchUp': switchUp,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -264,6 +296,11 @@ class ZaagOptions {
       (v) => v.name == j['pauses'],
       orElse: () => Pauses.some,
     ),
+    tone: KickTone.values.firstWhere(
+      (v) => v.name == j['tone'],
+      orElse: () => KickTone.open,
+    ),
+    switchUp: j['switchUp'] as bool? ?? false,
   );
 }
 
@@ -963,6 +1000,7 @@ ZaagPlan planKicks(
   List<ZaagOptions> mix = const [],
   Map<KickKind, int> otherBanks = const {},
   ZaagEdits? edits,
+  int take = 0,
 }) {
   final kb = a.beatSec / kicksPerBeat;
   // Blocks of 4 bars from the first downbeat (see [blockScores]).
@@ -988,6 +1026,7 @@ ZaagPlan planKicks(
   final starts = blockStarts(a);
   final gapBlocks = <int>{}; // blocks ending in a drop's gap
   final builds = <Section>[];
+  final pickupSpans = <Section>[]; // chops: pickup kicks into a drop
   double blockStart(int i) => a.barStart(i * 4);
   // End of block i: the next block's first beat, or the song's end.
   double blockEnd(int i) {
@@ -1065,9 +1104,11 @@ ZaagPlan planKicks(
 
   int barOfBeat(double pos) => ((pos - a.downbeat) / 4).floor();
 
-  // Small deterministic dice, different per song, same on every run.
+  // Small deterministic dice, different per song and per [take] (0: the
+  // same on every run; each Redo makes a new take).
   var seed =
       (a.key.root * 7919 + a.bars * 104729 + a.beats.length) & 0x7fffffff;
+  if (take != 0) seed = (seed ^ (take * 40503 + 7)) & 0x7fffffff;
   int roll(int n) {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
     return (seed >> 8) % n;
@@ -1111,9 +1152,12 @@ ZaagPlan planKicks(
   final blockSec = 16 * a.beatSec;
   // Bars per phrase stop (see the stops after the loop): every 8 or 16
   // bars, 4 or 8 with "Lots" (more bars between stops at fast tempos).
-  final stopEvery = o.pauses == Pauses.some
-      ? (barSec >= 1.9 ? 8 : 16)
-      : (barSec >= 1.9 ? 4 : 8);
+  final chops = o.pauses == Pauses.chops;
+  final stopEvery = o.pauses == Pauses.lots
+      ? (barSec >= 1.9 ? 4 : 8)
+      : chops
+      ? 8 // a hole every 8 bars
+      : (barSec >= 1.9 ? 8 : 16);
   final fakeBars = blockSec <= 7 ? 4 : 2;
   double? fakeEnd; // end of the fake drop (its kicks play without low end)
   for (var si = 0; si < sections.length; si++) {
@@ -1176,7 +1220,62 @@ ZaagPlan planKicks(
         // notes, and open up and thin out only towards the drop. Later
         // builds come out of a playing song and start at roll level.
         final first = si == 0;
-        for (var q = 0.0; q < rollBeats - 1e-9;) {
+        final toneLp = o.tone.lowPassHz;
+        // With chops, a later build may be a dive instead: steady kicks,
+        // then a bar of 8ths falling by semitones from the fifth down to
+        // just under the drop's note, fading and darkening into the gap.
+        final dive = chops && !first && roll(2) == 0;
+        if (dive) {
+          // Starts a tritone up: higher would fold an octave down on some
+          // notes (see [kickTuningWithRise]) and break the line.
+          const fall = [6, 5, 4, 3, 2, 1, 1, -1];
+          final diveBeats = math.min(4.0, rollBeats);
+          for (var q = 0.0; q < rollBeats - 1e-9;) {
+            final t = beatTime(b0 + (q - rollBeats - gap) / k);
+            final inDive = q >= rollBeats - diveBeats - 1e-9;
+            if (t >= 0 && t >= prevEnd + 1e-3) {
+              if (inDive) {
+                final n = ((q - (rollBeats - diveBeats)) * 2).round();
+                final u = n / 7;
+                final dark = toneLp > 0 ? math.min(toneLp, 2500.0) : 2500.0;
+                final shut = math.min(700.0, dark * 0.6); // always closing
+                hits.add(
+                  KickHit(
+                    t,
+                    (0.9 - 0.55 * u) * level,
+                    0,
+                    o.sidechain * 0.5,
+                    bank: mapBank(dropBank),
+                    step: target,
+                    rise: fall[n.clamp(0, 7)],
+                    lp: u < 0.3
+                        ? toneLp
+                        : dark *
+                              math
+                                  .pow(shut / dark, (u - 0.3) / 0.7)
+                                  .toDouble(),
+                  ),
+                );
+              } else {
+                final u = q / math.max(1, rollBeats - diveBeats);
+                hits.add(
+                  KickHit(
+                    t,
+                    (0.45 + 0.25 * u) * level,
+                    0,
+                    o.sidechain * 0.5,
+                    bank: mapBank(dropBank),
+                    step: target,
+                    hp: 120,
+                    lp: toneLp,
+                  ),
+                );
+              }
+            }
+            q += inDive ? 0.5 : 1;
+          }
+        }
+        for (var q = 0.0; !dive && q < rollBeats - 1e-9;) {
           final f = q / rollBeats;
           final t = beatTime(b0 + (q - rollBeats - gap) / k);
           if (t >= 0 && t >= prevEnd + 1e-3) {
@@ -1190,13 +1289,16 @@ ZaagPlan planKicks(
                   : 30 * math.pow(400 / 30, (u - 0.4) / 0.6).toDouble();
               final open =
                   250 * math.pow(80, math.pow(u, 1.6)).toDouble(); // to 20k
-              lp = open >= 16000 ? 0 : open;
+              // Opens up to the kick's own tone.
+              lp = toneLp > 0
+                  ? math.min(open, toneLp)
+                  : (open >= 16000 ? 0 : open);
             } else {
               gain = 0.35 + 0.5 * u;
               hp = u < 0.5
                   ? 120
                   : 120 * math.pow(400 / 120, (u - 0.5) / 0.5).toDouble();
-              lp = 0;
+              lp = toneLp;
             }
             hits.add(
               KickHit(
@@ -1234,15 +1336,35 @@ ZaagPlan planKicks(
         );
       }
       if (o.builds) builds.add(Section(rollStart, sec.start));
+      // With chops, two pickup kicks (16ths on the last 8th of the gap)
+      // throw into the drop; the gap ends under them.
+      final pickup = chops && gapOn && gap >= 1;
       if (gapOn) {
         pauses.add(
           Pause(
             gapStart,
-            sec.start,
+            pickup ? beatTime(b0 - 0.5 / k) : sec.start,
             cutKicks: us == PartStop.kicks,
             cutMusic: us != PartStop.kicks,
           ),
         );
+      }
+      if (pickup) {
+        pickupSpans.add(Section(beatTime(b0 - 0.5 / k), sec.start));
+        final target = chordStep(barOfBeat(b0.toDouble()));
+        for (final p in const [0.5, 0.25]) {
+          hits.add(
+            KickHit(
+              beatTime(b0 - p / k),
+              0.9 * level,
+              0,
+              o.sidechain * 0.5,
+              bank: mapBank(dropBank),
+              step: target,
+              lp: o.tone.lowPassHz,
+            ),
+          );
+        }
       }
       if (si == 0) {
         // Intro: quiet and muffled, opening up and rising into the roll.
@@ -1319,6 +1441,7 @@ ZaagPlan planKicks(
             bank: mapBank(dropBank),
             step: target,
             rise: rise,
+            lp: o.tone.lowPassHz,
           ),
         );
       }
@@ -1357,6 +1480,33 @@ ZaagPlan planKicks(
       [0, 0, 0, 12],
       [0, 5, 7, 12],
     ];
+    // Rolling 16ths (terror): every 16th plays, accented on the beat, with
+    // two notes per kick beat (the first half one note, the second half
+    // another), changing as the bars go. Pairs in semitones over the root.
+    final rolling = o.pattern == KickPattern.roll;
+    const rollGains = [1.0, 0.55, 0.8, 0.9];
+    const pairs = [
+      [0, 5],
+      [7, 11],
+      [6, 11],
+      [5, 10],
+      [0, 7],
+      [0, 3],
+      [7, 3],
+      [5, 0],
+    ];
+    final pairA = rolling ? pairs[roll(4)] : pairs[0]; // a calm one first
+    final pairB = rolling ? pairs[roll(pairs.length)] : pairs[0];
+    final pairC = rolling ? pairs[roll(pairs.length)] : pairs[0];
+    List<int> pairFor(int bar) => switch (o.variation) {
+      Variation.subtle => bar % 8 == 7 ? pairB : pairA,
+      Variation.lively => switch (bar % 4) {
+        2 => pairB,
+        3 => pairC,
+        _ => pairA,
+      },
+      Variation.wild => pairs[roll(pairs.length)],
+    };
     final riffA = riffs[roll(riffs.length)];
     final riffB = riffs[roll(riffs.length)];
     List<int>? riffFor(int bar) => switch (o.variation) {
@@ -1370,6 +1520,7 @@ ZaagPlan planKicks(
       Variation.wild => roll(4) == 0 ? null : riffs[roll(riffs.length)],
     };
     List<double> grooveFor(int bar) => switch (o.variation) {
+      _ when rolling => mainGroove,
       Variation.subtle => mainGroove,
       Variation.lively => (bar ~/ 8).isOdd ? altGroove : mainGroove,
       Variation.wild => switch ((bar ~/ 4 + si) % 3) {
@@ -1381,7 +1532,9 @@ ZaagPlan planKicks(
     final phraseLen = o.fills == Fills.lots || o.variation == Variation.wild
         ? 4
         : 8;
-    final fillKinds = o.variation == Variation.subtle ? 4 : 8;
+    // Subtle: the plain fills. Otherwise also the pitched ones (a
+    // semitone run, a trill, minor-third pickups).
+    final fillKinds = o.variation == Variation.subtle ? 4 : 11;
 
     for (var bar = 0; ; bar++) {
       final barBeat = b0 + bar * 4;
@@ -1392,15 +1545,26 @@ ZaagPlan planKicks(
       var extraGain = <double, double>{};
       var extraRise = <double, int>{};
       // A bar ending in a stop plays its groove up to the stop, no fill.
+      // (A chop hole only covers beats 2-3: the bar still gets its fill,
+      // and the fill's kicks inside the hole drop out, so it comes in
+      // after the hole.)
       final stopHere =
           mainO.pauses != Pauses.off &&
-          ((bar + 1) % stopEvery == 0 ||
+          (((bar + 1) % stopEvery == 0 && !chops) ||
               (si == 0 && fakeEnd != null && bar == fakeBars - 1));
       if (o.fills != Fills.off &&
           !lastBar &&
           !stopHere &&
           bar % phraseLen == phraseLen - 1) {
-        switch (roll(fillKinds)) {
+        // A rolling line keeps to fills that leave room or move the note.
+        final kind = rolling
+            ? const [0, 1, 6, 7, 8][roll(5)]
+            : roll(fillKinds);
+        final half = [
+          for (final p in base)
+            if (p < 0.5) p,
+        ];
+        switch (kind) {
           case 0: // cut: the last beat is empty, the song breathes
             pos = [
               for (final p in base)
@@ -1451,6 +1615,28 @@ ZaagPlan planKicks(
               for (var n = 0; n < last.length; n++)
                 last[n]: -((n + 1) * 12 / last.length).round(),
             };
+          case 8: // semitone run: 8ths walking down to the next bar's note
+            final run = [for (var p = 0.5; p < 1 - 1e-9; p += step / 2) p];
+            pos = [...half, ...run];
+            extraRise = {
+              for (var n = 0; n < run.length; n++)
+                run[n]: run.length < 2
+                    ? 1
+                    : (4 - 3 * n / (run.length - 1)).round(),
+            };
+            extraGain = {for (final p in run) p: 0.9};
+          case 9: // trill: 16ths a minor third and a fourth up, then home
+            final tr = [for (var p = 0.5; p < 0.875 - 1e-9; p += step / 4) p];
+            pos = [...half, ...tr, 0.875];
+            extraRise = {
+              for (var n = 0; n < tr.length; n++) tr[n]: n.isEven ? 3 : 5,
+            };
+            extraGain = {for (final p in tr) p: 0.85};
+          case 10: // minor-third pickups: 8ths up a minor third, then home
+            final up = [for (var p = 0.5; p < 0.875 - 1e-9; p += step / 2) p];
+            pos = [...half, ...up, 0.875];
+            extraRise = {for (final p in up) p: 3};
+            extraGain = {for (final p in up) p: 0.9};
           default: // breath: kicks AND music drop out for the last beat
             pos = [
               for (final p in base)
@@ -1467,7 +1653,8 @@ ZaagPlan planKicks(
         KickVariety.perPhrase => (si + bar ~/ 8) % math.min<int>(banks, 3),
       };
       final chord = chordStep(barOfBeat(barBeat.toDouble()));
-      final riff = riffFor(bar);
+      final riff = rolling ? null : riffFor(bar);
+      final rollPair = rolling ? pairFor(bar) : pairs[0];
       for (final p in pos) {
         final t = beatTime(barBeat + p * 4);
         if (t >= sec.end - kb * 0.5 || t >= a.duration) continue;
@@ -1475,16 +1662,25 @@ ZaagPlan planKicks(
             ? 0
             : riff[(p * 4 * k + 1e-6).floor() % 4];
         final fake = fakeEnd != null && si == 0 && t < fakeEnd - 1e-6;
+        // Rolling: the 16th inside the kick beat sets accent and note.
+        final s16 = ((p * 4 * k) % 1 * 4).round() % 4;
+        final onGrid = ((p * 16 * k) - (p * 16 * k).round()).abs() < 1e-6;
+        final rollNote = rolling && onGrid && !extraRise.containsKey(p);
         hits.add(
           KickHit(
             t,
-            (extraGain[p] ?? 1.0) * level * (fake ? 0.8 : 1.0),
+            (extraGain[p] ?? (rolling && onGrid ? rollGains[s16] : 1.0)) *
+                level *
+                (fake ? 0.8 : 1.0),
             0,
-            o.sidechain,
+            rolling ? o.sidechain * 0.6 : o.sidechain,
             bank: mapBank(bank),
             step: chord,
-            rise: extraRise[p] ?? riffStep,
+            rise:
+                extraRise[p] ??
+                (rollNote ? rollPair[s16 < 2 ? 0 : 1] : riffStep),
             hp: fake ? 180 : 0,
+            lp: o.tone.lowPassHz,
           ),
         );
       }
@@ -1511,6 +1707,18 @@ ZaagPlan planKicks(
         if (beatTime(barBeat.toDouble()) >= sec.end - kbS * 0.5) break;
         if (beatTime(barBeat + 4.0) >= sec.end - kbS * 0.5) break; // last bar
         if ((r + 1) % every != 0) continue;
+        if (chops) {
+          // A hole: the kicks leave on beat 2 and come back on beat 4
+          // while the song plays on.
+          addPause(
+            Pause(
+              beatTime(barBeat + 1.0),
+              beatTime(barBeat + 3.0),
+              cutMusic: false,
+            ),
+          );
+          continue;
+        }
         final len = (r + 1) % 16 == 0 ? stopBeats : 1;
         addPause(
           Pause(
@@ -1521,11 +1729,12 @@ ZaagPlan planKicks(
         );
       }
       if (sec.end < a.duration - 0.5) {
+        // With chops the drop ends in a hard cut: everything stops.
         addPause(
           Pause(
             beatTime((beatIndex(sec.end) - stopBeats).toDouble()),
             sec.end,
-            cutMusic: false,
+            cutMusic: chops,
           ),
         );
       }
@@ -1575,7 +1784,8 @@ ZaagPlan planKicks(
     if (o.ending == Ending.lastKick) {
       // One last kick on the song's home note, ringing out.
       final bank = hits.isEmpty ? 0 : hits.last.bank;
-      hits.add(KickHit(cut, 1.0, 0, o.sidechain, bank: bank));
+      final lp = hits.isEmpty ? o.tone.lowPassHz : hits.last.lp;
+      hits.add(KickHit(cut, 1.0, 0, o.sidechain, bank: bank, lp: lp));
     }
   }
   // No kicks start inside a pause (the drop kick at its end stays).
@@ -1587,7 +1797,7 @@ ZaagPlan planKicks(
   // of the drop they lead into; other kicks outside a drop (a drop's last
   // ring, the ending) the drop before.
   if (e != null && n > 0) {
-    final leadIns = structured ? builds : sweeps;
+    final leadIns = [...(structured ? builds : sweeps), ...pickupSpans];
     for (var h = 0; h < hits.length; h++) {
       final t = hits[h].t;
       var b = blockAt(starts, t);

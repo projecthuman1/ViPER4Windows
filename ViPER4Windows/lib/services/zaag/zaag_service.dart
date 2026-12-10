@@ -99,6 +99,11 @@ class ZaagResult {
 
   /// Changes were given but didn't fit the song (so they were not used).
   final bool editsIgnored;
+
+  /// Which take this is: the dice for riffs, fills, kick choice and part
+  /// order (0 = the song's fixed choices). Remake keeps it, Redo rolls a
+  /// new one.
+  final int take;
   const ZaagResult({
     required this.output,
     required this.songBpm,
@@ -127,6 +132,7 @@ class ZaagResult {
     this.envelope = const [],
     this.editsJson,
     this.editsIgnored = false,
+    this.take = 0,
   });
 }
 
@@ -282,6 +288,7 @@ Future<ZaagResult> runZaagify({
   List<ZaagOptions> mix = const [],
   void Function(String step, double fraction)? progress,
   ZaagEdits? edits,
+  int take = 0,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -340,7 +347,8 @@ Future<ZaagResult> runZaagify({
       ? 7
       : kickTuning(k.$2!, a0.key.root, pitchShift).abs().round();
   int order(String s) {
-    var h = (a0.bpm * 100).round() ^ (a0.key.root * 977) ^ a0.bars;
+    var h =
+        (a0.bpm * 100).round() ^ (a0.key.root * 977) ^ a0.bars ^ (take * 7919);
     for (final c in s.codeUnits) {
       h = (h * 31 + c) & 0x3fffffff;
     }
@@ -408,6 +416,7 @@ Future<ZaagResult> runZaagify({
     otherBanks: {for (final e in otherPools.entries) e.key: e.value.length},
     mix: mix,
     edits: ed,
+    take: take,
   );
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(music, zaagSampleRate, plan, kickFor, o);
@@ -502,6 +511,7 @@ Future<ZaagResult> runZaagify({
     envelope: envelope,
     editsJson: ed?.toJson(),
     editsIgnored: edits != null && ed == null,
+    take: take,
   );
 }
 
@@ -519,6 +529,7 @@ Future<ZaagResult> runZaagifyInBackground({
   List<ZaagOptions> mix = const [],
   required SendPort progress,
   Map<String, dynamic>? edits,
+  int take = 0,
 }) {
   final kickData = [
     for (final k in kicks) [k.path, k.name, k.keyPc],
@@ -538,6 +549,7 @@ Future<ZaagResult> runZaagifyInBackground({
       mix: [for (final m in mixJson) ZaagOptions.fromJson(m)],
       progress: (s, f) => progress.send([s, f]),
       edits: _editsFrom(edits),
+      take: take,
     ),
   );
 }
@@ -786,18 +798,21 @@ class ZaagService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Options for each kick part: the current style first, then the mixed-in
+  /// Options for each kick part after the first (the current style): a
+  /// switch-up style's own parts in the order of [take], else the mixed-in
   /// styles in turn.
-  List<ZaagOptions> get _sectionStyles => [
-    for (final name in styleMix)
-      for (final p in zaagPresets)
-        if (p.name == name)
-          (() {
-            final s = ZaagOptions();
-            p.apply(s);
-            return s;
-          })(),
-  ];
+  List<ZaagOptions> _stylesFor(int take) => options.switchUp
+      ? switchUpStyles(options, take)
+      : [
+          for (final name in styleMix)
+            for (final p in zaagPresets)
+              if (p.name == name)
+                (() {
+                  final s = ZaagOptions();
+                  p.apply(s);
+                  return s;
+                })(),
+        ];
 
   /// "Song (Zaag Edit).mp3" next to the song, numbered so an earlier edit
   /// is never overwritten. Falls back to the Music folder when the song's
@@ -852,7 +867,8 @@ class ZaagService extends ChangeNotifier {
   /// the file it may overwrite).
   Future<void> Function()? beforeJob;
 
-  List<ZaagOptions> get sectionStyles => _sectionStyles;
+  /// The parts' styles of the current result's take.
+  List<ZaagOptions> get sectionStyles => _stylesFor(result?.take ?? 0);
 
   void setEdits(ZaagEdits? e) {
     edits = e;
@@ -907,6 +923,11 @@ class ZaagService extends ChangeNotifier {
     final send = port.sendPort;
     final ffmpeg = ffmpegPath;
     final opts = ZaagOptions.fromJson(options.toJson());
+    // A new take each time (riffs, fills, kicks, part order); a remake
+    // keeps the take it is remaking so only the changes are heard.
+    final take = remaking && result != null
+        ? result!.take
+        : math.Random().nextInt(0x3ffffffe) + 1;
     final out = output ?? outputFor(input);
     final editsJson = edits?.toJson();
     try {
@@ -920,9 +941,10 @@ class ZaagService extends ChangeNotifier {
         output: out,
         kicks: kicks,
         options: opts,
-        mix: _sectionStyles,
+        mix: _stylesFor(take),
         progress: send,
         edits: editsJson,
+        take: take,
       );
       final r = result!;
       if (r.editsIgnored) {
@@ -974,6 +996,52 @@ class ZaagPreset {
 /// One-click styles. Each sets every option, so they don't depend on what
 /// was set before.
 /// Sets every option, so a style never depends on what was set before.
+/// The parts a switch-up style rotates through after [main]'s own (deep,
+/// four on the floor): terror rolls, a muffled part, and a heavy dark part
+/// with pitched fills. [take] 0 keeps this order; other takes shuffle it.
+List<ZaagOptions> switchUpStyles(ZaagOptions main, int take) {
+  ZaagOptions part(void Function(ZaagOptions o) set) {
+    final o = ZaagOptions.fromJson(main.toJson())..switchUp = false;
+    set(o);
+    return o;
+  }
+
+  final parts = [
+    part(
+      (o) => o
+        ..pattern = KickPattern.roll
+        ..kicks = KickKind.oldschool
+        ..tone = KickTone.open
+        ..sidechain = 0.7
+        ..fills = Fills.some
+        ..variation = Variation.lively,
+    ),
+    part(
+      (o) => o
+        ..pattern = KickPattern.straight
+        ..tone = KickTone.muffled
+        ..kickDb = main.kickDb - 1
+        ..sidechain = 0.4
+        ..fills = Fills.off
+        ..variation = Variation.subtle,
+    ),
+    part(
+      (o) => o
+        ..pattern = KickPattern.straight
+        ..tone = KickTone.dark
+        ..kickDb = main.kickDb + 2
+        ..sidechain = 0.75
+        ..fills = Fills.lots
+        ..variation = Variation.wild,
+    ),
+  ];
+  if (take == 0) return parts;
+  // One of the 6 orders, by take.
+  final r = take % 6;
+  final first = parts.removeAt(r ~/ 2);
+  return [first, ...(r.isOdd ? parts.reversed : parts)];
+}
+
 void Function(ZaagOptions) _style({
   required double bpm,
   TempoFeel feel = TempoFeel.auto,
@@ -990,6 +1058,8 @@ void Function(ZaagOptions) _style({
   KickKind kicks = KickKind.auto,
   Structure structure = Structure.built,
   Pauses pauses = Pauses.some,
+  KickTone tone = KickTone.open,
+  bool switchUp = false,
 }) =>
     (o) => o
       ..targetBpm = bpm
@@ -1009,7 +1079,9 @@ void Function(ZaagOptions) _style({
       ..vocalDb = vocalDb
       ..kicks = kicks
       ..structure = structure
-      ..pauses = pauses;
+      ..pauses = pauses
+      ..tone = tone
+      ..switchUp = switchUp;
 
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
@@ -1087,6 +1159,37 @@ final zaagPresets = <ZaagPreset>[
       variety: KickVariety.perPhrase,
       kicks: KickKind.oldschool,
       structure: Structure.tight,
+    ),
+  ),
+  ZaagPreset(
+    'Terror',
+    '160 BPM rolling kicks: a kick on every 16th, two notes per beat that '
+        'move as the bars go, tight gabber kicks, holes mid-bar, semitone '
+        'dives and pickup kicks into the drops, hard cuts.',
+    _style(
+      bpm: 160,
+      pattern: KickPattern.roll,
+      kickDb: 1,
+      sidechain: 0.7,
+      variety: KickVariety.perPhrase,
+      kicks: KickKind.oldschool,
+      structure: Structure.tight,
+      pauses: Pauses.chops,
+    ),
+  ),
+  ZaagPreset(
+    'Switch-up',
+    '160 BPM, every drop a different kick style: deep four on the floor, '
+        'terror rolls, a muffled part, heavy dark kicks with pitched fills. '
+        'Holes, semitone dives, pickup kicks and hard cuts. Each Redo '
+        'shuffles the order.',
+    _style(
+      bpm: 160,
+      kickDb: 1,
+      sidechain: 0.6,
+      fills: Fills.lots,
+      pauses: Pauses.chops,
+      switchUp: true,
     ),
   ),
   ZaagPreset(

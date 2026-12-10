@@ -73,6 +73,7 @@ class ZaagEditorController extends ChangeNotifier {
       mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
       otherBanks: _otherBanks(r),
       edits: _renderedEdits,
+      take: r.take,
     );
     final sel = selection;
     if (sel != null && sel.$2 > n) selection = null;
@@ -143,6 +144,7 @@ class ZaagEditorController extends ChangeNotifier {
       mix: service.sectionStyles,
       otherBanks: _otherBanks(r),
       edits: edits,
+      take: r.take,
     );
     parts = partsOf(plan.blockOn, endTime: plan.endTime, starts: starts);
     revision++;

@@ -321,7 +321,11 @@ class _ZaagPageState extends State<ZaagPage> {
       ),
       const SizedBox(height: 4),
       Text(
-        _z.styleMix.isEmpty
+        o.switchUp
+            ? 'Switch-up is on: its own parts take turns (deep kicks, terror '
+                  'rolls, muffled, heavy) in a new order each take. Turn it '
+                  'off under the settings to use the styles picked here.'
+            : _z.styleMix.isEmpty
             ? 'Pick styles here and the kick parts take turns: part 1 in your '
                   'style below, part 2 in the first style you picked, and so '
                   'on. The song keeps one speed; each style brings its own '
@@ -422,6 +426,13 @@ class _ZaagPageState extends State<ZaagPage> {
               KickPattern.values,
               (p) => p.label,
               busy ? null : (v) => _z.update((o) => o.pattern = v),
+            ),
+            _comboRow<KickTone>(
+              'Kick tone',
+              o.tone,
+              KickTone.values,
+              (t) => t.label,
+              busy ? null : (v) => _z.update((o) => o.tone = v),
             ),
             _comboRow<Ending>(
               'Ending',
@@ -577,6 +588,13 @@ class _ZaagPageState extends State<ZaagPage> {
               busy ? null : (v) => _z.update((o) => o.dropStops = v),
               'Stop right before each drop',
             ),
+            const SizedBox(height: 8),
+            _check(
+              o.switchUp,
+              busy ? null : (v) => _z.update((o) => o.switchUp = v),
+              'Switch up: each drop a different kick style (rolls, muffled, '
+              'heavy), shuffled each take',
+            ),
           ],
         ),
       ),
@@ -603,13 +621,21 @@ class _ZaagPageState extends State<ZaagPage> {
         o.structure == Structure.tight
             ? 'short drops and breaks'
             : 'quiet intro and breaks',
+      if (o.switchUp) 'a new kick style each drop',
       if (o.pauses != Pauses.off)
-        o.pauses == Pauses.lots ? 'lots of stops' : 'stops',
+        switch (o.pauses) {
+          Pauses.lots => 'lots of stops',
+          Pauses.chops => 'chops, dives and pickups',
+          _ => 'stops',
+        },
+      if (o.tone != KickTone.open)
+        o.tone == KickTone.dark ? 'dark kicks' : 'muffled kicks',
       if (o.pattern != KickPattern.straight)
         switch (o.pattern) {
           KickPattern.halfTime => 'half-time kicks',
           KickPattern.dembow => 'dembow kicks',
           KickPattern.gallop => 'double kicks',
+          KickPattern.roll => 'rolling 16th kicks',
           _ => 'bouncing kicks',
         },
       if (o.followChords) 'kick follows the chords',
@@ -658,8 +684,9 @@ class _ZaagPageState extends State<ZaagPage> {
           if (_z.input != null && !busy)
             Tooltip(
               message:
-                  'Makes a new file of ${_z.input!.split(RegExp(r'[\\/]')).last} with '
-                  'these settings (and your editor changes)',
+                  'Makes a new take of ${_z.input!.split(RegExp(r'[\\/]')).last} with '
+                  'these settings (and your editor changes): new riffs, '
+                  'fills and kick choices each time, in a new file',
               child: Button(
                 onPressed: canStart
                     ? () => _z.zaagify(_z.input!, keepEdits: true)
