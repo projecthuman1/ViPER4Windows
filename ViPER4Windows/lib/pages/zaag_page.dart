@@ -20,29 +20,60 @@ class ZaagPage extends StatefulWidget {
 
 /// The style summary's words for the arrangement options ('a new structure
 /// each take', 'kick tease intro', 'long roll builds', 'short drops', …);
-/// nothing for the defaults of Randomize off and auto.
-List<String> arrangementSummary(ZaagOptions o) => [
-  if (o.randomize == Randomize.some) 'a new structure each take',
-  if (o.randomize == Randomize.lots) 'bold new structures each take',
-  if (o.intro == IntroStyle.clean) 'clean intro',
-  if (o.intro == IntroStyle.kicks) 'kick tease intro',
-  if (o.opener != DropOpen.auto)
-    'first drop: ${switch (o.opener) {
-      DropOpen.mutedBass => 'bass muted first',
-      DropOpen.filtered => 'filtered start',
-      DropOpen.kickSolo => 'kicks alone first',
-      DropOpen.halfTime => 'half-time start',
-      _ => 'straight in',
-    }}',
-  if (o.buildStyle != BuildStyle.auto)
-    '${o.buildStyle.label.toLowerCase()} builds',
-  if (o.dropLen == DropLength.short) 'short drops',
-  if (o.dropLen == DropLength.long) 'long drops',
-  if (o.breakLen == BreakLength.short) 'short breaks',
-  if (o.breakLen == BreakLength.long) 'long breaks',
-  if (o.stopAmount == StopAmount.fewer) 'fewer stops',
-  if (o.stopAmount == StopAmount.more) 'more stops',
-];
+/// nothing for the defaults of Randomize off and auto. Nothing at all with
+/// Structure off (the take then has no script: the options do nothing),
+/// no build kind without builds and no stops without pauses. Drop and
+/// break lengths are said as they come out (Tight's Auto is short), once.
+List<String> arrangementSummary(ZaagOptions o) {
+  if (o.structure == Structure.off) return const [];
+  final tight = o.structure == Structure.tight;
+  String? size(bool short, bool long) => short
+      ? 'short'
+      : long
+      ? 'long'
+      : null;
+  final drops = size(
+    o.dropLen == DropLength.short || tight && o.dropLen == DropLength.auto,
+    o.dropLen == DropLength.long,
+  );
+  final breaks = size(
+    o.breakLen == BreakLength.short || tight && o.breakLen == BreakLength.auto,
+    o.breakLen == BreakLength.long,
+  );
+  return [
+    if (o.randomize == Randomize.some) 'a new structure each take',
+    if (o.randomize == Randomize.lots) 'bold new structures each take',
+    if (o.intro == IntroStyle.clean) 'clean intro',
+    if (o.intro == IntroStyle.kicks) 'kick tease intro',
+    if (o.opener != DropOpen.auto)
+      'first drop: ${switch (o.opener) {
+        DropOpen.mutedBass => 'bass muted first',
+        DropOpen.filtered => 'filtered start',
+        DropOpen.kickSolo => 'kicks alone first',
+        DropOpen.halfTime => 'half-time start',
+        _ => 'straight in',
+      }}',
+    // The labels say "build" or "(2 bars)" themselves: short words here.
+    if (o.builds && o.buildStyle != BuildStyle.auto)
+      '${switch (o.buildStyle) {
+        BuildStyle.short => 'short roll',
+        BuildStyle.long => 'long roll',
+        BuildStyle.climb => 'climbing',
+        BuildStyle.halfTime => 'half-time',
+        BuildStyle.dive => 'dive',
+        _ => 'roll',
+      }} builds',
+    if (drops != null && drops == breaks)
+      '$drops drops and breaks'
+    else ...[
+      if (drops != null) '$drops drops',
+      if (breaks != null) '$breaks breaks',
+    ],
+    if (o.pauses != Pauses.off && o.stopAmount == StopAmount.fewer)
+      'fewer stops',
+    if (o.pauses != Pauses.off && o.stopAmount == StopAmount.more) 'more stops',
+  ];
+}
 
 const _songExtensions = [
   'mp3',
@@ -850,8 +881,12 @@ class _ZaagPageState extends State<ZaagPage> {
   /// Fine-tune's "Arrangement" group: how much each take changes and the
   /// structure choices a style leaves to the take.
   List<Widget> _arrangementRows(ZaagOptions o, bool busy) {
+    // Follow the song plans no structure for the take (no script), so
+    // these rows would do nothing: they are off and say why.
+    final free = o.structure == Structure.off;
+    final off = busy || free;
     // With Randomize on, Auto is not one fixed choice: say so.
-    final auto = o.randomize == Randomize.off
+    final auto = o.randomize == Randomize.off || free
         ? 'Auto'
         : 'Auto (varies each take)';
     Widget help(String s) => Padding(
@@ -869,12 +904,13 @@ class _ZaagPageState extends State<ZaagPage> {
           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
         ),
       ),
+      if (free) help('These need a Structure other than Follow the song.'),
       _comboRow<Randomize>(
         'Randomize',
         o.randomize,
         Randomize.values,
         (r) => r.label,
-        busy ? null : (v) => _z.update((o) => o.randomize = v),
+        off ? null : (v) => _z.update((o) => o.randomize = v),
       ),
       help(
         'How much each take changes the structure: how the intro and each '
@@ -887,14 +923,14 @@ class _ZaagPageState extends State<ZaagPage> {
         o.intro,
         IntroStyle.values,
         (i) => i == IntroStyle.auto ? auto : i.label,
-        busy ? null : (v) => _z.update((o) => o.intro = v),
+        off ? null : (v) => _z.update((o) => o.intro = v),
       ),
       _comboRow<DropOpen>(
         'First drop',
         o.opener,
         DropOpen.values,
         (d) => d == DropOpen.auto ? auto : d.label,
-        busy ? null : (v) => _z.update((o) => o.opener = v),
+        off ? null : (v) => _z.update((o) => o.opener = v),
       ),
       _comboRow<BuildStyle>(
         'Build kind',
@@ -905,7 +941,7 @@ class _ZaagPageState extends State<ZaagPage> {
             if (b != BuildStyle.none) b,
         ],
         (b) => b == BuildStyle.auto ? auto : b.label,
-        busy || !o.builds ? null : (v) => _z.update((o) => o.buildStyle = v),
+        off || !o.builds ? null : (v) => _z.update((o) => o.buildStyle = v),
       ),
       help(
         'The build into every drop. The editor can still pick one per drop.',
@@ -915,21 +951,21 @@ class _ZaagPageState extends State<ZaagPage> {
         o.dropLen,
         DropLength.values,
         (d) => d.label,
-        busy ? null : (v) => _z.update((o) => o.dropLen = v),
+        off ? null : (v) => _z.update((o) => o.dropLen = v),
       ),
       _comboRow<BreakLength>(
         'Break length',
         o.breakLen,
         BreakLength.values,
         (b) => b.label,
-        busy ? null : (v) => _z.update((o) => o.breakLen = v),
+        off ? null : (v) => _z.update((o) => o.breakLen = v),
       ),
       _comboRow<StopAmount>(
         'Stops and chops',
         o.stopAmount,
         StopAmount.values,
         (s) => s == StopAmount.auto ? auto : s.label,
-        busy || o.pauses == Pauses.off
+        off || o.pauses == Pauses.off
             ? null
             : (v) => _z.update((o) => o.stopAmount = v),
       ),
@@ -956,9 +992,10 @@ class _ZaagPageState extends State<ZaagPage> {
       TempoFeel.auto => 'song at full or half speed',
     };
     final extras = [
+      // Tight's short drops and breaks are in the arrangement's words.
       if (o.structure != Structure.off)
         o.structure == Structure.tight
-            ? 'short drops and breaks'
+            ? 'quiet intro'
             : 'quiet intro and breaks',
       ...arrangementSummary(o),
       if (o.switchUp) 'a new kick style each drop',
