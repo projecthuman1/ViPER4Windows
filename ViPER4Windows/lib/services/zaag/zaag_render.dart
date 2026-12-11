@@ -5913,6 +5913,19 @@ const mixRefs = <String, MixRef>{
     restGapLu: -1.29,
     limitDb: 1.02,
   ),
+  // TEMPORARY: Slowtempo's values until the Latin zaag calibration (with
+  // its percussion) is run. Last, so the fallback for hand-made slow
+  // straight options stays Slowtempo's.
+  'Latin zaag': MixRef(
+    KickKind.slow,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 4.47,
+    voiceDb: 6.80,
+    residueDb: -13.00,
+    restGapLu: -2.17,
+    limitDb: 0.84,
+  ),
 };
 
 /// [o]'s reference: its style's, unless its kicks or rhythm were changed

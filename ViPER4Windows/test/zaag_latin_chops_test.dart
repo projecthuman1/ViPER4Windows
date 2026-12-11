@@ -821,6 +821,8 @@ void main() {
     test('no other style plays any of it', () {
       for (final s in goldenSongs.entries) {
         for (final pr in zaagPresets) {
+          // (The style made for it plays it.)
+          if (pr.name == 'Latin zaag') continue;
           final p = planFor(s.value, preset(pr.name), take: 1);
           expect(p.latinBars, isEmpty);
           expect(p.kickFree, isEmpty);

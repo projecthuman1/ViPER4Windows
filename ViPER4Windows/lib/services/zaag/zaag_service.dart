@@ -2405,6 +2405,25 @@ final zaagPresets = <ZaagPreset>[
       kicks: KickKind.slow,
     ),
   ),
+  // The Latin chops program supplies the variation (riffs stay rare), and
+  // its own chop bars replace the mid-drop stops; the script draws the
+  // short bass-cut builds, the chop break and the percussion intro.
+  ZaagPreset(
+    'Latin zaag',
+    '110 BPM slow latin zaag: long slow kicks four on the floor that chop '
+        'every 4th bar, beat-4 rolls and gated stutters, a dembow snare '
+        'between the kicks, short builds and bass cuts.',
+    _style(
+      bpm: 110,
+      range: (100, 120),
+      kicks: KickKind.slow,
+      fills: Fills.phrase,
+      perc: Percussion.dembow,
+      sidechain: 0.65,
+      variation: Variation.subtle,
+      ending: Ending.lastKick,
+    ),
+  ),
   ZaagPreset(
     'Downtempo',
     '90 BPM slowed edit: the song slows down and gets deeper, kicks on '

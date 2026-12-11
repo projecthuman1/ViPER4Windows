@@ -115,6 +115,9 @@ void _expectNotesTrue(
     'half-time build': [BuildStyle.halfTime],
     'dive build': [BuildStyle.dive],
     'no build': [BuildStyle.none],
+    '1-beat roll build': [BuildStyle.beatRoll],
+    'bass-cut build': [BuildStyle.bassCut],
+    'roll and bass-cut build': [BuildStyle.rollCut],
   };
   final dropRe = RegExp(r'^Drop (\d+) \((\d+:\d\d)\): (.+)$');
   final stopRe = RegExp(r'^(\d+) (stop|chop)s?$');
@@ -123,6 +126,10 @@ void _expectNotesTrue(
     expect(n.length, lessThanOrEqualTo(noteMaxChars), reason: at);
     if (n == 'Intro: clean') {
       expect(plan.introLook, IntroStyle.clean, reason: at);
+      continue;
+    }
+    if (n == 'Intro: opens early') {
+      expect(plan.introLook, IntroStyle.openEarly, reason: at);
       continue;
     }
     if (n == 'Intro: kick tease') {
@@ -178,7 +185,14 @@ void _expectNotesTrue(
         if (bit.contains('chop')) {
           expect(main.pauses, Pauses.chops, reason: b);
         }
-      } else if (bit == 'half-time break in the middle') {
+      } else if (bit == 'half-time break in the middle' ||
+          bit == 'chop break in the middle') {
+        // (The Latin chops program's breakdown is the chop break.)
+        expect(
+          plan.scriptParts[si].o.fills == Fills.phrase,
+          bit == 'chop break in the middle',
+          reason: b,
+        );
         expect(
           plan.breakdowns.any(
             (d) =>

@@ -433,12 +433,13 @@ void main() {
         ('Euphoric hardstyle', 'Rawstyle'),
         ('Tekk bounce', 'Hardtekk'),
         ('Zaag bounce', 'Zaagahton'),
+        ('Latin zaag', 'Zaag bounce'),
         ('Happy hardcore', 'Sped up'),
       ]) {
         expect(names.indexOf(name), names.indexOf(after) + 1, reason: name);
       }
       expect(names.first, 'Uptempo');
-      expect(names.length, 20);
+      expect(names.length, 21);
       expect(names.toSet().length, names.length);
 
       final zp = of('Zaagphoric');
@@ -498,6 +499,29 @@ void main() {
         (100.0, 90.0, 110.0, KickKind.slow, KickPattern.bounce),
       );
       expect(zb.sidechain, 0.45);
+      final lz = of('Latin zaag');
+      expect(
+        (lz.targetBpm, lz.minBpm, lz.maxBpm, lz.kicks, lz.pattern),
+        (110.0, 100.0, 120.0, KickKind.slow, KickPattern.straight),
+      );
+      expect(
+        (lz.fills, lz.perc, lz.percDb, lz.sidechain, lz.variety),
+        (Fills.phrase, Percussion.dembow, 0.0, 0.65, KickVariety.perDrop),
+      );
+      expect(
+        (lz.variation, lz.pauses, lz.ending, lz.structure, lz.tone),
+        (
+          Variation.subtle,
+          Pauses.some,
+          Ending.lastKick,
+          Structure.built,
+          KickTone.open,
+        ),
+      );
+      expect(
+        (lz.groove, lz.ratio, lz.vocalDb),
+        (Groove.onBeat, TempoRatio.classic, 4.0),
+      );
       final hh = of('Happy hardcore');
       expect(
         (hh.targetBpm, hh.minBpm, hh.maxBpm, hh.kicks, hh.feel),
@@ -515,6 +539,7 @@ void main() {
         'Euphoric hardstyle',
         'Tekk bounce',
         'Zaag bounce',
+        'Latin zaag',
         'Happy hardcore',
       ]) {
         final o = of(name);
@@ -545,6 +570,7 @@ void main() {
         'Euphoric hardstyle',
         'Tekk bounce',
         'Zaag bounce',
+        'Latin zaag',
         'Happy hardcore',
       ]) {
         final o = preset(name);
@@ -687,11 +713,15 @@ void main() {
       expect(ZaagOptions.fromJson({'perc': 'bongos'}).perc, Percussion.off);
       expect(ZaagOptions.fromJson({'percDb': 30}).percDb, 6);
       expect(ZaagOptions.fromJson({'percDb': -30}).percDb, -12);
-      // Every style plays without it.
+      // Every style plays without it, but the one made for it.
       for (final p in zaagPresets) {
         final x = ZaagOptions();
         p.apply(x);
-        expect(x.perc, Percussion.off, reason: p.name);
+        expect(
+          x.perc,
+          p.name == 'Latin zaag' ? Percussion.dembow : Percussion.off,
+          reason: p.name,
+        );
         expect(x.percDb, 0, reason: p.name);
       }
     });

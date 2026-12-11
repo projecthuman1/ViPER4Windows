@@ -262,6 +262,8 @@ void main() {
             for (final b in p.builds) {
               for (final f in p.filters) {
                 if (f.lowPass || (f.start - b.start).abs() > 1e-6) continue;
+                // (The Latin group's short builds cut the bass in a step.)
+                if (f.fromHz == f.toHz && f.fromHz >= kBassCutHz) continue;
                 expect(f.fromHz, 40, reason: '$song $name build at ${b.start}');
                 expect(f.curve, 2);
               }

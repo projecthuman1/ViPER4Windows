@@ -768,6 +768,7 @@ void main() {
       'Slowtempo': 'slow',
       'Zaagahton': 'slow',
       'Zaag bounce': 'slow',
+      'Latin zaag': 'latin',
       'Downtempo': 'slow',
       'Sped up': 'uptempo',
       'Happy hardcore': 'uptempo',
@@ -1656,8 +1657,14 @@ void main() {
         for (final p in zaagPresets) {
           for (var t = 0; t <= 3; t++) {
             final plan = goldenPlan(s.value, p, t);
+            // (The Latin chops kicks vary every take, even at Off: their
+            // count is the one note such a style always gets.)
             expect(
-              planNotes(plan, s.value, preset(p.name)),
+              planNotes(
+                plan,
+                s.value,
+                preset(p.name),
+              ).where((n) => !n.startsWith('Kicks: latin chops, ')),
               isEmpty,
               reason: '${s.key}|${p.name}|$t',
             );

@@ -340,6 +340,20 @@ void main() {
                   .where((x) => x.end <= b.end - 1e-6)
                   .fold(0.0, (m, x) => math.max(m, x.end));
               if (b.start <= prevEnd + 1e-3 || b.start <= 0) continue;
+              // The 1-beat roll (BuildStyle.beatRoll) is under a bar: the
+              // bass cut from beat 1.75, then 5 kick 16ths into the drop.
+              if (b.end - b.start < 4 * s.beatSec - 1e-3) {
+                final roll = p.hits.where(
+                  (h) => h.t >= b.start - 1e-6 && h.t < b.end - 1e-6,
+                );
+                expect(roll.length, 5, reason: '$why: 1-beat roll');
+                expect(
+                  roll.first.t,
+                  closeTo(b.end - 5 * p.kickBeat / 4, 1e-6),
+                  reason: '$why: 1-beat roll',
+                );
+                continue;
+              }
               checked++;
               var near = double.infinity;
               for (var i = 0; i < s.beats.length; i += 4) {
@@ -558,6 +572,10 @@ const _firstBuilds = <String, String>{
   'G|Zaag bounce|1': '36e45e419f148f21',
   'G|Zaag bounce|2': '36e45e419f148f21',
   'G|Zaag bounce|3': '36e45e419f148f21',
+  'G|Latin zaag|0': '4fa5e36dd2163b4e',
+  'G|Latin zaag|1': '4fa5e36dd2163b4e',
+  'G|Latin zaag|2': '4fa5e36dd2163b4e',
+  'G|Latin zaag|3': '4fa5e36dd2163b4e',
   'G|Downtempo|0': '36e45e419f148f21',
   'G|Downtempo|1': '36e45e419f148f21',
   'G|Downtempo|2': '36e45e419f148f21',
@@ -638,6 +656,10 @@ const _firstBuilds = <String, String>{
   'E|Zaag bounce|1': '3731830cc81dd68b',
   'E|Zaag bounce|2': '3731830cc81dd68b',
   'E|Zaag bounce|3': '3731830cc81dd68b',
+  'E|Latin zaag|0': '99f376d551fdfc2a',
+  'E|Latin zaag|1': '99f376d551fdfc2a',
+  'E|Latin zaag|2': '99f376d551fdfc2a',
+  'E|Latin zaag|3': '99f376d551fdfc2a',
   'E|Downtempo|0': '3731830cc81dd68b',
   'E|Downtempo|1': '3731830cc81dd68b',
   'E|Downtempo|2': '3731830cc81dd68b',
@@ -718,6 +740,10 @@ const _firstBuilds = <String, String>{
   'R|Zaag bounce|1': '1923b5e650589ffb',
   'R|Zaag bounce|2': '1923b5e650589ffb',
   'R|Zaag bounce|3': '1923b5e650589ffb',
+  'R|Latin zaag|0': 'b65dcc6ab1233768',
+  'R|Latin zaag|1': 'b65dcc6ab1233768',
+  'R|Latin zaag|2': 'b65dcc6ab1233768',
+  'R|Latin zaag|3': 'b65dcc6ab1233768',
   'R|Downtempo|0': '1923b5e650589ffb',
   'R|Downtempo|1': '1923b5e650589ffb',
   'R|Downtempo|2': '1923b5e650589ffb',
