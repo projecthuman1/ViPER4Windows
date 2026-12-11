@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -18,6 +19,25 @@ ZaagOptions preset(String name, {Randomize randomize = Randomize.off}) {
   zaagPresets.firstWhere((p) => p.name == name).apply(o);
   return o..randomize = randomize;
 }
+
+/// A style on the Latin chops program, set as the spec's "Latin zaag"
+/// preset will be (110 BPM straight slow kicks, Latin chops, the dembow
+/// snare, subtle, a last-kick ending), at [randomize].
+ZaagOptions latinChopsStyle({Randomize randomize = Randomize.off}) =>
+    preset('Zaagahton', randomize: randomize)
+      ..setKickTempo(110)
+      ..minBpm = 100
+      ..maxBpm = 120
+      ..kicks = KickKind.slow
+      ..pattern = KickPattern.straight
+      ..fills = Fills.phrase
+      ..perc = Percussion.dembow
+      ..sidechain = 0.65
+      ..variety = KickVariety.perDrop
+      ..variation = Variation.subtle
+      ..pauses = Pauses.some
+      ..ending = Ending.lastKick
+      ..structure = Structure.built;
 
 /// The Rechnung regression song's block scores: 128.04 BPM, G major, 28
 /// blocks (one long loud stretch from block 8, the song's own dip at 18-22).

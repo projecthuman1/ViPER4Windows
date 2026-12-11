@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
+import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
@@ -108,6 +109,7 @@ void main() {
       'dropLen': (o) => o.dropLen = DropLength.long,
       'breakLen': (o) => o.breakLen = BreakLength.short,
       'stopAmount': (o) => o.stopAmount = StopAmount.fewer,
+      'perc': (o) => o.perc = Percussion.full,
     };
     expect(
       change.keys.toSet(),

@@ -2556,6 +2556,8 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'variety': (o) => 'Kick variety: ${o.variety.label}',
   'variation': (o) => 'Variation: ${o.variation.label}',
   'fills': (o) => 'Fills: ${o.fills.label}',
+  // STAND-IN (WP-S): the percussion option's own text comes with WP-P.
+  'perc': (o) => 'Percussion: ${o.perc.label}',
   'pauses': (o) => 'Pauses: ${o.pauses.label}',
   'followChords': (o) => 'Kick follows the chords: ${_onOff(o.followChords)}',
   'vocalDb': (o) =>

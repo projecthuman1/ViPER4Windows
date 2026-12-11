@@ -62,6 +62,8 @@ void _expectPlainOverLooseBass(ZaagPlan plan, Analysis a, String why) {
 
 /// The most stops / chops the script may give [p] (plan B6).
 int _maxStops(ScriptPart p, ZaagOptions main, bool lots) {
+  // The Latin chops program chops by itself: the script places none.
+  if (styleGroupOf(main, p.o) == StyleGroup.latin) return 0;
   if (main.pauses == Pauses.chops) return (p.bars / 8).ceil() + (lots ? 1 : 0);
   final per = main.pauses == Pauses.lots
       ? 5
@@ -69,6 +71,7 @@ int _maxStops(ScriptPart p, ZaagOptions main, bool lots) {
           StyleGroup.hard => 5,
           StyleGroup.hardstyle || StyleGroup.slow => 2,
           StyleGroup.uptempo || StyleGroup.rolling => 4,
+          StyleGroup.latin => 0,
         };
   return math.max(p.bars >= 16 ? 1 : 0, (p.bars * per / 32).ceil());
 }

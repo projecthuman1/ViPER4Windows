@@ -12,6 +12,7 @@ import 'dart:math' as math;
 
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
 /// A kick stop or chop at a phrase end of a part. [blocksFill]: the bar
@@ -44,8 +45,10 @@ enum StopKind {
 }
 
 /// The end of a drop. auto = the planner's (a kick stop; a hard cut with
-/// chops).
-enum DropEnd { auto, stop, cut, ring }
+/// chops). [bassCut]: one short kick on the last bar's 1, then the kicks
+/// out and the song's bass cut for 2.5 beats (the Latin group's end
+/// before a quiet break).
+enum DropEnd { auto, stop, cut, ring, bassCut }
 
 /// Where the alternate groove (straight <-> gallop) plays in a lively part.
 enum SwitchPlan { auto, oddPhrases, secondHalf, lastPhrase, none, pushes }
@@ -74,7 +77,8 @@ abstract final class DiceTag {
       switches = 29,
       rotation = 30,
       breakdown = 31,
-      tease = 32;
+      tease = 32,
+      perc = 33; // the percussion script: 0 intro, 1 tease, 2 extras
 }
 
 /// The structure dice of one take. Off (take 0 or Randomize.off) never
@@ -128,6 +132,12 @@ class StructureDice {
   }
 }
 
+/// Whether [p] is the planner's own percussion ([PercScript.none]).
+bool percIsNone(PercScript p) =>
+    p.introBars == PercScript.none.introBars &&
+    p.breakTease == PercScript.none.breakTease &&
+    p.extras == PercScript.none.extras;
+
 /// One part's structure. Every field at its default means "the planner's
 /// own".
 class PartScript {
@@ -155,6 +165,10 @@ class PartScript {
   /// Muffled kicks at the end of the break before this drop.
   final bool tease;
 
+  /// The part's percussion for the take (drawn only where the part's
+  /// style plays percussion; [PercScript.none] = the planner's own).
+  final PercScript perc;
+
   const PartScript({
     this.open = DropOpen.auto,
     this.build = BuildStyle.auto,
@@ -167,6 +181,7 @@ class PartScript {
     this.phraseLen,
     this.breakdownAt,
     this.tease = false,
+    this.perc = PercScript.none,
   });
   static const none = PartScript();
 
@@ -181,10 +196,13 @@ class PartScript {
       rotation == null &&
       phraseLen == null &&
       breakdownAt == null &&
-      !tease;
+      !tease &&
+      percIsNone(perc);
 
   /// Canonical text: the non-default fields by name, sorted, the stops by
   /// bar ('open=mutedBass stops={7:beat,23:twoBeats}'); '' when [isNone].
+  /// The percussion reads as intro bars, break tease bars and extras
+  /// ('perc=i8t1x1').
   String get key {
     final s = stops;
     final bars = s == null ? const <int>[] : (s.keys.toList()..sort());
@@ -194,6 +212,8 @@ class PartScript {
       if (end != DropEnd.auto) 'end': end.name,
       if (gap != null) 'gap': gap!.name,
       if (open != DropOpen.auto) 'open': open.name,
+      if (!percIsNone(perc))
+        'perc': 'i${perc.introBars}t${perc.breakTease}x${perc.extras ? 1 : 0}',
       if (phraseLen != null) 'phraseLen': '$phraseLen',
       if (pickup != null) 'pickup': '$pickup',
       if (rotation != null) 'rotation': '$rotation',
@@ -409,13 +429,15 @@ bool stopBeforeEnd(
 
 /// The randomizer's style families (see [styleGroupOf]); each has its own
 /// weights for the intro look, the builds and the stops.
-enum StyleGroup { rolling, slow, hardstyle, hard, uptempo }
+enum StyleGroup { rolling, slow, hardstyle, hard, uptempo, latin }
 
-/// [part]'s family under the [main] style, first match wins: rolling kicks;
-/// slow kicks; hardstyle kicks (and oldschool under 190 BPM); hard (lots
-/// of stops or chops with zaag or tekk kicks); else uptempo (Uptempo, Sped
-/// up, Drops only and the like).
+/// [part]'s family under the [main] style, first match wins: the Latin
+/// chops program ([Fills.phrase]); rolling kicks; slow kicks; hardstyle
+/// kicks (and oldschool under 190 BPM); hard (lots of stops or chops with
+/// zaag or tekk kicks); else uptempo (Uptempo, Sped up, Drops only and
+/// the like).
 StyleGroup styleGroupOf(ZaagOptions main, ZaagOptions part) {
+  if (part.fills == Fills.phrase) return StyleGroup.latin;
   if (part.pattern == KickPattern.roll) return StyleGroup.rolling;
   final k = main.kickKind;
   if (k == KickKind.slow) return StyleGroup.slow;
@@ -448,9 +470,10 @@ int gridStopCount(ScriptPart p, Pauses pauses) =>
     gridStopBars(p, pauses).length;
 
 /// The bars (0-based in [p]) of the planner's own grid stops / chops:
-/// what [p] plays when the take places none.
+/// what [p] plays when the take places none (none on the Latin chops
+/// program, which chops by itself).
 List<int> gridStopBars(ScriptPart p, Pauses pauses) {
-  if (pauses == Pauses.off) return const [];
+  if (pauses == Pauses.off || p.o.fills == Fills.phrase) return const [];
   final chops = pauses == Pauses.chops;
   final every = pauses == Pauses.lots
       ? (p.barSec >= 1.9 ? 4 : 8)
@@ -466,7 +489,9 @@ List<int> gridStopBars(ScriptPart p, Pauses pauses) {
   ];
 }
 
-// Build kinds in the order of the build weight tables.
+// Build kinds in the order of the build weight tables (the short
+// bass-cut builds last: only the Latin group weighs them, so the other
+// groups' picks are as before).
 const _buildKinds = [
   BuildStyle.none,
   BuildStyle.short,
@@ -475,23 +500,42 @@ const _buildKinds = [
   BuildStyle.climb,
   BuildStyle.halfTime,
   BuildStyle.dive,
+  BuildStyle.beatRoll,
+  BuildStyle.bassCut,
+  BuildStyle.rollCut,
 ];
 
 // Intro looks in the order of the intro weight tables (filtered is the
-// planner's own look, stored as auto).
-const _introLooks = [IntroStyle.auto, IntroStyle.clean, IntroStyle.kicks];
+// planner's own look, stored as auto; opening early last, weighed only by
+// the Latin group).
+const _introLooks = [
+  IntroStyle.auto,
+  IntroStyle.clean,
+  IntroStyle.kicks,
+  IntroStyle.openEarly,
+];
 
-/// Intro look weights [filtered, clean, kick tease].
+/// Intro look weights [filtered, clean, kick tease, open early].
 List<double> _introWeights(StyleGroup g, bool lots) => switch (g) {
-  StyleGroup.uptempo || StyleGroup.hard => lots ? [50, 20, 30] : [70, 15, 15],
-  StyleGroup.hardstyle => lots ? [40, 20, 40] : [55, 15, 30],
-  StyleGroup.slow => lots ? [55, 30, 15] : [70, 30, 0],
-  StyleGroup.rolling => lots ? [55, 15, 30] : [75, 10, 15],
+  StyleGroup.uptempo ||
+  StyleGroup.hard => lots ? [50, 20, 30, 0] : [70, 15, 15, 0],
+  StyleGroup.hardstyle => lots ? [40, 20, 40, 0] : [55, 15, 30, 0],
+  StyleGroup.slow => lots ? [55, 30, 15, 0] : [70, 30, 0, 0],
+  StyleGroup.rolling => lots ? [55, 15, 30, 0] : [75, 10, 15, 0],
+  // The reference opens early half the time; the kick tease only at Lots
+  // (as the slow styles).
+  StyleGroup.latin => lots ? [20, 20, 15, 45] : [25, 25, 0, 50],
 };
+
+/// The Latin group's build weights in [_buildKinds] order: a 1-beat roll
+/// 35, a bass-cut bar 30, a roll and a bass-cut bar 25, a short roll 10.
+const _latinBuilds = <double>[0, 10, 0, 0, 0, 0, 0, 35, 30, 25];
 
 /// Opener weights in [DropOpen.values] order (auto, full, mutedBass,
 /// filtered, kickSolo, halfTime). A masked pick becomes full.
 List<double> _openerWeights(ScriptPart p, ZaagOptions main, bool lots) {
+  // The Latin group's drops open at full level.
+  if (styleGroupOf(main, p.o) == StyleGroup.latin) return [0, 100, 0, 0, 0, 0];
   if (p.isFirstDrop) {
     if (brightStyle(main)) return [0, 60, 0, 20, 20, 0];
     if (p.autoMuted) {
@@ -562,7 +606,8 @@ BuildStyle _heardBuild(ScriptPart p, BuildStyle k) =>
 
 /// Whether the dice may give [p] build [k] (B4's masks). [next]: the
 /// planner's own build into the next drop (never the same non-roll kind
-/// twice in a row).
+/// twice in a row). The short bass-cut builds fit any drop, the first
+/// and subtle ones too.
 bool _buildAllowed(ScriptPart p, BuildStyle k, BuildStyle? next, bool chops) {
   if (k == BuildStyle.long && p.longRollBars <= p.autoRollBars) return false;
   if (k == BuildStyle.climb && p.loudBuild && !p.loudBreak && !p.looseBuild) {
@@ -571,14 +616,16 @@ bool _buildAllowed(ScriptPart p, BuildStyle k, BuildStyle? next, bool chops) {
   if (p.isFirstDrop &&
       k != BuildStyle.roll &&
       k != BuildStyle.long &&
-      k != BuildStyle.climb) {
+      k != BuildStyle.climb &&
+      !k.cutsBass) {
     return false;
   }
   if (p.o.variation == Variation.subtle &&
       k != BuildStyle.roll &&
       k != BuildStyle.long &&
       k != BuildStyle.short &&
-      k != BuildStyle.climb) {
+      k != BuildStyle.climb &&
+      !k.cutsBass) {
     return false;
   }
   if (k == BuildStyle.none && p.gapBeats < 1) return false;
@@ -646,13 +693,17 @@ bool _openerAllowed(
   return true;
 }
 
-/// Most stops per 32 bars by group (Pauses.lots: 5 for any group).
-int _perGroup(StyleGroup g, Pauses pauses) => pauses == Pauses.lots
+/// Most stops per 32 bars by group (Pauses.lots: 5 for any group but the
+/// Latin one, whose kick program already chops every 4th bar: none).
+int _perGroup(StyleGroup g, Pauses pauses) => g == StyleGroup.latin
+    ? 0
+    : pauses == Pauses.lots
     ? 5
     : switch (g) {
         StyleGroup.hard => 5,
         StyleGroup.hardstyle || StyleGroup.slow => 2,
         StyleGroup.uptempo || StyleGroup.rolling => 4,
+        StyleGroup.latin => 0,
       };
 
 /// How many of the sorted bars [c] can be kept at least [spacing] bars
@@ -726,6 +777,48 @@ class _Work {
   bool ownPhrase4 = false; // this part drew the 4-bar fills itself
   int? breakdownAt;
   bool tease = false;
+  PercScript perc = PercScript.none;
+}
+
+/// Where the Latin group's chop break goes in a drop of [bars] bars: on a
+/// 4-bar line about half way, with 8 bars or more on both sides; null
+/// when the drop is shorter than 20 bars.
+int? latinBreakdownAt(int bars) {
+  final bd = 4 * (((bars - 4) ~/ 4) ~/ 2);
+  return bars >= 20 && bd >= 8 && bd + 4 <= bars - 8 ? bd : null;
+}
+
+/// [p]'s percussion for the take (its style plays percussion): the snare
+/// bars before the first drop (0, 4 or 8), a snare tease of 1-2 bars at
+/// the end of the break before a later drop (more often at Lots), and,
+/// with full percussion, whether the rim, shaker and conga fills play.
+/// Each from its own sub-stream of [DiceTag.perc].
+PercScript _percScript(
+  StructureDice dice,
+  ScriptPart p,
+  int Function(ScriptPart p, int s) sub,
+  bool lots,
+) {
+  final rr = p.edit.reroll;
+  final intro = p.isFirstDrop
+      ? const [0, 4, 8][dice.pick(DiceTag.perc, sub(p, 0), [
+          25,
+          40,
+          35,
+        ], reroll: rr)]
+      : PercScript.none.introBars;
+  final tease = p.isDrop && !p.isFirstDrop && !p.loudBreak
+      ? const [0, 1, 2][dice.pick(
+          DiceTag.perc,
+          sub(p, 1),
+          lots ? [40, 30, 30] : [60, 25, 15],
+          reroll: rr,
+        )]
+      : PercScript.none.breakTease;
+  final extras =
+      p.o.perc == Percussion.full &&
+      dice.chance(DiceTag.perc, sub(p, 2), lots ? 0.75 : 0.6, reroll: rr);
+  return PercScript(introBars: intro, breakTease: tease, extras: extras);
 }
 
 /// The take's structure: for each kick part, how its drop starts, the
@@ -741,8 +834,10 @@ class _Work {
 /// reroll), so one decision never moves another. Per part, at most one
 /// big change at Some and two at Lots (opener, build, breakdown,
 /// switches, tease, in that order; straight in by a song rule costs
-/// nothing, and an opening the budget drops on the planner's muted start
-/// comes in straight, never muted); the song-wide rules after the budget
+/// nothing, nor does the Latin group's build (its short builds are the
+/// style's own palette), and an opening the budget drops on the planner's
+/// muted start comes in straight, never muted; the percussion is outside
+/// the budget too); the song-wide rules after the budget
 /// (one muted start, no two openings or the same build kind in a row, the
 /// opening against the build and gap) only turn a choice back to auto,
 /// straight in or a roll. [songSec]: the song's length, so no stop is
@@ -779,7 +874,8 @@ TakeScript scriptTake(
   } else if (dice.on && (introForced || parts.first.breakBars > 0)) {
     final ref = firstDrop ?? parts.first;
     final w = _introWeights(styleGroupOf(main, ref.o), lots);
-    if (!introForced) w[1] = 0; // clean only replaces the forced look
+    // Clean and opening early only replace the forced look.
+    if (!introForced) w[1] = w[3] = 0;
     final mutedFirst =
         firstDrop != null &&
         (firstDrop.edit.open == DropOpen.mutedBass ||
@@ -862,6 +958,19 @@ TakeScript scriptTake(
             x.build = k == p.autoBuild ? BuildStyle.auto : k;
             x.buildForced = x.build != BuildStyle.auto;
           }
+        } else if (dice.on && g == StyleGroup.latin) {
+          // The Latin group's short builds (the first drop's too), never
+          // the kind the drop before played: its whole palette is the
+          // style's own, so it takes nothing from the budget.
+          final prevKind = prevDrop >= 0
+              ? _effBuild(parts[prevDrop], work[prevDrop].build)
+              : null;
+          final w = [
+            for (var i = 0; i < _buildKinds.length; i++)
+              _buildKinds[i] == prevKind ? 0.0 : _latinBuilds[i],
+          ];
+          final k = _buildKinds[dice.pick(DiceTag.build, idx, w, reroll: rr)];
+          x.build = k == p.autoBuild ? BuildStyle.auto : k;
         } else if (dice.on) {
           final w = _buildWeights(p, main, lots, chops);
           var k = _buildKinds[dice.pick(DiceTag.build, idx, w, reroll: rr)];
@@ -882,8 +991,12 @@ TakeScript scriptTake(
         }
       }
       // Gap and pickups (only where the user set no stop before the drop
-      // and the planner leaves a gap).
-      if (dice.on && p.userGap == PartStop.auto && p.gapBeats >= 1) {
+      // and the planner leaves a gap; the Latin group's short builds run
+      // straight into the drop).
+      if (dice.on &&
+          g != StyleGroup.latin &&
+          p.userGap == PartStop.auto &&
+          p.gapBeats >= 1) {
         if (p.isLastDrop) {
           if (dice.chance(DiceTag.gap, idx, 0.20, reroll: rr)) {
             x.gap = GapLen.long;
@@ -937,8 +1050,23 @@ TakeScript scriptTake(
         x.open = DropOpen.full;
         x.openForced = x.openRule = true;
       }
-      // Breakdown: 4 half-time bars in the middle of a long later drop.
-      if (dice.on &&
+      // Breakdown: 4 half-time bars in the middle of a long later drop;
+      // in the Latin group a 4-bar chop break (staccato, a quiet roll, a
+      // bass-cut bar) in a later drop of 20 bars or more, at a 4-bar line
+      // with 8 bars or more on both sides.
+      if (dice.on && g == StyleGroup.latin) {
+        final bd = latinBreakdownAt(p.bars);
+        if (!p.isFirstDrop &&
+            bd != null &&
+            dice.chance(
+              DiceTag.breakdown,
+              idx,
+              lots ? 0.70 : 0.50,
+              reroll: rr,
+            )) {
+          x.breakdownAt = bd;
+        }
+      } else if (dice.on &&
           !p.isFirstDrop &&
           p.bars >= 32 &&
           g != StyleGroup.rolling &&
@@ -1011,7 +1139,10 @@ TakeScript scriptTake(
       // muted start): a dropped opening comes in straight instead.
       x.open = p.autoMuted ? DropOpen.full : DropOpen.auto;
     }
-    if (!x.buildForced && x.build != BuildStyle.auto && !take()) {
+    if (!x.buildForced &&
+        x.build != BuildStyle.auto &&
+        g != StyleGroup.latin &&
+        !take()) {
       x.build = BuildStyle.auto;
     }
     if (x.breakdownAt != null && !take()) x.breakdownAt = null;
@@ -1063,27 +1194,34 @@ TakeScript scriptTake(
           main.pauses != Pauses.off &&
           si < n - 1 &&
           !parts[si + 1].isLastDrop) {
+        // The Latin group mostly ends a drop with the bass cut (index 3).
         final k = dice.pick(
           DiceTag.dropEnd,
           idx,
-          lots ? [55, 30, 15] : [70, 30, 0],
+          g == StyleGroup.latin
+              ? (lots ? [20, 10, 10, 60] : [25, 5, 0, 70])
+              : (lots ? [55, 30, 15] : [70, 30, 0]),
           reroll: rr,
         );
         // A full cut only fits where the song itself leaves the drop: into
         // a loud break (the song plays on at drop level) it is a dropout,
         // so the draw keeps its slot (nothing reshuffles) but leaves the end
         // to the planner (auto plays the same as stop for these styles).
+        // So does the bass cut: it is for a quiet break.
         final playsOn = parts[si + 1].loudBreak;
         x.end = switch (k) {
           0 => DropEnd.auto,
           1 => chops ? DropEnd.stop : (playsOn ? DropEnd.auto : DropEnd.cut),
-          _ => DropEnd.ring,
+          2 => DropEnd.ring,
+          _ => playsOn ? DropEnd.auto : DropEnd.bassCut,
         };
       }
     }
 
-    // Fill density: one later part of 16+ bars gets fills every 4 bars.
+    // Fill density: one later part of 16+ bars gets fills every 4 bars
+    // (the Latin chops program has its own 4-bar phrases).
     if (dice.on &&
+        g != StyleGroup.latin &&
         si > 0 &&
         !p.isFirstDrop &&
         p.bars >= 16 &&
@@ -1102,6 +1240,10 @@ TakeScript scriptTake(
     // Wild parts: where the kick riffs' rotation starts.
     if (dice.on && p.o.variation == Variation.wild) {
       x.rotation = dice.pick(DiceTag.rotation, idx, [1, 1, 1], reroll: rr);
+    }
+    // Percussion: only on parts that play it, outside the budget.
+    if (dice.on && p.o.perc != Percussion.off) {
+      x.perc = _percScript(dice, p, sub, lots);
     }
   }
 
@@ -1144,6 +1286,7 @@ TakeScript scriptTake(
           phraseLen: x.phraseLen,
           breakdownAt: x.breakdownAt,
           tease: x.tease,
+          perc: x.perc,
         ),
     ],
     intro: intro,
@@ -1211,6 +1354,10 @@ void _scriptStops(
     if (p.edit.stopCount != null) {
       counts[si] = math.min(p.edit.stopCount!, c.length);
       fromEditor[si] = true;
+    } else if (styleGroupOf(main, p.o) == StyleGroup.latin &&
+        (dice.on || offAmount)) {
+      // The Latin chops program chops every 4th bar itself.
+      counts[si] = 0;
     } else if (offAmount) {
       // Next to what Auto plays, so More never plays fewer and Fewer
       // never more: More keeps every stop of the planner's own grid and
@@ -1429,6 +1576,9 @@ String _buildNote(BuildStyle k) => switch (k) {
   BuildStyle.halfTime => 'half-time build',
   BuildStyle.dive => 'dive build',
   BuildStyle.none => 'no build',
+  BuildStyle.beatRoll => '1-beat roll build',
+  BuildStyle.bassCut => 'bass-cut build',
+  BuildStyle.rollCut => 'roll and bass-cut build',
 };
 
 /// The most characters one note may take.
@@ -1510,7 +1660,15 @@ List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
       if (plan.breakdowns.any(
         (b) => b.start >= sec.start - eps && b.end <= sec.end + eps,
       )) {
-        bits.add('half-time break in the middle');
+        // The Latin chops program's breakdown is a chop break.
+        final chopBreak =
+            si < plan.scriptParts.length &&
+            plan.scriptParts[si].o.fills == Fills.phrase;
+        bits.add(
+          chopBreak
+              ? 'chop break in the middle'
+              : 'half-time break in the middle',
+        );
       }
       if (si < plan.switchPlans.length) {
         final pattern = si < plan.scriptParts.length
@@ -1543,6 +1701,8 @@ List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
   String? introNote;
   if (plan.introLook == IntroStyle.clean) {
     introNote = 'Intro: clean';
+  } else if (plan.introLook == IntroStyle.openEarly) {
+    introNote = 'Intro: opens early';
   } else if (plan.introLook == IntroStyle.kicks) {
     final firstBuild = plan.builds.isNotEmpty
         ? plan.builds.first.start
