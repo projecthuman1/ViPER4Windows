@@ -1558,6 +1558,52 @@ List<int>? grooveCell(
   }
 }
 
+/// The fill kinds for one kick part's [count] phrase ends, drawn with
+/// [roll] from [kinds] (see the fills in [planKicks]; 7 is the breath):
+/// never the same kind twice in a row, at most one breath (the music
+/// dropping out wears off fast), and with two fills or more the last one
+/// from [heavy], so the part ends on a big one.
+List<int> fillPlan(
+  int count,
+  List<int> kinds,
+  Set<int> heavy,
+  int Function(int) roll,
+) {
+  const breath = 7;
+  final out = <int>[];
+  if (kinds.isEmpty) return out;
+  // What may follow [prev] (after [breathed]).
+  List<int> after(int? prev, bool breathed) => [
+    for (final k in kinds)
+      if (k != prev && !(k == breath && breathed)) k,
+  ];
+  bool heavyAfter(int prev, bool breathed) =>
+      after(prev, breathed).any(heavy.contains);
+  for (var i = 0; i < count; i++) {
+    final breathed = out.contains(breath);
+    var pool = after(out.isEmpty ? null : out.last, breathed);
+    if (count >= 2 && i == count - 2) {
+      // Leave a big fill for the end (not the only one, not the breath
+      // already used).
+      final open = [
+        for (final k in pool)
+          if (heavyAfter(k, breathed || k == breath)) k,
+      ];
+      if (open.isNotEmpty) pool = open;
+    }
+    if (count >= 2 && i == count - 1) {
+      final big = [
+        for (final k in pool)
+          if (heavy.contains(k)) k,
+      ];
+      if (big.isNotEmpty) pool = big;
+    }
+    if (pool.isEmpty) pool = kinds; // a single kind can only repeat
+    out.add(pool[roll(pool.length)]);
+  }
+  return out;
+}
+
 /// The dice of the kick part that starts at block [block]: the take's
 /// [base] seed mixed with the block and the editor's [reroll] ("new idea")
 /// count, so a part's riffs and fills never move when another part
@@ -2295,14 +2341,16 @@ ZaagPlan planKicks(
       KickPattern.gallop => kickPositions(KickPattern.straight, bar, perBar),
       _ => mainGroove(bar),
     };
-    // Off-beat push: the 2nd and 4th kick beats land half a beat late.
-    List<double> pushGroove(int bar) => [
+    // Off-beat push: the 2nd and 4th kick beats land half a beat late
+    // (onto a kick the pattern already has there, gallop's last 8th, it
+    // plays once).
+    List<double> pushGroove(int bar) => {
       for (final p in mainGroove(bar))
         ((bar * perBar + (p * perBar).floor()) % 2 == 1 &&
                 (p * perBar) % 1 == 0)
             ? p + step / 2
             : p,
-    ];
+    }.toList();
     // Semitones per kick beat of a 4-beat kick bar. Fifths, fourths and
     // octaves only: they fit any chord the kick is following.
     const riffs = [
@@ -2337,9 +2385,17 @@ ZaagPlan planKicks(
       [7, 5],
       [0, 12],
     ];
-    final pairA = rolling ? pairs[roll(4)] : pairs[0]; // a calm one first
-    final pairB = rolling ? pairs[roll(pairs.length)] : pairs[0];
-    final pairC = rolling ? pairs[roll(pairs.length)] : pairs[0];
+    // A draw from 0..n-1 that is never [not]: an answer always differs
+    // from its call.
+    int other(int n, int not) {
+      final j = roll(n - 1);
+      return j >= not ? j + 1 : j;
+    }
+
+    final pa = rolling ? roll(4) : 0; // a calm one first
+    final pb = rolling ? other(pairs.length, pa) : 0;
+    final pc = rolling ? other(pairs.length, pb) : 0;
+    final pairA = pairs[pa], pairB = pairs[pb], pairC = pairs[pc];
     List<int> pairFor(int bar) => switch (o.variation) {
       Variation.subtle => bar % 8 == 7 ? pairB : pairA,
       Variation.lively => switch (bar % 4) {
@@ -2349,8 +2405,9 @@ ZaagPlan planKicks(
       },
       Variation.wild => pairs[roll(pairs.length)],
     };
-    final riffA = riffs[roll(riffs.length)];
-    final riffB = riffs[roll(riffs.length)];
+    final ra = roll(riffs.length);
+    final riffA = riffs[ra];
+    final riffB = riffs[other(riffs.length, ra)];
     List<int>? riffFor(int bar) => switch (o.variation) {
       Variation.subtle => bar % 8 == 3 ? riffA : null,
       // A 4-bar cell: plain, riff A, plain, riff B (the answer).
@@ -2387,23 +2444,48 @@ ZaagPlan planKicks(
     final phraseLen = o.fills == Fills.lots || o.variation == Variation.wild
         ? 4
         : 8;
-    // Subtle: the plain fills. Otherwise also the pitched ones (a
+    bool inPart(int bar) => beatTime(b0 + bar * 4.0) < sec.end - kb * 0.5;
+    bool isLastBar(int bar) =>
+        beatTime(b0 + bar * 4.0 + 4) >= sec.end - kb * 0.5;
+    // A bar ending in a stop plays its groove up to the stop, no fill.
+    // (A chop hole only covers beats 2-3: the bar still gets its fill, and
+    // the fill's kicks inside the hole drop out, so it comes in after the
+    // hole.)
+    bool isStop(int bar) =>
+        mainO.pauses != Pauses.off &&
+        (((bar + 1) % stopEvery == 0 && !chops) ||
+            (si == 0 && fakeEnd != null && bar == fakeBars - 1));
+    bool fillBar(int bar) =>
+        o.fills != Fills.off &&
+        !isLastBar(bar) &&
+        !isStop(bar) &&
+        bar % phraseLen == phraseLen - 1;
+    // The part's fills, planned together: never the same one twice in a
+    // row, at most one breath, and the part's last fill a big one. A
+    // rolling line keeps to fills that leave room or move the note;
+    // subtle to the plain fills; the rest also gets the pitched ones (a
     // semitone run, a trill, minor-third pickups).
-    final fillKinds = o.variation == Variation.subtle ? 4 : 11;
+    var fillCount = 0;
+    for (var bar = 0; inPart(bar); bar++) {
+      if (fillBar(bar)) fillCount++;
+    }
+    final fills = rolling
+        ? fillPlan(fillCount, const [0, 1, 7, 8, 10], const {7, 8}, roll)
+        : o.variation == Variation.subtle
+        ? fillPlan(fillCount, const [0, 1, 2, 3], const {2}, roll)
+        : fillPlan(
+            fillCount,
+            const [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            const {2, 6, 7, 8},
+            roll,
+          );
+    var nextFill = 0;
 
-    for (var bar = 0; ; bar++) {
+    for (var bar = 0; inPart(bar); bar++) {
       final barBeat = b0 + bar * 4;
-      if (beatTime(barBeat.toDouble()) >= sec.end - kb * 0.5) break;
-      final lastBar = beatTime(barBeat + 4.0) >= sec.end - kb * 0.5;
+      final lastBar = isLastBar(bar);
       var base = grooveFor(bar);
-      // A bar ending in a stop plays its groove up to the stop, no fill.
-      // (A chop hole only covers beats 2-3: the bar still gets its fill,
-      // and the fill's kicks inside the hole drop out, so it comes in
-      // after the hole.)
-      final stopHere =
-          mainO.pauses != Pauses.off &&
-          (((bar + 1) % stopEvery == 0 && !chops) ||
-              (si == 0 && fakeEnd != null && bar == fakeBars - 1));
+      final stopHere = isStop(bar);
       // The groove's cell per kick bar (null: the bar's own groove). Bars
       // that hold the part together stay plain, so drops, stops, builds
       // and fills line up as without a groove.
@@ -2445,14 +2527,8 @@ ZaagPlan planKicks(
       var pos = base;
       var extraGain = <double, double>{};
       var extraRise = <double, int>{};
-      if (o.fills != Fills.off &&
-          !lastBar &&
-          !stopHere &&
-          bar % phraseLen == phraseLen - 1) {
-        // A rolling line keeps to fills that leave room or move the note.
-        final kind = rolling
-            ? const [0, 1, 7, 8, 10][roll(5)]
-            : roll(fillKinds);
+      if (fillBar(bar)) {
+        final kind = fills[nextFill++];
         final half = [
           for (final p in base)
             if (p < 0.5) p,
@@ -2479,9 +2555,10 @@ ZaagPlan planKicks(
             ];
             extraGain = {for (var p = 0.5; p < 1 - 1e-9; p += step / 2) p: 0.8};
           case 3: // push: the last beat's kicks land on the off-beat
+            // (one pushed onto the next bar's 1 would double its kick)
             pos = [
               for (final p in base)
-                if (p < 0.75) p else p + step / 2,
+                if (p < 0.75) p else if (p + step / 2 < 1 - 1e-9) p + step / 2,
             ];
           case 4: // stutter: 16ths over the last beat, fading
             // (At 3:2, the kick's own 16ths: the song's are off its grid.)
