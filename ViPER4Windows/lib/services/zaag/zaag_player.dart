@@ -42,6 +42,10 @@ class ZaagPlayer extends ChangeNotifier {
   Timer? _resend;
   int _gen = 0; // bumped for every clip sent (see [_start])
   int _sending = 0; // clips being sent right now
+  // Bumped by every request (play, loop, pause, stop...): a clip still
+  // being sent for an older one is not started (see [_superseded]).
+  int _req = 0;
+  bool _disposed = false;
 
   (double, double)? _loop; // seconds, [from, to)
   Float32List? _loopPcm; // the loop's clip (whole repeats)
@@ -51,7 +55,8 @@ class ZaagPlayer extends ChangeNotifier {
 
   String? get path => _path;
   bool get loading => _loading;
-  bool get playing => _playing;
+  /// Playing, or a clip is on its way (a pause then stops it).
+  bool get playing => _playing || _sending > 0;
   bool get ready => _pcm != null;
 
   /// The render before the last [load] with keepPrevious is kept.
@@ -91,6 +96,7 @@ class ZaagPlayer extends ChangeNotifier {
     bool keepPrevious = false,
   }) async {
     await stop();
+    if (_disposed) return;
     final now = _pcm;
     if (!keepPrevious) {
       _prev = null;
@@ -102,17 +108,26 @@ class ZaagPlayer extends ChangeNotifier {
     _path = file;
     _pcm = null;
     _from = 0;
-    notifyListeners();
+    _notify();
     try {
       final pcm =
           _debugPcm[file] ??
           await decodeFile(ffmpeg, file, sr: sr, channels: 2);
-      if (_path == file) _pcm = pcm;
+      // Not when another file was loaded meanwhile, or the player is gone
+      // (a disposed player never becomes ready, so it can't play).
+      if (_path == file && !_disposed) _pcm = pcm;
     } finally {
       _loading = false;
-      notifyListeners();
+      _notify();
     }
   }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  /// A newer request came while a clip for request [req] was being sent.
+  bool _superseded(int req) => req != _req || _disposed;
 
   /// Plays from [from] seconds (or from where it stopped), straight on.
   Future<void> play({double? from}) async {
@@ -124,21 +139,30 @@ class ZaagPlayer extends ChangeNotifier {
     if (!ready) return;
     final start = from.clamp(0, duration).toDouble();
     final frame = (start * sr).round();
+    final req = ++_req;
+    if (frame >= _frames) {
+      // Nothing left to play: stop rather than leave the last clip on.
+      final was = playing;
+      _from = duration;
+      _halt();
+      if (was) await _send('stopClips');
+      return;
+    }
+    // Not playing yet: the position is where this clip starts.
+    if (!_playing) _from = start;
     _sending++;
     try {
-      if (frame >= _frames) {
-        // Nothing left to play: stop rather than leave the last clip on.
-        final was = _playing;
-        _from = duration;
-        _halt();
-        if (was) await _send('stopClips');
-        return;
-      }
       await _send('stopClips');
+      // A pause (or a newer clip) came meanwhile: this one is not sent.
+      if (_superseded(req)) return;
       await _send('playClip', _clip(_floats(frame, _frames)));
     } finally {
       _sending--;
+      // A pause or newer clip after this one went out: its stopClips
+      // follows this clip on the channel, so it is already stopped.
+      if (_superseded(req)) _notify();
     }
+    if (_superseded(req)) return;
     _from = start;
     _start();
   }
@@ -159,11 +183,11 @@ class ZaagPlayer extends ChangeNotifier {
     if (_loop == null) return;
     final p = position;
     _endLoop();
-    if (_playing) {
+    if (playing) {
       await _playStraight(p);
     } else {
       _from = p;
-      notifyListeners();
+      _notify();
     }
   }
 
@@ -176,9 +200,11 @@ class ZaagPlayer extends ChangeNotifier {
     _hearingPrev = !_hearingPrev;
     _loopPcm = null;
     final at = p.clamp(0, duration).toDouble();
-    if (!_playing) {
+    // A clip still being sent counts as playing: it is sent again for the
+    // other render (else it would start the wrong one).
+    if (!playing) {
       _from = at;
-      notifyListeners();
+      _notify();
       return;
     }
     if (l != null) {
@@ -201,21 +227,23 @@ class ZaagPlayer extends ChangeNotifier {
       _floats((l.$1 * sr).round(), (l.$2 * sr).round()),
     );
     final off = 2 * (offset * sr).round();
+    final req = ++_req;
+    final whole = off <= 0 || off >= clip.length;
+    if (!_playing) _from = l.$1 + (whole ? 0 : offset);
     _sending++;
     try {
       await _send('stopClips');
+      if (_superseded(req)) return; // see [_playStraight]
       await _send(
         'playClip',
-        _clip(
-          off <= 0 || off >= clip.length
-              ? clip
-              : Float32List.sublistView(clip, off),
-        ),
+        _clip(whole ? clip : Float32List.sublistView(clip, off)),
       );
     } finally {
       _sending--;
+      if (_superseded(req)) _notify();
     }
-    _loopOffset = off <= 0 || off >= clip.length ? 0 : offset;
+    if (_superseded(req)) return;
+    _loopOffset = whole ? 0 : offset;
     _start();
   }
 
@@ -248,7 +276,8 @@ class ZaagPlayer extends ChangeNotifier {
 
   /// Stops and remembers the position (a loop ends).
   Future<void> pause() async {
-    if (!_playing) return;
+    if (!playing) return; // also a clip still being sent
+    _req++;
     _from = position;
     _endLoop();
     _halt();
@@ -259,18 +288,19 @@ class ZaagPlayer extends ChangeNotifier {
   /// the new position is inside the loop).
   Future<void> seek(double seconds) async {
     final l = _loop;
-    if (_playing && l != null && seconds >= l.$1 && seconds < l.$2) {
+    if (playing && l != null && seconds >= l.$1 && seconds < l.$2) {
       return _sendLoop(seconds - l.$1);
     }
-    if (_playing) return play(from: seconds);
+    if (playing) return play(from: seconds);
     _endLoop();
     _from = seconds.clamp(0, duration).toDouble();
-    notifyListeners();
+    _notify();
   }
 
   /// Stops playback and goes back to the start.
   Future<void> stop() async {
-    final was = _playing;
+    final was = playing;
+    _req++;
     _endLoop();
     _halt();
     _from = 0;
@@ -308,7 +338,7 @@ class ZaagPlayer extends ChangeNotifier {
         } else if (left < 0.3) {
           _resend ??= Timer(Duration(milliseconds: (left * 1000).round()), () {
             _resend = null;
-            if (_playing && _loop != null) _sendLoop(0);
+            if (_playing && _loop != null && _sending == 0) _sendLoop(0);
           });
         }
         return;
@@ -318,7 +348,7 @@ class ZaagPlayer extends ChangeNotifier {
         _halt();
       }
     });
-    notifyListeners();
+    _notify();
   }
 
   void _halt() {
@@ -328,7 +358,7 @@ class ZaagPlayer extends ChangeNotifier {
     _poll = null;
     _resend?.cancel();
     _resend = null;
-    notifyListeners();
+    _notify();
   }
 
   /// Frames [from, to) of the render being heard, as floats.
@@ -372,7 +402,12 @@ class ZaagPlayer extends ChangeNotifier {
   void dispose() {
     _poll?.cancel();
     _resend?.cancel();
-    if (_playing) _send('stopClips');
+    if (playing) _send('stopClips');
+    // A decode or clip still on its way ends here: nothing can stop a
+    // player nobody holds any more, so it never plays (see [load]).
+    _disposed = true;
+    _req++;
+    _path = null;
     _pcm = null;
     _prev = null;
     _loopPcm = null;

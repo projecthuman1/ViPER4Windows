@@ -186,6 +186,10 @@ class _ZaagEditorState extends State<ZaagEditor>
   int _seenFlash = 0;
   ZaagResult? _audioFor; // the result the player has decoded
   ZaagResult? _decoded; // the same, kept while a job runs
+  ZaagResult? _beforeFor; // the render the player's "Before" is
+  Future<bool>? _decoding; // the decode running, of [_decodingFor]
+  ZaagResult? _decodingFor;
+  int _jobs = 0; // bumped when a job starts: a decode then doesn't play
   double? _partEnd; // "Play this part" stops here
   double zoom = 1;
   double _pxPerSec = 1;
@@ -217,6 +221,9 @@ class _ZaagEditorState extends State<ZaagEditor>
   }
 
   Future<void> _release() async {
+    // A decode still running finishes, but plays nothing (there is no
+    // Pause while the job runs).
+    _jobs++;
     await player.stop();
     _audioFor = null;
   }
@@ -312,9 +319,12 @@ class _ZaagEditorState extends State<ZaagEditor>
         player.ready;
   }
 
+  /// The player has the latest result, decoding it when needed. false:
+  /// nothing to play, or a job started (or the editor closed) meanwhile.
   Future<bool> _ensureAudio() async {
     final r = c.result;
     if (r == null) return false;
+    final jobs = _jobs;
     if (identical(_audioFor, r) && player.ready) return true;
     // Still the render the player has (a remake failed or was cancelled):
     // nothing new to decode.
@@ -322,19 +332,45 @@ class _ZaagEditorState extends State<ZaagEditor>
       _audioFor = r;
       return true;
     }
+    // A second press while it decodes waits for that decode (another one
+    // would drop the render before, kept by the first).
+    final running = _decoding;
+    final ok = running != null && identical(_decodingFor, r)
+        ? await running
+        : await _decode(r);
+    return ok && mounted && jobs == _jobs;
+  }
+
+  Future<bool> _decode(ZaagResult r) {
     final keep = _remadeSinceDecode;
+    final was = _decoded;
     _audioFor = r;
-    try {
-      await player.load(z.ffmpegPath, r.output, keepPrevious: keep);
-      _decoded = r;
-    } catch (_) {
-      _audioFor = null;
-      if (mounted) {
-        setState(() => _status = 'Could not open the edit for playing.');
+    _decodingFor = r;
+    late final Future<bool> f;
+    f = () async {
+      try {
+        await player.load(z.ffmpegPath, r.output, keepPrevious: keep);
+        // What the player holds now (unless a newer decode followed).
+        if (identical(_decoding, f)) {
+          _decoded = r;
+          _beforeFor = keep ? was : null;
+        }
+        return player.ready;
+      } catch (_) {
+        if (identical(_audioFor, r)) _audioFor = null;
+        if (mounted) {
+          setState(() => _status = 'Could not open the edit for playing.');
+        }
+        return false;
+      } finally {
+        if (identical(_decoding, f)) {
+          _decoding = null;
+          _decodingFor = null;
+        }
       }
-      return false;
-    }
-    return player.ready;
+    }();
+    _decoding = f;
+    return f;
   }
 
   Future<void> _playPause() async {
@@ -1376,11 +1412,25 @@ class _ZaagEditorState extends State<ZaagEditor>
   List<Widget> _soundRows() {
     final run = c.shownRun;
     final db = run.kickDb;
+    final style = run.style ?? '';
+    final presets = presetLibrary().keys;
+    final own = c.pinnableSongStyle;
     return [
       _section('SOUND OF THIS DROP'),
-      _partCombo<String>('Style', run.style ?? '', [
-        ('', 'Same as the song'),
-        for (final name in presetLibrary().keys) (name, name),
+      _partCombo<String>('Style', style, [
+        // With a style mix, "automatic" is the mix's turn for this drop,
+        // not always the song's style: say which.
+        (
+          '',
+          z.sectionStyles.isEmpty
+              ? 'Same as the song'
+              : 'Style mix (${c.autoPartStyle})',
+        ),
+        if (own != null) (own, '$own (the song\'s)'),
+        // A style picked before the song's style changed.
+        if (style.isNotEmpty && style != own && !presets.contains(style))
+          (style, style),
+        for (final name in presets) (name, name),
       ], (v) => c.setPartStyle(v.isEmpty ? null : v)),
       _partCombo<int>(
         'Pattern',
@@ -1534,8 +1584,8 @@ class _ZaagEditorState extends State<ZaagEditor>
     return Tooltip(
       message: _Keys.ab.tip(
         can
-            ? 'Compare with the render before the last remake, at the same '
-                  'spot'
+            ? 'Compare with the render you played before the remake, at '
+                  'the same spot'
             : 'After a remake: compare it with the render before',
       ),
       child: Row(
@@ -1602,13 +1652,15 @@ class _ZaagEditorState extends State<ZaagEditor>
           ),
         ),
         _abToggle(),
-        if (player.hearingPrevious && c.previousEdits != null)
+        // The changes of the render being heard: "Before" can be older than
+        // the result just before this one (remade twice, not played).
+        if (player.hearingPrevious && _beforeFor != null)
           Tooltip(
             message:
-                'Bring back the changes the render before was made with '
+                'Bring back the changes the render you hear was made with '
                 '(Undo takes it back)',
             child: HyperlinkButton(
-              onPressed: c.restorePreviousEdits,
+              onPressed: () => c.restoreEditsOf(_beforeFor!),
               child: const Text('Use these changes'),
             ),
           ),

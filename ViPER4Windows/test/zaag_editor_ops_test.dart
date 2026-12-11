@@ -180,6 +180,99 @@ void main() {
     c.dispose();
   });
 
+  test('merging into a drop left on default keeps the first one\'s sound', () {
+    for (final viaKicks in [false, true]) {
+      final c = ZaagEditorController(z);
+      final drops = c.parts.where((p) => p.kicks).toList();
+      // Drop 2: its own style, level and new idea; drop 1 untouched.
+      c.selectPartAt(drops[1].from);
+      c.setPartStyle('Terror');
+      c.nudgePartKickDb(-4);
+      c.rerollSelection();
+      if (viaKicks) {
+        // Kicks on in the break between them joins them too.
+        c.selection = (drops[0].to, drops[1].from);
+        c.setKicks(true);
+      } else {
+        c.selectPartAt(drops[0].from);
+        c.mergeWithNext();
+      }
+      final merged = c.partAt(drops[0].from)!;
+      expect(merged.to, drops[1].to, reason: 'one drop (kicks: $viaKicks)');
+      final run = runEdit(c.edits, merged.from, merged.to);
+      expect(run.style, isNull, reason: 'kicks: $viaKicks');
+      expect(run.kickDb, 0);
+      expect(run.reroll, 0);
+      expect(c.styleOfPart(merged), c.songStyle);
+      c.dispose();
+      z.edits = null;
+    }
+  });
+
+  test('a drop\'s style: the style mix\'s turn, or the song\'s own', () {
+    z.styleMix = ['Hard'];
+    addTearDown(() => z.styleMix = []);
+    z.options.style = 'Uptempo';
+    final c = ZaagEditorController(z);
+    final drops = c.parts.where((p) => p.kicks).toList();
+    c.selectPartAt(drops[0].from);
+    expect(c.autoPartStyle, 'Uptempo');
+    c.selectPartAt(drops[1].from);
+    // Automatic is the mix's turn, not the song's style.
+    expect(c.autoPartStyle, 'Hard');
+    expect(c.styleOfPart(drops[1]), 'Hard');
+    expect(c.pinnableSongStyle, isNull); // a preset: it is in the list
+    c.setPartStyle('Uptempo');
+    expect(c.styleOfPart(c.partAt(drops[1].from)!), 'Uptempo');
+    // A My style as the song's style can be picked for a drop too.
+    z.options.style = 'My zaag';
+    expect(c.pinnableSongStyle, 'My zaag');
+    c.setPartStyle('My zaag');
+    expect(c.shownRun.style, 'My zaag');
+    c.setPartStyle('Not a style');
+    c.setPartStyle('');
+    expect(c.shownRun.style, 'My zaag');
+    // Custom has no name to pick.
+    z.options.style = '';
+    expect(c.pinnableSongStyle, isNull);
+    c.dispose();
+  });
+
+  test('the changes of an earlier render come back, of this take only', () {
+    final c = ZaagEditorController(z);
+    final r = z.result!;
+    ZaagResult render(ZaagEdits? e, int take) => ZaagResult(
+      output: r.output,
+      songBpm: r.songBpm,
+      kickBpm: r.kickBpm,
+      speed: r.speed,
+      kicksPerBeat: r.kicksPerBeat,
+      key: r.key,
+      kickName: r.kickName,
+      kickSemitones: r.kickSemitones,
+      sections: r.sections,
+      drops: r.drops,
+      seconds: r.seconds,
+      stats: r.stats,
+      input: r.input,
+      analysis: r.analysis,
+      options: r.options,
+      envelope: r.envelope,
+      editsJson: e?.toJson(),
+      take: take,
+    );
+    final e3 = ZaagEdits.empty(r.input, c.blocks).withPitch(3);
+    c.restoreEditsOf(render(e3, r.take + 1)); // another take: no
+    expect(c.edits.isEmpty, isTrue);
+    c.restoreEditsOf(render(e3, r.take));
+    expect(c.edits.pitch, 3);
+    c.restoreEditsOf(render(null, r.take)); // none: all back to auto
+    expect(c.edits.isEmpty, isTrue);
+    c.undo();
+    expect(c.edits.pitch, 3);
+    c.dispose();
+  });
+
   test('copy and paste: pitch, stops and sound, never pins', () {
     final c = ZaagEditorController(z);
     final drops = c.parts.where((p) => p.kicks).toList();
@@ -347,6 +440,31 @@ void main() {
       expect(find.text('Keyboard shortcuts'), findsWidgets);
       expect(find.text('Ctrl+R'), findsOneWidget);
       expect(find.text('Zoom to the part'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('with a style mix, automatic says the mix\'s style', (
+      t,
+    ) async {
+      z.styleMix = ['Hard'];
+      addTearDown(() => z.styleMix = []);
+      z.options.style = 'Uptempo';
+      final tl = await pump(t);
+      final starts = blockStarts(a);
+      final on = planKicks(a, 1, z.options).blockOn;
+      final drop2 = partsOf(on).where((p) => p.kicks).elementAt(1);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[drop2.from] + 0.5) / a.duration * tl.width,
+          partsY(tl),
+        ),
+      );
+      await t.pump();
+      expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
+      expect(find.text('Same as the song'), findsNothing);
+      expect(find.text('Style mix (Hard)'), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
