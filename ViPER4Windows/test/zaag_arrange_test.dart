@@ -6,6 +6,8 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
+import 'zaag_plan_checks.dart';
+
 String pattern(List<bool> on) => [for (final b in on) b ? '#' : '.'].join();
 
 void main() {
@@ -31,47 +33,142 @@ void main() {
     expect(pattern(_oldArrange(allOn(24), score, built).on), isNot(now));
   });
 
-  test('a break on a dip starts where the song falls back', () {
+  test('a break on a dip covers it, and the drop comes in on the lift', () {
     // A 6 dB dip at 10-11, loud again at 12. The break grid only allows
     // breaks starting on even blocks after the intro (4 blocks long on
-    // Built): it starts with the dip.
+    // Built). A lift into the drop counts twice what a fall into the
+    // break does: the break takes the dip and ends where the song lifts.
     final score = [for (var i = 0; i < 24; i++) i >= 10 && i < 12 ? -6.0 : 0.0];
     final on = arrangeBlocks(allOn(24), score, built).on;
-    expect(on[9], isTrue);
-    expect(on[10], isFalse);
-    expect(on[11], isFalse);
+    expect(on[7], isTrue);
+    expect(on.sublist(8, 12), everyElement(isFalse));
+    expect(on[12], isTrue, reason: 'drop on the lift');
   });
 
   test('without clear steps, it arranges exactly as before', () {
     final r = math.Random(7);
+    var skipped = 0;
     for (var t = 0; t < 500; t++) {
-      final n = 8 + r.nextInt(40);
-      var v = -10.0 - r.nextDouble() * 10;
-      final score = <double>[];
-      for (var k = 0; k < n; k++) {
-        score.add(v);
-        v += (r.nextDouble() * 2 - 1) * 1.99; // every step under 2 dB
-      }
-      final input = [for (var k = 0; k < n; k++) r.nextInt(6) != 0];
-      final locks = t % 3 == 0
-          ? [
-              for (var k = 0; k < n; k++)
-                r.nextInt(8) == 0 ? r.nextBool() : null,
-            ]
-          : const <bool?>[];
+      final (:score, :input, :locks) = _randomCase(r, t);
       final s = [built, tight, whole][t % 3];
       final now = arrangeBlocks(input, score, s, locks: locks);
       final old = _oldArrange(input, score, s, locks: locks);
-      expect(pattern(now.on), pattern(old.on), reason: 'case $t: $score');
-      expect(now.introForced, old.introForced, reason: 'case $t');
+      if (pattern(now.on) != pattern(old.on) ||
+          now.introForced != old.introForced) {
+        // Only where the old split put a break on loud music (or one
+        // at least as loud as the drop after it).
+        final hi = hiScore(score);
+        expect(
+          _breaks(
+            old.on,
+          ).any((b) => splitPenalty(score, b.g0, b.g1 - b.g0, hi) > 0),
+          isTrue,
+          reason:
+              'case $t moved without a loud break: $score\n'
+              '${pattern(old.on)}\n${pattern(now.on)}',
+        );
+        skipped++;
+      }
+    }
+    // ignore: avoid_print
+    print('moved by the loud-break rule: $skipped of 500');
+    expect(skipped, lessThan(150));
+  });
+
+  test('Rechnung: the break goes on the song\'s own dip, not on 1:39', () {
+    final o = preset('Slowtempo');
+    final on = arrangeBlocks(
+      chooseKickBlocks(rechnungBlocks, o.amount),
+      rechnungBlocks,
+      StructureShape.of(o, 60 / 128.04),
+    ).on;
+    // Drop 1 on 8-10, the dip at 11 is the break (the build fills it),
+    // drop 2 from the biggest drop at 12, the song's own break 18-22.
+    expect(pattern(on), '........###.######.....####.');
+    expect(on[11], isFalse, reason: 'the dip break survives step 5');
+    expect(on[10], isTrue);
+    // Before: the break went on 12-13, the loudest blocks.
+    expect(
+      pattern(
+        _oldArrange(
+          chooseKickBlocks(rechnungBlocks, o.amount),
+          rechnungBlocks,
+          StructureShape.of(o, 60 / 128.04),
+        ).on,
+      ).substring(12, 14),
+      '..',
+    );
+  });
+
+  test('a loud plateau breaks on its quieter block, not the even split', () {
+    // 14 loud blocks after a quiet intro, one 3 units quieter at 9.
+    final score = [
+      ...List.filled(4, -40.0),
+      for (var k = 4; k < 18; k++) k == 9 ? -23.0 : -20.0,
+      ...List.filled(2, -40.0),
+    ];
+    for (final bs in [0.3, 60 / 128, 60 / 174]) {
+      final s = StructureShape.of(ZaagOptions(), bs);
+      final on = arrangeBlocks(
+        chooseKickBlocks(score, KickAmount.auto),
+        score,
+        s,
+      ).on;
+      expect(on[9], isFalse, reason: '${pattern(on)} at $bs');
+      expect(on.sublist(4, 18).where((b) => b).length, greaterThan(8));
     }
   });
 
-  test('pins never move, steps or not', () {
+  test('drop and break length options', () {
+    for (final (bpm, auto, tightAuto) in [
+      (128.0, (6, 2), (2, 2)),
+      (200.0, (8, 4), (4, 2)),
+    ]) {
+      final bs = 60 / bpm;
+      StructureShape of(DropLength d, BreakLength b, {bool t = false}) =>
+          StructureShape.of(
+            ZaagOptions(
+              structure: t ? Structure.tight : Structure.built,
+              dropLen: d,
+              breakLen: b,
+            ),
+            bs,
+          );
+      // Auto: today's numbers (Built and Tight).
+      final a = of(DropLength.auto, BreakLength.auto);
+      expect((a.maxDrop, a.breakLen), auto, reason: '$bpm');
+      final at = of(DropLength.auto, BreakLength.auto, t: true);
+      expect((at.maxDrop, at.breakLen), tightAuto, reason: '$bpm tight');
+      final b = 16 * bs;
+      int ev(double sec, int pairs) =>
+          2 * (sec / (2 * b)).round().clamp(1, pairs);
+      expect(of(DropLength.short, BreakLength.auto).maxDrop, ev(20, 4));
+      expect(of(DropLength.long, BreakLength.auto).maxDrop, ev(54, 4));
+      expect(of(DropLength.auto, BreakLength.short).breakLen, ev(12, 2));
+      expect(of(DropLength.auto, BreakLength.long).breakLen, ev(30, 3));
+      // Tight with a long drop is long.
+      expect(of(DropLength.long, BreakLength.auto, t: true).maxDrop, ev(54, 4));
+    }
+  });
+
+  test('pins never move, steps or not, dips and loud plateaus too', () {
     final r = math.Random(11);
     for (var t = 0; t < 500; t++) {
       final n = 8 + r.nextInt(40);
-      final score = [for (var k = 0; k < n; k++) -20.0 + r.nextInt(5) * 3.0];
+      // Steps; a loud plateau with one-block dips (the dip try) after a
+      // quiet intro; the Rechnung blocks.
+      final score = switch (t % 3) {
+        0 => [for (var k = 0; k < n; k++) -20.0 + r.nextInt(5) * 3.0],
+        1 => [
+          for (var k = 0; k < n; k++)
+            k < 4
+                ? -40.0
+                : r.nextInt(6) == 0
+                ? -23.0
+                : -20.0 + r.nextDouble(),
+        ],
+        _ => [for (var k = 0; k < n; k++) rechnungBlocks[k % 28]],
+      };
       final locks = [
         for (var k = 0; k < n; k++) r.nextInt(5) == 0 ? r.nextBool() : null,
       ];
@@ -85,6 +182,41 @@ void main() {
       }
     }
   });
+}
+
+/// A random song as the old-vs-new comparison draws it: every step under
+/// 2 score units, some blocks without kicks, pins on every third case.
+({List<double> score, List<bool> input, List<bool?> locks}) _randomCase(
+  math.Random r,
+  int t,
+) {
+  final n = 8 + r.nextInt(40);
+  var v = -10.0 - r.nextDouble() * 10;
+  final score = <double>[];
+  for (var k = 0; k < n; k++) {
+    score.add(v);
+    v += (r.nextDouble() * 2 - 1) * 1.99; // every step under 2 dB
+  }
+  final input = [for (var k = 0; k < n; k++) r.nextInt(6) != 0];
+  final locks = t % 3 == 0
+      ? [for (var k = 0; k < n; k++) r.nextInt(8) == 0 ? r.nextBool() : null]
+      : const <bool?>[];
+  return (score: score, input: input, locks: locks);
+}
+
+/// Kickless spans `[g0, g1)` between two kick runs.
+List<({int g0, int g1})> _breaks(List<bool> on) {
+  final out = <({int g0, int g1})>[];
+  for (var g = 1; g < on.length; g++) {
+    if (on[g] || !on[g - 1]) continue;
+    var e = g;
+    while (e < on.length && !on[e]) {
+      e++;
+    }
+    if (e < on.length) out.add((g0: g, g1: e));
+    g = e;
+  }
+  return out;
 }
 
 // The arrangement as it was before section changes counted, frozen for

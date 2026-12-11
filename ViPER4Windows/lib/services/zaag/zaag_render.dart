@@ -1433,16 +1433,79 @@ class StructureShape {
     int ev(double sec, int maxPairs) =>
         2 * (sec / (2 * b)).round().clamp(1, maxPairs);
     final tight = o.structure == Structure.tight;
-    final maxDrop = ev(tight ? 20 : 38, 4);
+    // Drop and break length options: Auto follows Structure.
+    final maxDrop = ev(switch (o.dropLen) {
+      DropLength.short => 20,
+      DropLength.long => 54,
+      DropLength.auto => tight ? 20 : 38,
+    }, 4);
     return StructureShape(
       intro: ev(20, 2),
       maxDrop: maxDrop,
       minDrop: math.min(maxDrop, 2 * (16 / (2 * b)).ceil()),
-      breakLen: ev(tight ? 12 : 20, 2),
+      breakLen: switch (o.breakLen) {
+        BreakLength.short => ev(12, 2),
+        BreakLength.long => ev(30, 3),
+        BreakLength.auto => ev(tight ? 12 : 20, 2),
+      },
       outro: o.ending == Ending.natural ? (10 / b).round().clamp(1, 2) : 0,
       whole: o.amount == KickAmount.whole,
     );
   }
+}
+
+/// One place a break could go in [arrangeBlocks] step 4: blocks
+/// `[c, c + bl)`, from try [tryNo].
+class _SplitCand {
+  final int c, bl, tryNo;
+  final bool dip;
+
+  /// Today's cost: loudness, distance from the even split, the song's
+  /// own changes.
+  final double base;
+  final double loudPen, anticlimax, tryPen;
+  const _SplitCand({
+    required this.c,
+    required this.bl,
+    required this.tryNo,
+    required this.dip,
+    required this.base,
+    required this.loudPen,
+    required this.anticlimax,
+    required this.tryPen,
+  });
+
+  double get penalty => loudPen + anticlimax;
+  double get full => base + penalty + tryPen;
+}
+
+({double loudPen, double anticlimax}) _splitParts(
+  List<double> score,
+  int c,
+  int bl,
+  double hi,
+) {
+  var sum = 0.0;
+  for (var k = c; k < c + bl; k++) {
+    sum += score[k];
+  }
+  final mean = sum / bl;
+  final next = c + bl + 1 < score.length
+      ? (score[c + bl] + score[c + bl + 1]) / 2
+      : double.negativeInfinity;
+  return (
+    loudPen: 2.0 * math.max(0, mean - (hi - 1.5)),
+    anticlimax: mean >= hi - 4 && mean >= next ? 2.0 : 0.0,
+  );
+}
+
+/// What a break on blocks `[c, c + bl)` costs beyond its loudness: 2 per
+/// score unit over `hi - 1.5` ([hi]: [hiScore]), and 2 more when it is
+/// loud (`hi - 4` and up) and at least as loud as the first two blocks of
+/// the drop after it (an anticlimax: the drop would not hit).
+double splitPenalty(List<double> score, int c, int bl, double hi) {
+  final p = _splitParts(score, c, bl, hi);
+  return p.loudPen + p.anticlimax;
 }
 
 /// Arranges the kick blocks from [chooseKickBlocks] into an edit: a quiet
@@ -1557,9 +1620,12 @@ class StructureShape {
       0 < k && k < n ? (score[k - 1] - score[k]).clamp(0.0, 6.0) : 0.0;
   double changeBonus(int c, int bl) {
     final up = lift(c + bl), down = fall(c);
-    return (up >= 2 ? 0.25 * up : 0.0) + (down >= 2 ? 0.15 * down : 0.0);
+    return (up >= 2 ? 0.6 * up : 0.0) + (down >= 2 ? 0.3 * down : 0.0);
   }
 
+  // Breaks made on the song's own one-block dip before a drop (step 5
+  // leaves them one block long: the build fills them).
+  final dipBreaks = <int>{};
   var i = 0;
   while (i < n) {
     if (!on[i]) {
@@ -1572,17 +1638,24 @@ class StructureShape {
     }
     var start = i;
     while (j - start > s.maxDrop + 1) {
-      int? best;
-      var bestLen = 0;
+      final len = j - start;
       // Full-size drops around a full break, then a short break; a run far
-      // too long for both (over 1.5 drops) still splits, into shorter drops.
-      final tries = [
-        (s.minDrop, s.breakLen),
-        (s.minDrop, 2),
-        if (j - start > 1.5 * s.maxDrop) (2, 2),
-      ];
-      for (final (md, bl) in tries) {
-        final len = j - start;
+      // too long for both (over 1.5 drops) still splits, into shorter
+      // drops. The song's own one-block dip before a lift is a break too,
+      // but only competes when the usual split lands on loud music.
+      final tries = <({int md, int bl, double pen, bool dip})>[];
+      void addTry(int md, int bl, double pen, {bool dip = false}) {
+        if (tries.any((t) => t.md == md && t.bl == bl)) return;
+        tries.add((md: md, bl: bl, pen: pen, dip: dip));
+      }
+
+      addTry(s.minDrop, s.breakLen, 0);
+      addTry(s.minDrop, 2, 0.5);
+      if (len > 1.5 * s.maxDrop) addTry(2, 2, 1.0);
+      addTry(math.max(2, s.minDrop - 1), 1, 0.25, dip: true);
+      final cands = <_SplitCand>[];
+      for (var ti = 0; ti < tries.length; ti++) {
+        final (:md, :bl, :pen, :dip) = tries[ti];
         var m = 1;
         while (m < len && (len - m * bl) / (m + 1) > s.maxDrop + 1) {
           m++;
@@ -1591,41 +1664,76 @@ class StructureShape {
           md,
           s.maxDrop,
         );
-        double? bestCost;
         final top = math.min(start + s.maxDrop, j - md - bl);
-        for (var c = start + md; c <= top; c += 2) {
+        for (var c = start + md; c <= top; c += dip ? 1 : 2) {
           var pinned = false;
           for (var k = c; k < c + bl; k++) {
             if (fixed(k)) pinned = true;
           }
           if (pinned) continue;
+          if (dip && !(fall(c) >= 1.5 && lift(c + 1) >= 2)) continue;
           var sum = 0.0;
           for (var k = c; k < c + bl; k++) {
             sum += score[k];
           }
-          final cost =
-              (sum / bl * 2).round() / 2 +
-              1.5 * (c - (start + d)).abs() / 2 -
-              changeBonus(c, bl);
-          if (bestCost == null || cost <= bestCost) {
-            bestCost = cost;
-            best = c;
-            bestLen = bl;
-          }
+          final parts = _splitParts(score, c, bl, hi);
+          cands.add(
+            _SplitCand(
+              c: c,
+              bl: bl,
+              tryNo: ti,
+              dip: dip,
+              base:
+                  (sum / bl * 2).round() / 2 +
+                  1.5 * (c - (start + d)).abs() / 2 -
+                  changeBonus(c, bl),
+              loudPen: parts.loudPen,
+              anticlimax: parts.anticlimax,
+              tryPen: pen,
+            ),
+          );
         }
-        if (best != null) break;
+      }
+      // Today's split: the first try that fits, its cheapest candidate
+      // (ties to the later block).
+      _SplitCand? best;
+      for (var ti = 0; ti < tries.length && best == null; ti++) {
+        if (tries[ti].dip) continue;
+        for (final x in cands) {
+          if (x.tryNo == ti && (best == null || x.base <= best.base)) best = x;
+        }
       }
       if (best == null) break;
-      setOff(best, best + bestLen);
-      start = best + bestLen;
+      // It lands on loud music (or one louder than the drop after it):
+      // every layout competes, penalties and all (ties: the earlier try,
+      // then the later block).
+      if (best.penalty > 0) {
+        for (final x in cands) {
+          final d = x.full - best!.full;
+          if (d < -1e-9 ||
+              (d.abs() <= 1e-9 && x.tryNo == best.tryNo && x.c > best.c)) {
+            best = x;
+          }
+        }
+      }
+      final pick = best!;
+      setOff(pick.c, pick.c + pick.bl);
+      if (pick.dip) dipBreaks.add(pick.c);
+      start = pick.c + pick.bl;
     }
     i = j;
   }
 
   // 5. A one-block break is too short to breathe: take one more block from
-  //    the drop before it (the next drop keeps its start).
+  //    the drop before it (the next drop keeps its start). The song's own
+  //    dip stays as it is.
   for (var g = 1; g < n - 1; g++) {
-    if (on[g] || !on[g - 1] || !on[g + 1] || fixed(g) || fixed(g - 1)) {
+    if (on[g] ||
+        !on[g - 1] ||
+        !on[g + 1] ||
+        fixed(g) ||
+        fixed(g - 1) ||
+        dipBreaks.contains(g)) {
       continue;
     }
     var r0 = g - 1;
