@@ -635,8 +635,9 @@ void main() {
       expect(c.shownBuild, BuildStyle.auto);
       c.redo();
       expect(c.shownBuild, BuildStyle.dive);
-      // Nothing to say until the planner names its builds.
-      expect(c.autoBuild, isNull);
+      // The planner names the build it picked for this drop.
+      expect(c.autoBuild, isNotNull);
+      expect(c.autoBuild, isNot(BuildStyle.auto));
       c.dispose();
     });
 

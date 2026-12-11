@@ -112,7 +112,7 @@ void main() {
       for (final song in songs!.split('|')) {
         final name = song.split(RegExp(r'[\\/]')).last;
         final out =
-            '$outDir\\${name.replaceAll(RegExp(r'\.[^.]+$'), '')} (${Platform.environment['ZAAG_PRESET'] ?? '$mode, $feel'}).mp3';
+            '$outDir\\${name.replaceAll(RegExp(r'\.[^.]+$'), '')} (${Platform.environment['ZAAG_PRESET'] ?? '$mode, $feel'}${Platform.environment['ZAAG_GROOVE'] == null ? '' : ', ${Platform.environment['ZAAG_GROOVE']}'}${Platform.environment['ZAAG_RATIO'] == null ? '' : ', ${Platform.environment['ZAAG_RATIO']}'}).mp3';
         final o = ZaagOptions(
           amount: KickAmount.values.firstWhere((a) => a.name == mode),
           feel: TempoFeel.values.firstWhere((f) => f.name == feel),
@@ -123,6 +123,16 @@ void main() {
         }
         final vocals = Platform.environment['ZAAG_VOCALS'];
         if (vocals != null) o.vocalDb = double.parse(vocals);
+        // Optional: ZAAG_GROOVE (a Groove name), ZAAG_RATIO (a TempoRatio
+        // name), applied after the preset.
+        final groove = Platform.environment['ZAAG_GROOVE'];
+        if (groove != null) {
+          o.groove = Groove.values.firstWhere((g) => g.name == groove);
+        }
+        final ratio = Platform.environment['ZAAG_RATIO'];
+        if (ratio != null) {
+          o.ratio = TempoRatio.values.firstWhere((t) => t.name == ratio);
+        }
         if (Platform.environment['ZAAG_PLAIN'] == '1') {
           o
             ..variety = KickVariety.one
