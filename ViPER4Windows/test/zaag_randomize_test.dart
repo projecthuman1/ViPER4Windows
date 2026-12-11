@@ -166,7 +166,8 @@ void _expectNotesTrue(
       } else if (bit == 'half-time break in the middle') {
         expect(
           plan.breakdowns.any(
-            (d) => d.start >= secs[si].start - eps && d.end <= secs[si].end + eps,
+            (d) =>
+                d.start >= secs[si].start - eps && d.end <= secs[si].end + eps,
           ),
           isTrue,
           reason: b,
@@ -226,7 +227,8 @@ void _expectSane(ZaagPlan plan, Analysis a, ZaagOptions o, String why) {
     final sp = plan.scriptParts[si];
     final ps = plan.script.part(si);
     final bars = stopBarsIn(plan, a, secs[si]);
-    final at = '$why part $si (${sp.bars} bars): stops $bars, '
+    final at =
+        '$why part $si (${sp.bars} bars): stops $bars, '
         'script ${ps.key}';
     if (o.pauses == Pauses.off) {
       expect(bars, isEmpty, reason: at);
@@ -273,31 +275,27 @@ void _expectSane(ZaagPlan plan, Analysis a, ZaagOptions o, String why) {
 }
 
 void main() {
-  test(
-    'every style, every song, takes 1-16 at Some and Lots',
-    () {
-      var plans = 0;
-      for (final s in goldenSongs.entries) {
-        for (final p in zaagPresets) {
-          for (final level in [Randomize.some, Randomize.lots]) {
-            final o = preset(p.name, randomize: level);
-            final a = _scaled(s.value, o);
-            for (var t = 1; t <= 16; t++) {
-              final why = '${s.key} ${p.name} ${level.name} take $t';
-              final plan = planFor(s.value, o, take: t);
-              expect(plan.script.isNone, isFalse, reason: why);
-              final key = planKey(plan);
-              expect(planKey(planFor(s.value, o, take: t)), key, reason: why);
-              _expectSane(plan, a, o, why);
-              plans++;
-            }
+  test('every style, every song, takes 1-16 at Some and Lots', () {
+    var plans = 0;
+    for (final s in goldenSongs.entries) {
+      for (final p in zaagPresets) {
+        for (final level in [Randomize.some, Randomize.lots]) {
+          final o = preset(p.name, randomize: level);
+          final a = _scaled(s.value, o);
+          for (var t = 1; t <= 16; t++) {
+            final why = '${s.key} ${p.name} ${level.name} take $t';
+            final plan = planFor(s.value, o, take: t);
+            expect(plan.script.isNone, isFalse, reason: why);
+            final key = planKey(plan);
+            expect(planKey(planFor(s.value, o, take: t)), key, reason: why);
+            _expectSane(plan, a, o, why);
+            plans++;
           }
         }
       }
-      expect(plans, 3 * zaagPresets.length * 2 * 16);
-    },
-    timeout: const Timeout(Duration(minutes: 3)),
-  );
+    }
+    expect(plans, 3 * zaagPresets.length * 2 * 16);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('Structure off never randomizes', () {
     for (final s in goldenSongs.entries) {
