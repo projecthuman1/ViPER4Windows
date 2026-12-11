@@ -1,6 +1,5 @@
 // The style card's newer controls: Groove and Kick ratio in Fine-tune, and
 // the user's own saved styles.
-import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,10 +7,12 @@ import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
+import 'zaag_plan_checks.dart' show zaagTempDir;
+
 void main() {
   // Never read or write the real settings or the user's library.
   setUpAll(() {
-    final d = Directory.systemTemp.createTempSync('zaag_page_style_');
+    final d = zaagTempDir('zaag_page_style_');
     ZaagService.instance
       ..settingsPath = '${d.path}/zaag.json'
       ..libraryDir = '${d.path}/library'

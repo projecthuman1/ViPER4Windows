@@ -11,6 +11,7 @@ import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 import 'zaag_analysis_test.dart' show fourOnTheFloor;
+import 'zaag_plan_checks.dart' show zaagTempDir;
 
 ZaagOptions _preset(String name) {
   final o = ZaagOptions();
@@ -33,7 +34,7 @@ void main() {
   // Never read or write the real settings or the user's library.
   late Directory tmp;
   setUpAll(() {
-    tmp = Directory.systemTemp.createTempSync('zaag_heard_');
+    tmp = zaagTempDir('zaag_heard_');
     ZaagService.instance
       ..settingsPath = '${tmp.path}/zaag.json'
       ..libraryDir = '${tmp.path}/library'

@@ -20,7 +20,7 @@ ZaagOptions _preset(String name) {
 void main() {
   // Never read or write the real settings or the user's library.
   setUpAll(() {
-    final d = Directory.systemTemp.createTempSync('zaag_style_state_');
+    final d = zaagTempDir('zaag_style_state_');
     ZaagService.instance
       ..settingsPath = '${d.path}/zaag.json'
       ..libraryDir = '${d.path}/library'
@@ -43,6 +43,87 @@ void main() {
       for (final q in zaagPresets) {
         if (q != p) expect(presetMatches(q, o), isFalse, reason: q.name);
       }
+    }
+  });
+
+  test('settings saved before 2.15 (no arrangement keys) match their style', () {
+    const newKeys = [
+      'randomize',
+      'intro',
+      'opener',
+      'buildStyle',
+      'dropLen',
+      'breakLen',
+      'stopAmount',
+    ];
+    final setsLengths = <String>[];
+    for (final p in zaagPresets) {
+      final j = _preset(p.name).toJson();
+      for (final k in newKeys) {
+        j.remove(k);
+      }
+      final old = ZaagOptions.fromJson(jsonDecode(jsonEncode(j)) as Map);
+      // Two of the new styles set a drop or break length (they came after
+      // these keys, so no old file has them without the keys).
+      if (!presetMatches(p, old)) {
+        setsLengths.add(p.name);
+        continue;
+      }
+      final s = styleStateOf(old, const []);
+      expect((s.base, s.modified), (p.name, false), reason: p.name);
+    }
+    expect(setsLengths, ['Euphoric hardstyle', 'Tekk bounce']);
+  });
+
+  test('every saved option reads as one change from its style', () {
+    final base = _preset('Uptempo');
+    // A different value for each saved key (the tempo keys are one change,
+    // the style's name none).
+    final change = <String, void Function(ZaagOptions)>{
+      'feel': (o) => o.feel = TempoFeel.half,
+      'pitchWithSpeed': (o) => o.pitchWithSpeed = true,
+      'amount': (o) => o.amount = KickAmount.whole,
+      'kickDb': (o) => o.kickDb = 3,
+      'sidechain': (o) => o.sidechain = 0.2,
+      'builds': (o) => o.builds = false,
+      'dropStops': (o) => o.dropStops = false,
+      'followChords': (o) => o.followChords = false,
+      'variety': (o) => o.variety = KickVariety.one,
+      'fills': (o) => o.fills = Fills.lots,
+      'pattern': (o) => o.pattern = KickPattern.gallop,
+      'ending': (o) => o.ending = Ending.fade,
+      'variation': (o) => o.variation = Variation.wild,
+      'vocalDb': (o) => o.vocalDb = 7,
+      'kicks': (o) => o.kicks = KickKind.tekk,
+      'structure': (o) => o.structure = Structure.tight,
+      'pauses': (o) => o.pauses = Pauses.chops,
+      'tone': (o) => o.tone = KickTone.dark,
+      'groove': (o) => o.groove = Groove.broken,
+      'ratio': (o) => o.ratio = TempoRatio.related,
+      'switchUp': (o) => o.switchUp = true,
+      'randomize': (o) => o.randomize = Randomize.off,
+      'intro': (o) => o.intro = IntroStyle.kicks,
+      'opener': (o) => o.opener = DropOpen.filtered,
+      'buildStyle': (o) => o.buildStyle = BuildStyle.climb,
+      'dropLen': (o) => o.dropLen = DropLength.long,
+      'breakLen': (o) => o.breakLen = BreakLength.short,
+      'stopAmount': (o) => o.stopAmount = StopAmount.fewer,
+    };
+    expect(
+      change.keys.toSet(),
+      base.toJson().keys.toSet().difference({
+        'targetBpm',
+        'minBpm',
+        'maxBpm',
+        'style',
+      }),
+      reason: 'a saved option without a change here',
+    );
+    final p = presetNamed('Uptempo')!;
+    for (final e in change.entries) {
+      final o = ZaagOptions.fromJson(base.toJson());
+      e.value(o);
+      expect(presetDiff(o, p), hasLength(1), reason: e.key);
     }
   });
 
