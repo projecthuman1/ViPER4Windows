@@ -539,10 +539,11 @@ List<(double, int)> percPositions(List<int> steps, int bar, int perBar) => [
 ///   part) and a conga fill in every 4th bar that chops (if the take's
 ///   extras are on).
 /// - Before the first drop the snare enters [PercScript.introBars] bars
-///   early, alone, at the kick-free level; before a later drop it may
-///   tease for [PercScript.breakTease] bars. The bar before the drop's
-///   lead-in stays silent (with a lead-in of a bar or less, the last bar
-///   before the drop).
+///   early, alone (at the kick-free level unless a kick tease plays
+///   there); before a later drop it may tease for [PercScript.breakTease]
+///   bars. The bar before the drop's lead-in stays silent (with a lead-in
+///   of a bar or less, the last bar before the drop): after a long build
+///   the snare enters that many bars before the build, not the drop.
 /// - No hit within about a 32nd of a kick bar of a kick (inside a roll or
 ///   stutter: within 25 ms), in a silent gap (a pause that cuts the music,
 ///   a breath) or after [endTime]. Each hit rings until the next of its
@@ -563,7 +564,7 @@ PercPlan planPerc({
   required bool randomized,
 }) {
   final snareHz = snarePitch(keyRoot);
-  final out = <({PercHit h, PercPart part, bool drop})>[];
+  final out = <({PercHit h, PercPart part})>[];
   final bars = <Section>[];
   for (final part in parts) {
     if (part.mode == Percussion.off) continue;
@@ -589,7 +590,6 @@ PercPlan planPerc({
       out.add((
         h: PercHit(t, gain, v, pitchHz: v == PercVoice.snare ? snareHz : hz),
         part: part,
-        drop: drop,
       ));
     }
 
@@ -601,7 +601,9 @@ PercPlan planPerc({
       final t1 = beatTime(barBeat + 4.0);
       final last = t1 >= cut;
       final r = bar % 4;
-      if (part.perBar == 4) bars.add(Section(t0, math.min(t1, part.end)));
+      // Whole bars only: the detection folds each into 16 equal steps, so
+      // a part ending mid-bar would smear its last one over the grid.
+      if (part.perBar == 4 && t1 <= part.end + 1e-3) bars.add(Section(t0, t1));
       for (final (p, _) in percPositions(dembowSteps, bar, part.perBar)) {
         add(barBeat + p * 4, PercVoice.snare, 1, true);
       }
@@ -648,7 +650,9 @@ PercPlan planPerc({
           final pos = barBeat + p * 4;
           final t = beatTime(pos);
           if (t < 0 || t < part.prevEnd + 1e-3) continue;
-          add(pos, PercVoice.snare, kPercFreeGain, false);
+          // Plain level here: it comes up below where no kick is near (the
+          // usual case; not over an intro's or a break's kick tease).
+          add(pos, PercVoice.snare, 1, false);
         }
       }
     }
@@ -701,10 +705,12 @@ PercPlan planPerc({
       if ((k.t - t).abs() < clear) clash = true;
     }
     if (clash) continue;
-    if (c.drop && h.voice == PercVoice.snare) {
+    if (h.voice == PercVoice.snare) {
       // The kicks are out here: none starts from 0.8 of a kick beat
       // before to just over half one after, or the last one has stopped
-      // ringing (a stop chokes it, a chop gates it).
+      // ringing (a stop chokes it, a chop gates it). In a drop that is a
+      // stop or a chop; before one, the intro or a break (unless a kick
+      // tease plays there: then the snare sits under it as in a drop).
       final lonely =
           (prev == null || t - prev.t > 0.8 * kb) &&
           (next == null || next.t - t > 0.55 * kb);
@@ -718,12 +724,14 @@ PercPlan planPerc({
     return c != 0 ? c : x.voice.index.compareTo(y.voice.index);
   });
   // One hit per voice and moment (two parts' cells can meet at an edge).
+  // (Sorted by time: only the last few kept can be that close.)
   final kept = <PercHit>[];
   for (final h in hits) {
-    if (kept.any((k) => k.voice == h.voice && (k.t - h.t).abs() < 0.001)) {
-      continue;
+    var twin = false;
+    for (var j = kept.length - 1; j >= 0 && h.t - kept[j].t < 0.001; j--) {
+      if (kept[j].voice == h.voice) twin = true;
     }
-    kept.add(h);
+    if (!twin) kept.add(h);
   }
   // Round robin per voice, and each hit rings until the next of its voice
   // (at most 0.25 s), a silent gap or the end.
@@ -908,6 +916,34 @@ Float32List buildPercTrack(
     track[2 * i + 1] = hr.run(track[2 * i + 1]);
   }
   return track;
+}
+
+/// Runs the music's low-pass [ramps] over the percussion [track] in place,
+/// the way renderZaag runs them over the song: two one-pole sections at
+/// the ramp's cutoff, starting from the signal itself, fading back to the
+/// open sound over the ramp's last fifth. Outside the ramps it is left
+/// as it is.
+void percLowPass(Float32List track, int sr, List<FilterRamp> ramps) {
+  if (ramps.isEmpty) return;
+  final frames = track.length ~/ 2;
+  for (final r in ramps) {
+    final a = math.max(0, (r.start * sr).ceil());
+    final b = math.min(frames, (r.end * sr).ceil());
+    if (b <= a) continue;
+    final y = [for (var c = 0; c < 4; c++) track[2 * a + c % 2].toDouble()];
+    for (var i = a; i < b; i++) {
+      final t = i / sr;
+      final fc = math.min(r.hzAt(t), 0.45 * sr);
+      final k = 1 - math.exp(-2 * math.pi * fc / sr);
+      final open = ((r.progress(t) - 0.8) / 0.2).clamp(0.0, 1.0);
+      for (var c = 0; c < 2; c++) {
+        final v = track[2 * i + c].toDouble();
+        y[c] += k * (v - y[c]);
+        y[2 + c] += k * (y[c] - y[2 + c]);
+        track[2 * i + c] = y[2 + c] * (1 - open) + v * open;
+      }
+    }
+  }
 }
 
 /// Mean power (dB) of the first [len] seconds of [stereo] (an RMS level).

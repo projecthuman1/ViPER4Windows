@@ -336,6 +336,50 @@ void main() {
       }
     });
 
+    test('a low-pass ramp muffles the snare as it muffles the music', () {
+      // Snares at 0.5 s (cutoff about 700 Hz), 3.7 s (opening back up) and
+      // 4.5 s (after the ramp) under a 400 Hz -> 20 kHz ramp over 0-4 s.
+      const ramp = FilterRamp(0, 4, lowPass: true, fromHz: 400, toHz: 20000);
+      final s = dembowSnare(0);
+      final frames = 5 * _sr;
+      Float32List track() {
+        final x = Float32List(2 * frames);
+        for (final t in const [0.5, 3.7, 4.5]) {
+          final a = (t * _sr).round();
+          x.setRange(2 * a, 2 * a + s.length, s);
+        }
+        return x;
+      }
+
+      final dry = track(), wet = track();
+      percLowPass(wet, _sr, const [ramp]);
+      double top(Float32List x, double t) {
+        final a = (t * _sr).round();
+        final m = Float64List.fromList([
+          for (var i = a; i < a + (0.08 * _sr).round(); i++) x[2 * i],
+        ]);
+        final p = _power(m);
+        final n = p.length * 2;
+        var e = 0.0;
+        for (var b = (2000 * n / _sr).round(); b < p.length; b++) {
+          e += p[b];
+        }
+        return 10 * math.log(e + 1e-30) / math.ln10;
+      }
+
+      expect(top(wet, 0.5) - top(dry, 0.5), lessThan(-15));
+      expect(top(wet, 3.7) - top(dry, 3.7), inInclusiveRange(-3, 0.5));
+      expect(top(wet, 4.5), closeTo(top(dry, 4.5), 1e-6));
+      for (var i = 0; i < wet.length; i += 2) {
+        expect(wet[i], wet[i + 1]);
+        expect(wet[i].isFinite, isTrue);
+      }
+      // No ramps: untouched.
+      final same = track();
+      percLowPass(same, _sr, const []);
+      expect(same, dry);
+    });
+
     test('the kit caches and tunes', () {
       final kit = percKit();
       const h = PercHit(0, 1, PercVoice.conga, pitchHz: 220);
@@ -561,6 +605,127 @@ void main() {
       expect(congas, greaterThan(0));
     });
 
+    test('3:2 and two kicks a beat: the cell on the kick grid, clear of the '
+        'kicks, never in the drop\'s last half beat', () {
+      // (song BPM, style, ratio, kick beats per song bar)
+      final cases = [
+        (110.0, 'Slowtempo', TempoRatio.triplet, 6),
+        (128.04, 'Uptempo', TempoRatio.triplet, 6),
+        (100.0, 'Uptempo', TempoRatio.classic, 8),
+        (110.0, 'Slowtempo', TempoRatio.classic, 4),
+      ];
+      for (final (bpm, name, ratio, perBar) in cases) {
+        final a = steadySong(bpm, [
+          for (var b = 0; b < 16; b++) -34.0,
+          for (var b = 0; b < 32; b++) -10.0,
+          for (var b = 0; b < 8; b++) -34.0,
+          for (var b = 0; b < 21; b++) -10.0, // ends mid-phrase
+        ]);
+        for (final take in [0, 1, 2]) {
+          final o = preset(name, randomize: Randomize.some)
+            ..ratio = ratio
+            ..perc = Percussion.full;
+          final plan = planFor(a, o, take: take);
+          final why = '$name $bpm $ratio take $take';
+          expect(
+            plan.barSec / plan.kickBeat,
+            closeTo(perBar.toDouble(), 1e-6),
+            reason: why,
+          );
+          expect(expectPercSane(plan, why), greaterThan(50), reason: why);
+          final kb = plan.kickBeat;
+          var snares = 0;
+          for (final sec in plan.kickSections) {
+            for (final h in plan.perc) {
+              if (h.t < sec.start || h.t >= sec.end) continue;
+              final at = '$why ${h.voice.name} at ${h.t}';
+              // On a kick-grid 16th, counted from the part's first bar.
+              expect(onKickGrid(h.t, sec.start, kb), isTrue, reason: at);
+              expect(h.t, lessThan(sec.end - kb * 0.5 + 1e-6), reason: at);
+              if (h.voice != PercVoice.snare) continue;
+              final step = ((h.t - sec.start) / (kb / 4)).round() % 16;
+              expect(dembowSteps, contains(step), reason: at);
+              snares++;
+            }
+          }
+          // Most of the cell plays (only kick-adjacent steps drop out).
+          final bars = plan.kickSections.fold(
+            0.0,
+            (n, s) => n + (s.end - s.start) / (4 * kb),
+          );
+          expect(snares, greaterThan(bars * 4 * 0.6), reason: why);
+        }
+      }
+    });
+
+    test('the drop bars the detection folds are whole song bars', () {
+      // The second drop ends 3 beats into a bar (the song does).
+      final a = steadySong(110, [
+        for (var b = 0; b < 16; b++) -34.0,
+        for (var b = 0; b < 32; b++) -10.0,
+        for (var b = 0; b < 8; b++) -34.0,
+        for (var b = 0; b < 22; b++) -10.0,
+      ]);
+      final short = Analysis(
+        bpm: a.bpm,
+        beats: a.beats.sublist(0, a.beats.length - 5),
+        downbeat: 0,
+        key: a.key,
+        barDb: a.barDb,
+        barLowDb: a.barDb,
+        duration: a.beats[a.beats.length - 5],
+      );
+      final plan = planFor(short, _latin(Percussion.dembow));
+      expect(plan.percBars.length, greaterThan(30));
+      for (final b in plan.percBars) {
+        expect(b.end - b.start, closeTo(plan.barSec, 1e-6), reason: '$b');
+        expect(
+          plan.kickSections.any(
+            (s) => b.start >= s.start - 1e-6 && b.end <= s.end + 1e-3,
+          ),
+          isTrue,
+          reason: '$b',
+        );
+      }
+    });
+
+    test('a kick tease under the intro: the snare stays at its plain level '
+        'there, and comes up where it plays alone', () {
+      var under = 0, alone = 0;
+      for (final (a, name, intro, take) in [
+        for (final a in [_song(), rechnungSong()])
+          for (final name in ['Slowtempo', 'Hardstyle'])
+            for (final intro in [IntroStyle.kicks, IntroStyle.clean])
+              for (var take = 0; take < 4; take++) (a, name, intro, take),
+      ]) {
+        final o = preset(name, randomize: Randomize.lots)
+          ..intro = intro
+          ..perc = Percussion.dembow;
+        final plan = planFor(a, o, take: take);
+        expectPercSane(plan, '$intro $name take $take');
+        final kb = plan.kickBeat;
+        final first = plan.kickSections.first.start;
+        for (final h in plan.perc.where((h) => h.t < first)) {
+          // A kick tease beat just before it or a kick right after.
+          final near = plan.hits.any(
+            (k) =>
+                (h.t - k.t > 0 && h.t - k.t <= 0.8 * kb) ||
+                (k.t - h.t >= 0 && k.t - h.t <= 0.55 * kb),
+          );
+          final at = '$name take $take at ${h.t}';
+          if (near) {
+            under++;
+            expect(h.gain, closeTo(1, 1e-9), reason: at);
+          } else {
+            alone++;
+            expect(h.gain, closeTo(kPercFreeGain, 1e-9), reason: at);
+          }
+        }
+      }
+      expect(under, greaterThan(0));
+      expect(alone, greaterThan(0));
+    });
+
     test('perc dice never move the riffs: every style, every take', () {
       final a = rechnungSong();
       for (final name in ['Uptempo', 'Hard', 'Terror', 'Slowtempo']) {
@@ -652,6 +817,54 @@ void main() {
           for (final s in const [1, 9]) b.start + (b.end - b.start) * s / 16,
       ];
       expect(rise(others), lessThan(up - 2.5));
+    });
+
+    test('3:2 and two kicks a beat render clean, the snare on its steps', () {
+      final a = steadySong(100, [
+        for (var b = 0; b < 8; b++) -34.0,
+        for (var b = 0; b < 16; b++) -10.0,
+        for (var b = 0; b < 8; b++) -34.0,
+        for (var b = 0; b < 13; b++) -10.0,
+      ]);
+      for (final (name, ratio) in [
+        ('Slowtempo', TempoRatio.triplet),
+        ('Uptempo', TempoRatio.classic),
+      ]) {
+        final o = preset(name)
+          ..ratio = ratio
+          ..perc = Percussion.full;
+        final plan = planFor(a, o);
+        expect(plan.perc, isNotEmpty, reason: name);
+        final dry = _music(a, sr);
+        final without = Float32List.fromList(dry);
+        renderZaag(without, sr, plan, (_) => _kick(sr), o);
+        final withP = Float32List.fromList(dry);
+        final s = renderZaag(
+          withP,
+          sr,
+          plan,
+          (_) => _kick(sr),
+          o,
+          percFor: percKit(sr: sr),
+        );
+        expect(s.percHits, plan.perc.length, reason: name);
+        expect(withP.every((v) => v.isFinite && v.abs() <= 1), isTrue);
+        final snares = [
+          for (final h in plan.perc)
+            if (h.voice == PercVoice.snare &&
+                plan.kickSections.any((s) => h.t > s.start && h.t < s.end))
+              h.t,
+        ];
+        expect(snares, isNotEmpty, reason: name);
+        // (Two kicks a beat leave the snare less room than one: the kicks'
+        // own top rings under more of it.)
+        expect(
+          _bandAt(withP, sr, snares, len: 0.04) -
+              _bandAt(without, sr, snares, len: 0.04),
+          greaterThan(2),
+          reason: name,
+        );
+      }
     });
 
     test('without a kit the percussion plan changes nothing', () {

@@ -558,6 +558,8 @@ void main() {
       c.setPartPattern(KickPattern.gallop);
       c.setPartFills(Fills.off);
       c.setPartGroove(Groove.syncopated);
+      c.setPartPerc(Percussion.full);
+      expect(c.shownRun.perc, Percussion.full);
       for (var i = 0; i < 20; i++) {
         c.nudgePartKickDb(1);
       }
@@ -568,15 +570,17 @@ void main() {
         'f': 'off',
         'g': 'syncopated',
         'db': 6,
+        'pc': 'full',
       });
       c.resetPartSound();
       expect(c.edits.isEmpty, isTrue);
       expect(c.unheard, 0);
       c.undo();
       expect(c.shownRun.kickDb, 6);
-      // 6 level steps, groove, fills, pattern and the style: no-ops were
-      // never recorded.
-      for (var i = 0; i < 10; i++) {
+      expect(c.shownRun.perc, Percussion.full);
+      // 6 level steps, percussion, groove, fills, pattern and the style:
+      // no-ops were never recorded.
+      for (var i = 0; i < 11; i++) {
         c.undo();
       }
       expect(c.canUndo, isFalse);

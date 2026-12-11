@@ -171,7 +171,8 @@ String planKey(ZaagPlan p) {
 /// 20 ms of a kick; nothing in a silent gap (a pause that cuts the music, a
 /// breath) or after the end; in the kick parts, or a snare-only lead-in of
 /// at most [maxLeadBars] bars (the intro, a break tease) that stays out of
-/// the bar right before the drop. Returns how many hits it checked.
+/// the bar right before the drop's lead-in. Returns how many hits it
+/// checked.
 int expectPercSane(ZaagPlan p, String why, {int maxLeadBars = 8}) {
   final hits = p.perc;
   for (var i = 0; i < hits.length; i++) {
@@ -202,18 +203,56 @@ int expectPercSane(ZaagPlan p, String why, {int maxLeadBars = 8}) {
     if (p.endTime != null) expect(h.t, lessThan(p.endTime!), reason: at);
     final inPart = p.kickSections.any((s) => h.t >= s.start && h.t < s.end);
     if (inPart) continue;
-    // A lead-in: snares only, before a drop, not in the bar right before
-    // it, at most [maxLeadBars] bars ahead.
+    // A lead-in: snares only, before a drop, out of the bar right before
+    // the drop's own lead-in (its build, silent gap or pickups), at most
+    // [maxLeadBars] bars ahead of that.
     expect(h.voice, PercVoice.snare, reason: '$at outside the kick parts');
     final next = p.kickSections
         .where((s) => s.start > h.t)
         .map((s) => s.start)
         .fold(double.infinity, math.min);
     expect(next.isFinite, isTrue, reason: '$at after the last kick part');
-    expect(next - h.t, greaterThan(p.barSec * 0.95), reason: at);
-    expect(next - h.t, lessThan(p.barSec * (maxLeadBars + 6)), reason: at);
+    // The silent bar: the one before the lead-in, or with a lead-in of a
+    // bar or less the drop's last.
+    final lead = _leadIn(p, next);
+    final silent = (next - lead <= p.barSec + 1e-3 ? next : lead) - p.barSec;
+    expect(
+      h.t,
+      lessThan(silent + 1e-3),
+      reason: '$at in the silent bar before ${lead.toStringAsFixed(3)}',
+    );
+    expect(lead - h.t, lessThan(p.barSec * (maxLeadBars + 1)), reason: at);
   }
   return hits.length;
+}
+
+/// Where the lead-in into the kick part starting at [start] begins: its
+/// build or sweep, a silent gap before it, or the first kick after the
+/// part before it that is not a tease ([start] when there is none).
+double _leadIn(ZaagPlan p, double start) {
+  final prevEnd = p.kickSections
+      .where((s) => s.end <= start + 1e-3 && s.start < start - 1e-3)
+      .map((s) => s.end)
+      .fold(0.0, math.max);
+  var lead = start;
+  for (final b in [...p.builds, ...p.sweeps]) {
+    if ((b.end - start).abs() < 0.05 && b.start > prevEnd) {
+      lead = math.min(lead, b.start);
+    }
+  }
+  for (final s in p.pauses) {
+    if (s.cutMusic && s.start > prevEnd && s.end <= start + 1e-3) {
+      lead = math.min(lead, s.start);
+    }
+  }
+  for (final k in p.hits) {
+    if (k.t > prevEnd + 1e-3 &&
+        k.t < lead &&
+        !p.teases.any((s) => k.t >= s.start - 1e-3 && k.t < s.end)) {
+      lead = k.t;
+    }
+  }
+  return lead;
 }
 
 /// FNV-1a, 64 bit, over the UTF-16 code units, as 16 hex digits.

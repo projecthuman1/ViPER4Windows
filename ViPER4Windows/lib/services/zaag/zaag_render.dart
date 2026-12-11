@@ -5977,6 +5977,32 @@ RenderStats renderZaag(
             ) -
             _spansDb(music, bassOn, bassBand, mid: true, pre: settle)
       : 0.0;
+  // The level the percussion is set against: a kick hit's first 60 ms
+  // (the probes, else every full hit), as the level match left them. Read
+  // before the editor's per-part kick levels, so turning one drop's kicks
+  // up or down doesn't move the percussion anywhere.
+  var kick60 = -20.0;
+  if (percEnv != null) {
+    final kickHits = probes.isNotEmpty
+        ? probes
+        : [
+            for (final h in hits)
+              if (h.gain >= 0.5) h.t,
+          ];
+    var p = 0.0;
+    var n = 0;
+    final w = (0.06 * sr).round();
+    for (final t in kickHits) {
+      final a = (t * sr).round();
+      for (var i = math.max(0, a); i < math.min(frames, a + w); i++) {
+        final l = kickTrack[2 * i] * kickGain;
+        final r = kickTrack[2 * i + 1] * kickGain;
+        p += l * l + r * r;
+        n += 2;
+      }
+    }
+    if (n > 0 && p > 0) kick60 = 10 * math.log(p / n) / math.ln10;
+  }
   // The editor's per-part kick levels go on only now: the level match and
   // the rules above measured the kicks without them, so a part turned up
   // or down moves by just that and the other parts stay as they were.
@@ -5997,32 +6023,24 @@ RenderStats renderZaag(
       sr,
       snareDb: songDembow ? kSongDembowCutDb : 0,
     );
-    // The kick hits as they play now (the probes, else every full hit).
-    final kickHits = probes.isNotEmpty
-        ? probes
-        : [
-            for (final h in hits)
-              if (h.gain >= 0.5) h.t,
-          ];
-    var p = 0.0;
-    var n = 0;
-    final w = (0.06 * sr).round();
-    for (final t in kickHits) {
-      final a = (t * sr).round();
-      for (var i = math.max(0, a); i < math.min(frames, a + w); i++) {
-        final l = kickTrack[2 * i] * kickGain;
-        final r = kickTrack[2 * i + 1] * kickGain;
-        p += l * l + r * r;
-        n += 2;
-      }
-    }
+    // A plain snare hit (the plan's own, tuned; a plan whose snares all
+    // sit on kicks, like the dembow kick pattern's, still sets the level
+    // by a snare, so its fills keep their place under the kicks).
     final snare = plan.perc.firstWhere(
       (h) => h.voice == PercVoice.snare,
-      orElse: () => plan.perc.first,
+      orElse: () => const PercHit(0, 1, PercVoice.snare),
     );
-    final kick60 = n == 0 ? -20.0 : 10 * math.log(p / n + 1e-12) / math.ln10;
     final snare60 = percHitDb(percFor(snare), sr);
     final pg = math.pow(10, (kick60 - 15 + o.percDb - snare60) / 20).toDouble();
+    // A low-pass on the music outside the drops (the filtered intro)
+    // muffles the percussion with it: a bright snare over a muffled intro
+    // would give the drop away. In a drop (a filtered opening, a
+    // breakdown) it stays as clear as the kicks.
+    percLowPass(track, sr, [
+      for (final f in lpRamps)
+        if (!plan.kickSections.any((s) => f.start < s.end && f.end > s.start))
+          f,
+    ]);
     for (var i = 0; i < frames; i++) {
       final g = pg * percEnv[i];
       track[2 * i] *= g;
