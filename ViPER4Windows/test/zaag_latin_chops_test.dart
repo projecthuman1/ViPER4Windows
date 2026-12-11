@@ -1,0 +1,785 @@
+// The Latin chops kick program (Fills.phrase): every 4th bar of a part a
+// chop bar (never the same kind twice in a row), beat-4 events between,
+// full-level rolls, gated kicks that stop about 30 ms before the next
+// hit, octave pickups that never fold down, kicks at least 50 ms apart at
+// every kick ratio, and nothing of it in any other style.
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_script.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
+
+import 'zaag_golden_test.dart' show goldenSongs;
+import 'zaag_plan_checks.dart';
+
+/// A slow Latin zaag style: 110 BPM slow kicks, straight, the program,
+/// subtle (no riffs), some pauses, ending on the last kick.
+ZaagOptions latinStyle({Randomize randomize = Randomize.off}) =>
+    preset('Zaag bounce', randomize: randomize)
+      ..setKickTempo(110)
+      ..minBpm = 100
+      ..maxBpm = 120
+      ..pattern = KickPattern.straight
+      ..fills = Fills.phrase
+      ..sidechain = 0.65
+      ..variation = Variation.subtle
+      ..ending = Ending.lastKick;
+
+/// A steady F minor song at 110 BPM: intro, a long drop, a break, a drop.
+/// The chords move under the beat-4 bars too, so the kick's tail plays
+/// F1 (room for the octave), C2 (a fifth) and C#2 (neither).
+final _bars = [
+  ...List.filled(8, -30.0),
+  ...List.filled(24, -10.0),
+  ...List.filled(8, -28.0),
+  ...List.filled(24, -10.0),
+];
+const _roots = [5, 5, 1, 0, 5, 0, 1, 0, 5, 1, 8, 0];
+final _song = steadySong(
+  110,
+  _bars,
+  key: const SongKey(5, true, 0.8),
+  barRoots: [for (var b = 0; b < _bars.length; b++) _roots[b % 12]],
+);
+
+/// The bar of [a] that [t] falls in (a downbeat belongs to its bar).
+int _barOf(Analysis a, double t) =>
+    ((t - a.beats.first) / (a.beatSec * 4) + 1e-6).floor();
+
+/// Hits of [p] from [from] to [to].
+List<KickHit> _hitsIn(ZaagPlan p, double from, double to) => [
+  for (final h in p.hits)
+    if (h.t >= from - 1e-6 && h.t < to - 1e-6) h,
+];
+
+/// Where hit [h] sits in its bar, in 16ths (0-16).
+double _step(ZaagPlan p, Analysis a, KickHit h) {
+  final bar = _barOf(a, h.t);
+  return (h.t - a.barStart(bar)) / (a.beatSec * 4) * 16;
+}
+
+/// The program's bar kinds per kick part, in bar order ('-' for a plain
+/// bar), from the part's first bar.
+List<List<LatinBar>> _partKinds(ZaagPlan p, Analysis a) => [
+  for (final s in p.kickSections)
+    [
+      for (
+        var bar = _barOf(a, s.start);
+        a.barStart(bar) < s.end - a.beatSec * 0.5;
+        bar++
+      )
+        p.latinBars
+                .where((b) => (b.start - a.barStart(bar)).abs() < 1e-3)
+                .firstOrNull
+                ?.kind ??
+            LatinBar.plain,
+    ],
+];
+
+/// The checks every Latin chops plan passes: gated kicks (each stops at
+/// least [kGateLead] (or half the room) before the next and fades over at
+/// most half its length), at least [kMinKickGap] apart inside the parts,
+/// and nothing sounding in a kick-free span. [why]: the failure reason.
+void _expectGated(ZaagPlan p, String why) {
+  final hits = p.hits;
+  for (var i = 0; i < hits.length; i++) {
+    final h = hits[i];
+    if (h.gate <= 0) continue;
+    final at = '$why: hit at ${h.t.toStringAsFixed(3)}';
+    final next = i + 1 < hits.length ? hits[i + 1].t : double.infinity;
+    final room = next - h.t;
+    expect(h.maxLen, greaterThan(0), reason: at);
+    expect(h.maxLen, lessThanOrEqualTo(h.gate + 1e-9), reason: at);
+    expect(
+      h.maxLen,
+      lessThanOrEqualTo(room - math.min(kGateLead, room / 2) + 1e-9),
+      reason: at,
+    );
+    expect(h.gateFade, lessThanOrEqualTo(h.maxLen / 2 + 1e-9), reason: at);
+    expect(h.gateFade, lessThanOrEqualTo(kEarlyGateFade), reason: at);
+    // Inside the program's parts (builds aside): never two kicks closer
+    // than 50 ms.
+    if (i > 0 && hits[i - 1].gate > 0) {
+      expect(
+        h.t - hits[i - 1].t,
+        greaterThanOrEqualTo(kMinKickGap - 1e-9),
+        reason: at,
+      );
+    }
+  }
+  for (final s in p.kickFree) {
+    for (final h in p.hits) {
+      final sounds = h.t < s.end - 1e-6 && h.t + h.maxLen > s.start + 1e-6;
+      expect(
+        sounds,
+        isFalse,
+        reason:
+            '$why: hit at ${h.t.toStringAsFixed(3)} rings into the '
+            'kick-free span ${s.start.toStringAsFixed(3)}',
+      );
+    }
+  }
+}
+
+void main() {
+  group('the bar plan', () {
+    test('every 4th bar a chop, never the same kind twice in a row', () {
+      for (var seed = 0; seed < 400; seed++) {
+        final bars = 8 + seed % 29;
+        final plan = latinBarPlan(bars, seed * 7919 + 3);
+        final why = 'seed $seed: $plan';
+        expect(plan.length, bars, reason: why);
+        LatinBar? last;
+        for (var bar = 0; bar < bars; bar++) {
+          final k = plan[bar];
+          if (bar == bars - 1) {
+            expect(k, LatinBar.plain, reason: why);
+            continue;
+          }
+          switch (bar % 4) {
+            case 0:
+              expect(
+                [LatinBar.plain, if (bar >= 4) LatinBar.downbeatStutter],
+                contains(k),
+                reason: why,
+              );
+            case 1:
+              expect(
+                [
+                  LatinBar.plain,
+                  LatinBar.pickup,
+                  LatinBar.ghosts,
+                  LatinBar.eighths,
+                  LatinBar.octavePickup,
+                ],
+                contains(k),
+                reason: why,
+              );
+            case 2:
+              expect(
+                [LatinBar.plain, LatinBar.roll, LatinBar.beat3Run],
+                contains(k),
+                reason: why,
+              );
+            case 3:
+              expect(k.isChop, isTrue, reason: why);
+              expect(k, isNot(last), reason: why);
+              last = k;
+          }
+        }
+      }
+    });
+
+    test('the draws come out near their weights', () {
+      final count = <LatinBar, int>{};
+      var r1 = 0, r2 = 0, r0 = 0;
+      for (var seed = 0; seed < 2000; seed++) {
+        final plan = latinBarPlan(33, seed);
+        for (var bar = 0; bar < 32; bar++) {
+          count[plan[bar]] = (count[plan[bar]] ?? 0) + 1;
+          if (bar % 4 == 1) r1++;
+          if (bar % 4 == 2) r2++;
+          if (bar % 4 == 0 && bar >= 4) r0++;
+        }
+      }
+      double share(LatinBar k, int of) => (count[k] ?? 0) / of;
+      // r = 1: 60 % an event, split 35/20/30/15.
+      expect(share(LatinBar.pickup, r1), closeTo(0.60 * 0.35, 0.02));
+      expect(share(LatinBar.ghosts, r1), closeTo(0.60 * 0.20, 0.02));
+      expect(share(LatinBar.eighths, r1), closeTo(0.60 * 0.30, 0.02));
+      expect(share(LatinBar.octavePickup, r1), closeTo(0.60 * 0.15, 0.02));
+      // r = 2: 60 % a roll, 25 % 16ths on beat 3.
+      expect(share(LatinBar.roll, r2), closeTo(0.60, 0.02));
+      expect(share(LatinBar.beat3Run, r2), closeTo(0.25, 0.02));
+      // r = 0 after the first phrase: a stutter one time in 4.
+      expect(share(LatinBar.downbeatStutter, r0), closeTo(0.25, 0.02));
+      // Every chop kind plays, the bar roll most and the stutter least.
+      final chops = [
+        for (final k in LatinBar.values)
+          if (k.isChop) count[k] ?? 0,
+      ];
+      expect(chops.every((c) => c > 0), isTrue);
+      expect(chops.first, greaterThan(chops.last * 2));
+    });
+
+    test('the last bar is plain, or a staccato chop before the last kick', () {
+      for (var seed = 0; seed < 50; seed++) {
+        expect(latinBarPlan(12, seed).last, LatinBar.plain);
+        expect(latinBarPlan(12, seed, endChop: true).last, LatinBar.staccato);
+      }
+    });
+
+    test('a skipped bar is plain and moves no other bar', () {
+      for (var seed = 0; seed < 100; seed++) {
+        final plain = latinBarPlan(16, seed);
+        // A beat-4 bar (r = 1) kept as it is: every other bar stays.
+        final skipped = latinBarPlan(16, seed, skip: (b) => b == 5);
+        expect(skipped[5], LatinBar.plain);
+        for (var b = 0; b < 16; b++) {
+          if (b != 5) expect(skipped[b], plain[b], reason: 'seed $seed bar $b');
+        }
+      }
+    });
+
+    test('the same seed plays the same, other seeds differ', () {
+      final a = latinBarPlan(24, 11);
+      expect(latinBarPlan(24, 11), a);
+      final others = {
+        for (var s = 12; s < 30; s++) latinBarPlan(24, s).join(','),
+      };
+      expect(others.length, greaterThan(12));
+    });
+  });
+
+  group('the bar layout', () {
+    const step = 0.136; // a 16th at 110 BPM
+    final straight = [0.0, 0.25, 0.5, 0.75];
+    double s(double p) => p * 16;
+
+    test('beat-4 events and their gates', () {
+      final pickup = latinBarKicks(LatinBar.pickup, straight, 16, step);
+      expect(pickup.pos.map(s), [0, 4, 8, 15]);
+      expect(pickup.free, [(0.75, 15 / 16)]);
+      expect(pickup.gate[15 / 16], closeTo(step - 0.020, 1e-9));
+
+      final ghosts = latinBarKicks(LatinBar.ghosts, straight, 16, step);
+      expect(ghosts.pos.map(s), [0, 4, 8, 12, 13, 14, 15]);
+      for (var x = 12; x < 16; x++) {
+        expect(ghosts.gain[x / 16], kGhostGain);
+      }
+
+      final eighths = latinBarKicks(LatinBar.eighths, straight, 16, step);
+      expect(eighths.pos.map(s), [0, 4, 8, 12, 14]);
+
+      final octave = latinBarKicks(LatinBar.octavePickup, straight, 16, step);
+      expect(octave.pos.map(s), [0, 4, 8, 12, 15.5]);
+      expect(octave.up, {15.5 / 16});
+      expect(octave.gate[15.5 / 16], 0.050);
+      expect(octave.hard, {15.5 / 16});
+
+      final roll = latinBarKicks(LatinBar.roll, straight, 16, step);
+      expect(roll.pos.map(s), [0, 4, 8, 12, 13, 14, 15]);
+      // Full level, never the fading stutter.
+      expect(roll.gain.values.toSet(), {1.0});
+
+      final run = latinBarKicks(LatinBar.beat3Run, straight, 16, step);
+      expect(run.pos.map(s), [0, 4, 8, 9, 10, 11, 12, 14]);
+
+      final stutter = latinBarKicks(
+        LatinBar.downbeatStutter,
+        straight,
+        16,
+        step,
+      );
+      expect(stutter.pos.map(s), [0, 1, 2, 3, 4, 8, 12]);
+      for (var x = 0; x < 4; x++) {
+        expect(stutter.gate[x / 16], closeTo(0.75 * step, 1e-9));
+        expect(stutter.hard, contains(x / 16));
+      }
+    });
+
+    test('chop bars', () {
+      final barRoll = latinBarKicks(LatinBar.barRoll, straight, 16, step);
+      expect(barRoll.pos.map(s), [12, 13, 14]);
+      expect(barRoll.free, [(0.0, 0.75), (15 / 16, 1.0)]);
+      expect(barRoll.hard, {14 / 16});
+
+      final half = latinBarKicks(LatinBar.halfBar, straight, 16, step);
+      expect(half.pos.map(s), [0, 4, 15]);
+      expect(half.free, [(0.5, 15 / 16)]);
+
+      final staccato = latinBarKicks(LatinBar.staccato, straight, 16, step);
+      expect(staccato.pos.map(s), [0, 4, 8, 12]);
+      for (final p in staccato.pos) {
+        expect(staccato.gate[p], closeTo(0.8 * step, 1e-9));
+        expect(staccato.hard, contains(p));
+      }
+      expect(staccato.free.length, 4);
+
+      final stutter = latinBarKicks(LatinBar.stutter, straight, 16, step);
+      expect(stutter.pos.map(s), [0, 4, 8, 10, 10.5, 11, 11.5, 12, 14]);
+      for (final x in [10, 10.5, 11, 11.5]) {
+        expect(stutter.hard, contains(x / 16));
+      }
+    });
+
+    test('at 3:2 everything lies on the kick grid, rolls end on the 1', () {
+      // Six kick beats per song bar: 24 kick 16ths.
+      final base = [for (var x = 0; x < 6; x++) x / 6];
+      for (final k in LatinBar.values) {
+        final l = latinBarKicks(k, base, 24, 0.078);
+        for (final p in l.pos) {
+          final g = p * 48; // 32nds of the kick
+          expect((g - g.round()).abs(), lessThan(1e-9), reason: '$k at $p');
+        }
+        expect(l.pos, [...l.pos]..sort(), reason: '$k');
+      }
+      final roll = latinBarKicks(LatinBar.roll, base, 24, 0.078);
+      expect(
+        [for (final p in roll.pos) p * 24],
+        [0, 4, 8, 12, 16, 20, 21, 22, 23],
+      );
+      final barRoll = latinBarKicks(LatinBar.barRoll, base, 24, 0.078);
+      expect([for (final p in barRoll.pos) p * 24], [20, 21, 22]);
+    });
+  });
+
+  group('in a plan', () {
+    final o = latinStyle();
+    final plans = {for (var t = 0; t <= 3; t++) t: planFor(_song, o, take: t)};
+
+    test('the song plays at its own speed (the checks read its bars)', () {
+      final tp = tempoPlanFor(_song.bpm, o);
+      expect(tp.speed, 1.0);
+      expect(tp.kickRatio, 1);
+    });
+
+    test('every 4th bar of a part is a chop bar, no kind twice in a row', () {
+      for (final MapEntry(key: take, value: p) in plans.entries) {
+        final parts = _partKinds(p, _song);
+        expect(parts, isNotEmpty);
+        var chops = 0;
+        for (final kinds in parts) {
+          LatinBar? last;
+          for (var bar = 0; bar < kinds.length; bar++) {
+            final why = 'take $take bar $bar of ${kinds.length}: $kinds';
+            if (bar == kinds.length - 1) {
+              // The drop's end, or the staccato chop before the last kick.
+              expect(
+                [LatinBar.plain, LatinBar.staccato],
+                contains(kinds[bar]),
+                reason: why,
+              );
+              continue;
+            }
+            if (bar % 4 != 3) {
+              expect(kinds[bar].isChop, isFalse, reason: why);
+              continue;
+            }
+            expect(kinds[bar].isChop, isTrue, reason: why);
+            expect(kinds[bar], isNot(last), reason: why);
+            last = kinds[bar];
+            chops++;
+          }
+        }
+        expect(chops, greaterThanOrEqualTo(4), reason: 'take $take');
+        // The song ends on a staccato chop, then the last kick.
+        expect(parts.last.last, LatinBar.staccato, reason: 'take $take');
+        expect(p.endTime, isNotNull);
+        expect(p.hits.last.t, closeTo(p.endTime!, 1e-6));
+      }
+    });
+
+    test('kicks are gated, 50 ms apart, quiet in the kick-free spans', () {
+      for (final MapEntry(key: take, value: p) in plans.entries) {
+        _expectGated(p, 'take $take');
+        expect(p.kickFree, isNotEmpty);
+        // Every kick of the parts is gated; the builds keep ringing.
+        for (final s in p.kickSections) {
+          for (final h in _hitsIn(p, s.start, s.end)) {
+            expect(h.gate, greaterThan(0), reason: 'take $take at ${h.t}');
+          }
+        }
+        for (final b in p.builds) {
+          for (final h in _hitsIn(p, b.start, b.end)) {
+            expect(h.gate, 0, reason: 'take $take build at ${h.t}');
+            expect(h.gateFade, kChokeFade);
+          }
+        }
+      }
+    });
+
+    test('the kinds play as laid out: rolls full, pickups on 15, gates', () {
+      final a = _song;
+      final stepSec = a.beatSec / 4;
+      final seen = <LatinBar>{};
+      for (var t = 0; t <= 20; t++) {
+        final p = t <= 3 ? plans[t]! : planFor(a, o, take: t);
+        for (final b in p.latinBars) {
+          final why = 'take $t ${b.kind.name} at ${b.start.toStringAsFixed(2)}';
+          seen.add(b.kind);
+          final hs = _hitsIn(p, b.start, b.end);
+          final steps = [for (final h in hs) _step(p, a, h)];
+          switch (b.kind) {
+            case LatinBar.roll:
+              final roll = [
+                for (final h in hs)
+                  if (_step(p, a, h) >= 12 - 1e-6) h,
+              ];
+              expect(roll.length, 4, reason: why);
+              for (final h in roll) {
+                expect(h.gain, closeTo(1.0, 1e-9), reason: why);
+                // Gated 30 ms before the next hit.
+                expect(h.maxLen, closeTo(stepSec - kGateLead, 1e-3));
+              }
+            case LatinBar.pickup || LatinBar.halfBar:
+              expect(steps.last, closeTo(15, 1e-6), reason: why);
+              // The kick before the hole stops before it.
+              final before = hs[hs.length - 2];
+              final hole = b.kind == LatinBar.pickup ? 12 : 8;
+              expect(
+                before.t + before.maxLen,
+                lessThanOrEqualTo(
+                  a.barStart(_barOf(a, b.start)) +
+                      hole * stepSec -
+                      kGateLead +
+                      1e-6,
+                ),
+                reason: why,
+              );
+            case LatinBar.octavePickup:
+              expect(steps.last, closeTo(15.5, 1e-6), reason: why);
+              expect(hs.last.maxLen, lessThanOrEqualTo(0.050 + 1e-9));
+              expect(hs.last.gateFade, lessThanOrEqualTo(kHardGateFade));
+            case LatinBar.staccato:
+              expect(
+                steps,
+                [0, 4, 8, 12].map((x) => closeTo(x, 1e-6)).toList(),
+              );
+              for (final h in hs) {
+                expect(h.maxLen, closeTo(0.8 * stepSec, 1e-3), reason: why);
+                expect(h.gateFade, kHardGateFade, reason: why);
+              }
+            case LatinBar.barRoll:
+              expect(steps, [12, 13, 14].map((x) => closeTo(x, 1e-6)).toList());
+              for (final h in hs) {
+                expect(h.gain, closeTo(1.0, 1e-9), reason: why);
+              }
+              // Silence on step 15, before the downbeat.
+              final last = hs.last;
+              expect(
+                last.t + last.maxLen,
+                lessThanOrEqualTo(b.start + 15 * stepSec + 1e-6),
+              );
+            case LatinBar.ghosts:
+              final ghosts = [
+                for (final h in hs)
+                  if (h.gain < 0.5) h,
+              ];
+              expect(ghosts.length, 4, reason: why);
+              for (final h in ghosts) {
+                expect(h.gain, closeTo(kGhostGain, 1e-9), reason: why);
+              }
+            case LatinBar.downbeatStutter:
+              expect(
+                steps.take(5).toList(),
+                [0, 1, 2, 3, 4].map((x) => closeTo(x, 1e-6)).toList(),
+              );
+              for (final h in hs.take(4)) {
+                expect(h.maxLen, closeTo(0.75 * stepSec, 1e-3), reason: why);
+              }
+            case LatinBar.stutter:
+              expect(
+                steps,
+                [
+                  0,
+                  4,
+                  8,
+                  10,
+                  10.5,
+                  11,
+                  11.5,
+                  12,
+                  14,
+                ].map((x) => closeTo(x, 1e-6)).toList(),
+              );
+            case LatinBar.eighths:
+              expect(
+                steps,
+                [0, 4, 8, 12, 14].map((x) => closeTo(x, 1e-6)).toList(),
+              );
+            case LatinBar.beat3Run:
+              expect(
+                steps,
+                [
+                  0,
+                  4,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12,
+                  14,
+                ].map((x) => closeTo(x, 1e-6)).toList(),
+              );
+            case LatinBar.plain:
+              fail('$why: a plain bar is not listed');
+          }
+        }
+      }
+      expect(seen, LatinBar.values.toSet().difference({LatinBar.plain}));
+    });
+
+    test('octave pickups never fold down: a fifth instead, no thirds', () {
+      const kickPc = 5; // an F kick
+      var octaves = 0, fifths = 0;
+      for (var t = 0; t <= 40; t++) {
+        final p = planFor(_song, o, take: t);
+        expectInKey(p, _song, 'take $t');
+        for (final b in p.latinBars) {
+          if (b.kind != LatinBar.octavePickup) continue;
+          final h = _hitsIn(p, b.start, b.end).last;
+          final notePc = ((_song.key.root + h.step) % 12 + 12) % 12;
+          final base = kickTuning(kickPc, notePc);
+          final why = 'take $t at ${b.start.toStringAsFixed(2)} step ${h.step}';
+          expect([12, 7, 0], contains(h.rise), reason: why);
+          expect(
+            kickTuningWithRise(kickPc, base, h.rise),
+            base + h.rise,
+            reason: '$why folds',
+          );
+          final tail = kickPc + base;
+          if (tail + 12 <= 19) expect(h.rise, 12, reason: why);
+          if (h.rise == 12) octaves++;
+          if (h.rise == 7) fifths++;
+        }
+        // Every other kick plays the bar's own note.
+        for (final h in p.hits) {
+          if (h.gate > 0 && h.rise != 0) {
+            expect(
+              p.latinBars.any(
+                (b) =>
+                    b.kind == LatinBar.octavePickup &&
+                    (h.t - (b.end - _song.beatSec / 8)).abs() < 1e-6,
+              ),
+              isTrue,
+              reason: 'take $t: a riff at ${h.t}',
+            );
+          }
+        }
+      }
+      expect(octaves, greaterThan(0));
+      expect(fifths, greaterThan(0));
+    });
+
+    test('take 0 is fixed, the takes differ', () {
+      expect(planKey(planFor(_song, o)), planKey(plans[0]!));
+      final kinds = {
+        for (final p in plans.values)
+          p.latinBars.map((b) => '${b.start}:${b.kind.name}').join(' '),
+      };
+      expect(kinds.length, plans.length);
+    });
+
+    test('no stops or holes inside the parts, the drop ends stay', () {
+      var dropEnds = 0, gaps = 0;
+      for (final pauses in [Pauses.some, Pauses.lots, Pauses.chops]) {
+        for (final rnd in [Randomize.off, Randomize.lots]) {
+          for (var t = 0; t <= 4; t++) {
+            final x = latinStyle(randomize: rnd)..pauses = pauses;
+            final p = planFor(_song, x, take: t);
+            final why = '${pauses.name} ${rnd.name} take $t';
+            for (final s in p.kickSections) {
+              for (final q in p.pauses) {
+                if (q.start <= s.start + 1e-6 || q.start >= s.end - 1e-6) {
+                  continue;
+                }
+                // Only the drop's end (the last beat or two of the part).
+                expect(q.end, closeTo(s.end, 1e-3), reason: why);
+                expect(s.end - q.start, lessThan(2.2 * _song.beatSec));
+                dropEnds++;
+              }
+            }
+            // The gap before a drop, as in every style.
+            gaps += [
+              for (final d in p.dropTimes)
+                for (final q in p.pauses)
+                  if (q.end <= d + 1e-3 && q.end > d - 2 * _song.beatSec) q,
+            ].length;
+            _expectGated(p, why);
+          }
+        }
+      }
+      expect(dropEnds, greaterThan(0));
+      expect(gaps, greaterThan(0));
+    });
+
+    test('the result card says so', () {
+      final p = plans[1]!;
+      final notes = planNotes(p, _song, o);
+      final chops = p.latinBars.where((b) => b.kind.isChop).length;
+      expect(notes, contains('Kicks: latin chops, $chops chop bars'));
+    });
+  });
+
+  group('kick ratios', () {
+    final o = latinStyle();
+    for (final (k, grid) in [(2.0, 16), (1.5, 24)]) {
+      test('x$k: on the kick grid, 50 ms apart, chops every 4th bar', () {
+        for (var t = 0; t <= 6; t++) {
+          final p = planKicks(_song, k, o, take: t);
+          final why = 'x$k take $t';
+          _expectGated(p, why);
+          final parts = _partKinds(p, _song);
+          for (final kinds in parts) {
+            for (var bar = 3; bar < kinds.length - 1; bar += 4) {
+              expect(kinds[bar].isChop, isTrue, reason: '$why bar $bar');
+            }
+          }
+          for (final s in p.kickSections) {
+            for (final h in _hitsIn(p, s.start, s.end)) {
+              // On the program's grid, in halves (its 32nds).
+              final g = _step(p, _song, h) / 16 * grid * 2;
+              expect(
+                (g - g.round()).abs(),
+                lessThan(1e-6),
+                reason: '$why at ${h.t}',
+              );
+            }
+          }
+        }
+      });
+    }
+
+    test('a fast kick tempo leaves out what does not fit', () {
+      // 32nds at 200 BPM kicks are 37.5 ms: never played.
+      final fast = steadySong(200, List.filled(48, -10.0));
+      final x = latinStyle()..setKickTempo(200);
+      for (var t = 0; t <= 6; t++) {
+        _expectGated(planKicks(fast, 1, x, take: t), 'take $t');
+      }
+    });
+  });
+
+  group('any style', () {
+    test('every preset with the program: in key, no rubs, no doubled kick', () {
+      for (final s in goldenSongs.entries) {
+        for (final pr in zaagPresets) {
+          for (var t = 0; t <= 1; t++) {
+            final x = preset(pr.name)..fills = Fills.phrase;
+            final why = '${s.key} ${pr.name} take $t';
+            // On the song as it is (as the golden plans are made), so the
+            // key and chord checks read the plan's own bars.
+            final p = planKicks(
+              s.value,
+              tempoPlanFor(s.value.bpm, x).kickRatio,
+              x,
+              mix: x.switchUp ? switchUpStyles(x, t) : const [],
+              take: t,
+            );
+            expectInKey(p, s.value, why);
+            expectNoRub(p, s.value, why);
+            _expectGated(p, why);
+            for (var i = 1; i < p.hits.length; i++) {
+              expect(
+                p.hits[i].t - p.hits[i - 1].t,
+                greaterThan(1e-6),
+                reason: why,
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('no other style plays any of it', () {
+      for (final s in goldenSongs.entries) {
+        for (final pr in zaagPresets) {
+          final p = planFor(s.value, preset(pr.name), take: 1);
+          expect(p.latinBars, isEmpty);
+          expect(p.kickFree, isEmpty);
+          for (final h in p.hits) {
+            expect(h.gate, 0);
+            expect(h.gateFade, kChokeFade);
+          }
+        }
+      }
+    });
+
+    test('one drop switched to it in the editor plays it alone', () {
+      final g = goldenSongs['G']!;
+      final o = preset('Uptempo');
+      final base = planFor(g, o, take: 1);
+      final drop = [
+        for (final part in partsOf(base.blockOn))
+          if (part.kicks) part,
+      ][1];
+      final p = planFor(
+        g,
+        o,
+        take: 1,
+        edits: ZaagEdits(
+          input: 'song',
+          blocks: base.blockOn.length,
+          parts: {
+            for (var b = drop.from; b < drop.to; b++)
+              b: const BlockEdit(fills: Fills.phrase),
+          },
+        ),
+      );
+      final s = p.kickSections[1];
+      expect(p.latinBars, isNotEmpty);
+      for (final b in p.latinBars) {
+        expect(b.start, greaterThanOrEqualTo(s.start - 1e-6));
+        expect(b.end, lessThanOrEqualTo(s.end + 1e-6));
+      }
+      // The other drops play as before.
+      final s0 = p.kickSections[0];
+      expect(
+        [for (final h in _hitsIn(p, s0.start, s0.end)) '${h.t}:${h.maxLen}'],
+        [for (final h in _hitsIn(base, s0.start, s0.end)) '${h.t}:${h.maxLen}'],
+      );
+      _expectGated(p, 'edited');
+      final notes = planNotes(p, g, o);
+      expect(notes.any((n) => n.contains('latin chops')), isTrue);
+    });
+  });
+
+  test('the render fades a gated kick out over its own fade', () {
+    // Two renders of the same kicks, one with the old 4 ms choke and one
+    // with the program's 15 ms: they differ only in the last 15 ms of each
+    // kick.
+    const sr = 16000;
+    const beat = 0.5;
+    final n = (8.0 * sr).round();
+    Float32List song() {
+      final x = Float32List(n * 2);
+      final rnd = math.Random(3);
+      for (var i = 0; i < n; i++) {
+        x[2 * i] = x[2 * i + 1] = 0.05 * (rnd.nextDouble() * 2 - 1);
+      }
+      return x;
+    }
+
+    final kick = Float32List((0.6 * sr).round() * 2);
+    for (var i = 0; i < kick.length ~/ 2; i++) {
+      kick[2 * i] = kick[2 * i + 1] = math.sin(2 * math.pi * 50 * i / sr);
+    }
+    ZaagPlan plan(double fade) => ZaagPlan(
+      [
+        for (var b = 2; b < 14; b++)
+          KickHit(b * beat, 1, 0.4, 0, gate: 0.4, gateFade: fade),
+      ],
+      const [Section(1, 7.5)],
+      const [],
+      beat,
+      barSec: 4 * beat,
+    );
+    final o = latinStyle();
+    final a = song(), b = song();
+    renderZaag(a, sr, plan(kChokeFade), (_) => kick, o, adaptiveMix: false);
+    renderZaag(b, sr, plan(kEarlyGateFade), (_) => kick, o, adaptiveMix: false);
+    double maxDiff(double from, double to) {
+      var m = 0.0;
+      for (var hit = 2; hit < 14; hit++) {
+        final t0 = hit * beat;
+        for (
+          var i = ((t0 + from) * sr).round();
+          i < ((t0 + to) * sr).round();
+          i++
+        ) {
+          m = math.max(m, (a[2 * i] - b[2 * i]).abs());
+        }
+      }
+      return m;
+    }
+
+    final body = maxDiff(0.05, 0.38);
+    final tail = maxDiff(0.388, 0.396);
+    expect(tail, greaterThan(body * 4 + 1e-4), reason: 'body $body tail $tail');
+  });
+}
