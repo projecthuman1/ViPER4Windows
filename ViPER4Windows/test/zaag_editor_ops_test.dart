@@ -10,6 +10,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 // 16 quiet, 32 loud, 16 quiet, 32 loud, 8 quiet bars (26 blocks).
@@ -349,6 +350,126 @@ void main() {
     c.dispose();
   });
 
+  test('how a drop starts and its stops: every block of the drop, undo', () {
+    final c = ZaagEditorController(z);
+    final drops = c.parts.where((p) => p.kicks).toList();
+    final d1 = drops[0], d2 = drops[1];
+    c.selectPartAt(d2.from);
+    expect(c.selectionIsDrop, isTrue);
+    expect(c.shownOpen, DropOpen.auto);
+    expect(c.shownStopCount, isNull);
+    final json0 = jsonEncode(c.edits.toJson());
+
+    c.setOpen(DropOpen.kickSolo);
+    c.setStopCount(2);
+    for (var i = d2.from; i < d2.to; i++) {
+      final b = c.edits.parts[i]!;
+      expect(b.open, DropOpen.kickSolo, reason: 'block $i');
+      expect(b.stopCount, 2, reason: 'block $i');
+      expect(b.toJson()['op'], 'kickSolo');
+      expect(b.toJson()['sc'], 2);
+    }
+    // Only this drop.
+    for (var i = 0; i < c.blocks; i++) {
+      if (i >= d2.from && i < d2.to) continue;
+      expect(c.edits.parts[i]?.open ?? DropOpen.auto, DropOpen.auto);
+      expect(c.edits.parts[i]?.stopCount, isNull, reason: 'block $i');
+    }
+    expect(c.shownOpen, DropOpen.kickSolo);
+    expect(c.shownStopCount, 2);
+    // A change waiting for a remake.
+    expect(c.unheard, d2.to - d2.from);
+    // Out of range counts are clamped; null is the take's own again.
+    c.setStopCount(9);
+    expect(c.shownStopCount, 4);
+    c.setStopCount(null);
+    expect(c.shownStopCount, isNull);
+    expect(c.edits.parts[d2.from]!.toJson().containsKey('sc'), isFalse);
+
+    // One undo per change, back to nothing.
+    c.undo(); // null -> 4
+    expect(c.shownStopCount, 4);
+    c.undo(); // 4 -> 2
+    c.undo(); // 2 -> none
+    expect(c.shownStopCount, isNull);
+    expect(c.shownOpen, DropOpen.kickSolo);
+    c.undo();
+    expect(c.shownOpen, DropOpen.auto);
+    expect(jsonEncode(c.edits.toJson()), json0);
+    c.redo();
+    expect(c.shownOpen, DropOpen.kickSolo);
+
+    // Copy and paste carry them to another drop, like its sound.
+    c.copySelection();
+    c.selectPartAt(d1.from);
+    c.pasteToSelection();
+    expect(c.shownOpen, DropOpen.kickSolo);
+    for (var i = d1.from; i < d1.to; i++) {
+      expect(c.edits.parts[i]?.open, DropOpen.kickSolo, reason: 'block $i');
+    }
+
+    // Nothing selected, or a part that is no drop: nothing changes.
+    final json1 = jsonEncode(c.edits.toJson());
+    c.clearSelection();
+    c.setOpen(DropOpen.halfTime);
+    c.setStopCount(1);
+    c.selectPartAt(0);
+    expect(c.selectionIsDrop, isFalse);
+    c.setOpen(DropOpen.halfTime);
+    c.setStopCount(1);
+    expect(jsonEncode(c.edits.toJson()), json1);
+    c.dispose();
+  });
+
+  test('a drop that grows keeps its start and stops on all its blocks', () {
+    final c = ZaagEditorController(z);
+    final d1 = c.parts.firstWhere((p) => p.kicks);
+    c.selectPartAt(d1.from);
+    c.setOpen(DropOpen.filtered);
+    c.setStopCount(1);
+    c.resize(2);
+    final p = c.partAt(d1.from)!;
+    expect(p.to, d1.to + 2);
+    for (var i = p.from; i < p.to; i++) {
+      expect(c.edits.parts[i]?.open, DropOpen.filtered, reason: 'block $i');
+      expect(c.edits.parts[i]?.stopCount, 1, reason: 'block $i');
+    }
+    c.dispose();
+  });
+
+  test('auto says what the take does: the opening, the stops, the room', () {
+    final c = ZaagEditorController(z);
+    final d1 = c.parts.firstWhere((p) => p.kicks);
+    c.selectPartAt(d1.from);
+    // The first drop of this song gets the muted-bass start.
+    final t = c.blockStart(d1.from);
+    final op = c.plan.openers.where((o) => (o.start - t).abs() < 1).toList();
+    expect(op, hasLength(1));
+    expect(op.single.kind, DropOpen.mutedBass);
+    expect(c.autoOpen, DropOpen.mutedBass);
+    final sec = c.plan.kickSections.firstWhere(
+      (s) => (s.start - t).abs() < 1,
+    );
+    expect(c.autoStopCount, stopBarsIn(c.plan, a, sec).length);
+    // Room: the phrase ends after bar 8 of the first drop.
+    final sp = c.plan.scriptParts.firstWhere((s) => s.firstBlock == d1.from);
+    expect(
+      c.maxStopCount,
+      stopCandidates(sp, z.options.pauses, open: DropOpen.mutedBass).length,
+    );
+    expect(c.maxStopCount, inInclusiveRange(1, 3));
+    // A drop with no opening starts straight in.
+    final d2 = c.parts.where((p) => p.kicks).elementAt(1);
+    c.selectPartAt(d2.from);
+    expect(c.autoOpen, DropOpen.full);
+    expect(c.maxStopCount, greaterThan(0));
+    // Without pauses there is no room for stops.
+    z.options.pauses = Pauses.off;
+    z.notifyListeners();
+    expect(c.maxStopCount, 0);
+    c.dispose();
+  });
+
   group('widget', () {
     Future<Rect> pump(WidgetTester t) async {
       t.view.physicalSize = const Size(1500, 1600);
@@ -465,6 +586,74 @@ void main() {
       expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
       expect(find.text('Same as the song'), findsNothing);
       expect(find.text('Style mix (Hard)'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('a drop\'s start and stops: auto says what it does', (
+      t,
+    ) async {
+      final c0 = ZaagEditorController(z);
+      final d1 = c0.parts.firstWhere((p) => p.kicks);
+      c0.selectPartAt(d1.from);
+      final max = c0.maxStopCount;
+      final auto = c0.autoStopCount;
+      c0.dispose();
+      expect(max, lessThan(4)); // something to disable
+
+      final tl = await pump(t);
+      final starts = blockStarts(a);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[d1.from] + 0.5) / a.duration * tl.width,
+          partsY(tl),
+        ),
+      );
+      await t.pump();
+      expect(find.text('HOW THIS DROP STARTS'), findsOneWidget);
+      expect(find.text('STOPS / CHOPS IN THIS DROP'), findsOneWidget);
+      expect(
+        find.text('Auto (now: Bass muted first, then the full drop)'),
+        findsOneWidget,
+      );
+      expect(find.text('Auto (now: $auto)'), findsOneWidget);
+      expect(
+        find.text(
+          'A new idea for this part also rolls a new start and new stops.',
+        ),
+        findsOneWidget,
+      );
+
+      // Counts above the room are disabled.
+      await t.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('zaag-drop-stops')),
+          matching: find.byType(ComboBox<int>),
+        ),
+      );
+      await t.pumpAndSettle();
+      for (var n = 0; n <= 4; n++) {
+        final item = t.widget<ComboBoxItem<int>>(
+          find
+              .ancestor(
+                of: find.text(n == 0 ? 'None' : '$n'),
+                matching: find.byType(ComboBoxItem<int>),
+              )
+              .last,
+        );
+        expect(item.enabled, n <= max, reason: '$n stops');
+      }
+      await t.tap(find.text('None').last);
+      await t.pumpAndSettle();
+      expect(runEdit(z.edits, d1.from, d1.to).stopCount, 0);
+
+      // Pick a start.
+      await t.tap(find.byType(ComboBox<DropOpen>));
+      await t.pumpAndSettle();
+      await t.tap(find.text(DropOpen.kickSolo.label).last);
+      await t.pumpAndSettle();
+      expect(runEdit(z.edits, d1.from, d1.to).open, DropOpen.kickSolo);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));

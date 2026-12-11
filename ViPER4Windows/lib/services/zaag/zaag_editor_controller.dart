@@ -497,6 +497,94 @@ class ZaagEditorController extends ChangeNotifier {
     _perRunOf([p], (x, _) => x.copyWith(build: b));
   }
 
+  // ------------------------------------------------- drop start and stops
+
+  /// Half a block: a plan time this close to a drop's first block belongs
+  /// to it (the plan snaps parts to the kick grid).
+  double get _nearDrop => 8 * a.beatSec;
+
+  /// How the selected drop starts: the user's pick (auto = the take's).
+  DropOpen get shownOpen {
+    final p = _dropRun;
+    return p == null ? DropOpen.auto : runEdit(edits, p.from, p.to).open;
+  }
+
+  /// How the selected drop starts in the plan: its opening (see
+  /// [ZaagPlan.openers]), else straight in.
+  DropOpen get autoOpen {
+    final p = _dropRun;
+    if (p == null) return DropOpen.full;
+    final t = blockStart(p.from);
+    for (final op in plan.openers) {
+      if ((op.start - t).abs() < _nearDrop) return op.kind;
+    }
+    return DropOpen.full;
+  }
+
+  /// How the selected drop starts (auto: as the take decides).
+  void setOpen(DropOpen o) {
+    final p = _dropRun;
+    if (p == null) return;
+    _perRunOf([p], (x, _) => x.copyWith(open: o));
+  }
+
+  /// The selected drop's kick part in the plan, or null.
+  Section? get _dropSection {
+    final p = _dropRun;
+    if (p == null) return null;
+    final t = blockStart(p.from);
+    for (final s in plan.kickSections) {
+      if ((s.start - t).abs() < _nearDrop) return s;
+    }
+    return null;
+  }
+
+  /// The stops / chops the user set for the selected drop (null: the
+  /// take's own).
+  int? get shownStopCount {
+    final p = _dropRun;
+    return p == null ? null : runEdit(edits, p.from, p.to).stopCount;
+  }
+
+  /// The stops / chops inside the selected drop in the plan.
+  int get autoStopCount {
+    final s = _dropSection;
+    return s == null ? 0 : stopBarsIn(plan, a, s).length;
+  }
+
+  /// The most stops / chops the selected drop has room for (at most 4):
+  /// the phrase ends after its opening (see [stopCandidates]).
+  int get maxStopCount {
+    final p = _dropRun;
+    if (p == null) return 0;
+    final t = blockStart(p.from);
+    ScriptPart? part;
+    for (final sp in plan.scriptParts) {
+      if (sp.firstBlock == p.from || (sp.startSec - t).abs() < _nearDrop) {
+        part = sp;
+        break;
+      }
+    }
+    if (part == null) return 0;
+    final o = previewOptions();
+    final open = shownOpen != DropOpen.auto ? shownOpen : autoOpen;
+    return stopCandidates(
+      part,
+      o.pauses,
+      open: open,
+      extra: o.randomize == Randomize.lots,
+    ).length.clamp(0, 4);
+  }
+
+  /// The stops / chops inside the selected drop: 0..4, or null for the
+  /// take's own.
+  void setStopCount(int? n) {
+    final p = _dropRun;
+    if (p == null) return;
+    final v = n?.clamp(0, 4);
+    _perRunOf([p], (x, _) => x.copyWith(stopCount: v));
+  }
+
   /// Every kick part carries its sound on all of its blocks and no other
   /// block carries one: a part that grows, shrinks, splits or merges keeps
   /// one sound, and a block that leaves a part never brings its old sound
@@ -542,6 +630,8 @@ class ZaagEditorController extends ChangeNotifier {
     kickDb: r.kickDb,
     build: r.build,
     reroll: r.reroll,
+    open: r.open,
+    stopCount: r.stopCount,
   );
 
   // ------------------------------------------------------------ selection
