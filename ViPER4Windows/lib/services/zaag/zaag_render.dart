@@ -1463,12 +1463,14 @@ class StructureShape {
     int ev(double sec, int maxPairs) =>
         2 * (sec / (2 * b)).round().clamp(1, maxPairs);
     final tight = o.structure == Structure.tight;
-    // Drop and break length options: Auto follows Structure.
-    final maxDrop = ev(switch (o.dropLen) {
-      DropLength.short => 20,
-      DropLength.long => 54,
-      DropLength.auto => tight ? 20 : 38,
-    }, 4);
+    // Drop and break length options: Auto follows Structure. Short keeps
+    // its "about 16 bars" below about 144 BPM too, where 20 s would round
+    // to 8-bar drops.
+    final maxDrop = switch (o.dropLen) {
+      DropLength.short => math.max(ev(20, 4), 4),
+      DropLength.long => ev(54, 4),
+      DropLength.auto => ev(tight ? 20 : 38, 4),
+    };
     return StructureShape(
       intro: ev(20, 2),
       maxDrop: maxDrop,
@@ -1569,14 +1571,53 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
     return e - f;
   }
 
-  // The first drop keeps at least its length: without the intro dice, else
-  // without dice.
+  // The dice never add a loud break: the step 4 pool only sees one split
+  // at a time, and the drops around a break settle later (steps 5 and 6),
+  // so the whole arrangement is checked with the renderer's own test
+  // ([loudBreakBlocks], on the score). A break may be loud only where
+  // Off's break in the same place, or the same-numbered one, is loud too.
+  final offLoud = loudBreakBlocks(off.on, score);
+  final offBreaks = _breakSpans(off.on);
+  bool noNewLoudBreak(List<bool> on) {
+    final loud = loudBreakBlocks(on, score);
+    if (loud.length > offLoud.length) return false;
+    final breaks = _breakSpans(on);
+    for (final b in loud) {
+      final k = breaks.indexOf(b);
+      if (k >= 0 && k < offBreaks.length && offLoud.contains(offBreaks[k])) {
+        continue;
+      }
+      if (!offLoud.any((o) => o.g0 < b.g1 && b.g0 < o.g1)) return false;
+    }
+    return true;
+  }
+
+  bool fits(List<bool> on) =>
+      firstLen(on) >= firstLen(off.on) && noNewLoudBreak(on);
+
+  // The first drop keeps at least its length, and no break gets loud:
+  // without the intro dice, else without dice.
   var r = _arrangePass(input, score, s, locks, dice, off);
-  if (firstLen(r.on) < firstLen(off.on)) {
+  if (!fits(r.on)) {
     r = _arrangePass(input, score, s, locks, dice, off, introDice: false);
-    if (firstLen(r.on) < firstLen(off.on)) r = off;
+    if (!fits(r.on)) r = off;
   }
   return (on: r.on, introForced: r.introForced);
+}
+
+/// Kickless block spans `[g0, g1)` between two kick runs, in order.
+List<({int g0, int g1})> _breakSpans(List<bool> on) {
+  final out = <({int g0, int g1})>[];
+  for (var g = 1; g < on.length; g++) {
+    if (on[g] || !on[g - 1]) continue;
+    var e = g;
+    while (e < on.length && !on[e]) {
+      e++;
+    }
+    if (e < on.length) out.add((g0: g, g1: e));
+    g = e;
+  }
+  return out;
 }
 
 /// One [arrangeBlocks] pass with [dice]. [off]: the pass without dice
@@ -1834,16 +1875,40 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
       }
       var pick = best!;
       if (dice.on) {
+        // As loud as [loudBreakBlocks] would find it (score part): within
+        // 3 of `hi`, or of the drops around it (the run before it and up
+        // to a full drop after it). The pool's own limits allow a break up
+        // to `hi - 1.25`, which can still sit as loud as those drops.
+        bool loudAt(int c, int bl) {
+          var sum = 0.0, drops = 0.0, nd = 0;
+          for (var k = c; k < c + bl; k++) {
+            sum += score[k];
+          }
+          for (final (a, b) in [
+            (start, c),
+            (c + bl, math.min(j, c + bl + s.maxDrop)),
+          ]) {
+            for (var k = a; k < b; k++) {
+              drops += score[k];
+              nd++;
+            }
+          }
+          final mean = sum / bl;
+          return mean >= hi - 3 || (nd > 0 && mean >= drops / nd - 3);
+        }
+
         // The dice: one of the places that cost about as much (the
-        // cheaper, the likelier), never a loud one or one the drop after
-        // it would not lift from; the first drop no shorter than without
-        // dice.
+        // cheaper, the likelier), never a loud one (unless today's pick
+        // is loud too) or one the drop after it would not lift from; the
+        // first drop no shorter than without dice.
         final strong = i == firstStart && splitNo == 0 ? off?.firstSplit : null;
+        final bestLoud = loudAt(pick.c, pick.bl);
         final pool = [
           for (final x in cands)
             if ((gate || x.tryNo == firstTry) &&
                 x.anticlimax == 0 &&
                 x.loudPen <= 0.5 &&
+                (bestLoud || !loudAt(x.c, x.bl)) &&
                 (strong == null || x.c >= strong))
               x,
         ];
