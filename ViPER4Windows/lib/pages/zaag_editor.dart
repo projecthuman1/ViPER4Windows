@@ -1315,6 +1315,7 @@ class _ZaagEditorState extends State<ZaagEditor>
         _pitchRow(c.shownPitch, part: true),
         if (c.selectionHasKicks) ..._soundRows(),
         if (c.selectionIsDrop) ..._buildRows(),
+        if (c.selectionIsDrop) ..._dropStartRows(),
         _section('STOP AT THE END'),
         Wrap(
           spacing: 6,
@@ -1368,7 +1369,9 @@ class _ZaagEditorState extends State<ZaagEditor>
     void Function(T) onChanged, {
     Set<T> off = const {},
     String offTip = '',
+    Key? key,
   }) => Padding(
+    key: key,
     padding: const EdgeInsets.only(bottom: 6),
     child: Row(
       children: [
@@ -1562,6 +1565,38 @@ class _ZaagEditorState extends State<ZaagEditor>
         c.setBuild,
         off: c.selectionIsFirstDrop ? const {BuildStyle.dive} : const {},
         offTip: 'The first drop comes out of the quiet intro',
+      ),
+    ];
+  }
+
+  /// How the selected drop starts and how often its kicks stop or chop
+  /// (Auto says what this take does).
+  List<Widget> _dropStartRows() {
+    final max = c.maxStopCount;
+    return [
+      _section('HOW THIS DROP STARTS'),
+      _partCombo<DropOpen>('Start', c.shownOpen, [
+        (DropOpen.auto, 'Auto (now: ${c.autoOpen.label})'),
+        for (final o in DropOpen.values)
+          if (o != DropOpen.auto) (o, o.label),
+      ], c.setOpen),
+      _section('STOPS / CHOPS IN THIS DROP'),
+      _partCombo<int>(
+        'Stops',
+        c.shownStopCount ?? -1,
+        [
+          (-1, 'Auto (now: ${c.autoStopCount})'),
+          (0, 'None'),
+          for (var n = 1; n <= 4; n++) (n, '$n'),
+        ],
+        (n) => c.setStopCount(n < 0 ? null : n),
+        off: {for (var n = max + 1; n <= 4; n++) n},
+        offTip: 'This drop is too short for more',
+        key: const ValueKey('zaag-drop-stops'),
+      ),
+      const Text(
+        'A new idea for this part also rolls a new start and new stops.',
+        style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
       ),
     ];
   }

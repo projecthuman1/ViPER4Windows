@@ -4557,6 +4557,87 @@ const mixRefs = <String, MixRef>{
     restGapLu: -1.29,
     limitDb: 1.11,
   ),
+  // provisional: the merger replaces these with calibrated values. Each is
+  // a copy of the nearest style's reference with the new style's own kind,
+  // pattern and kick level (its kick targets moved by the level difference,
+  // as [mixRefFor]'s users move them for a changed level).
+  'Zaagphoric': MixRef(
+    // from Uptempo
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 3.04,
+    voiceDb: 1.23,
+    residueDb: -12.97,
+    restGapLu: -1.69,
+    limitDb: 0.79,
+  ),
+  'Frenchcore': MixRef(
+    // from Oldschool hardcore, with the gallop
+    KickKind.oldschool,
+    KickPattern.gallop,
+    kickDb: 1.0,
+    hitK: 5.16,
+    voiceDb: 1.47,
+    residueDb: -12.20,
+    restGapLu: -2.01,
+    limitDb: 0.63,
+  ),
+  'Rawstyle': MixRef(
+    // from Hardstyle, kick level +2 (was +1)
+    KickKind.hardstyle,
+    KickPattern.straight,
+    kickDb: 2.0,
+    hitK: 4.90,
+    voiceDb: 6.78,
+    residueDb: -13.00,
+    restGapLu: -1.37,
+    limitDb: 0.81,
+  ),
+  'Euphoric hardstyle': MixRef(
+    // from Hardstyle
+    KickKind.hardstyle,
+    KickPattern.straight,
+    kickDb: 1.0,
+    hitK: 3.90,
+    voiceDb: 5.78,
+    residueDb: -13.00,
+    restGapLu: -1.37,
+    limitDb: 0.81,
+  ),
+  'Tekk bounce': MixRef(
+    // from Hardtekk
+    KickKind.tekk,
+    KickPattern.straight,
+    kickDb: 1.0,
+    hitK: 5.95,
+    voiceDb: 6.58,
+    residueDb: -13.00,
+    restGapLu: -1.87,
+    limitDb: 0.50,
+  ),
+  'Zaag bounce': MixRef(
+    // from Slowtempo, with the bounce
+    KickKind.slow,
+    KickPattern.bounce,
+    kickDb: 0.0,
+    hitK: 4.90,
+    voiceDb: 4.85,
+    residueDb: -13.00,
+    restGapLu: -2.17,
+    limitDb: 0.91,
+  ),
+  'Happy hardcore': MixRef(
+    // from Hardtekk, kick level 0 (was +1)
+    KickKind.tekk,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 4.95,
+    voiceDb: 5.58,
+    residueDb: -13.00,
+    restGapLu: -1.87,
+    limitDb: 0.50,
+  ),
 };
 
 /// [o]'s reference: its style's, unless its kicks or rhythm were changed

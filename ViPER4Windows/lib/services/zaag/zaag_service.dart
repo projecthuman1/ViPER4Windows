@@ -2135,6 +2135,19 @@ final zaagPresets = <ZaagPreset>[
     _style(bpm: 200, range: (190, 220)),
   ),
   ZaagPreset(
+    'Zaagphoric',
+    '200 BPM melodic zaag: kicks that follow the chords, climbing and long '
+        'builds, the voice up front, drops that come in full; fades out.',
+    _style(
+      bpm: 200,
+      range: (190, 215),
+      sidechain: 0.6,
+      ending: Ending.fade,
+      vocalDb: 5,
+      kicks: KickKind.zaag,
+    ),
+  ),
+  ZaagPreset(
     'Hard',
     '210 BPM: short 16-bar drops with breaks between, a stop every 8 bars, '
         'kicks switching every 8 bars, lots of fills, louder kicks, deeper '
@@ -2172,6 +2185,22 @@ final zaagPresets = <ZaagPreset>[
     ),
   ),
   ZaagPreset(
+    'Frenchcore',
+    '200 BPM frenchcore: punchy distorted kicks on every beat with a double '
+        'kick at bar ends, lots of fills, melodic breaks; ends on one last '
+        'kick.',
+    _style(
+      bpm: 200,
+      range: (190, 215),
+      pattern: KickPattern.gallop,
+      kickDb: 1,
+      sidechain: 0.7,
+      fills: Fills.lots,
+      ending: Ending.lastKick,
+      kicks: KickKind.oldschool,
+    ),
+  ),
+  ZaagPreset(
     'Hardstyle',
     '150 BPM hardstyle kicks on every beat, the song close to its own speed.',
     _style(
@@ -2180,6 +2209,41 @@ final zaagPresets = <ZaagPreset>[
       kickDb: 1,
       sidechain: 0.6,
       kicks: KickKind.hardstyle,
+    ),
+  ),
+  ZaagPreset(
+    'Rawstyle',
+    '155 BPM rawstyle: screeching hardstyle kicks that change every 8 bars, '
+        'chops and dives, wild kick riffs; ends in a tape stop.',
+    _style(
+      bpm: 155,
+      range: (150, 160),
+      kickDb: 2,
+      sidechain: 0.7,
+      variety: KickVariety.perPhrase,
+      fills: Fills.lots,
+      ending: Ending.tapeStop,
+      variation: Variation.wild,
+      kicks: KickKind.hardstyle,
+      pauses: Pauses.chops,
+    ),
+  ),
+  ZaagPreset(
+    'Euphoric hardstyle',
+    '152 BPM euphoric hardstyle: long drops and long breaks, tonal kicks that '
+        'follow the chords, long rolls and climbing builds, the voice up '
+        'front; fades out.',
+    _style(
+      bpm: 152,
+      range: (148, 158),
+      kickDb: 1,
+      sidechain: 0.6,
+      ending: Ending.fade,
+      variation: Variation.subtle,
+      vocalDb: 6,
+      kicks: KickKind.hardstyle,
+      dropLen: DropLength.long,
+      breakLen: BreakLength.long,
     ),
   ),
   ZaagPreset(
@@ -2197,6 +2261,25 @@ final zaagPresets = <ZaagPreset>[
       kicks: KickKind.tekk,
       structure: Structure.tight,
       pauses: Pauses.lots,
+    ),
+  ),
+  ZaagPreset(
+    'Tekk bounce',
+    '165 BPM tekk with a bounce: punchy kicks that skip off the beat every '
+        'other bar and land on the 1, short drops, frequent stops.',
+    _style(
+      bpm: 165,
+      range: (155, 175),
+      amount: KickAmount.whole,
+      kickDb: 1,
+      sidechain: 0.65,
+      variety: KickVariety.perPhrase,
+      fills: Fills.lots,
+      kicks: KickKind.tekk,
+      structure: Structure.tight,
+      pauses: Pauses.lots,
+      groove: Groove.syncopated,
+      dropLen: DropLength.short,
     ),
   ),
   ZaagPreset(
@@ -2264,6 +2347,17 @@ final zaagPresets = <ZaagPreset>[
     ),
   ),
   ZaagPreset(
+    'Zaag bounce',
+    '100 BPM: long zaag kicks on a bounce (1, and-of-2, and-of-3).',
+    _style(
+      bpm: 100,
+      range: (90, 110),
+      pattern: KickPattern.bounce,
+      sidechain: 0.45,
+      kicks: KickKind.slow,
+    ),
+  ),
+  ZaagPreset(
     'Downtempo',
     '90 BPM slowed edit: the song slows down and gets deeper, kicks on '
         'beats 1 and 3 only, fades out at the end.',
@@ -2281,6 +2375,19 @@ final zaagPresets = <ZaagPreset>[
     'Sped up',
     '200 BPM "sped up" edit: the song gets faster and higher, like nightcore.',
     _style(bpm: 200, range: (170, 220), feel: TempoFeel.full, pitch: true),
+  ),
+  ZaagPreset(
+    'Happy hardcore',
+    '175 BPM happy hardcore: the song sped up and higher, short punchy kicks '
+        'on every beat; fades out.',
+    _style(
+      bpm: 175,
+      range: (165, 185),
+      feel: TempoFeel.full,
+      pitch: true,
+      ending: Ending.fade,
+      kicks: KickKind.tekk,
+    ),
   ),
   ZaagPreset(
     'Drops only',

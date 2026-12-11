@@ -2,6 +2,7 @@
 // the new options, edit fields and result fields read and write as agreed,
 // and old saved data still loads.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
@@ -39,14 +40,19 @@ void main() {
       expect(old.ratio, TempoRatio.classic);
     });
 
-    test('every preset is on the beat and classic', () {
+    test('every preset is classic; only Tekk bounce leaves the beat '
+        '(syncopated)', () {
       for (final p in zaagPresets) {
         final o = ZaagOptions(
           groove: Groove.threeOverFour,
           ratio: TempoRatio.related,
         );
         p.apply(o);
-        expect(o.groove, Groove.onBeat, reason: p.name);
+        expect(
+          o.groove,
+          p.name == 'Tekk bounce' ? Groove.syncopated : Groove.onBeat,
+          reason: p.name,
+        );
         expect(o.ratio, TempoRatio.classic, reason: p.name);
       }
     });
@@ -374,7 +380,8 @@ void main() {
       expect(odd.stopAmount, StopAmount.auto);
     });
 
-    test('every preset is Some with the arrangement on auto', () {
+    test('every preset is Some with the arrangement on auto (lengths: '
+        'Euphoric hardstyle long, Tekk bounce short drops)', () {
       for (final p in zaagPresets) {
         final o = ZaagOptions(
           intro: IntroStyle.kicks,
@@ -389,9 +396,182 @@ void main() {
         expect(o.intro, IntroStyle.auto, reason: p.name);
         expect(o.opener, DropOpen.auto, reason: p.name);
         expect(o.buildStyle, BuildStyle.auto, reason: p.name);
-        expect(o.dropLen, DropLength.auto, reason: p.name);
-        expect(o.breakLen, BreakLength.auto, reason: p.name);
+        expect(o.dropLen, switch (p.name) {
+          'Euphoric hardstyle' => DropLength.long,
+          'Tekk bounce' => DropLength.short,
+          _ => DropLength.auto,
+        }, reason: p.name);
+        expect(
+          o.breakLen,
+          p.name == 'Euphoric hardstyle' ? BreakLength.long : BreakLength.auto,
+          reason: p.name,
+        );
         expect(o.stopAmount, StopAmount.auto, reason: p.name);
+      }
+    });
+
+    // The seven styles of 2.15: each as its table row says (options not
+    // listed are the style defaults).
+    test('the new styles', () {
+      ZaagOptions of(String name) {
+        final o = ZaagOptions(
+          kicks: KickKind.auto,
+          pattern: KickPattern.roll,
+          groove: Groove.broken,
+          ending: Ending.natural,
+        );
+        presetNamed(name)!.apply(o);
+        return o;
+      }
+
+      final names = [for (final p in zaagPresets) p.name];
+      // Each next to its relative.
+      for (final (name, after) in const [
+        ('Zaagphoric', 'Uptempo'),
+        ('Frenchcore', 'Raw uptempo'),
+        ('Rawstyle', 'Hardstyle'),
+        ('Euphoric hardstyle', 'Rawstyle'),
+        ('Tekk bounce', 'Hardtekk'),
+        ('Zaag bounce', 'Zaagahton'),
+        ('Happy hardcore', 'Sped up'),
+      ]) {
+        expect(names.indexOf(name), names.indexOf(after) + 1, reason: name);
+      }
+      expect(names.first, 'Uptempo');
+      expect(names.length, 20);
+      expect(names.toSet().length, names.length);
+
+      final zp = of('Zaagphoric');
+      expect(
+        (zp.targetBpm, zp.minBpm, zp.maxBpm, zp.kicks, zp.sidechain),
+        (200.0, 190.0, 215.0, KickKind.zaag, 0.6),
+      );
+      expect(
+        (zp.vocalDb, zp.ending, zp.pattern),
+        (5.0, Ending.fade, KickPattern.straight),
+      );
+      final fc = of('Frenchcore');
+      expect(
+        (fc.targetBpm, fc.minBpm, fc.maxBpm, fc.kicks, fc.pattern),
+        (200.0, 190.0, 215.0, KickKind.oldschool, KickPattern.gallop),
+      );
+      expect(
+        (fc.kickDb, fc.sidechain, fc.fills, fc.ending, fc.groove),
+        (1.0, 0.7, Fills.lots, Ending.lastKick, Groove.onBeat),
+      );
+      final rs = of('Rawstyle');
+      expect(
+        (rs.targetBpm, rs.minBpm, rs.maxBpm, rs.kicks, rs.kickDb),
+        (155.0, 150.0, 160.0, KickKind.hardstyle, 2.0),
+      );
+      expect(
+        (rs.sidechain, rs.variety, rs.fills, rs.variation, rs.pauses),
+        (0.7, KickVariety.perPhrase, Fills.lots, Variation.wild, Pauses.chops),
+      );
+      expect((rs.ending, rs.tone), (Ending.tapeStop, KickTone.open));
+      final eh = of('Euphoric hardstyle');
+      expect(
+        (eh.targetBpm, eh.minBpm, eh.maxBpm, eh.kicks, eh.kickDb),
+        (152.0, 148.0, 158.0, KickKind.hardstyle, 1.0),
+      );
+      expect(
+        (eh.sidechain, eh.variation, eh.vocalDb, eh.ending),
+        (0.6, Variation.subtle, 6.0, Ending.fade),
+      );
+      expect((eh.dropLen, eh.breakLen), (DropLength.long, BreakLength.long));
+      final tb = of('Tekk bounce');
+      expect(
+        (tb.targetBpm, tb.minBpm, tb.maxBpm, tb.kicks, tb.amount),
+        (165.0, 155.0, 175.0, KickKind.tekk, KickAmount.whole),
+      );
+      expect(
+        (tb.groove, tb.kickDb, tb.sidechain, tb.variety, tb.fills),
+        (Groove.syncopated, 1.0, 0.65, KickVariety.perPhrase, Fills.lots),
+      );
+      expect(
+        (tb.structure, tb.pauses, tb.dropLen),
+        (Structure.tight, Pauses.lots, DropLength.short),
+      );
+      final zb = of('Zaag bounce');
+      expect(
+        (zb.targetBpm, zb.minBpm, zb.maxBpm, zb.kicks, zb.pattern),
+        (100.0, 90.0, 110.0, KickKind.slow, KickPattern.bounce),
+      );
+      expect(zb.sidechain, 0.45);
+      final hh = of('Happy hardcore');
+      expect(
+        (hh.targetBpm, hh.minBpm, hh.maxBpm, hh.kicks, hh.feel),
+        (175.0, 165.0, 185.0, KickKind.tekk, TempoFeel.full),
+      );
+      expect(
+        (hh.pitchWithSpeed, hh.ending, hh.kickDb),
+        (true, Ending.fade, 0.0),
+      );
+      // Every new style: help text, Some, built-in builds and stops.
+      for (final name in [
+        'Zaagphoric',
+        'Frenchcore',
+        'Rawstyle',
+        'Euphoric hardstyle',
+        'Tekk bounce',
+        'Zaag bounce',
+        'Happy hardcore',
+      ]) {
+        final o = of(name);
+        expect(
+          presetNamed(name)!.help,
+          startsWith('${o.targetBpm.round()} BPM'),
+        );
+        expect(o.ratio, TempoRatio.classic);
+        expect(o.switchUp, isFalse);
+        expect((o.builds, o.dropStops, o.followChords), (true, true, true));
+        expect(o.randomize, Randomize.some);
+      }
+    });
+
+    test('new styles: tempo, range and kicks make sense', () {
+      final kickDir = Directory(r'D:\dev\ViPER4Windows\kicks');
+      final builtIn = kickDir.existsSync()
+          ? [
+              for (final f in kickDir.listSync(recursive: true))
+                if (f is File && f.path.toLowerCase().endsWith('.wav'))
+                  ZaagKick(f.path, f.uri.pathSegments.last, null).kind,
+            ]
+          : const <KickKind>[];
+      for (final name in [
+        'Zaagphoric',
+        'Frenchcore',
+        'Rawstyle',
+        'Euphoric hardstyle',
+        'Tekk bounce',
+        'Zaag bounce',
+        'Happy hardcore',
+      ]) {
+        final o = preset(name);
+        expect(o.targetBpm, inInclusiveRange(o.minBpm, o.maxBpm), reason: name);
+        for (final song in [128.0, 174.0]) {
+          final kick = tempoPlanFor(song, o).kickBpm(song);
+          // A slow style can't slow a fast song that far (auto allows 0.75x
+          // at most): it plays as slow as it can, as Zaagahton does.
+          if (song * 0.75 > o.maxBpm) {
+            expect(kick, tempoPlanFor(song, preset('Zaagahton')).kickBpm(song));
+            expect(kick, closeTo(song * 0.75, 1e-6), reason: name);
+            continue;
+          }
+          expect(
+            kick,
+            inInclusiveRange(o.minBpm - 1e-6, o.maxBpm + 1e-6),
+            reason: '$name on a $song BPM song',
+          );
+        }
+        if (builtIn.isNotEmpty) {
+          // Built-in kicks are named after their kind ("Hardstyle Kick 07").
+          expect(
+            builtIn.contains(o.kickKind),
+            isTrue,
+            reason: '$name: no built-in ${o.kickKind.name} kicks',
+          );
+        }
       }
     });
 
