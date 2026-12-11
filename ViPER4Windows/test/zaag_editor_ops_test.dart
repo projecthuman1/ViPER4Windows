@@ -1,0 +1,285 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/pages/zaag_editor.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
+
+// 16 quiet, 32 loud, 16 quiet, 32 loud, 8 quiet bars (26 blocks).
+Analysis _song() {
+  const bpm = 150.0;
+  final barDb = [
+    ...List.filled(16, -30.0),
+    ...List.filled(32, -12.0),
+    ...List.filled(16, -26.0),
+    ...List.filled(32, -12.0),
+    ...List.filled(8, -28.0),
+  ];
+  final beats = [for (var i = 0; i < barDb.length * 4 + 1; i++) i * 60 / bpm];
+  return Analysis(
+    bpm: bpm,
+    beats: beats,
+    downbeat: 0,
+    key: const SongKey(9, true, 0.8),
+    barDb: barDb,
+    duration: beats.last,
+  );
+}
+
+String _on(List<bool> on) => [for (final b in on) b ? '#' : '.'].join();
+
+void main() {
+  final a = _song();
+  late Directory tmp;
+  late ZaagService z;
+  setUp(() {
+    // Never the real settings.
+    tmp = Directory.systemTemp.createTempSync('zaag_ops');
+    z = ZaagService.instance
+      ..settingsPath = '${tmp.path}/zaag.json'
+      ..libraryDir = '${tmp.path}/library'
+      ..builtInDir = '${tmp.path}/builtin';
+    z.options = ZaagOptions();
+    z.edits = null;
+    z.error = null;
+    z.editorCollapsed = false;
+    z.result = ZaagResult(
+      output: '${tmp.path}\\out.mp3',
+      songBpm: 150,
+      kickBpm: 150,
+      speed: 1,
+      kicksPerBeat: 1,
+      key: 'Am',
+      kickName: 'Kick 01',
+      kickSemitones: 0,
+      sections: 2,
+      drops: 2,
+      seconds: 1,
+      stats: const RenderStats(0, 0, 0, 0, 0),
+      input: '${tmp.path}\\song.mp3',
+      analysis: a.toJson(),
+      options: z.options.toJson(),
+      envelope: List.filled(400, -20.0),
+    );
+  });
+  tearDown(() {
+    z.result = null;
+    z.edits = null;
+    tmp.deleteSync(recursive: true);
+  });
+
+  test('drag an edge: only the blocks it passes change, one undo', () {
+    final c = ZaagEditorController(z);
+    final d1 = c.parts.firstWhere((p) => p.kicks);
+    final before = _on(c.plan.blockOn);
+    final json = jsonEncode(c.edits.toJson());
+    // The drop's end edge 8 bars later: the drop grows by 2 blocks.
+    expect(c.boundaryNear(c.blockStart(d1.to) + 0.01, 0.05), d1.to);
+    expect(c.boundaryNear(c.blockStart(d1.to) + 1, 0.05), isNull);
+    c.selectPartAt(d1.from);
+    c.moveEdge(d1.to, d1.to + 2);
+    final after = c.plan.blockOn;
+    for (var i = 0; i < after.length; i++) {
+      final changed = i >= d1.to && i < d1.to + 2;
+      expect(after[i], changed ? true : before[i] == '#', reason: 'block $i');
+      expect(c.edits.parts[i]?.kicks, changed ? true : null, reason: '$i');
+    }
+    expect(c.selection, (d1.from, d1.to + 2)); // the part follows
+    expect(c.unheard, 2);
+    c.undo();
+    expect(_on(c.plan.blockOn), before);
+    expect(jsonEncode(c.edits.toJson()), json);
+    // The start edge 8 bars earlier: the intro gets shorter.
+    c.moveEdge(d1.from, d1.from - 2);
+    expect(c.plan.blockOn[d1.from - 2], isTrue);
+    c.dispose();
+  });
+
+  test('edges: each side keeps 2 blocks (the intro 1), not the cut', () {
+    final c = ZaagEditorController(z);
+    final i = c.parts.indexWhere((p) => p.kicks);
+    final intro = c.parts[i - 1], d1 = c.parts[i], b1 = c.parts[i + 1];
+    expect(intro.from, 0);
+    expect(c.canMoveEdge(d1.from, intro.from), isFalse); // no intro left
+    expect(c.canMoveEdge(d1.from, intro.from + 1), isTrue);
+    expect(c.canMoveEdge(d1.from, d1.to - 2), isTrue);
+    expect(c.canMoveEdge(d1.from, d1.to - 1), isFalse);
+    expect(c.canMoveEdge(d1.to, d1.from + 2), isTrue);
+    expect(c.canMoveEdge(d1.to, d1.from + 1), isFalse);
+    expect(c.canMoveEdge(d1.to, b1.to - 2), isTrue);
+    expect(c.canMoveEdge(d1.to, b1.to - 1), isFalse);
+    expect(c.canMoveEdge(d1.to, d1.to), isFalse);
+    expect(c.canMoveEdge(d1.from + 1, d1.from + 3), isFalse); // no edge
+    expect(c.canMoveEdge(0, 2), isFalse); // the song's start
+    c.moveEdge(d1.to, b1.to - 1);
+    expect(c.edits.isEmpty, isTrue);
+    // The ending's cut is not an edge.
+    z.options.ending = Ending.lastKick;
+    z.notifyListeners();
+    final cut = c.parts.where((p) => p.label == 'Cut (ending)');
+    if (cut.isNotEmpty) {
+      expect(c.boundaryNear(c.blockStart(cut.first.from), 0.5), isNull);
+      expect(c.canMoveEdge(cut.first.from, cut.first.from + 1), isFalse);
+    }
+    c.dispose();
+  });
+
+  test('split a drop with a break, merge it back', () {
+    final c = ZaagEditorController(z);
+    final drops0 = c.parts.where((p) => p.kicks).length;
+    final d1 = c.parts.firstWhere((p) => p.kicks);
+    expect(d1.to - d1.from, greaterThanOrEqualTo(6));
+    // Too close to the drop's start.
+    expect(c.canSplitAt(d1.from), isFalse);
+    expect(c.canSplitAt(d1.from + 1), isTrue); // snaps to 2 blocks in
+    expect(c.canSplitAt(d1.to - 1), isFalse); // and to the end
+    expect(c.canSplitAt(0), isFalse); // the intro is no drop
+    c.splitWithBreak(d1.from);
+    expect(c.edits.isEmpty, isTrue);
+    expect(c.status, contains('Too close'));
+    // An odd block snaps to an even offset from the drop's start.
+    c.splitWithBreak(d1.from + 3);
+    final at = d1.from + 4;
+    expect(c.plan.blockOn[at], isFalse);
+    expect(c.plan.blockOn[at + 1], isFalse);
+    expect(c.plan.blockOn[at - 1], isTrue);
+    expect(c.plan.blockOn[at + 2], isTrue);
+    expect(c.parts.where((p) => p.kicks).length, drops0 + 1);
+    expect(c.selection, (at, at + 2));
+    // Merge the first half with the next drop: one drop again.
+    c.selectPartAt(d1.from);
+    expect(c.canMergeWithNext, isTrue);
+    c.mergeWithNext();
+    expect(c.parts.where((p) => p.kicks).length, drops0);
+    expect(c.selection, (d1.from, d1.to));
+    expect(c.edits.parts[at]?.kicks, isTrue);
+    // The last drop has nothing to merge with.
+    c.selectPartAt(c.parts.lastWhere((p) => p.kicks).from);
+    expect(c.canMergeWithNext, isFalse);
+    c.dispose();
+  });
+
+  test('merging two drops: the first one\'s sound', () {
+    final c = ZaagEditorController(z);
+    final drops = c.parts.where((p) => p.kicks).toList();
+    c.selectPartAt(drops[1].from);
+    c.setPartStyle('Hard');
+    c.selectPartAt(drops[0].from);
+    c.setPartStyle('Terror');
+    c.mergeWithNext();
+    for (var i = drops[0].from; i < drops[1].to; i++) {
+      expect(c.edits.parts[i]?.style, 'Terror', reason: 'block $i');
+    }
+    c.dispose();
+  });
+
+  test('copy and paste: pitch, stops and sound, never pins', () {
+    final c = ZaagEditorController(z);
+    final drops = c.parts.where((p) => p.kicks).toList();
+    final d1 = drops[0], d2 = drops[1];
+    c.selectPartAt(d1.from);
+    c.nudgePitch(2);
+    c.setStop(PartStop.silence);
+    c.setPartGroove(Groove.broken);
+    c.rerollSelection();
+    final reroll = c.shownRun.reroll;
+    c.setKicks(true); // pins the drop
+    expect(c.canPaste, isFalse);
+    c.copySelection();
+    expect(c.canPaste, isTrue);
+    c.selectPartAt(d2.from);
+    c.pasteToSelection();
+    final len1 = d1.to - d1.from;
+    for (var i = d2.from; i < d2.to; i++) {
+      final b = c.edits.parts[i]!;
+      final src = c.edits.parts[d1.from + (i - d2.from) % len1]!;
+      expect(b.kicks, isNull, reason: 'block $i: no pin');
+      expect(b.pitch, src.pitch, reason: 'block $i');
+      expect(b.stop, src.stop, reason: 'block $i');
+      expect(b.groove, Groove.broken);
+      expect(b.reroll, reroll);
+    }
+    // One undo takes the paste back.
+    c.undo();
+    expect(c.edits.parts[d2.from], isNull);
+    // A break's clip has no sound: pasting it leaves a drop's sound.
+    c.selectPartAt(d2.from);
+    c.setPartStyle('Hard');
+    c.selectPartAt(0);
+    c.copySelection();
+    c.selectPartAt(d2.from);
+    c.pasteToSelection();
+    expect(c.shownRun.style, 'Hard');
+    c.dispose();
+  });
+
+  group('widget', () {
+    Future<Rect> pump(WidgetTester t) async {
+      t.view.physicalSize = const Size(1500, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(children: [ZaagEditor(service: z)]),
+        ),
+      );
+      await t.pump();
+      return t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+    }
+
+    double partsY(Rect tl) =>
+        tl.top + (TimelineLanes.partsTop + TimelineLanes.partsBottom) / 2;
+
+    testWidgets('drag the end of drop 1: 8 bars longer', (t) async {
+      final tl = await pump(t);
+      final starts = blockStarts(a);
+      final on = planKicks(a, 1, z.options).blockOn;
+      final first = on.indexOf(true);
+      final end = on.indexOf(false, first);
+      double x(double sec) => tl.left + sec / a.duration * tl.width;
+      final blockW = x(starts[1]) - x(starts[0]);
+      await t.dragFrom(
+        Offset(x(starts[end]), partsY(tl)),
+        Offset(2 * blockW, 0),
+      );
+      await t.pump();
+      expect(z.edits!.parts[end]?.kicks, isTrue);
+      expect(z.edits!.parts[end + 1]?.kicks, isTrue);
+      expect(z.edits!.parts[end + 2]?.kicks, isNull);
+      expect(find.text('Remake (2 changes)'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('right-click a part: its menu', (t) async {
+      final tl = await pump(t);
+      final starts = blockStarts(a);
+      final first = planKicks(a, 1, z.options).blockOn.indexOf(true);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[first] + 1) / a.duration * tl.width,
+          partsY(tl),
+        ),
+        buttons: kSecondaryButton,
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Merge with next drop'), findsOneWidget);
+      expect(find.text('Split with a break at the playhead'), findsOneWidget);
+      await t.tap(find.text('Merge with next drop'));
+      await t.pumpAndSettle();
+      final c = z.edits!;
+      expect(c.parts.values.where((b) => b.kicks == true), isNotEmpty);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+  });
+}

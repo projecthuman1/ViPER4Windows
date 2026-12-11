@@ -644,6 +644,181 @@ class ZaagEditorController extends ChangeNotifier {
     );
   }
 
+  // ------------------------------------------------------------ part edges
+
+  /// The start of a part (its first block) within [tolSec] of [t], or
+  /// null. The ending's cut is no edge to move: the ending sets it.
+  int? boundaryNear(double t, double tolSec) {
+    int? best;
+    var bestD = tolSec;
+    for (var i = 1; i < parts.length; i++) {
+      final p = parts[i];
+      if (p.label == 'Cut (ending)') continue;
+      final d = (blockStart(p.from) - t).abs();
+      if (d <= bestD) {
+        best = p.from;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  /// The parts on both sides of [boundary], or null when it is no edge.
+  (Part, Part)? _sides(int boundary) {
+    final i = parts.indexWhere((p) => p.from == boundary);
+    if (i <= 0 || parts[i].label == 'Cut (ending)') return null;
+    return (parts[i - 1], parts[i]);
+  }
+
+  /// The edge at [boundary] can move to block [to]: both parts keep at
+  /// least 2 blocks (the intro 1), and it stays before the ending's cut.
+  bool canMoveEdge(int boundary, int to) {
+    final s = _sides(boundary);
+    if (s == null || to == boundary) return false;
+    final (l, r) = s;
+    final minLeft = l.from == 0 && !l.kicks ? 1 : 2;
+    return to - l.from >= minLeft && r.to - to >= 2;
+  }
+
+  /// Moves the edge between two parts to block [to]: the blocks it passes
+  /// change sides (and are pinned there); nothing else moves.
+  void moveEdge(int boundary, int to) {
+    if (!canMoveEdge(boundary, to)) return;
+    final (l, r) = _sides(boundary)!;
+    final idx = to > boundary
+        ? [for (var i = boundary; i < to; i++) i]
+        : [for (var i = to; i < boundary; i++) i];
+    final v = to > boundary ? l.kicks : r.kicks;
+    final on = [...plan.blockOn];
+    for (final i in idx) {
+      on[i] = v;
+    }
+    // A selected part follows its edge.
+    final s = selection;
+    if (s == (l.from, l.to)) selection = (l.from, to);
+    if (s == (r.from, r.to)) selection = (to, r.to);
+    _commit(
+      edits
+          .updateBlocks(idx, (b) => b.copyWith(kicks: v))
+          .withArrangement(_frozen(on)),
+    );
+  }
+
+  /// The blocks a break of [len] blocks at [atBlock] would take: in a
+  /// drop, an even number of blocks from its start, leaving at least 2
+  /// blocks of the drop on each side. null when it doesn't fit.
+  (int, int)? _splitAt(int atBlock, int len) {
+    final p = partAt(atBlock.clamp(0, blocks - 1));
+    if (p == null || !p.kicks) return null;
+    final off = ((atBlock - p.from) / 2).round() * 2;
+    final from = p.from + off, to = from + len;
+    if (off < 2 || p.to - to < 2) return null;
+    return (from, to);
+  }
+
+  bool canSplitAt(int atBlock, {int len = 2}) => _splitAt(atBlock, len) != null;
+
+  /// Splits the drop at [atBlock] in two with a break of [len] blocks.
+  void splitWithBreak(int atBlock, {int len = 2}) {
+    final r = _splitAt(atBlock, len);
+    if (r == null) {
+      _say('Too close to the edge of a drop to split it there.');
+      notifyListeners();
+      return;
+    }
+    final idx = [for (var i = r.$1; i < r.$2; i++) i];
+    final on = [...plan.blockOn];
+    for (final i in idx) {
+      on[i] = false;
+    }
+    selection = r;
+    _commit(
+      edits
+          .updateBlocks(idx, (b) => b.copyWith(kicks: false))
+          .withArrangement(_frozen(on)),
+    );
+  }
+
+  /// The first drop in the selection and the next drop after it.
+  (Part, Part)? get _mergePair {
+    final runs = _selRuns;
+    if (runs.isEmpty) return null;
+    final p = runs.first;
+    for (final q in parts) {
+      if (q.kicks && q.from >= p.to) return (p, q);
+    }
+    return null;
+  }
+
+  bool get canMergeWithNext => _mergePair != null;
+
+  /// Kicks through the break between the selected drop and the next one,
+  /// so they play as one drop (its sound is the first drop's, see
+  /// [runEdit]).
+  void mergeWithNext() {
+    final m = _mergePair;
+    if (m == null) return;
+    final (p, q) = m;
+    final idx = [for (var i = p.to; i < q.from; i++) i];
+    final on = [...plan.blockOn];
+    for (final i in idx) {
+      on[i] = true;
+    }
+    selection = (p.from, q.to);
+    _commit(
+      edits
+          .updateBlocks(idx, (b) => b.copyWith(kicks: true))
+          .withArrangement(_frozen(on)),
+    );
+  }
+
+  // ---------------------------------------------------------- copy, paste
+
+  _Clip? _clip;
+
+  /// Remembers the selection's pitch and stops per block, and the sound of
+  /// its first drop (never its kicks: pasting doesn't move parts).
+  void copySelection() {
+    final s = selection;
+    if (s == null) return;
+    final runs = _selRuns;
+    _clip = _Clip([
+      for (var i = s.$1; i < s.$2; i++)
+        BlockEdit(pitch: edits.parts[i]?.pitch ?? 0, stop: edits.stopAt(i)),
+    ], runs.isEmpty ? null : runEdit(edits, runs.first.from, runs.first.to));
+    _say(
+      'Copied ${selectionTitle.toLowerCase()}: kick pitch, stops and sound.',
+    );
+    notifyListeners();
+  }
+
+  bool get canPaste => _clip != null && selection != null;
+
+  /// The copied pitch and stops, repeated over the selection, and the
+  /// copied sound on every drop the selection touches.
+  void pasteToSelection() {
+    final clip = _clip, s = selection;
+    if (clip == null || s == null) return;
+    var next = edits;
+    for (var i = s.$1; i < s.$2; i++) {
+      final c = clip.blocks[(i - s.$1) % clip.blocks.length];
+      next = next.updateBlocks([
+        i,
+      ], (b) => b.copyWith(pitch: c.pitch, stop: c.stop));
+    }
+    final run = clip.run;
+    if (run != null) {
+      for (final p in _selRuns) {
+        next = next.updateBlocks([
+          for (var i = p.from; i < p.to; i++) i,
+        ], (b) => _withRun(b, run));
+      }
+    }
+    if (jsonEncode(next.toJson()) != jsonEncode(edits.toJson())) {
+      _commit(next);
+    }
+  }
+
   /// Kick pitch up/down a semitone: the selection's, or the whole song's.
   void nudgePitch(int d) {
     if (selection == null) {
@@ -741,4 +916,12 @@ class ZaagEditorController extends ChangeNotifier {
     service.removeListener(_serviceChanged);
     super.dispose();
   }
+}
+
+/// What Copy took: pitch and stop per block, and the first drop's sound
+/// (null when no drop was selected).
+class _Clip {
+  final List<BlockEdit> blocks;
+  final BlockEdit? run;
+  const _Clip(this.blocks, this.run);
 }

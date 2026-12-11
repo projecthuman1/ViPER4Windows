@@ -54,7 +54,7 @@ Color styleColor(String name) {
 }
 
 /// Lanes of the timeline (y in px).
-abstract final class _Lane {
+abstract final class TimelineLanes {
   static const rulerBottom = 18.0;
   static const partsTop = 20.0, partsBottom = 64.0;
   static const waveTop = 66.0, waveBottom = 130.0;
@@ -79,10 +79,10 @@ class TimelineGeometry {
       Rect.fromLTRB(timeToX(starts[i]), top, timeToX(blockEnd(i)), bottom);
 
   static TimelineLane laneAt(double y) {
-    if (y < _Lane.rulerBottom + 1) return TimelineLane.ruler;
-    if (y < _Lane.partsBottom + 1) return TimelineLane.parts;
-    if (y < _Lane.waveBottom + 1) return TimelineLane.wave;
-    if (y <= _Lane.height) return TimelineLane.kicks;
+    if (y < TimelineLanes.rulerBottom + 1) return TimelineLane.ruler;
+    if (y < TimelineLanes.partsBottom + 1) return TimelineLane.parts;
+    if (y < TimelineLanes.waveBottom + 1) return TimelineLane.wave;
+    if (y <= TimelineLanes.height) return TimelineLane.kicks;
     return TimelineLane.none;
   }
 }
@@ -120,6 +120,9 @@ class _ZaagEditorState extends State<ZaagEditor>
   DateTime _userScrolled = DateTime(2000);
   int? _dragAnchor;
   bool _scrubbing = false;
+  bool _edgeHover = false; // the pointer is on a part edge
+  final _edgeGhost = ValueNotifier<(int, int)?>(null); // edge, where to
+  final _menu = FlyoutController();
 
   ZaagService get z => widget.service;
 
@@ -158,6 +161,8 @@ class _ZaagEditorState extends State<ZaagEditor>
       player.stop();
     }
     _flash.dispose();
+    _menu.dispose();
+    _edgeGhost.dispose();
     _scroll.dispose();
     _focus.dispose();
     playhead.dispose();
@@ -347,6 +352,10 @@ class _ZaagEditorState extends State<ZaagEditor>
         c.autoComplete();
       } else if (k == LogicalKeyboardKey.keyR) {
         _remake();
+      } else if (k == LogicalKeyboardKey.keyC) {
+        c.copySelection();
+      } else if (k == LogicalKeyboardKey.keyV) {
+        c.pasteToSelection();
       } else {
         return KeyEventResult.ignored;
       }
@@ -373,6 +382,12 @@ class _ZaagEditorState extends State<ZaagEditor>
       _toggleLoop();
     } else if (k == LogicalKeyboardKey.keyB) {
       _toggleAB();
+    } else if (k == LogicalKeyboardKey.delete) {
+      c.letAutoDecide();
+    } else if (k == LogicalKeyboardKey.bracketLeft) {
+      c.resize(-2);
+    } else if (k == LogicalKeyboardKey.bracketRight) {
+      c.resize(2);
     } else if (k == LogicalKeyboardKey.equal ||
         k == LogicalKeyboardKey.add ||
         k == LogicalKeyboardKey.numpadAdd) {
@@ -631,34 +646,51 @@ class _ZaagEditorState extends State<ZaagEditor>
               physics: const ClampingScrollPhysics(),
               child: SizedBox(
                 width: contentW,
-                height: _Lane.height + 10,
+                height: TimelineLanes.height + 10,
                 child: Align(
                   alignment: Alignment.topLeft,
                   child: SizedBox(
                     width: contentW,
-                    height: _Lane.height,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: (d) => _tap(g, d.localPosition),
-                      onHorizontalDragStart: (d) =>
-                          _dragStart(g, d.localPosition),
-                      onHorizontalDragUpdate: (d) =>
-                          _dragUpdate(g, d.localPosition),
-                      onHorizontalDragEnd: (_) => _dragEnd(),
-                      child: RepaintBoundary(
-                        child: CustomPaint(
-                          key: const ValueKey('zaag-timeline'),
-                          painter: TimelinePainter(
-                            c,
-                            g,
-                            hearingPrevious: player.hearingPrevious,
-                          ),
-                          foregroundPainter: _OverlayPainter(
-                            c,
-                            g,
-                            playhead,
-                            _flash,
-                            loop: player.loop,
+                    height: TimelineLanes.height,
+                    child: FlyoutTarget(
+                      controller: _menu,
+                      child: MouseRegion(
+                        cursor: _edgeHover
+                            ? SystemMouseCursors.resizeColumn
+                            : MouseCursor.defer,
+                        onHover: (e) => _hover(g, e.localPosition),
+                        onExit: (_) {
+                          if (_edgeHover) setState(() => _edgeHover = false);
+                        },
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          // The drag starts where the button went down (an
+                          // edge is grabbed exactly there).
+                          dragStartBehavior: DragStartBehavior.down,
+                          onTapUp: (d) => _tap(g, d.localPosition),
+                          onSecondaryTapUp: (d) => _contextMenu(g, d),
+                          onHorizontalDragStart: (d) =>
+                              _dragStart(g, d.localPosition),
+                          onHorizontalDragUpdate: (d) =>
+                              _dragUpdate(g, d.localPosition),
+                          onHorizontalDragEnd: (_) => _dragEnd(),
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              key: const ValueKey('zaag-timeline'),
+                              painter: TimelinePainter(
+                                c,
+                                g,
+                                hearingPrevious: player.hearingPrevious,
+                              ),
+                              foregroundPainter: _OverlayPainter(
+                                c,
+                                g,
+                                playhead,
+                                _flash,
+                                loop: player.loop,
+                                edge: _edgeGhost,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -707,8 +739,22 @@ class _ZaagEditorState extends State<ZaagEditor>
     }
   }
 
+  /// The part edge under [p] (within 6 px, in the parts row), or null.
+  int? _edgeAt(TimelineGeometry g, Offset p) {
+    if (TimelineGeometry.laneAt(p.dy) != TimelineLane.parts) return null;
+    return c.boundaryNear(g.xToTime(p.dx), 6 / g.pxPerSec);
+  }
+
+  void _hover(TimelineGeometry g, Offset p) {
+    final on = _edgeAt(g, p) != null;
+    if (on != _edgeHover) setState(() => _edgeHover = on);
+  }
+
   void _dragStart(TimelineGeometry g, Offset p) {
-    if (TimelineGeometry.laneAt(p.dy) == TimelineLane.parts) {
+    final edge = _edgeAt(g, p);
+    if (edge != null) {
+      _edgeGhost.value = (edge, edge);
+    } else if (TimelineGeometry.laneAt(p.dy) == TimelineLane.parts) {
       _dragAnchor = g.blockAtX(p.dx);
       c.selectRange(_dragAnchor!, _dragAnchor!);
     } else {
@@ -717,9 +763,30 @@ class _ZaagEditorState extends State<ZaagEditor>
     }
   }
 
+  /// Where a dragged edge lands: the block start nearest [x], in steps of
+  /// 8 bars (4 with Alt), held back where a part would get too short.
+  int _edgeTarget(TimelineGeometry g, int edge, double x) {
+    final t = g.xToTime(x);
+    var near = 0;
+    for (var i = 0; i <= c.blocks; i++) {
+      final s = i < c.blocks ? c.starts[i] : g.duration;
+      if ((s - t).abs() < (c.blockStart(near) - t).abs()) near = i;
+    }
+    final step = HardwareKeyboard.instance.isAltPressed ? 1 : 2;
+    var to = edge + ((near - edge) / step).round() * step;
+    while (to != edge && !c.canMoveEdge(edge, to)) {
+      to -= step * (to - edge).sign;
+    }
+    return to;
+  }
+
   void _dragUpdate(TimelineGeometry g, Offset p) {
+    final edge = _edgeGhost.value;
     final a = _dragAnchor;
-    if (a != null) {
+    if (edge != null) {
+      final to = _edgeTarget(g, edge.$1, p.dx);
+      if (to != edge.$2) _edgeGhost.value = (edge.$1, to);
+    } else if (a != null) {
       final b = g.blockAtX(p.dx);
       final s = c.selection;
       if (s == null || s != (math.min(a, b), math.max(a, b) + 1)) {
@@ -731,9 +798,69 @@ class _ZaagEditorState extends State<ZaagEditor>
   }
 
   void _dragEnd() {
+    final edge = _edgeGhost.value;
+    _edgeGhost.value = null;
+    if (edge != null && edge.$1 != edge.$2) c.moveEdge(edge.$1, edge.$2);
     if (_scrubbing) _seek(playhead.value);
     _scrubbing = false;
     _dragAnchor = null;
+  }
+
+  /// Right-click on the parts row: what can be done with the part there.
+  void _contextMenu(TimelineGeometry g, TapUpDetails d) {
+    if (TimelineGeometry.laneAt(d.localPosition.dy) != TimelineLane.parts) {
+      return;
+    }
+    final b = g.blockAtX(d.localPosition.dx);
+    final s = c.selection;
+    if (s == null || b < s.$1 || b >= s.$2) c.selectPartAt(b);
+    final at = blockAt(c.starts, playhead.value);
+    MenuFlyoutItem item(String text, String key, VoidCallback? f) =>
+        MenuFlyoutItem(
+          text: Text(text),
+          trailing: key.isEmpty
+              ? null
+              : Text(
+                  key,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.subtitleText,
+                  ),
+                ),
+          onPressed: f,
+        );
+    _menu.showFlyout(
+      position: d.globalPosition,
+      barrierColor: const Color(0x00000000),
+      builder: (_) => MenuFlyout(
+        items: [
+          item('Kicks', 'K', () => c.setKicks(true)),
+          item('Break', 'N', () => c.setKicks(false)),
+          const MenuFlyoutSeparator(),
+          item(
+            'Split with a break at the playhead',
+            '',
+            c.canSplitAt(at) ? () => c.splitWithBreak(at) : null,
+          ),
+          item(
+            'Merge with next drop',
+            '',
+            c.canMergeWithNext ? c.mergeWithNext : null,
+          ),
+          const MenuFlyoutSeparator(),
+          item('Copy', 'Ctrl+C', c.copySelection),
+          item('Paste', 'Ctrl+V', c.canPaste ? c.pasteToSelection : null),
+          const MenuFlyoutSeparator(),
+          item('New idea', 'R', c.selectionHasKicks ? c.rerollSelection : null),
+          item(
+            'Let Auto-complete decide',
+            'Delete',
+            c.pinnedIn ? c.letAutoDecide : null,
+          ),
+          item('Loop', 'L', _toggleLoop),
+        ],
+      ),
+    );
   }
 
   // ----------------------------------------------------------------- panel
@@ -1386,7 +1513,11 @@ class TimelinePainter extends CustomPainter {
     for (var i = 0; i < n; i++) {
       final x = g.timeToX(c.starts[i]);
       grid.color = Color(i % 4 == 0 ? 0x33FFFFFF : 0x18FFFFFF);
-      canvas.drawLine(Offset(x, _Lane.partsTop), Offset(x, _Lane.height), grid);
+      canvas.drawLine(
+        Offset(x, TimelineLanes.partsTop),
+        Offset(x, TimelineLanes.height),
+        grid,
+      );
     }
 
     // Ruler.
@@ -1394,8 +1525,8 @@ class TimelinePainter extends CustomPainter {
     for (var t = 0; t <= g.duration; t += step) {
       final x = g.timeToX(t.toDouble());
       canvas.drawLine(
-        Offset(x, _Lane.rulerBottom - 5),
-        Offset(x, _Lane.rulerBottom),
+        Offset(x, TimelineLanes.rulerBottom - 5),
+        Offset(x, TimelineLanes.rulerBottom),
         Paint()..color = const Color(0x66FFFFFF),
       );
       _text(
@@ -1414,7 +1545,11 @@ class TimelinePainter extends CustomPainter {
         final pinned = c.edits.parts[i]?.kicks != null;
         final faded = p.label == 'Cut (ending)';
         final base = p.kicks ? _dropColor : _breakColor;
-        final r = g.blockRect(i, _Lane.partsTop, _Lane.partsBottom);
+        final r = g.blockRect(
+          i,
+          TimelineLanes.partsTop,
+          TimelineLanes.partsBottom,
+        );
         canvas.drawRect(
           r.deflate(0.5),
           Paint()
@@ -1438,9 +1573,9 @@ class TimelinePainter extends CustomPainter {
       }
       final r = Rect.fromLTRB(
         g.timeToX(c.starts[p.from]),
-        _Lane.partsTop,
+        TimelineLanes.partsTop,
         g.timeToX(g.blockEnd(p.to - 1)),
-        _Lane.partsBottom,
+        TimelineLanes.partsBottom,
       );
       // Part outline and label.
       canvas.drawRRect(
@@ -1455,9 +1590,9 @@ class TimelinePainter extends CustomPainter {
         canvas.drawRect(
           Rect.fromLTRB(
             r.left + 1,
-            _Lane.partsBottom - 3.5,
+            TimelineLanes.partsBottom - 3.5,
             r.right - 1,
-            _Lane.partsBottom - 0.5,
+            TimelineLanes.partsBottom - 0.5,
           ),
           Paint()..color = styleColor(style),
         );
@@ -1468,7 +1603,7 @@ class TimelinePainter extends CustomPainter {
         _text(
           canvas,
           '${p.label}$other${sh != 0 && p.kicks ? '  ${_st(sh)}' : ''}',
-          Offset(r.left + 6, _Lane.partsTop + 6),
+          Offset(r.left + 6, TimelineLanes.partsTop + 6),
           12,
           const Color(0xFFFFFFFF),
           maxWidth: r.width - 10,
@@ -1478,7 +1613,12 @@ class TimelinePainter extends CustomPainter {
     }
     if (cut != null && cut < g.duration) {
       canvas.drawRect(
-        Rect.fromLTRB(g.timeToX(cut), _Lane.partsTop, w, _Lane.height),
+        Rect.fromLTRB(
+          g.timeToX(cut),
+          TimelineLanes.partsTop,
+          w,
+          TimelineLanes.height,
+        ),
         Paint()..color = const Color(0x66000000),
       );
     }
@@ -1487,9 +1627,9 @@ class TimelinePainter extends CustomPainter {
     for (final b in plan.builds) {
       final r = Rect.fromLTRB(
         g.timeToX(b.start),
-        _Lane.partsBottom - 12,
+        TimelineLanes.partsBottom - 12,
         g.timeToX(b.end),
-        _Lane.partsBottom,
+        TimelineLanes.partsBottom,
       );
       canvas.drawRect(r, Paint()..color = _buildColor.withValues(alpha: 0.55));
       canvas.save();
@@ -1508,9 +1648,9 @@ class TimelinePainter extends CustomPainter {
       canvas.drawRect(
         Rect.fromLTRB(
           g.timeToX(s.start),
-          _Lane.waveTop,
+          TimelineLanes.waveTop,
           g.timeToX(s.end),
-          _Lane.waveBottom,
+          TimelineLanes.waveBottom,
         ),
         Paint()..color = _dropColor.withValues(alpha: 0.10),
       );
@@ -1518,8 +1658,8 @@ class TimelinePainter extends CustomPainter {
 
     // Waveform (output loudness of the last render).
     if (env.isNotEmpty) {
-      final mid = (_Lane.waveTop + _Lane.waveBottom) / 2;
-      final half = (_Lane.waveBottom - _Lane.waveTop) / 2 - 2;
+      final mid = (TimelineLanes.waveTop + TimelineLanes.waveBottom) / 2;
+      final half = (TimelineLanes.waveBottom - TimelineLanes.waveTop) / 2 - 2;
       final path = Path();
       const stepS = ZaagResult.envelopeStep;
       final cols = math.min(w, g.timeToX(env.length * stepS)).floor();
@@ -1553,7 +1693,7 @@ class TimelinePainter extends CustomPainter {
         _text(
           canvas,
           'waveform: last render',
-          Offset(4, _Lane.waveTop + 2),
+          Offset(4, TimelineLanes.waveTop + 2),
           10,
           AppColors.subtitleText,
         );
@@ -1563,14 +1703,14 @@ class TimelinePainter extends CustomPainter {
       _text(
         canvas,
         'hearing: previous render',
-        Offset(4, _Lane.waveTop + 2),
+        Offset(4, TimelineLanes.waveTop + 2),
         10,
         _buildColor,
       );
     }
 
     // Kicks: one tick per hit, higher notes higher up.
-    final midK = (_Lane.kicksTop + _Lane.kicksBottom) / 2 + 6;
+    final midK = (TimelineLanes.kicksTop + TimelineLanes.kicksBottom) / 2 + 6;
     canvas.drawLine(
       Offset(0, midK),
       Offset(w, midK),
@@ -1598,7 +1738,12 @@ class TimelinePainter extends CustomPainter {
     for (final p in plan.pauses) {
       final x0 = g.timeToX(p.start);
       final x1 = math.max(g.timeToX(p.end), x0 + 3);
-      final r = Rect.fromLTRB(x0, _Lane.waveTop, x1, _Lane.kicksBottom);
+      final r = Rect.fromLTRB(
+        x0,
+        TimelineLanes.waveTop,
+        x1,
+        TimelineLanes.kicksBottom,
+      );
       if (p.cutMusic) {
         canvas.drawRect(r, Paint()..color = _stopColor.withValues(alpha: 0.4));
         canvas.save();
@@ -1627,9 +1772,9 @@ class TimelinePainter extends CustomPainter {
     if (s != null && s.$1 < n) {
       final r = Rect.fromLTRB(
         g.timeToX(c.starts[s.$1]),
-        _Lane.partsTop - 1,
+        TimelineLanes.partsTop - 1,
         g.timeToX(g.blockEnd(math.min(n - 1, s.$2 - 1))),
-        _Lane.height,
+        TimelineLanes.height,
       );
       canvas.drawRect(r, Paint()..color = const Color(0x1AFFFFFF));
       canvas.drawRRect(
@@ -1677,23 +1822,63 @@ void _text(
 }
 
 class _OverlayPainter extends CustomPainter {
-  _OverlayPainter(this.c, this.g, this.playhead, this.flash, {this.loop})
-    : super(repaint: Listenable.merge([playhead, flash]));
+  _OverlayPainter(
+    this.c,
+    this.g,
+    this.playhead,
+    this.flash, {
+    this.loop,
+    required this.edge,
+  }) : super(repaint: Listenable.merge([playhead, flash, edge]));
   final ZaagEditorController c;
   final TimelineGeometry g;
   final ValueNotifier<double> playhead;
   final Animation<double> flash;
   final (double, double)? loop;
+  final ValueNotifier<(int, int)?> edge; // a part edge being dragged
 
   @override
   void paint(Canvas canvas, Size size) {
+    // The dragged edge: where it goes and how the drop changes.
+    final e = edge.value;
+    if (e != null && e.$1 != e.$2) {
+      final (from, to) = e;
+      final x0 = g.timeToX(c.blockStart(math.min(from, to)));
+      final x1 = g.timeToX(c.blockStart(math.max(from, to)));
+      final r = Rect.fromLTRB(
+        x0,
+        TimelineLanes.partsTop,
+        x1,
+        TimelineLanes.partsBottom,
+      );
+      canvas.drawRect(r, Paint()..color = const Color(0x55FFFFFF));
+      final xe = g.timeToX(c.blockStart(to));
+      canvas.drawLine(
+        Offset(xe, TimelineLanes.partsTop - 2),
+        Offset(xe, TimelineLanes.partsBottom + 2),
+        Paint()
+          ..color = const Color(0xFFFFFFFF)
+          ..strokeWidth = 2,
+      );
+      // Bars the drop on this edge gains (+) or loses (-).
+      final leftKicks = c.partAt(from - 1)?.kicks ?? false;
+      final bars = 4 * (to - from) * (leftKicks ? 1 : -1);
+      _text(
+        canvas,
+        '${bars > 0 ? '+' : '−'}${bars.abs()} bars',
+        Offset(x1 + 4, TimelineLanes.partsTop + 4),
+        12,
+        const Color(0xFFFFFFFF),
+        bold: true,
+      );
+    }
     final l = loop;
     if (l != null) {
       final r = Rect.fromLTRB(
         g.timeToX(l.$1),
         0,
         g.timeToX(l.$2),
-        _Lane.rulerBottom,
+        TimelineLanes.rulerBottom,
       );
       canvas.drawRect(r, Paint()..color = _kickColor.withValues(alpha: 0.25));
       final edge = Paint()
@@ -1708,7 +1893,10 @@ class _OverlayPainter extends CustomPainter {
       final p = Paint()..color = _flashColor.withValues(alpha: (1 - t) * 0.45);
       for (final i in c.flash) {
         if (i < c.starts.length) {
-          canvas.drawRect(g.blockRect(i, _Lane.partsTop, _Lane.partsBottom), p);
+          canvas.drawRect(
+            g.blockRect(i, TimelineLanes.partsTop, TimelineLanes.partsBottom),
+            p,
+          );
         }
       }
     }
