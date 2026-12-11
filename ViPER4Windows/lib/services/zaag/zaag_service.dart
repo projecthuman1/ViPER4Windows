@@ -520,6 +520,29 @@ List<int> balancedPool(
   return out..sort();
 }
 
+/// The kicks a pool is balanced from: the first [max] of [near] (already
+/// in pick order) whose tonal top does not rub ([kickTopRubs]); when fewer
+/// than [poolSize] are clean, topped up with the rubbing ones in order (a
+/// single chosen kick, or a folder of only such kicks, still works).
+/// [rubs] is asked in order, only until [max] clean ones are found, so no
+/// more kicks are decoded than that takes.
+Future<List<T>> poolCandidates<T>(
+  List<T> near,
+  Future<bool> Function(T) rubs, {
+  required int poolSize,
+  int max = 6,
+}) async {
+  final clean = <T>[], rubbing = <T>[];
+  for (final k in near) {
+    if (clean.length >= max) break;
+    (await rubs(k) ? rubbing : clean).add(k);
+  }
+  if (clean.length < poolSize) {
+    clean.addAll(rubbing.take(poolSize - clean.length));
+  }
+  return clean;
+}
+
 /// The whole job. [kicks] holds one kick, or several for "Auto" (the one
 /// that needs the least re-tuning for the song is used). The edit is saved
 /// to `[output].part.mp3` first; [replaceOutput] false leaves it there for
@@ -631,9 +654,10 @@ Future<ZaagResult> runZaagify({
     return h;
   }
 
-  // Of the first 6 in that order, a pool whose kicks carry about the same
-  // share of sub (see [balancedPool]): a kick with much less sub than the
-  // others sounds thin in its drop. Those 6 are decoded to measure it.
+  // Of the first 6 in that order whose top does not rub (see
+  // [poolCandidates]), a pool whose kicks carry about the same share of sub
+  // (see [balancedPool]): a kick with much less sub than the others sounds
+  // thin in its drop. Those are decoded to measure it.
   Future<List<(ZaagKick, int?)>> pick(KickKind kind) async {
     // No kicks of that kind: the nearest kind that has some, else any.
     var from = <(ZaagKick, int?)>[];
@@ -646,13 +670,17 @@ Future<ZaagResult> runZaagify({
     }
     if (from.isEmpty) from = keyed;
     final best = from.map(dist).reduce(math.min);
-    final candidates =
-        ([
-              for (final k in from)
-                if (dist(k) <= best + 2) k,
-            ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name))))
-            .take(6)
-            .toList();
+    final near = [
+      for (final k in from)
+        if (dist(k) <= best + 2) k,
+    ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name)));
+    // A kick whose tonal top rubs against its own note clashes with every
+    // chord it plays (see [kickTopRubs]): the first 6 others in that order.
+    final candidates = await poolCandidates(
+      near,
+      (k) async => kickTopRubs(await raw(k.$1), zaagSampleRate, k.$2),
+      poolSize: poolSize,
+    );
     final ratios = [
       for (final k in candidates)
         kickSubRatioDb(await raw(k.$1), zaagSampleRate),

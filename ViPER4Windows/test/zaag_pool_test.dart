@@ -39,7 +39,101 @@ Float32List _kick(
   return x;
 }
 
+/// A 0.8 s G1 kick at 44.1 kHz (a 49 Hz tail) with a tonal top of [f] Hz,
+/// [gDb] against the tail's start. The top dies 4 times as fast, so
+/// [kickTop] measures it about 10.5 dB below [gDb].
+Float32List _toppedKick(double f, double gDb) {
+  const sr = 44100;
+  final n = (0.8 * sr).round();
+  final x = Float32List(n * 2);
+  final g = math.pow(10, gDb / 20);
+  for (var i = 0; i < n; i++) {
+    final t = i / sr;
+    final v =
+        math.exp(-3 * t) * math.sin(2 * math.pi * 49 * t) +
+        g * math.exp(-12 * t) * math.sin(2 * math.pi * f * t);
+    x[2 * i] = x[2 * i + 1] = 0.5 * v;
+  }
+  return x;
+}
+
 void main() {
+  group('kickTopRubs', () {
+    test('a top a semitone over the tail rubs; a fifth or a faint one not', () {
+      const sr = 44100;
+      // G#5 over a G tail: a minor 9th, close to the body.
+      expect(kickTopRubs(_toppedKick(830.6, 6), sr, 7), isTrue);
+      final semi = kickTop(_toppedKick(830.6, 6), sr, 7);
+      expect(semi.interval, closeTo(1, 0.05));
+      // C#5: the tritone.
+      expect(kickTopRubs(_toppedKick(554.4, 6), sr, 7), isTrue);
+      // D5: the fifth, which sits in every chord the root plays.
+      expect(kickTopRubs(_toppedKick(587.3, 6), sr, 7), isFalse);
+      // About 10 and 11 dB down still rubs (Slow Kick 07 and 08 are
+      // there); about 14 dB down is faint enough.
+      final ten = _toppedKick(830.6, 0.5);
+      expect(kickTop(ten, sr, 7).db, closeTo(-10, 0.5));
+      expect(kickTopRubs(ten, sr, 7), isTrue);
+      final eleven = _toppedKick(830.6, -0.5);
+      expect(kickTop(eleven, sr, 7).db, closeTo(-11, 0.5));
+      expect(kickTopRubs(eleven, sr, 7), isTrue);
+      final faint = _toppedKick(830.6, -3.5);
+      expect(kickTop(faint, sr, 7).db, closeTo(-14, 0.5));
+      expect(kickTopRubs(faint, sr, 7), isFalse);
+    });
+
+    test('no note, or no kick, never rubs', () {
+      expect(kickTopRubs(_toppedKick(830.6, 6), 44100, null), isFalse);
+      expect(kickTopRubs(Float32List(0), 44100, 7), isFalse);
+      // Shorter than 50 ms.
+      expect(kickTopRubs(Float32List(2 * 2000), 44100, 7), isFalse);
+    });
+  });
+
+  group('poolCandidates', () {
+    test('keeps the first 6 clean kicks, tops up only when short', () async {
+      var asked = 0;
+      Future<bool> Function(String) rubsIn(Set<String> rub) => (k) async {
+        asked++;
+        return rub.contains(k);
+      };
+      final near = 'abcdefghij'.split('');
+      expect(await poolCandidates(near, rubsIn({'b', 'e'}), poolSize: 3), [
+        'a',
+        'c',
+        'd',
+        'f',
+        'g',
+        'h',
+      ]);
+      // Asked in order, only until 6 clean ones were found.
+      expect(asked, 8);
+      // Too few clean: topped up with the rubbing ones, in order.
+      expect(
+        await poolCandidates(['a', 'b', 'c'], rubsIn({'b', 'c'}), poolSize: 3),
+        ['a', 'b', 'c'],
+      );
+      expect(
+        await poolCandidates(
+          ['a', 'b', 'c'],
+          rubsIn({'a', 'b', 'c'}),
+          poolSize: 1,
+        ),
+        ['a'],
+      );
+      // None rubbing: the first 6, as before.
+      expect(await poolCandidates(near, rubsIn({}), poolSize: 3), [
+        'a',
+        'b',
+        'c',
+        'd',
+        'e',
+        'f',
+      ]);
+      expect(await poolCandidates(<String>[], rubsIn({}), poolSize: 3), []);
+    });
+  });
+
   group('kickSubRatioDb', () {
     for (final sr in [16000, 44100]) {
       test('a 55 Hz body kick against a 1.5 kHz-heavy one (sr $sr)', () {
@@ -106,6 +200,51 @@ void main() {
     Platform.environment['ZAAG_KICKS'] ??
         r'C:\Program Files\ViPER4Windows\kicks',
   );
+  final noKicks = !kickDir.existsSync() || !File(_ffmpeg).existsSync();
+
+  test(
+    'the installed slow kicks: 05 to 09 rub, the others not',
+    () async {
+      final slow = {
+        for (final f in kickDir.listSync(recursive: true))
+          if (f is File &&
+              RegExp(r'^Slow Kick \d\d').hasMatch(f.uri.pathSegments.last))
+            f.uri.pathSegments.last.replaceAll(
+              RegExp(r'\.wav$', caseSensitive: false),
+              '',
+            ): f.path,
+      };
+      final rubbing = <String>[];
+      for (final MapEntry(key: name, value: path) in slow.entries) {
+        final x = await decodeFile(
+          _ffmpeg,
+          path,
+          sr: zaagSampleRate,
+          channels: 2,
+        );
+        if (kickTopRubs(x, zaagSampleRate, keyFromName(name))) {
+          rubbing.add(name.substring(0, 'Slow Kick 00'.length));
+        }
+      }
+      rubbing.sort();
+      // 05/06/07/08: a tritone top (at 0 to -11 dB); 09: a minor 9th.
+      // 04 and 10 carry a fifth, 01/03/11 a third, 02 a whole tone, 12 a
+      // fifth: all at home in the chord.
+      expect(rubbing, [
+        'Slow Kick 05',
+        'Slow Kick 06',
+        'Slow Kick 07',
+        'Slow Kick 08',
+        'Slow Kick 09',
+      ]);
+    },
+    skip:
+        noKicks ||
+        !File(
+          '${kickDir.path}${Platform.pathSeparator}Slow Kick 09 G.wav',
+        ).existsSync(),
+  );
+
   test(
     "a job's kick pool sits within the balance limits",
     () async {
@@ -136,6 +275,18 @@ void main() {
               return ZaagKick(f.path, name, keyFromName(name), builtIn: true);
             }(),
       ];
+      final decoded = <String, Float32List>{};
+      Future<Float32List> raw(ZaagKick k) async => decoded[k.path] ??=
+          await decodeFile(_ffmpeg, k.path, sr: zaagSampleRate, channels: 2);
+      Future<bool> rubs(ZaagKick k) async {
+        final x = await raw(k);
+        return kickTopRubs(
+          x,
+          zaagSampleRate,
+          k.keyPc ?? detectKickKey(x, zaagSampleRate),
+        );
+      }
+
       for (final style in ['Uptempo', 'Hardstyle', 'Slowtempo']) {
         final r = await runZaagify(
           ffmpeg: _ffmpeg,
@@ -148,25 +299,28 @@ void main() {
         final ratios = <double>[];
         for (final name in r.bankNames) {
           final k = kicks.firstWhere((k) => k.name == name);
-          ratios.add(
-            kickSubRatioDb(
-              await decodeFile(
-                _ffmpeg,
-                k.path,
-                sr: zaagSampleRate,
-                channels: 2,
-              ),
-              zaagSampleRate,
-            ),
-          );
+          ratios.add(kickSubRatioDb(await raw(k), zaagSampleRate));
         }
         // Every kick within tol (4 dB) or, filling up, wide (8 dB) of the
         // anchor. (The slow kicks span 10 dB of sub balance.)
         final spread = ratios.reduce(math.max) - ratios.reduce(math.min);
         expect(spread, lessThanOrEqualTo(12), reason: '$style: $ratios');
+        // No kick whose top rubs against its own note, as long as the
+        // folder holds a pool of clean ones of that kind.
+        final kind = preset(style).kickKind;
+        var clean = 0;
+        for (final k in kicks) {
+          if (k.kind == kind && !await rubs(k)) clean++;
+        }
+        if (clean >= 3) {
+          for (final name in r.bankNames) {
+            final k = kicks.firstWhere((k) => k.name == name);
+            expect(await rubs(k), isFalse, reason: '$style: $name');
+          }
+        }
       }
     },
-    skip: !kickDir.existsSync() || !File(_ffmpeg).existsSync(),
+    skip: noKicks,
     timeout: const Timeout(Duration(minutes: 5)),
   );
 }
