@@ -64,13 +64,13 @@ Float32List _song({double breakDb = -18, double restDb = -18}) => _music((b) {
   return restDb;
 });
 
-/// A kick: a 55 Hz body ([body] of it) plus a 1-3 kHz edge.
-Float32List _kick({double body = 1, double click = 0.1}) {
+/// A kick: a [hz] body ([body] of it) plus a 1-3 kHz edge.
+Float32List _kick({double body = 1, double click = 0.1, double hz = 55}) {
   final k = Float32List((0.3 * _sr).round() * 2);
   final rnd = math.Random(9);
   for (var i = 0; i < k.length ~/ 2; i++) {
     final t = i / _sr;
-    final b = math.exp(-t * 9) * math.sin(2 * math.pi * 55 * t);
+    final b = math.exp(-t * 9) * math.sin(2 * math.pi * hz * t);
     final edge =
         math.exp(-t * 30) *
         (math.sin(2 * math.pi * 1500 * t) + 0.5 * (rnd.nextDouble() * 2 - 1));
@@ -80,7 +80,8 @@ Float32List _kick({double body = 1, double click = 0.1}) {
 }
 
 /// A kick on every beat of the three drops; [bank] picks each hit's bank,
-/// [skip] leaves hits out, [gain] sets each hit's gain.
+/// [step] its note, [skip] leaves hits out, [gain] sets each hit's gain.
+/// [poolStarts]: see [ZaagPlan.poolStarts].
 ZaagPlan _plan({
   List<Section> loudBreaks = const [],
   List<({double start, double end, DropOpen kind})> openers = const [],
@@ -88,8 +89,10 @@ ZaagPlan _plan({
   List<FilterRamp> filters = const [],
   List<GainRamp> levels = const [],
   int Function(double t)? bank,
+  int Function(double t)? step,
   bool Function(double t)? skip,
   double Function(double t)? gain,
+  List<int> poolStarts = const [],
 }) {
   final hits = <KickHit>[
     for (final (a, b) in _drops)
@@ -101,6 +104,7 @@ ZaagPlan _plan({
             _beat,
             0.55,
             bank: bank?.call(i * _beat) ?? 0,
+            step: step?.call(i * _beat) ?? 0,
           ),
   ];
   return ZaagPlan(
@@ -115,6 +119,7 @@ ZaagPlan _plan({
     loudBreaks: loudBreaks,
     openers: openers,
     breakdowns: breakdowns,
+    poolStarts: poolStarts,
   );
 }
 
@@ -147,12 +152,13 @@ const _introDb214 = -13.450;
 const _restCorr214 = 2.459;
 
 /// Renders [song] (in place, returned) with [plan] and plain kicks
-/// (bank 1: [kick1] when given).
+/// (bank 1: [kick1] when given; [kickFor] instead when given).
 (RenderStats, Float32List) _render(
   Float32List song,
   ZaagPlan plan, {
   ZaagOptions? o,
   Float32List? kick1,
+  Float32List Function(KickHit h)? kickFor,
   bool adapt = true,
 }) {
   final k0 = _kick();
@@ -160,7 +166,7 @@ const _restCorr214 = 2.459;
     song,
     _sr,
     plan,
-    (h) => h.bank == 1 && kick1 != null ? kick1 : k0,
+    kickFor ?? ((h) => h.bank == 1 && kick1 != null ? kick1 : k0),
     o ?? _uptempo(),
     adaptiveMix: adapt,
   );
@@ -319,6 +325,48 @@ void main() {
         _song(),
         _plan(bank: drop2),
         kick1: _kick(click: 0.12),
+      );
+      expect(s.bankTrimDb, [0, 0]);
+    });
+
+    test('banks are compared only within their pool: a part switched to '
+        'another kind of kick gets no trim', () {
+      // Bank 0: the main pool, a thin kick alone in it. Banks 1 and 2:
+      // another kick kind's pool (drops 2 and 3), bank 2 10 dB thinner.
+      final thin = _kick(body: math.pow(10, -10 / 20).toDouble());
+      final full = _kick();
+      int bank(double t) => t < _t(32) ? 0 : (t < _t(48) ? 1 : 2);
+      final (s, _) = _render(
+        _song(),
+        _plan(bank: bank, poolStarts: const [1]),
+        kickFor: (h) => h.bank == 1 ? full : thin,
+      );
+      expect(s.bankTrimDb, hasLength(3));
+      expect(s.bankTrimDb[0], 0);
+      expect(s.bankTrimDb[1], 0);
+      expect(s.bankTrimDb[2], closeTo(kBankSubMaxDb, 0.01));
+      // A thinner kick of another kind is left as it is.
+      final (alone, _) = _render(
+        _song(),
+        _plan(bank: drop2, poolStarts: const [1]),
+        kick1: thin,
+      );
+      expect(alone.bankTrimDb, [0, 0]);
+    });
+
+    test('banks with the same kick on different notes are not trimmed', () {
+      // The tail follows the bar's note: 37 Hz on step 0 (the band passes
+      // it about 6 dB weaker), 55 Hz seven steps up. Drop 2 (bank 1) plays
+      // step 7, drops 1 and 3 (bank 0) step 0.
+      final byStep = <int, Float32List>{};
+      Float32List kickFor(KickHit h) => byStep.putIfAbsent(
+        h.step,
+        () => _kick(hz: 37 * math.pow(2, h.step / 12).toDouble()),
+      );
+      final (s, _) = _render(
+        _song(),
+        _plan(bank: drop2, step: (t) => drop2(t) * 7),
+        kickFor: kickFor,
       );
       expect(s.bankTrimDb, [0, 0]);
     });

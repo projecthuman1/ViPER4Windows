@@ -1334,6 +1334,12 @@ class ZaagPlan {
 
   /// Bars the fade-out ending takes.
   final int fadeBars;
+
+  /// The first bank of each kick pool after the main style's (one pool per
+  /// other kick kind, see [planKicks]), ascending. The bank sub balance
+  /// compares a bank only with the banks of its own pool: a part switched
+  /// to another kind of kick is meant to sound different. Empty: one pool.
+  final List<int> poolStarts;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -1367,6 +1373,7 @@ class ZaagPlan {
     this.introLook = IntroStyle.auto,
     this.switchPlans = const [],
     this.fadeBars = 8,
+    this.poolStarts = const [],
   });
 }
 
@@ -4148,6 +4155,7 @@ ZaagPlan planKicks(
     breakdowns: breakdowns,
     teases: teases,
     fadeBars: fadeBars,
+    poolStarts: [...poolStart.values]..sort(),
     // Each kick rings until the next one, so a part's sound lasts from its
     // first kick to the next part's.
     partKickDb: [
@@ -5365,55 +5373,86 @@ RenderStats renderZaag(
 
   // Kick banks: a pool's kicks can differ in how much sub they carry (one
   // sounds thin next to the others, and its drop falls flat). Each bank's
-  // 40-120 Hz over a kick's length against the bank with the most sub: a
-  // bank more than 1.5 dB under it gets its sub raised by the difference,
-  // at most [kBankSubMaxDb], with a low shelf (only the sub, so its click
-  // and body keep their level). Never cut. In both mix modes.
+  // 40-120 Hz over a kick's length against the bank of its own pool with
+  // the most sub (a part switched to another kind of kick is meant to
+  // sound different, see [ZaagPlan.poolStarts]): a bank more than 1.5 dB
+  // under it gets its sub raised by the difference, at most
+  // [kBankSubMaxDb], with a low shelf (only the sub, so its click and body
+  // keep their level). Never cut. In both mix modes.
   final bankCount = hits.isEmpty
       ? 0
       : hits.map((h) => h.bank).reduce(math.max) + 1;
   final bankTrimDb = List<double>.filled(bankCount, 0);
-  var subWindow = 0.15;
+  // A bank's pool: 0 = the main style's, then one per other kick kind.
+  int poolOf(int b) => plan.poolStarts.where((s) => s <= b).length;
+  final poolCount = plan.poolStarts.length + 1;
+  final subWindows = List<double>.filled(poolCount, 0.15);
   {
-    final count = List<int>.filled(bankCount, 0);
-    final first = List<KickHit?>.filled(bankCount, null);
-    for (final h in probeHits) {
-      if (h.bank < 0) continue;
-      count[h.bank]++;
-      first[h.bank] ??= h;
-    }
     // Over as long as a kick plays (the median length before the next hit
-    // chokes it): a kick whose sub swells late carries more of the drop's
-    // low end than its first 0.15 s show.
-    final lens = [for (final h in probeHits) h.maxLen]..sort();
-    subWindow = lens.isEmpty
-        ? 0.15
-        : lens[lens.length ~/ 2].clamp(0.1, 0.6).toDouble();
-    double sub(KickHit h) {
-      final k = kickFor(h);
-      final skip = math.min((h.skip * sr).round(), k.length ~/ 2);
+    // chokes it, per pool): a kick whose sub swells late carries more of
+    // the drop's low end than its first 0.15 s show.
+    for (var p = 0; p < poolCount; p++) {
+      final lens = [
+        for (final h in probeHits)
+          if (h.bank >= 0 && poolOf(h.bank) == p) h.maxLen,
+      ]..sort();
+      if (lens.isEmpty) continue;
+      subWindows[p] = lens[lens.length ~/ 2].clamp(0.1, 0.6).toDouble();
+    }
+    // Only banks with ordinary hits among the probes are measured (the
+    // whole kick, no climb, no filter), and every bank of a pool at the
+    // same note: the pool's most played one. The kick's tail follows the
+    // chord (D1 to C#2) and the band passes a low tail several dB weaker,
+    // so measuring each bank on whatever chord its first hit lands on
+    // would turn a chord's difference into a trim.
+    final measured = List<bool>.filled(bankCount, false);
+    final notes = [for (var p = 0; p < poolCount; p++) <int, int>{}];
+    for (final h in probeHits) {
+      if (h.bank < 0 || h.rise != 0 || h.hp > 0 || h.lp > 0 || h.skip > 0) {
+        continue;
+      }
+      measured[h.bank] = true;
+      final m = notes[poolOf(h.bank)];
+      m[h.step] = (m[h.step] ?? 0) + 1;
+    }
+    // The most played note (on a tie the lowest, so the choice is stable).
+    int noteOf(int p) {
+      var best = 0, most = 0;
+      for (final e in notes[p].entries) {
+        if (e.value > most || (e.value == most && e.key < best)) {
+          best = e.key;
+          most = e.value;
+        }
+      }
+      return best;
+    }
+
+    double sub(int b) {
+      final p = poolOf(b);
+      final k = kickFor(
+        KickHit(0, 1, subWindows[p], 1, bank: b, step: noteOf(p)),
+      );
       return _spansDb(
         k,
-        [(skip, math.min(k.length ~/ 2, skip + (subWindow * sr).round()))],
+        [(0, math.min(k.length ~/ 2, (subWindows[p] * sr).round()))],
         () => _band(40, 120, sr),
         mid: true,
-        pre: skip,
       );
     }
 
     final subs = [
       for (var b = 0; b < bankCount; b++)
-        first[b] == null ? double.negativeInfinity : sub(first[b]!),
+        measured[b] ? sub(b) : double.negativeInfinity,
     ];
-    final refSub = subs.isEmpty
-        ? double.negativeInfinity
-        : subs.reduce(math.max);
-    if (refSub.isFinite) {
-      for (var b = 0; b < bankCount; b++) {
-        if (!subs[b].isFinite) continue;
-        final d = refSub - subs[b];
-        if (d > 1.5) bankTrimDb[b] = math.min(d, kBankSubMaxDb);
-      }
+    final refSub = List<double>.filled(poolCount, double.negativeInfinity);
+    for (var b = 0; b < bankCount; b++) {
+      final p = poolOf(b);
+      refSub[p] = math.max(refSub[p], subs[b]);
+    }
+    for (var b = 0; b < bankCount; b++) {
+      if (!subs[b].isFinite) continue;
+      final d = refSub[poolOf(b)] - subs[b];
+      if (d > 1.5) bankTrimDb[b] = math.min(d, kBankSubMaxDb);
     }
   }
   // The shelved copy of each kick a trimmed bank plays (by identity: the
@@ -5428,7 +5467,12 @@ RenderStats renderZaag(
         .putIfAbsent(h.bank, () => Map.identity())
         .putIfAbsent(
           k,
-          () => subShelf(k, sr, bankTrimDb[h.bank], window: subWindow),
+          () => subShelf(
+            k,
+            sr,
+            bankTrimDb[h.bank],
+            window: subWindows[poolOf(h.bank)],
+          ),
         );
   }
 

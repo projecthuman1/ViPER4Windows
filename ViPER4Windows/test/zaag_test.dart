@@ -372,6 +372,8 @@ void main() {
       expect(quiet.gain, closeTo(0.5, 0.01), reason: '-6 dB');
       // The slow part plays the slow kick (bank 2, after the 2 main ones).
       expect(quiet.bank, 2);
+      // ... and its pool starts there (the bank sub balance keeps to it).
+      expect(plan.poolStarts, [2]);
       expect(
         plan.hits.where((h) => h.t < a.barStart(28)).every((h) => h.bank < 2),
         isTrue,
