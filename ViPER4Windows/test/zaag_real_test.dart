@@ -211,7 +211,7 @@ void main() {
           '${r.steadyTempo ? 'steady' : 'drifting'} tempo -> kicks '
           '${r.kickBpm.toStringAsFixed(1)} BPM (speed ${r.speed.toStringAsFixed(3)}, '
           'atempo ${r.atempo.toStringAsFixed(3)}, ${r.songSemitones.toStringAsFixed(1)} st, '
-          'x${r.kicksPerBeat}, stretch fix ${r.alignShiftMs.toStringAsFixed(0)} ms)\n'
+          '${r.ratioLabel}, stretch fix ${r.alignShiftMs.toStringAsFixed(0)} ms)\n'
           '  kick "${r.kickName}" ${r.kickSemitones >= 0 ? '+' : ''}'
           '${r.kickSemitones.toStringAsFixed(1)} st, ${r.kickTimes.length} kicks, '
           '${r.sections} kick sections, ${r.drops} drops, kicks: ${r.kickName}, '
