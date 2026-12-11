@@ -2991,7 +2991,9 @@ ZaagPlan planKicks(
       // Build into the drop: the first half of the gap before it is the
       // song alone, the second half a kick roll speeding up (quarters,
       // 8ths, 16ths, 32nds) under a rising high-pass, then a moment of
-      // silence (longer before the last drop) and the drop.
+      // silence (longer before the last drop) and the drop. The roll
+      // starts on a bar line of the song and the silence is cut from its
+      // end, so its first kick and its speed steps land with the song.
       final fastKick = a.bpm * k >= 140;
       final prevEnd = si > 0 ? sections[si - 1].end : 0.0;
       final avail = sec.start - prevEnd;
@@ -3051,9 +3053,23 @@ ZaagPlan planKicks(
         );
       }
       final gapStart = beatTime(b0 - gap / k);
-      // The whole roll plays, then the gap: the roll starts that much
-      // earlier (into the song-alone half).
-      final rollStart = math.max(0.0, beatTime(b0 - (rollBeats + gap) / k));
+      // The build sits on the song's bar grid: its first kick on a bar
+      // line, the gap cut from its tail (its speeds count back from the
+      // gap), so the roll enters with the song's bar, not a beat or two
+      // ahead of it. It spans whole song bars: the roll's own (rounded to
+      // whole bars where a kick bar is not one, at 3 kicks per 2 beats)
+      // plus the gap's whole bars, one bar more while the gap would leave
+      // less than a quarter of the roll for speeding up. A gap of whole
+      // bars leaves the whole roll to play, as before.
+      final barK = 4 * k; // kick beats per song bar
+      final rollLen = barK * math.max(1, (rollBeats / barK).round());
+      var span = rollLen + barK * (gap / barK + 1e-9).floorToDouble();
+      while (span - gap - rollLen / 2 < rollLen / 4 - 1e-9) {
+        span += barK;
+      }
+      final playBeats = span - gap; // kick beats the build plays
+      final seg = rollLen / 8; // 16ths, then 32nds, each this long
+      final rollStart = math.max(0.0, beatTime(b0 - span / k));
       // Ramps end in the gap's silence, or on the drop kick without one.
       final rampEnd = gapOn ? gapStart : sec.start;
       // The first build comes out of the quiet intro: its kicks fade in
@@ -3143,14 +3159,21 @@ ZaagPlan planKicks(
           // drop's note (higher would fold an octave down on some notes,
           // see [kickTuningWithRise], and break the line).
           final falls = <int, List<int>>{};
-          final diveBeats = math.min(4.0, rollBeats);
+          // The dive starts on the last kick-bar line that leaves it at
+          // least 2 kick beats before the gap (a whole kick bar when the
+          // whole roll plays); its fall spreads over the 8ths it has.
+          final diveFrom = math.max(
+            0.0,
+            4.0 * ((playBeats - 2) / 4).floorToDouble(),
+          );
+          final diveBeats = playBeats - diveFrom;
           // The falling line keeps one chord: the drop's, unless it rubs
           // against a bar the dive sounds in, then one of those bars'
           // chords that fits both. (Switching half way would break the
           // line.) Only if none fits does each kick follow its own bar.
           bool rubs(int x, int y) =>
               const {1, 6, 11}.contains(((x - y) % 12 + 12) % 12);
-          final c1 = chordStep(barOfBeat(b0 - (diveBeats + gap) / k));
+          final c1 = chordStep(barOfBeat(b0 + (diveFrom - span) / k));
           final c2 = chordStep(barOfBeat(b0 - gap / k - 1e-6));
           int? diveStep;
           for (final c in [target, c1, c2]) {
@@ -3159,18 +3182,18 @@ ZaagPlan planKicks(
               break;
             }
           }
-          for (var q = 0.0; q < rollBeats - 1e-9;) {
-            final pos = b0 + (q - rollBeats - gap) / k;
+          for (var q = 0.0; q < playBeats - 1e-9;) {
+            final pos = b0 + (q - span) / k;
             final t = beatTime(pos);
-            final inDive = q >= rollBeats - diveBeats - 1e-9;
+            final inDive = q >= diveFrom - 1e-9;
             final s = inDive && diveStep != null
                 ? diveStep
                 : buildStep(target, pos, b0.toDouble(), 1 / k);
             final fall = falls[s] ??= keyFall(s, 5, 8, under: true);
             if (t >= 0 && t >= prevEnd + 1e-3) {
               if (inDive) {
-                final n = ((q - (rollBeats - diveBeats)) * 2).round();
-                final u = n / 7;
+                final n = ((q - diveFrom) * 2).round();
+                final u = n / math.max(1, 2 * diveBeats - 1);
                 final dark = toneLp > 0 ? math.min(toneLp, 2500.0) : 2500.0;
                 final shut = math.min(700.0, dark * 0.6); // always closing
                 hits.add(
@@ -3181,7 +3204,7 @@ ZaagPlan planKicks(
                     o.sidechain * 0.5,
                     bank: mapBank(dropBank),
                     step: s,
-                    rise: fall[n.clamp(0, 7)],
+                    rise: fall[(u * 7).round().clamp(0, 7)],
                     lp: u < 0.3
                         ? toneLp
                         : dark *
@@ -3189,7 +3212,7 @@ ZaagPlan planKicks(
                   ),
                 );
               } else {
-                final u = q / math.max(1, rollBeats - diveBeats);
+                final u = q / math.max(1, diveFrom);
                 // After a very quiet break the steady kicks fade in like a
                 // soft roll's (quiet, low-passed, full-bodied), up to the
                 // loud ramp's end, and the dive takes over from there.
@@ -3238,12 +3261,14 @@ ZaagPlan planKicks(
         final climbNotes = climb
             ? keyFall(target, 5, rollBars).reversed.toList()
             : const <int>[];
-        for (var q = 0.0; !dive && q < rollBeats - 1e-9;) {
-          final f = q / rollBeats;
-          final pos = b0 + (q - rollBeats - gap) / k;
+        for (var q = 0.0; !dive && q < playBeats - 1e-9;) {
+          final f = q / rollLen;
+          // Kick beats left before the gap.
+          final left = playBeats - q;
+          final pos = b0 + (q - span) / k;
           final t = beatTime(pos);
           if (t >= 0 && t >= prevEnd + 1e-3) {
-            final u = (q / (rollBeats - 0.5)).clamp(0.0, 1.0);
+            final u = (q / (playBeats - 0.5)).clamp(0.0, 1.0);
             final step = buildStep(target, pos, b0.toDouble(), 1 / k);
             var rise = (-(rollBars >= 8 ? 7 : 5) * (1 - u)).round();
             if (climb) {
@@ -3293,24 +3318,27 @@ ZaagPlan planKicks(
               ),
             );
           }
+          // The first half of the roll counts from its start (on the bar),
+          // the faster steps back from the gap, so the roll still speeds
+          // up fully right up to it.
           q += switch (buildKind) {
             // Half-time: halves, then quarters, 8ths at the very end.
             BuildStyle.halfTime =>
               f < 0.5
                   ? 2
-                  : f < 0.875
+                  : left > seg + 1e-9
                   ? 1
                   : 0.5,
             // Climbing notes: steady kicks, 8ths in the last bars.
-            BuildStyle.climb => f < 0.75 ? 1 : 0.5,
+            BuildStyle.climb => left > 2 * seg + 1e-9 ? 1 : 0.5,
             _ =>
               soft && f < 0.25
                   ? 2
                   : f < 0.5
                   ? 1
-                  : f < 0.75
+                  : left > 2 * seg + 1e-9
                   ? 0.5
-                  : f < 0.875
+                  : left > seg + 1e-9
                   ? 0.25
                   : (allow32 ? 0.125 : 0.25),
           };
@@ -3370,7 +3398,7 @@ ZaagPlan planKicks(
       }
       // Where the build (or, without one, the gap) starts, in song beats.
       final risePos = doBuild
-          ? b0 - (rollBeats + gap) / k
+          ? b0 - span / k
           : (gapOn ? b0 - gap / k : b0.toDouble());
       if (si == 0) {
         // Intro: quiet and muffled, opening up and rising into the roll

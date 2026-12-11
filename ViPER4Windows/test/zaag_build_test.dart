@@ -5,6 +5,7 @@
 // To print a fresh map of the first builds instead of checking it:
 //   ZAAG_GOLDEN_UPDATE=1 flutter test test/zaag_build_test.dart
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
@@ -14,6 +15,7 @@ import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 import 'zaag_golden_test.dart' show goldenSongs, goldenPlan;
 import 'zaag_plan_checks.dart';
+import 'zaag_script_render_test.dart' show scaledFor;
 
 /// A song with four drops (16 loud bars each) after a quiet intro, with
 /// 8 bars of break between them.
@@ -314,6 +316,119 @@ void main() {
     }
   });
 
+  test('every build starts on a bar line and plays nothing in the gap', () {
+    final songs = {
+      'R': rechnungSong(),
+      'G': goldenSongs['G']!,
+      'E': goldenSongs['E']!,
+    };
+    var checked = 0;
+    final off = <String>[];
+    for (final song in songs.entries) {
+      for (final preset in zaagPresets) {
+        for (final rnd in [Randomize.off, Randomize.some]) {
+          final o = ZaagOptions();
+          preset.apply(o);
+          o.randomize = rnd;
+          if (o.structure == Structure.off) continue;
+          final s = scaledFor(song.value, o);
+          for (var t = 0; t <= 5; t++) {
+            final p = planFor(song.value, o, take: t);
+            final why = '${song.key}|${preset.name}|${rnd.name}|$t';
+            for (final b in p.builds) {
+              final prevEnd = p.kickSections
+                  .where((x) => x.end <= b.end - 1e-6)
+                  .fold(0.0, (m, x) => math.max(m, x.end));
+              if (b.start <= prevEnd + 1e-3 || b.start <= 0) continue;
+              checked++;
+              var near = double.infinity;
+              for (var i = 0; i < s.beats.length; i += 4) {
+                near = math.min(near, (s.beats[i] - b.start).abs());
+              }
+              if (near > 1e-4) off.add('$why: build at ${b.start}');
+              final first = p.hits
+                  .where((h) => h.t >= b.start - 1e-6)
+                  .fold(double.infinity, (m, h) => math.min(m, h.t));
+              expect(first, closeTo(b.start, 1e-6), reason: why);
+              // The gap's silence (up to the drop or its pickups).
+              for (final g in p.pauses) {
+                if (!g.cutMusic ||
+                    g.start < b.start - 1e-6 ||
+                    g.end > b.end + 1e-6) {
+                  continue;
+                }
+                final inGap = p.hits.where(
+                  (h) => h.t > g.start + 1e-6 && h.t < g.end - 1e-6,
+                );
+                expect(inGap, isEmpty, reason: '$why: gap ${g.start}');
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked, greaterThan(500));
+    expect(off, isEmpty, reason: '${off.length} of $checked off the bar');
+  });
+
+  test('half-time builds play their halves on beats 1 and 3, climbs change '
+      'note on the bar', () {
+    final a = fourDrops();
+    int beatOf(double t) {
+      final x = t / a.beatSec;
+      expect((x - x.round()).abs(), lessThan(1e-6), reason: 'on a beat: $t');
+      return x.round();
+    }
+
+    var halves = 0, climbs = 0;
+    for (var take = 0; take <= 5; take++) {
+      final p = planKicks(a, 1, preset('Uptempo'), take: take);
+      for (final (i, kind) in p.buildKinds.indexed) {
+        final b = buildInto(p, i);
+        if (b == null) continue;
+        final hits = hitsIn(p, b);
+        if (kind == BuildStyle.halfTime) {
+          halves++;
+          expect(beatOf(hits[0].t) % 4, 0, reason: 'take $take drop $i');
+          expect(beatOf(hits[1].t) % 4, 2, reason: 'take $take drop $i');
+        } else if (kind == BuildStyle.climb) {
+          for (var j = 1; j < hits.length; j++) {
+            if (hits[j].rise == hits[j - 1].rise) continue;
+            climbs++;
+            expect(
+              beatOf(hits[j].t) % 4,
+              0,
+              reason: 'take $take drop $i: note change at ${hits[j].t}',
+            );
+          }
+        }
+      }
+    }
+    expect(halves, greaterThan(0));
+    expect(climbs, greaterThan(0));
+  });
+
+  test('a build whose gap is a whole song bar is as it was', () {
+    // Uptempo at 160 (one kick per beat): the last drop's gap is 4 kick
+    // beats, a whole song bar, so its build was on the grid already.
+    final a = fourDrops(bpm: 160);
+    final p = planKicks(a, 1, preset('Uptempo'));
+    final b = buildInto(p, 3)!;
+    final gap = p.pauses.firstWhere(
+      (g) => g.cutMusic && (g.end - b.end).abs() < 1e-6,
+    );
+    expect(gap.end - gap.start, closeTo(4 * p.kickBeat, 1e-6));
+    String r(double x, double step) => '${(x / step).round()}';
+    final key = [
+      r(b.start, 1e-4),
+      for (final h in hitsIn(p, b))
+        '${r(h.t, 1e-4)}|${r(h.gain, 0.01)}|${h.bank}|${h.step}|${h.rise}|'
+            '${r(h.hp, 1)}|${r(h.lp, 1)}',
+    ].join('\n');
+    // Recorded at c69a5ea (before builds moved onto the bar grid).
+    expect(fnv64(key), 'c2b092f894f9e272');
+  });
+
   test('every build kind names the drop it is for', () {
     final a = fourDrops();
     for (final dropStops in [true, false]) {
@@ -334,244 +449,244 @@ void main() {
 }
 
 const _firstBuilds = <String, String>{
-  'G|Uptempo|0': 'c37a45a261b7b29d',
-  'G|Uptempo|1': 'c37a45a261b7b29d',
-  'G|Uptempo|2': 'c37a45a261b7b29d',
-  'G|Uptempo|3': 'c37a45a261b7b29d',
-  'G|Zaagphoric|0': '3d19853b8654aa39',
-  'G|Zaagphoric|1': '3d19853b8654aa39',
-  'G|Zaagphoric|2': '3d19853b8654aa39',
-  'G|Zaagphoric|3': '3d19853b8654aa39',
-  'G|Hard|0': 'afefcd98f8bf6d3c',
-  'G|Hard|1': 'afefcd98f8bf6d3c',
-  'G|Hard|2': 'afefcd98f8bf6d3c',
-  'G|Hard|3': 'afefcd98f8bf6d3c',
-  'G|Raw uptempo|0': 'dc9eb1390201594c',
-  'G|Raw uptempo|1': 'dc9eb1390201594c',
-  'G|Raw uptempo|2': 'dc9eb1390201594c',
-  'G|Raw uptempo|3': 'dc9eb1390201594c',
-  'G|Frenchcore|0': 'f23fd5214567b3dd',
-  'G|Frenchcore|1': 'f23fd5214567b3dd',
-  'G|Frenchcore|2': 'f23fd5214567b3dd',
-  'G|Frenchcore|3': 'f23fd5214567b3dd',
-  'G|Hardstyle|0': '67ac7c22015840fc',
-  'G|Hardstyle|1': '67ac7c22015840fc',
-  'G|Hardstyle|2': '67ac7c22015840fc',
-  'G|Hardstyle|3': '67ac7c22015840fc',
-  'G|Rawstyle|0': 'f7db8449cec8414e',
-  'G|Rawstyle|1': 'f7db8449cec8414e',
-  'G|Rawstyle|2': 'f7db8449cec8414e',
-  'G|Rawstyle|3': 'f7db8449cec8414e',
-  'G|Euphoric hardstyle|0': '67ac7c22015840fc',
-  'G|Euphoric hardstyle|1': '67ac7c22015840fc',
-  'G|Euphoric hardstyle|2': '67ac7c22015840fc',
-  'G|Euphoric hardstyle|3': '67ac7c22015840fc',
-  'G|Hardtekk|0': 'd61e084a161fb774',
-  'G|Hardtekk|1': 'd61e084a161fb774',
-  'G|Hardtekk|2': 'd61e084a161fb774',
-  'G|Hardtekk|3': 'd61e084a161fb774',
-  'G|Tekk bounce|0': 'd61e084a161fb774',
-  'G|Tekk bounce|1': 'd61e084a161fb774',
-  'G|Tekk bounce|2': 'd61e084a161fb774',
-  'G|Tekk bounce|3': 'd61e084a161fb774',
-  'G|Oldschool hardcore|0': 'd61e084a161fb774',
-  'G|Oldschool hardcore|1': 'd61e084a161fb774',
-  'G|Oldschool hardcore|2': 'd61e084a161fb774',
-  'G|Oldschool hardcore|3': 'd61e084a161fb774',
-  'G|Terror|0': 'f7db8449cec8414e',
-  'G|Terror|1': 'f7db8449cec8414e',
-  'G|Terror|2': 'f7db8449cec8414e',
-  'G|Terror|3': 'f7db8449cec8414e',
-  'G|Switch-up|0': 'f6023c6fcaa86a84',
-  'G|Switch-up|1': 'f6023c6fcaa86a84',
-  'G|Switch-up|2': 'f6023c6fcaa86a84',
-  'G|Switch-up|3': 'f6023c6fcaa86a84',
-  'G|Slowtempo|0': '253aaf8d2ca116f0',
-  'G|Slowtempo|1': '253aaf8d2ca116f0',
-  'G|Slowtempo|2': '253aaf8d2ca116f0',
-  'G|Slowtempo|3': '253aaf8d2ca116f0',
-  'G|Zaagahton|0': 'c3eb6480dfe01168',
-  'G|Zaagahton|1': 'c3eb6480dfe01168',
-  'G|Zaagahton|2': 'c3eb6480dfe01168',
-  'G|Zaagahton|3': 'c3eb6480dfe01168',
-  'G|Zaag bounce|0': 'c3eb6480dfe01168',
-  'G|Zaag bounce|1': 'c3eb6480dfe01168',
-  'G|Zaag bounce|2': 'c3eb6480dfe01168',
-  'G|Zaag bounce|3': 'c3eb6480dfe01168',
-  'G|Downtempo|0': 'c3eb6480dfe01168',
-  'G|Downtempo|1': 'c3eb6480dfe01168',
-  'G|Downtempo|2': 'c3eb6480dfe01168',
-  'G|Downtempo|3': 'c3eb6480dfe01168',
-  'G|Sped up|0': 'dfc7a20f58d9ffd8',
-  'G|Sped up|1': 'dfc7a20f58d9ffd8',
-  'G|Sped up|2': 'dfc7a20f58d9ffd8',
-  'G|Sped up|3': 'dfc7a20f58d9ffd8',
-  'G|Happy hardcore|0': 'dfc7a20f58d9ffd8',
-  'G|Happy hardcore|1': 'dfc7a20f58d9ffd8',
-  'G|Happy hardcore|2': 'dfc7a20f58d9ffd8',
-  'G|Happy hardcore|3': 'dfc7a20f58d9ffd8',
-  'G|Drops only|0': '46d13ae68b4b39a1',
-  'G|Drops only|1': '46d13ae68b4b39a1',
-  'G|Drops only|2': '46d13ae68b4b39a1',
-  'G|Drops only|3': '46d13ae68b4b39a1',
-  'E|Uptempo|0': 'ae51f64be6c37d58',
-  'E|Uptempo|1': 'ae51f64be6c37d58',
-  'E|Uptempo|2': 'ae51f64be6c37d58',
-  'E|Uptempo|3': 'ae51f64be6c37d58',
-  'E|Zaagphoric|0': 'ba3ecbbce78dabf4',
-  'E|Zaagphoric|1': 'ba3ecbbce78dabf4',
-  'E|Zaagphoric|2': 'ba3ecbbce78dabf4',
-  'E|Zaagphoric|3': 'ba3ecbbce78dabf4',
-  'E|Hard|0': 'f41bd66f6ac79d74',
-  'E|Hard|1': 'f41bd66f6ac79d74',
-  'E|Hard|2': 'f41bd66f6ac79d74',
-  'E|Hard|3': 'f41bd66f6ac79d74',
-  'E|Raw uptempo|0': 'ca0c2d00bc727cb8',
-  'E|Raw uptempo|1': 'ca0c2d00bc727cb8',
-  'E|Raw uptempo|2': 'ca0c2d00bc727cb8',
-  'E|Raw uptempo|3': 'ca0c2d00bc727cb8',
-  'E|Frenchcore|0': 'ca0c2d00bc727cb8',
-  'E|Frenchcore|1': 'ca0c2d00bc727cb8',
-  'E|Frenchcore|2': 'ca0c2d00bc727cb8',
-  'E|Frenchcore|3': 'ca0c2d00bc727cb8',
-  'E|Hardstyle|0': 'ba3ecbbce78dabf4',
-  'E|Hardstyle|1': 'ba3ecbbce78dabf4',
-  'E|Hardstyle|2': 'ba3ecbbce78dabf4',
-  'E|Hardstyle|3': 'ba3ecbbce78dabf4',
-  'E|Rawstyle|0': 'a13c4b51b2ed5244',
-  'E|Rawstyle|1': 'a13c4b51b2ed5244',
-  'E|Rawstyle|2': 'a13c4b51b2ed5244',
-  'E|Rawstyle|3': 'a13c4b51b2ed5244',
-  'E|Euphoric hardstyle|0': 'ba3ecbbce78dabf4',
-  'E|Euphoric hardstyle|1': 'ba3ecbbce78dabf4',
-  'E|Euphoric hardstyle|2': 'ba3ecbbce78dabf4',
-  'E|Euphoric hardstyle|3': 'ba3ecbbce78dabf4',
-  'E|Hardtekk|0': 'af6bca9d620fb9c4',
-  'E|Hardtekk|1': 'af6bca9d620fb9c4',
-  'E|Hardtekk|2': 'af6bca9d620fb9c4',
-  'E|Hardtekk|3': 'af6bca9d620fb9c4',
-  'E|Tekk bounce|0': 'af6bca9d620fb9c4',
-  'E|Tekk bounce|1': 'af6bca9d620fb9c4',
-  'E|Tekk bounce|2': 'af6bca9d620fb9c4',
-  'E|Tekk bounce|3': 'af6bca9d620fb9c4',
-  'E|Oldschool hardcore|0': 'af6bca9d620fb9c4',
-  'E|Oldschool hardcore|1': 'af6bca9d620fb9c4',
-  'E|Oldschool hardcore|2': 'af6bca9d620fb9c4',
-  'E|Oldschool hardcore|3': 'af6bca9d620fb9c4',
-  'E|Terror|0': 'a13c4b51b2ed5244',
-  'E|Terror|1': 'a13c4b51b2ed5244',
-  'E|Terror|2': 'a13c4b51b2ed5244',
-  'E|Terror|3': 'a13c4b51b2ed5244',
-  'E|Switch-up|0': '348b757dc4b520cc',
-  'E|Switch-up|1': '348b757dc4b520cc',
-  'E|Switch-up|2': '348b757dc4b520cc',
-  'E|Switch-up|3': '348b757dc4b520cc',
-  'E|Slowtempo|0': 'd408532a8d475840',
-  'E|Slowtempo|1': 'd408532a8d475840',
-  'E|Slowtempo|2': 'd408532a8d475840',
-  'E|Slowtempo|3': 'd408532a8d475840',
-  'E|Zaagahton|0': 'bd9178807e239ca8',
-  'E|Zaagahton|1': 'bd9178807e239ca8',
-  'E|Zaagahton|2': 'bd9178807e239ca8',
-  'E|Zaagahton|3': 'bd9178807e239ca8',
-  'E|Zaag bounce|0': 'bd9178807e239ca8',
-  'E|Zaag bounce|1': 'bd9178807e239ca8',
-  'E|Zaag bounce|2': 'bd9178807e239ca8',
-  'E|Zaag bounce|3': 'bd9178807e239ca8',
-  'E|Downtempo|0': 'bd9178807e239ca8',
-  'E|Downtempo|1': 'bd9178807e239ca8',
-  'E|Downtempo|2': 'bd9178807e239ca8',
-  'E|Downtempo|3': 'bd9178807e239ca8',
-  'E|Sped up|0': 'ae51f64be6c37d58',
-  'E|Sped up|1': 'ae51f64be6c37d58',
-  'E|Sped up|2': 'ae51f64be6c37d58',
-  'E|Sped up|3': 'ae51f64be6c37d58',
-  'E|Happy hardcore|0': 'ae51f64be6c37d58',
-  'E|Happy hardcore|1': 'ae51f64be6c37d58',
-  'E|Happy hardcore|2': 'ae51f64be6c37d58',
-  'E|Happy hardcore|3': 'ae51f64be6c37d58',
-  'E|Drops only|0': 'bd9178807e239ca8',
-  'E|Drops only|1': 'bd9178807e239ca8',
-  'E|Drops only|2': 'bd9178807e239ca8',
-  'E|Drops only|3': 'bd9178807e239ca8',
-  'R|Uptempo|0': 'c0594658875a66a3',
-  'R|Uptempo|1': 'c0594658875a66a3',
-  'R|Uptempo|2': 'c0594658875a66a3',
-  'R|Uptempo|3': 'c0594658875a66a3',
-  'R|Zaagphoric|0': 'a8177a5305c1a9f7',
-  'R|Zaagphoric|1': 'a8177a5305c1a9f7',
-  'R|Zaagphoric|2': 'a8177a5305c1a9f7',
-  'R|Zaagphoric|3': 'a8177a5305c1a9f7',
-  'R|Hard|0': '86ae29d96b749525',
-  'R|Hard|1': '86ae29d96b749525',
-  'R|Hard|2': '86ae29d96b749525',
-  'R|Hard|3': '86ae29d96b749525',
-  'R|Raw uptempo|0': 'efb35d174b574b49',
-  'R|Raw uptempo|1': 'efb35d174b574b49',
-  'R|Raw uptempo|2': 'efb35d174b574b49',
-  'R|Raw uptempo|3': 'efb35d174b574b49',
-  'R|Frenchcore|0': '72ee0874ecc4ec8b',
-  'R|Frenchcore|1': '72ee0874ecc4ec8b',
-  'R|Frenchcore|2': '72ee0874ecc4ec8b',
-  'R|Frenchcore|3': '72ee0874ecc4ec8b',
-  'R|Hardstyle|0': 'f1bc2157ac17079d',
-  'R|Hardstyle|1': 'f1bc2157ac17079d',
-  'R|Hardstyle|2': 'f1bc2157ac17079d',
-  'R|Hardstyle|3': 'f1bc2157ac17079d',
-  'R|Rawstyle|0': '90ecd829d59dc8e2',
-  'R|Rawstyle|1': '90ecd829d59dc8e2',
-  'R|Rawstyle|2': '90ecd829d59dc8e2',
-  'R|Rawstyle|3': '90ecd829d59dc8e2',
-  'R|Euphoric hardstyle|0': 'f1bc2157ac17079d',
-  'R|Euphoric hardstyle|1': 'f1bc2157ac17079d',
-  'R|Euphoric hardstyle|2': 'f1bc2157ac17079d',
-  'R|Euphoric hardstyle|3': 'f1bc2157ac17079d',
-  'R|Hardtekk|0': '22d0ae56066d4b89',
-  'R|Hardtekk|1': '22d0ae56066d4b89',
-  'R|Hardtekk|2': '22d0ae56066d4b89',
-  'R|Hardtekk|3': '22d0ae56066d4b89',
-  'R|Tekk bounce|0': '22d0ae56066d4b89',
-  'R|Tekk bounce|1': '22d0ae56066d4b89',
-  'R|Tekk bounce|2': '22d0ae56066d4b89',
-  'R|Tekk bounce|3': '22d0ae56066d4b89',
-  'R|Oldschool hardcore|0': '22d0ae56066d4b89',
-  'R|Oldschool hardcore|1': '22d0ae56066d4b89',
-  'R|Oldschool hardcore|2': '22d0ae56066d4b89',
-  'R|Oldschool hardcore|3': '22d0ae56066d4b89',
-  'R|Terror|0': '90ecd829d59dc8e2',
-  'R|Terror|1': '90ecd829d59dc8e2',
-  'R|Terror|2': '90ecd829d59dc8e2',
-  'R|Terror|3': '90ecd829d59dc8e2',
-  'R|Switch-up|0': 'c49e970e05a9da48',
-  'R|Switch-up|1': 'c49e970e05a9da48',
-  'R|Switch-up|2': 'c49e970e05a9da48',
-  'R|Switch-up|3': 'c49e970e05a9da48',
-  'R|Slowtempo|0': '030ca5ec91e8090d',
-  'R|Slowtempo|1': '030ca5ec91e8090d',
-  'R|Slowtempo|2': '030ca5ec91e8090d',
-  'R|Slowtempo|3': '030ca5ec91e8090d',
-  'R|Zaagahton|0': '9d797bd26edd7071',
-  'R|Zaagahton|1': '9d797bd26edd7071',
-  'R|Zaagahton|2': '9d797bd26edd7071',
-  'R|Zaagahton|3': '9d797bd26edd7071',
-  'R|Zaag bounce|0': '9d797bd26edd7071',
-  'R|Zaag bounce|1': '9d797bd26edd7071',
-  'R|Zaag bounce|2': '9d797bd26edd7071',
-  'R|Zaag bounce|3': '9d797bd26edd7071',
-  'R|Downtempo|0': '9d797bd26edd7071',
-  'R|Downtempo|1': '9d797bd26edd7071',
-  'R|Downtempo|2': '9d797bd26edd7071',
-  'R|Downtempo|3': '9d797bd26edd7071',
-  'R|Sped up|0': '864c6cbf35300765',
-  'R|Sped up|1': '864c6cbf35300765',
-  'R|Sped up|2': '864c6cbf35300765',
-  'R|Sped up|3': '864c6cbf35300765',
-  'R|Happy hardcore|0': '864c6cbf35300765',
-  'R|Happy hardcore|1': '864c6cbf35300765',
-  'R|Happy hardcore|2': '864c6cbf35300765',
-  'R|Happy hardcore|3': '864c6cbf35300765',
-  'R|Drops only|0': 'a4998dc0f173989b',
-  'R|Drops only|1': 'a4998dc0f173989b',
-  'R|Drops only|2': 'a4998dc0f173989b',
-  'R|Drops only|3': 'a4998dc0f173989b',
+  'G|Uptempo|0': 'ca3a9a38c076ce89',
+  'G|Uptempo|1': 'ca3a9a38c076ce89',
+  'G|Uptempo|2': 'ca3a9a38c076ce89',
+  'G|Uptempo|3': 'ca3a9a38c076ce89',
+  'G|Zaagphoric|0': '9a2b755402aac1f9',
+  'G|Zaagphoric|1': '9a2b755402aac1f9',
+  'G|Zaagphoric|2': '9a2b755402aac1f9',
+  'G|Zaagphoric|3': '9a2b755402aac1f9',
+  'G|Hard|0': 'bebec15be17ffab4',
+  'G|Hard|1': 'bebec15be17ffab4',
+  'G|Hard|2': 'bebec15be17ffab4',
+  'G|Hard|3': 'bebec15be17ffab4',
+  'G|Raw uptempo|0': '84507ee181d9f130',
+  'G|Raw uptempo|1': '84507ee181d9f130',
+  'G|Raw uptempo|2': '84507ee181d9f130',
+  'G|Raw uptempo|3': '84507ee181d9f130',
+  'G|Frenchcore|0': '60ea9c9a33f75f2d',
+  'G|Frenchcore|1': '60ea9c9a33f75f2d',
+  'G|Frenchcore|2': '60ea9c9a33f75f2d',
+  'G|Frenchcore|3': '60ea9c9a33f75f2d',
+  'G|Hardstyle|0': '4a64ba652bd6961d',
+  'G|Hardstyle|1': '4a64ba652bd6961d',
+  'G|Hardstyle|2': '4a64ba652bd6961d',
+  'G|Hardstyle|3': '4a64ba652bd6961d',
+  'G|Rawstyle|0': 'a0458e7a15413059',
+  'G|Rawstyle|1': 'a0458e7a15413059',
+  'G|Rawstyle|2': 'a0458e7a15413059',
+  'G|Rawstyle|3': 'a0458e7a15413059',
+  'G|Euphoric hardstyle|0': '4a64ba652bd6961d',
+  'G|Euphoric hardstyle|1': '4a64ba652bd6961d',
+  'G|Euphoric hardstyle|2': '4a64ba652bd6961d',
+  'G|Euphoric hardstyle|3': '4a64ba652bd6961d',
+  'G|Hardtekk|0': '93ff69c9b0d32a5f',
+  'G|Hardtekk|1': '93ff69c9b0d32a5f',
+  'G|Hardtekk|2': '93ff69c9b0d32a5f',
+  'G|Hardtekk|3': '93ff69c9b0d32a5f',
+  'G|Tekk bounce|0': '93ff69c9b0d32a5f',
+  'G|Tekk bounce|1': '93ff69c9b0d32a5f',
+  'G|Tekk bounce|2': '93ff69c9b0d32a5f',
+  'G|Tekk bounce|3': '93ff69c9b0d32a5f',
+  'G|Oldschool hardcore|0': '93ff69c9b0d32a5f',
+  'G|Oldschool hardcore|1': '93ff69c9b0d32a5f',
+  'G|Oldschool hardcore|2': '93ff69c9b0d32a5f',
+  'G|Oldschool hardcore|3': '93ff69c9b0d32a5f',
+  'G|Terror|0': 'a0458e7a15413059',
+  'G|Terror|1': 'a0458e7a15413059',
+  'G|Terror|2': 'a0458e7a15413059',
+  'G|Terror|3': 'a0458e7a15413059',
+  'G|Switch-up|0': '035b8761d5838571',
+  'G|Switch-up|1': '035b8761d5838571',
+  'G|Switch-up|2': '035b8761d5838571',
+  'G|Switch-up|3': '035b8761d5838571',
+  'G|Slowtempo|0': 'd3d350e1aa214a61',
+  'G|Slowtempo|1': 'd3d350e1aa214a61',
+  'G|Slowtempo|2': 'd3d350e1aa214a61',
+  'G|Slowtempo|3': 'd3d350e1aa214a61',
+  'G|Zaagahton|0': '36e45e419f148f21',
+  'G|Zaagahton|1': '36e45e419f148f21',
+  'G|Zaagahton|2': '36e45e419f148f21',
+  'G|Zaagahton|3': '36e45e419f148f21',
+  'G|Zaag bounce|0': '36e45e419f148f21',
+  'G|Zaag bounce|1': '36e45e419f148f21',
+  'G|Zaag bounce|2': '36e45e419f148f21',
+  'G|Zaag bounce|3': '36e45e419f148f21',
+  'G|Downtempo|0': '36e45e419f148f21',
+  'G|Downtempo|1': '36e45e419f148f21',
+  'G|Downtempo|2': '36e45e419f148f21',
+  'G|Downtempo|3': '36e45e419f148f21',
+  'G|Sped up|0': '7017dcfa2518cfe7',
+  'G|Sped up|1': '7017dcfa2518cfe7',
+  'G|Sped up|2': '7017dcfa2518cfe7',
+  'G|Sped up|3': '7017dcfa2518cfe7',
+  'G|Happy hardcore|0': '7017dcfa2518cfe7',
+  'G|Happy hardcore|1': '7017dcfa2518cfe7',
+  'G|Happy hardcore|2': '7017dcfa2518cfe7',
+  'G|Happy hardcore|3': '7017dcfa2518cfe7',
+  'G|Drops only|0': '8afd6c387b90a71d',
+  'G|Drops only|1': '8afd6c387b90a71d',
+  'G|Drops only|2': '8afd6c387b90a71d',
+  'G|Drops only|3': '8afd6c387b90a71d',
+  'E|Uptempo|0': '7ed5ac9f991e9f33',
+  'E|Uptempo|1': '7ed5ac9f991e9f33',
+  'E|Uptempo|2': '7ed5ac9f991e9f33',
+  'E|Uptempo|3': '7ed5ac9f991e9f33',
+  'E|Zaagphoric|0': 'ac8ecd21e49a42c7',
+  'E|Zaagphoric|1': 'ac8ecd21e49a42c7',
+  'E|Zaagphoric|2': 'ac8ecd21e49a42c7',
+  'E|Zaagphoric|3': 'ac8ecd21e49a42c7',
+  'E|Hard|0': 'ff84d74e101648d7',
+  'E|Hard|1': 'ff84d74e101648d7',
+  'E|Hard|2': 'ff84d74e101648d7',
+  'E|Hard|3': 'ff84d74e101648d7',
+  'E|Raw uptempo|0': '6beaded8242fb437',
+  'E|Raw uptempo|1': '6beaded8242fb437',
+  'E|Raw uptempo|2': '6beaded8242fb437',
+  'E|Raw uptempo|3': '6beaded8242fb437',
+  'E|Frenchcore|0': '6beaded8242fb437',
+  'E|Frenchcore|1': '6beaded8242fb437',
+  'E|Frenchcore|2': '6beaded8242fb437',
+  'E|Frenchcore|3': '6beaded8242fb437',
+  'E|Hardstyle|0': 'ac8ecd21e49a42c7',
+  'E|Hardstyle|1': 'ac8ecd21e49a42c7',
+  'E|Hardstyle|2': 'ac8ecd21e49a42c7',
+  'E|Hardstyle|3': 'ac8ecd21e49a42c7',
+  'E|Rawstyle|0': '7260db80bc86fe43',
+  'E|Rawstyle|1': '7260db80bc86fe43',
+  'E|Rawstyle|2': '7260db80bc86fe43',
+  'E|Rawstyle|3': '7260db80bc86fe43',
+  'E|Euphoric hardstyle|0': 'ac8ecd21e49a42c7',
+  'E|Euphoric hardstyle|1': 'ac8ecd21e49a42c7',
+  'E|Euphoric hardstyle|2': 'ac8ecd21e49a42c7',
+  'E|Euphoric hardstyle|3': 'ac8ecd21e49a42c7',
+  'E|Hardtekk|0': 'f3de3a3fc63ded37',
+  'E|Hardtekk|1': 'f3de3a3fc63ded37',
+  'E|Hardtekk|2': 'f3de3a3fc63ded37',
+  'E|Hardtekk|3': 'f3de3a3fc63ded37',
+  'E|Tekk bounce|0': 'f3de3a3fc63ded37',
+  'E|Tekk bounce|1': 'f3de3a3fc63ded37',
+  'E|Tekk bounce|2': 'f3de3a3fc63ded37',
+  'E|Tekk bounce|3': 'f3de3a3fc63ded37',
+  'E|Oldschool hardcore|0': 'f3de3a3fc63ded37',
+  'E|Oldschool hardcore|1': 'f3de3a3fc63ded37',
+  'E|Oldschool hardcore|2': 'f3de3a3fc63ded37',
+  'E|Oldschool hardcore|3': 'f3de3a3fc63ded37',
+  'E|Terror|0': '7260db80bc86fe43',
+  'E|Terror|1': '7260db80bc86fe43',
+  'E|Terror|2': '7260db80bc86fe43',
+  'E|Terror|3': '7260db80bc86fe43',
+  'E|Switch-up|0': 'dedf45a864b17b87',
+  'E|Switch-up|1': 'dedf45a864b17b87',
+  'E|Switch-up|2': 'dedf45a864b17b87',
+  'E|Switch-up|3': 'dedf45a864b17b87',
+  'E|Slowtempo|0': 'e42140aedd025f27',
+  'E|Slowtempo|1': 'e42140aedd025f27',
+  'E|Slowtempo|2': 'e42140aedd025f27',
+  'E|Slowtempo|3': 'e42140aedd025f27',
+  'E|Zaagahton|0': '3731830cc81dd68b',
+  'E|Zaagahton|1': '3731830cc81dd68b',
+  'E|Zaagahton|2': '3731830cc81dd68b',
+  'E|Zaagahton|3': '3731830cc81dd68b',
+  'E|Zaag bounce|0': '3731830cc81dd68b',
+  'E|Zaag bounce|1': '3731830cc81dd68b',
+  'E|Zaag bounce|2': '3731830cc81dd68b',
+  'E|Zaag bounce|3': '3731830cc81dd68b',
+  'E|Downtempo|0': '3731830cc81dd68b',
+  'E|Downtempo|1': '3731830cc81dd68b',
+  'E|Downtempo|2': '3731830cc81dd68b',
+  'E|Downtempo|3': '3731830cc81dd68b',
+  'E|Sped up|0': '7ed5ac9f991e9f33',
+  'E|Sped up|1': '7ed5ac9f991e9f33',
+  'E|Sped up|2': '7ed5ac9f991e9f33',
+  'E|Sped up|3': '7ed5ac9f991e9f33',
+  'E|Happy hardcore|0': '7ed5ac9f991e9f33',
+  'E|Happy hardcore|1': '7ed5ac9f991e9f33',
+  'E|Happy hardcore|2': '7ed5ac9f991e9f33',
+  'E|Happy hardcore|3': '7ed5ac9f991e9f33',
+  'E|Drops only|0': '3731830cc81dd68b',
+  'E|Drops only|1': '3731830cc81dd68b',
+  'E|Drops only|2': '3731830cc81dd68b',
+  'E|Drops only|3': '3731830cc81dd68b',
+  'R|Uptempo|0': '1d68cdd678902de9',
+  'R|Uptempo|1': '1d68cdd678902de9',
+  'R|Uptempo|2': '1d68cdd678902de9',
+  'R|Uptempo|3': '1d68cdd678902de9',
+  'R|Zaagphoric|0': '9e75d097e6db2ea7',
+  'R|Zaagphoric|1': '9e75d097e6db2ea7',
+  'R|Zaagphoric|2': '9e75d097e6db2ea7',
+  'R|Zaagphoric|3': '9e75d097e6db2ea7',
+  'R|Hard|0': 'c6beb73efba062f5',
+  'R|Hard|1': 'c6beb73efba062f5',
+  'R|Hard|2': 'c6beb73efba062f5',
+  'R|Hard|3': 'c6beb73efba062f5',
+  'R|Raw uptempo|0': '5b7c20b916f44505',
+  'R|Raw uptempo|1': '5b7c20b916f44505',
+  'R|Raw uptempo|2': '5b7c20b916f44505',
+  'R|Raw uptempo|3': '5b7c20b916f44505',
+  'R|Frenchcore|0': '14cb834655b41645',
+  'R|Frenchcore|1': '14cb834655b41645',
+  'R|Frenchcore|2': '14cb834655b41645',
+  'R|Frenchcore|3': '14cb834655b41645',
+  'R|Hardstyle|0': '45cbb3b4aa175f47',
+  'R|Hardstyle|1': '45cbb3b4aa175f47',
+  'R|Hardstyle|2': '45cbb3b4aa175f47',
+  'R|Hardstyle|3': '45cbb3b4aa175f47',
+  'R|Rawstyle|0': 'e8b4887df4d7f84a',
+  'R|Rawstyle|1': 'e8b4887df4d7f84a',
+  'R|Rawstyle|2': 'e8b4887df4d7f84a',
+  'R|Rawstyle|3': 'e8b4887df4d7f84a',
+  'R|Euphoric hardstyle|0': '45cbb3b4aa175f47',
+  'R|Euphoric hardstyle|1': '45cbb3b4aa175f47',
+  'R|Euphoric hardstyle|2': '45cbb3b4aa175f47',
+  'R|Euphoric hardstyle|3': '45cbb3b4aa175f47',
+  'R|Hardtekk|0': '62e7126152f4a625',
+  'R|Hardtekk|1': '62e7126152f4a625',
+  'R|Hardtekk|2': '62e7126152f4a625',
+  'R|Hardtekk|3': '62e7126152f4a625',
+  'R|Tekk bounce|0': '62e7126152f4a625',
+  'R|Tekk bounce|1': '62e7126152f4a625',
+  'R|Tekk bounce|2': '62e7126152f4a625',
+  'R|Tekk bounce|3': '62e7126152f4a625',
+  'R|Oldschool hardcore|0': '62e7126152f4a625',
+  'R|Oldschool hardcore|1': '62e7126152f4a625',
+  'R|Oldschool hardcore|2': '62e7126152f4a625',
+  'R|Oldschool hardcore|3': '62e7126152f4a625',
+  'R|Terror|0': 'e8b4887df4d7f84a',
+  'R|Terror|1': 'e8b4887df4d7f84a',
+  'R|Terror|2': 'e8b4887df4d7f84a',
+  'R|Terror|3': 'e8b4887df4d7f84a',
+  'R|Switch-up|0': 'b452e329630594be',
+  'R|Switch-up|1': 'b452e329630594be',
+  'R|Switch-up|2': 'b452e329630594be',
+  'R|Switch-up|3': 'b452e329630594be',
+  'R|Slowtempo|0': 'e177a1b69e1bfb63',
+  'R|Slowtempo|1': 'e177a1b69e1bfb63',
+  'R|Slowtempo|2': 'e177a1b69e1bfb63',
+  'R|Slowtempo|3': 'e177a1b69e1bfb63',
+  'R|Zaagahton|0': '1923b5e650589ffb',
+  'R|Zaagahton|1': '1923b5e650589ffb',
+  'R|Zaagahton|2': '1923b5e650589ffb',
+  'R|Zaagahton|3': '1923b5e650589ffb',
+  'R|Zaag bounce|0': '1923b5e650589ffb',
+  'R|Zaag bounce|1': '1923b5e650589ffb',
+  'R|Zaag bounce|2': '1923b5e650589ffb',
+  'R|Zaag bounce|3': '1923b5e650589ffb',
+  'R|Downtempo|0': '1923b5e650589ffb',
+  'R|Downtempo|1': '1923b5e650589ffb',
+  'R|Downtempo|2': '1923b5e650589ffb',
+  'R|Downtempo|3': '1923b5e650589ffb',
+  'R|Sped up|0': 'e6c9c1bfc0cb446d',
+  'R|Sped up|1': 'e6c9c1bfc0cb446d',
+  'R|Sped up|2': 'e6c9c1bfc0cb446d',
+  'R|Sped up|3': 'e6c9c1bfc0cb446d',
+  'R|Happy hardcore|0': 'e6c9c1bfc0cb446d',
+  'R|Happy hardcore|1': 'e6c9c1bfc0cb446d',
+  'R|Happy hardcore|2': 'e6c9c1bfc0cb446d',
+  'R|Happy hardcore|3': 'e6c9c1bfc0cb446d',
+  'R|Drops only|0': '1696fe9b22e24fff',
+  'R|Drops only|1': '1696fe9b22e24fff',
+  'R|Drops only|2': '1696fe9b22e24fff',
+  'R|Drops only|3': '1696fe9b22e24fff',
 };
