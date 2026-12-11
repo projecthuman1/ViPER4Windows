@@ -182,6 +182,43 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));
   });
+
+  testWidgets('the tempo row names the fix the edit was made with', (t) async {
+    t.view.physicalSize = const Size(560, 5200);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final z = ZaagService.instance..load();
+    z.options = ZaagOptions();
+    z.styleMix = [];
+    z.error = null;
+    final plain = _fakeResult(z.options, bpm: 128);
+    // A fix saved for the song, but this edit was made without it.
+    z.bpmHints = {plain.input: 64};
+    z.result = plain;
+    addTearDown(() {
+      z.result = null;
+      z.bpmHints = {};
+    });
+    await t.pumpWidget(
+      FluentApp(theme: FluentThemeData.dark(), home: const ZaagPage()),
+    );
+    await t.pump();
+    await t.tap(find.text('What Zaagify heard'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('(your tempo fix)'), findsNothing);
+    expect(find.text('Clear tempo fix'), findsOneWidget);
+
+    // Made with a fix that is no longer saved: still labelled.
+    z.bpmHints = {};
+    z.result = zaagResultFromMap({...zaagResultToMap(plain), 'bpmHint': 128.0});
+    z.notifyListeners();
+    await t.pumpAndSettle();
+    expect(find.textContaining('(your tempo fix)'), findsOneWidget);
+    expect(find.text('Clear tempo fix'), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
 }
 
 ZaagResult _fakeResult(

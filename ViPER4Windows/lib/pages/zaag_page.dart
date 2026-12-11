@@ -1111,7 +1111,10 @@ class _ZaagPageState extends State<ZaagPage> {
   /// and chose, why, what may be off, and a fix for a wrong tempo.
   Widget _heard(ZaagResult r, List<String> warnings) {
     final a = r.analysis == null ? null : Analysis.fromJson(r.analysis!);
-    final hint = _z.bpmHints[r.input];
+    // The fix this result was made with (one that is saved but not yet
+    // used still offers "Clear tempo fix").
+    final hint = r.bpmHint;
+    final anyFix = hint ?? _z.bpmHints[r.input];
     final lock = r.beatLock > 0
         ? ', the beat sits on the song\'s hits ${(r.beatLock * 100).round()}% '
               'of the time'
@@ -1207,7 +1210,7 @@ class _ZaagPageState extends State<ZaagPage> {
                   child: const Text('Set…'),
                 ),
               ),
-              if (hint != null)
+              if (anyFix != null)
                 Tooltip(
                   message:
                       'Lets the beat finder choose the tempo again and makes '
