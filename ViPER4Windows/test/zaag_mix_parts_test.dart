@@ -9,7 +9,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 import 'zaag_plan_checks.dart';
 
@@ -320,4 +322,125 @@ void main() {
     );
     expect(parts.oldKickVsSongDb, closeTo(plain.oldKickVsSongDb, 0.2));
   });
+
+  // Rechnung at 1:39 had a "drop" that hit less than the break before it.
+  // A song with one long loud stretch, planned and rendered by every
+  // style: after each break, the drop's low end clearly beats the break's
+  // and stays with drop 1's.
+  test('the 1:39 class: every drop after a break hits harder in the low end '
+      'than the break, and about as hard as drop 1', () {
+    // Intro 0-8 and outro 48-56 quiet; a 10-block loud plateau from bar
+    // 8 with one block 3 score units (1.5 dB) quieter at plateau block 7.
+    const n = 56;
+    double barDb(int b) =>
+        b < 8 || b >= 48 ? -24 : (b >= 36 && b < 40 ? -13.5 : -12);
+    final bars = [for (var b = 0; b < n; b++) barDb(b)];
+    final beats = [for (var i = 0; i < n * 4 + 1; i++) i * _beat];
+    final a = Analysis(
+      bpm: 160,
+      beats: beats,
+      downbeat: 0,
+      key: const SongKey(4, true, 0.8),
+      barDb: bars,
+      barLowDb: bars,
+      duration: beats.last,
+    );
+    final song = _music(barDb, bars: n);
+    final kick = _kick();
+    final fails = <String>[];
+    var drops = 0;
+    for (final p in zaagPresets) {
+      for (var take = 0; take <= 3; take++) {
+        final o = preset(
+          p.name,
+          randomize: take == 0 ? Randomize.off : Randomize.some,
+        );
+        final plan = planKicks(
+          a,
+          tempoPlanFor(a.bpm, o).kickRatio,
+          o,
+          mix: o.switchUp ? switchUpStyles(o, take) : const [],
+          take: take,
+          styleLib: presetLibrary(),
+        );
+        final out = Float32List.fromList(song);
+        renderZaag(out, _sr, plan, (_) => kick, o);
+        final low = _lowBand(out);
+        final secs = [...plan.kickSections]
+          ..sort((x, y) => x.start.compareTo(y.start));
+        // 8 bars after a drop's opening (or its start).
+        double dropLow(Section s) {
+          var from = s.start;
+          for (final op in plan.openers) {
+            if ((op.start - s.start).abs() < 1e-3) from = op.end;
+          }
+          return _rmsMono(low, from, math.min(s.end, from + 8 * _bar));
+        }
+
+        if (secs.isEmpty) continue;
+        final first = dropLow(secs.first);
+        for (var si = 1; si < secs.length; si++) {
+          final gap = secs[si].start - secs[si - 1].end;
+          if (gap < _bar) continue; // no break
+          drops++;
+          final b0 = secs[si - 1].end;
+          final brk = _rmsMono(low, b0, b0 + gap / 2);
+          final d = dropLow(secs[si]);
+          final at =
+              '${p.name} take $take drop at '
+              '${secs[si].start.toStringAsFixed(1)} s: low ${d.toStringAsFixed(1)}'
+              ' dB, break ${brk.toStringAsFixed(1)}, drop 1 '
+              '${first.toStringAsFixed(1)}';
+          if (d < brk + 2 || (d - first).abs() > 3) fails.add(at);
+        }
+      }
+    }
+    expect(drops, greaterThanOrEqualTo(zaagPresets.length * 4));
+    expect(fails, isEmpty, reason: fails.join('\n'));
+  }, timeout: const Timeout(Duration(minutes: 5)));
+}
+
+/// The 40-120 Hz band of [x]'s mid (two 2nd-order Butterworth high-passes
+/// at 40 Hz and two low-passes at 120 Hz), mono.
+Float64List _lowBand(Float32List x) {
+  final n = x.length ~/ 2;
+  final y = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    y[i] = 0.5 * (x[2 * i] + x[2 * i + 1]);
+  }
+  void biquad(bool high, double hz) {
+    final w = 2 * math.pi * hz / _sr;
+    final al = math.sin(w) / (2 * math.sqrt1_2);
+    final c = math.cos(w);
+    final b0 = high ? (1 + c) / 2 : (1 - c) / 2;
+    final b1 = high ? -(1 + c) : 1 - c;
+    final a0 = 1 + al, a1 = -2 * c, a2 = 1 - al;
+    var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+    for (var i = 0; i < n; i++) {
+      final v = y[i];
+      final o = (b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2) / a0;
+      x2 = x1;
+      x1 = v;
+      y2 = y1;
+      y1 = o;
+      y[i] = o;
+    }
+  }
+
+  biquad(true, 40);
+  biquad(true, 40);
+  biquad(false, 120);
+  biquad(false, 120);
+  return y;
+}
+
+/// RMS (dB) of the mono [y] between [a] and [b] seconds.
+double _rmsMono(Float64List y, double a, double b) {
+  var ss = 0.0;
+  final i0 = (a * _sr).round().clamp(0, y.length);
+  final i1 = (b * _sr).round().clamp(i0, y.length);
+  for (var i = i0; i < i1; i++) {
+    ss += y[i] * y[i];
+  }
+  return 10 * math.log(ss / math.max(1, i1 - i0) + 1e-20) / math.ln10;
 }
