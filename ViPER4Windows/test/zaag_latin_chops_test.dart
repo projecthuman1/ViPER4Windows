@@ -3,6 +3,7 @@
 // full-level rolls, gated kicks that stop about 30 ms before the next
 // hit, octave pickups that never fold down, kicks at least 50 ms apart at
 // every kick ratio, and nothing of it in any other style.
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -92,13 +93,11 @@ void _expectGated(ZaagPlan p, String why) {
     final at = '$why: hit at ${h.t.toStringAsFixed(3)}';
     final next = i + 1 < hits.length ? hits[i + 1].t : double.infinity;
     final room = next - h.t;
+    // (A rolling line's own 16ths keep the old choke, right at the next.)
+    final lead = h.gateFade == kChokeFade ? 0.0 : math.min(kGateLead, room / 2);
     expect(h.maxLen, greaterThan(0), reason: at);
     expect(h.maxLen, lessThanOrEqualTo(h.gate + 1e-9), reason: at);
-    expect(
-      h.maxLen,
-      lessThanOrEqualTo(room - math.min(kGateLead, room / 2) + 1e-9),
-      reason: at,
-    );
+    expect(h.maxLen, lessThanOrEqualTo(room - lead + 1e-9), reason: at);
     expect(h.gateFade, lessThanOrEqualTo(h.maxLen / 2 + 1e-9), reason: at);
     expect(h.gateFade, lessThanOrEqualTo(kEarlyGateFade), reason: at);
     // Inside the program's parts (builds aside): never two kicks closer
@@ -241,40 +240,35 @@ void main() {
     double s(double p) => p * 16;
 
     test('beat-4 events and their gates', () {
-      final pickup = latinBarKicks(LatinBar.pickup, straight, 16, step);
+      final pickup = latinBarKicks(LatinBar.pickup, straight, step);
       expect(pickup.pos.map(s), [0, 4, 8, 15]);
       expect(pickup.free, [(0.75, 15 / 16)]);
       expect(pickup.gate[15 / 16], closeTo(step - 0.020, 1e-9));
 
-      final ghosts = latinBarKicks(LatinBar.ghosts, straight, 16, step);
+      final ghosts = latinBarKicks(LatinBar.ghosts, straight, step);
       expect(ghosts.pos.map(s), [0, 4, 8, 12, 13, 14, 15]);
       for (var x = 12; x < 16; x++) {
         expect(ghosts.gain[x / 16], kGhostGain);
       }
 
-      final eighths = latinBarKicks(LatinBar.eighths, straight, 16, step);
+      final eighths = latinBarKicks(LatinBar.eighths, straight, step);
       expect(eighths.pos.map(s), [0, 4, 8, 12, 14]);
 
-      final octave = latinBarKicks(LatinBar.octavePickup, straight, 16, step);
+      final octave = latinBarKicks(LatinBar.octavePickup, straight, step);
       expect(octave.pos.map(s), [0, 4, 8, 12, 15.5]);
       expect(octave.up, {15.5 / 16});
       expect(octave.gate[15.5 / 16], 0.050);
       expect(octave.hard, {15.5 / 16});
 
-      final roll = latinBarKicks(LatinBar.roll, straight, 16, step);
+      final roll = latinBarKicks(LatinBar.roll, straight, step);
       expect(roll.pos.map(s), [0, 4, 8, 12, 13, 14, 15]);
       // Full level, never the fading stutter.
       expect(roll.gain.values.toSet(), {1.0});
 
-      final run = latinBarKicks(LatinBar.beat3Run, straight, 16, step);
+      final run = latinBarKicks(LatinBar.beat3Run, straight, step);
       expect(run.pos.map(s), [0, 4, 8, 9, 10, 11, 12, 14]);
 
-      final stutter = latinBarKicks(
-        LatinBar.downbeatStutter,
-        straight,
-        16,
-        step,
-      );
+      final stutter = latinBarKicks(LatinBar.downbeatStutter, straight, step);
       expect(stutter.pos.map(s), [0, 1, 2, 3, 4, 8, 12]);
       for (var x = 0; x < 4; x++) {
         expect(stutter.gate[x / 16], closeTo(0.75 * step, 1e-9));
@@ -283,16 +277,16 @@ void main() {
     });
 
     test('chop bars', () {
-      final barRoll = latinBarKicks(LatinBar.barRoll, straight, 16, step);
+      final barRoll = latinBarKicks(LatinBar.barRoll, straight, step);
       expect(barRoll.pos.map(s), [12, 13, 14]);
       expect(barRoll.free, [(0.0, 0.75), (15 / 16, 1.0)]);
       expect(barRoll.hard, {14 / 16});
 
-      final half = latinBarKicks(LatinBar.halfBar, straight, 16, step);
+      final half = latinBarKicks(LatinBar.halfBar, straight, step);
       expect(half.pos.map(s), [0, 4, 15]);
       expect(half.free, [(0.5, 15 / 16)]);
 
-      final staccato = latinBarKicks(LatinBar.staccato, straight, 16, step);
+      final staccato = latinBarKicks(LatinBar.staccato, straight, step);
       expect(staccato.pos.map(s), [0, 4, 8, 12]);
       for (final p in staccato.pos) {
         expect(staccato.gate[p], closeTo(0.8 * step, 1e-9));
@@ -300,31 +294,91 @@ void main() {
       }
       expect(staccato.free.length, 4);
 
-      final stutter = latinBarKicks(LatinBar.stutter, straight, 16, step);
+      final stutter = latinBarKicks(LatinBar.stutter, straight, step);
       expect(stutter.pos.map(s), [0, 4, 8, 10, 10.5, 11, 11.5, 12, 14]);
       for (final x in [10, 10.5, 11, 11.5]) {
         expect(stutter.hard, contains(x / 16));
       }
     });
 
-    test('at 3:2 everything lies on the kick grid, rolls end on the 1', () {
-      // Six kick beats per song bar: 24 kick 16ths.
-      final base = [for (var x = 0; x < 6; x++) x / 6];
-      for (final k in LatinBar.values) {
-        final l = latinBarKicks(k, base, 24, 0.078);
-        for (final p in l.pos) {
-          final g = p * 48; // 32nds of the kick
-          expect((g - g.round()).abs(), lessThan(1e-9), reason: '$k at $p');
+    test('at 3:2 and x2 it plays one kick bar of the kick\'s own 16ths', () {
+      // Kick 16ths per song bar: 24 at 3:2 (six kick beats), 32 at x2.
+      for (final n in [24, 32]) {
+        final base = [for (var x = 0; x < n ~/ 4; x++) 4 * x / n];
+        List<double> steps(List<double> ps) => [for (final p in ps) p * n];
+        final w = (n - 16).toDouble(); // the last kick bar starts here
+        for (final k in LatinBar.values) {
+          final l = latinBarKicks(k, base, 0.1, kickBars: n / 16);
+          for (final p in l.pos) {
+            final g = p * n * 2; // 32nds of the kick
+            expect((g - g.round()).abs(), lessThan(1e-9), reason: '$k at $p');
+          }
+          expect(l.pos, [...l.pos]..sort(), reason: '$k');
+          // The groove before the program's kick bar plays on.
+          if (k != LatinBar.downbeatStutter) {
+            for (final p in base) {
+              if (p * n < w - 1e-9) expect(l.pos, contains(p), reason: '$k');
+            }
+          }
         }
-        expect(l.pos, [...l.pos]..sort(), reason: '$k');
+        final before = [for (var x = 0.0; x < w; x += 4) x];
+        final roll = latinBarKicks(LatinBar.roll, base, 0.1, kickBars: n / 16);
+        expect(steps(roll.pos), [
+          ...before,
+          w,
+          w + 4,
+          w + 8,
+          w + 12,
+          w + 13,
+          w + 14,
+          w + 15,
+        ]);
+        // 16ths of the kick, at full level.
+        expect(roll.gain.values.toSet(), {1.0});
+        final barRoll = latinBarKicks(
+          LatinBar.barRoll,
+          base,
+          0.1,
+          kickBars: n / 16,
+        );
+        expect(steps(barRoll.pos), [...before, w + 12, w + 13, w + 14]);
+        expect(barRoll.free, [(w / n, (w + 12) / n), ((w + 15) / n, 1.0)]);
+        final staccato = latinBarKicks(
+          LatinBar.staccato,
+          base,
+          0.1,
+          kickBars: n / 16,
+        );
+        expect(steps(staccato.pos), [...before, w, w + 4, w + 8, w + 12]);
+        for (final g in staccato.gate.values) {
+          expect(g, closeTo(0.08, 1e-9)); // 0.8 of a kick 16th
+        }
+        final stutter = latinBarKicks(
+          LatinBar.stutter,
+          base,
+          0.1,
+          kickBars: n / 16,
+        );
+        expect(steps(stutter.pos).sublist(before.length), [
+          w,
+          w + 4,
+          w + 8,
+          w + 10,
+          w + 10.5,
+          w + 11,
+          w + 11.5,
+          w + 12,
+          w + 14,
+        ]);
+        // The downbeat stutter: on the first kick beat, the groove on.
+        final db = latinBarKicks(
+          LatinBar.downbeatStutter,
+          base,
+          0.1,
+          kickBars: n / 16,
+        );
+        expect(steps(db.pos), [0, 1, 2, 3, for (var x = 4.0; x < n; x += 4) x]);
       }
-      final roll = latinBarKicks(LatinBar.roll, base, 24, 0.078);
-      expect(
-        [for (final p in roll.pos) p * 24],
-        [0, 4, 8, 12, 16, 20, 21, 22, 23],
-      );
-      final barRoll = latinBarKicks(LatinBar.barRoll, base, 24, 0.078);
-      expect([for (final p in barRoll.pos) p * 24], [20, 21, 22]);
     });
   });
 
@@ -608,8 +662,9 @@ void main() {
 
   group('kick ratios', () {
     final o = latinStyle();
-    for (final (k, grid) in [(2.0, 16), (1.5, 24)]) {
+    for (final (k, grid) in [(2.0, 32), (1.5, 24)]) {
       test('x$k: on the kick grid, 50 ms apart, chops every 4th bar', () {
+        var rolls = 0, chops = 0;
         for (var t = 0; t <= 6; t++) {
           final p = planKicks(_song, k, o, take: t);
           final why = 'x$k take $t';
@@ -631,9 +686,85 @@ void main() {
               );
             }
           }
+          // The kick's own 16ths, as at x1: a roll runs in them into the
+          // next downbeat, a staccato chop rings 0.8 of one.
+          final kick16 = _song.beatSec * 4 / grid;
+          for (final b in p.latinBars) {
+            final hs = _hitsIn(p, b.start, b.end);
+            final at = '$why ${b.kind.name} at ${b.start.toStringAsFixed(2)}';
+            switch (b.kind) {
+              case LatinBar.roll:
+                final roll = hs.sublist(hs.length - 4);
+                for (var i = 0; i < 4; i++) {
+                  expect(
+                    roll[i].t,
+                    closeTo(b.end - (4 - i) * kick16, 1e-6),
+                    reason: at,
+                  );
+                  expect(roll[i].gain, closeTo(1, 1e-9), reason: at);
+                }
+                rolls++;
+              case LatinBar.staccato:
+                final chop = hs.sublist(hs.length - 4);
+                for (var i = 0; i < 4; i++) {
+                  expect(
+                    chop[i].t,
+                    closeTo(b.end - (16 - 4 * i) * kick16, 1e-6),
+                    reason: at,
+                  );
+                  expect(chop[i].maxLen, closeTo(0.8 * kick16, 1e-6));
+                }
+                // The groove plays on before the chopped kick bar.
+                expect(hs.first.t, closeTo(b.start, 1e-6), reason: at);
+                chops++;
+              default:
+            }
+          }
         }
+        expect(rolls, greaterThan(0));
+        expect(chops, greaterThan(0));
       });
     }
+
+    test('a rolling line keeps its legato 16ths, the program chops it', () {
+      // Rolling 16ths (terror) with the program: the line's own 16ths ring
+      // right up to the next one (gated 30 ms early, the bass line would
+      // stutter), the program's kicks gate as everywhere, and nothing
+      // rings into a kick-free span.
+      final x = preset('Terror')..fills = Fills.phrase;
+      expect(x.pattern, KickPattern.roll);
+      var legato = 0, own = 0;
+      for (var t = 0; t <= 3; t++) {
+        final p = planKicks(_song, 1, x, take: t);
+        _expectGated(p, 'take $t');
+        expect(p.latinBars, isNotEmpty);
+        for (var i = 0; i + 1 < p.hits.length; i++) {
+          final h = p.hits[i];
+          if (h.gate <= 0) continue;
+          final inBar = p.latinBars.any(
+            (b) => h.t >= b.start - 1e-6 && h.t < b.end - 1e-6,
+          );
+          if (h.gateFade == kChokeFade) {
+            final room = p.hits[i + 1].t - h.t;
+            final cut = p.kickFree.any(
+              (s) => s.start > h.t && s.start < p.hits[i + 1].t,
+            );
+            final stop = p.pauses.any(
+              (s) => s.cutKicks && s.start > h.t && s.start < h.t + room,
+            );
+            if (!cut && !stop) {
+              expect(h.maxLen, closeTo(room, 1e-9), reason: 'take $t');
+              legato++;
+            }
+          } else {
+            expect(inBar, isTrue, reason: 'take $t at ${h.t}');
+            own++;
+          }
+        }
+      }
+      expect(legato, greaterThan(100));
+      expect(own, greaterThan(10));
+    });
 
     test('a fast kick tempo leaves out what does not fit', () {
       // 32nds at 200 BPM kicks are 37.5 ms: never played.
@@ -781,5 +912,29 @@ void main() {
     final body = maxDiff(0.05, 0.38);
     final tail = maxDiff(0.388, 0.396);
     expect(tail, greaterThan(body * 4 + 1e-4), reason: 'body $body tail $tail');
+  });
+
+  test('the option and the editor\'s per-drop fills round-trip as JSON', () {
+    // Saved by name ('phrase'), appended last (the editor combos use the
+    // index), and an unknown name reads as the default.
+    expect(Fills.phrase.index, Fills.values.length - 1);
+    final o = latinStyle();
+    final back = ZaagOptions.fromJson(
+      jsonDecode(jsonEncode(o.toJson())) as Map,
+    );
+    expect(back.fills, Fills.phrase);
+    expect(back.toJson(), o.toJson());
+    final e = BlockEdit.fromJson(
+      jsonDecode(jsonEncode(const BlockEdit(fills: Fills.phrase).toJson()))
+          as Map,
+    );
+    expect(e.fills, Fills.phrase);
+    expect(
+      ZaagOptions.fromJson({
+        ...o.toJson(),
+        'fills': 'chopsFromTheFuture',
+      }).fills,
+      ZaagOptions().fills,
+    );
   });
 }

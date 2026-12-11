@@ -583,23 +583,35 @@ class ZaagEditorController extends ChangeNotifier {
     return s == null ? 0 : stopBarsIn(auto, a, s).length;
   }
 
-  /// The most stops / chops the selected drop has room for (at most 4):
-  /// the phrase ends after its opening (see [stopCandidates]), outside
-  /// the take's breakdown and before a fade-out or a tape stop's
-  /// slow-down (as the take places them, see [stopBeforeEnd]).
-  int get maxStopCount {
+  /// The take's script part of the selected drop (-1: none).
+  int get _dropScriptIndex {
     final p = _dropRun;
-    if (p == null) return 0;
+    if (p == null) return -1;
     final t = blockStart(p.from);
-    var si = -1;
     for (var i = 0; i < plan.scriptParts.length; i++) {
       final sp = plan.scriptParts[i];
       if (sp.firstBlock == p.from || (sp.startSec - t).abs() < _nearDrop) {
-        si = i;
-        break;
+        return i;
       }
     }
-    if (si < 0) return 0;
+    return -1;
+  }
+
+  /// Whether the selected drop plays the Latin chops program
+  /// ([Fills.phrase]): it chops every 4th bar itself and takes no stops.
+  bool get dropChopsItself {
+    final si = _dropScriptIndex;
+    return si >= 0 && plan.scriptParts[si].o.fills == Fills.phrase;
+  }
+
+  /// The most stops / chops the selected drop has room for (at most 4):
+  /// the phrase ends after its opening (see [stopCandidates]), outside
+  /// the take's breakdown and before a fade-out or a tape stop's
+  /// slow-down (as the take places them, see [stopBeforeEnd]). None in a
+  /// drop that chops itself ([dropChopsItself]).
+  int get maxStopCount {
+    final si = _dropScriptIndex;
+    if (si < 0 || dropChopsItself) return 0;
     final part = plan.scriptParts[si];
     final o = previewOptions();
     final open = shownOpen != DropOpen.auto ? shownOpen : autoOpen;

@@ -1447,7 +1447,9 @@ class ZaagPlan {
   final List<int> poolStarts;
 
   /// The Latin chops program's bars ([Fills.phrase]) that play something
-  /// other than the groove, in time order: the song bar and what it played.
+  /// other than the groove, in time order: the song bar and what it played
+  /// (at 3:2 and x2 on one kick bar of it, see [latinBarKicks]; [kickFree]
+  /// has where its kicks are out).
   final List<({double start, double end, LatinBar kind})> latinBars;
 
   /// Spans of the Latin chops program where no kick sounds while the song
@@ -2489,27 +2491,38 @@ class LatinKicks {
   });
 }
 
-/// Bar [kind] of the Latin chops program over [base], the bar's own groove
-/// (fractions of the song bar), on a grid of [grid] steps per song bar of
-/// [stepSec] seconds each: 16 at one or two kicks per song beat (the
-/// song's 16ths, as the fills lay out), the kick's own 16ths at 3:2 (24).
-/// The program's 16 steps follow the song's beats (beat b starts on step
-/// 4b of 16), its runs keep to whole grid steps (half steps for 32nds)
-/// and its rolls and pickups end on the next downbeat, so nothing needs
-/// snapping at 3:2.
+/// Bar [kind] of the Latin chops program over [base], the song bar's own
+/// groove (fractions of the bar), in [kickBars] kick bars per song bar (1,
+/// 1.5 at 3:2 or 2) of 16 kick 16ths, [stepSec] seconds each.
+///
+/// The program is laid out on one kick bar, in kick 16ths, so it plays the
+/// same at every kick ratio (a roll is a roll of the kick's own 16ths, a
+/// staccato chop gated to 0.8 of one): the kick bar that ends on the next
+/// downbeat (its rolls and pickups lead into it), or the bar's first one
+/// for a downbeat stutter. The groove plays on around it (at 3:2 the first
+/// half kick bar, at x2 the other whole one). Every kick lies on the kick's
+/// own 16ths (32nds for the stutters), so nothing needs snapping at 3:2.
 LatinKicks latinBarKicks(
   LatinBar kind,
   List<double> base,
-  int grid,
-  double stepSec,
-) {
-  final q = grid / 16; // grid steps per step of the program
-  double at(num s) => s / grid;
-  final beat2 = at(4 * q), beat3 = at(8 * q), beat4 = at(12 * q);
-  List<double> before(double f) => [
+  double stepSec, {
+  double kickBars = 1,
+}) {
+  // Kick 16ths per song bar (never fewer than the bar's own 16ths).
+  final n = math.max(16, (16 * kickBars).round());
+  // The program's kick bar starts on this kick 16th of the song bar.
+  final w0 = kind == LatinBar.downbeatStutter ? 0 : n - 16;
+  double at(num s) => (w0 + s) / n;
+  // A groove kick in the program's kick bar, in its kick 16ths (0-16).
+  double local(double p) => p * n - w0;
+  bool inside(double p) => local(p) > -1e-6 && local(p) < 16 - 1e-6;
+  // The groove's kicks the program keeps: all outside its kick bar, those
+  // inside where [k] says so.
+  List<double> keepIf(bool Function(double s) k) => [
     for (final p in base)
-      if (p < f - 1e-9) p,
+      if (!inside(p) || k(local(p))) p,
   ];
+  List<double> before(double s) => keepIf((x) => x < s - 1e-6);
   var keep = base;
   final gain = <double, double>{};
   final gate = <double, double>{};
@@ -2523,82 +2536,81 @@ LatinKicks latinBarKicks(
     if (isHard) hard.add(p);
   }
 
+  void hole(num from, num to) => free.add((at(from), at(to)));
+
   switch (kind) {
     case LatinBar.plain:
       break;
     case LatinBar.downbeatStutter:
-      keep = [
-        for (final p in base)
-          if (p >= beat2 - 1e-9) p,
-      ];
+      // Four gated 16ths on beat 1, then the groove from beat 2.
+      keep = keepIf((s) => s >= 4 - 1e-6);
       for (var s = 0; s < 4; s++) {
         add(s, gateSec: 0.75 * stepSec, isHard: true);
       }
     case LatinBar.pickup:
       // Beat 4 cut (the beat-3 kick stops on it), one 16th into the 1.
-      keep = before(beat4);
-      free.add((beat4, at(grid - 1)));
-      add(grid - 1, gateSec: math.max(0.6 * stepSec, stepSec - 0.020));
+      keep = before(12);
+      hole(12, 15);
+      add(15, gateSec: math.max(0.6 * stepSec, stepSec - 0.020));
     case LatinBar.ghosts:
-      keep = before(beat4);
-      for (var s = grid - 4; s < grid; s++) {
+      keep = before(12);
+      for (var s = 12; s < 16; s++) {
         add(s, g: kGhostGain);
       }
     case LatinBar.eighths:
-      keep = before(beat4);
-      add((12 * q).round());
-      add((14 * q).round());
+      keep = before(12);
+      add(12);
+      add(14);
     case LatinBar.octavePickup:
-      add(grid - 0.5, gateSec: 0.050, isHard: true);
-      up.add(at(grid - 0.5));
+      add(15.5, gateSec: 0.050, isHard: true);
+      up.add(at(15.5));
     case LatinBar.roll:
-      keep = before(at(grid - 4));
-      for (var s = grid - 4; s < grid; s++) {
+      keep = before(12);
+      for (var s = 12; s < 16; s++) {
         add(s);
       }
     case LatinBar.beat3Run:
-      keep = before(beat3);
-      for (var n = 0; n < 4; n++) {
-        add((8 * q).round() + n);
+      keep = before(8);
+      for (var s = 8; s < 12; s++) {
+        add(s);
       }
-      add((12 * q).round());
-      add((14 * q).round());
+      add(12);
+      add(14);
     case LatinBar.barRoll:
       // The music alone for three beats, a roll, silence before the 1.
-      keep = const [];
+      keep = keepIf((_) => false);
+      hole(0, 12);
+      add(12);
+      add(13);
       // (The last one stops as if a kick came on step 15, hard.)
-      free.add((0, at(grid - 4)));
-      add(grid - 4);
-      add(grid - 3);
       add(
-        grid - 2,
+        14,
         gateSec: math.max(0.6 * stepSec, stepSec - kGateLead),
         isHard: true,
       );
-      free.add((at(grid - 1), 1));
+      hole(15, 16);
     case LatinBar.halfBar:
-      keep = const [];
+      keep = keepIf((_) => false);
       add(0);
-      add(4 * q);
-      free.add((beat3, at(grid - 1)));
-      add(grid - 1, gateSec: stepSec);
+      add(4);
+      hole(8, 15);
+      add(15, gateSec: stepSec);
     case LatinBar.staccato:
-      keep = const [];
-      for (var b = 0; b < 4; b++) {
-        final s = 4 * q * b;
+      keep = keepIf((_) => false);
+      for (var s = 0; s < 16; s += 4) {
         add(s, gateSec: 0.8 * stepSec, isHard: true);
-        free.add((at(s + 0.8), at(s + 4 * q)));
+        hole(s + 0.8, s + 4);
       }
     case LatinBar.stutter:
-      keep = const [];
+      keep = keepIf((_) => false);
       add(0);
-      add(4 * q);
-      add(8 * q);
-      for (var n = 0; n < 4; n++) {
-        add(12 * q - 2 + n / 2, gateSec: 0.5 * stepSec, isHard: true);
+      add(4);
+      add(8);
+      for (var s = 10.0; s < 12; s += 0.5) {
+        add(s, gateSec: 0.5 * stepSec, isHard: true);
       }
-      add(12 * q);
-      add((14 * q).round());
+      add(12);
+      add(14);
   }
   return LatinKicks(
     {...keep, ...gain.keys}.toList()..sort(),
@@ -4341,17 +4353,17 @@ ZaagPlan planKicks(
             );
         }
       }
-      // The Latin chops program's bar (its kinds lie on the kick grid
-      // already: the song's 16ths, or the kick's own at 3:2).
+      // The Latin chops program's bar, on one kick bar in the kick's own
+      // 16ths (they lie on the kick grid already, at every kick ratio).
       final barKind = latin ? latinPlan[bar] : LatinBar.plain;
-      final grid = perBar % 4 == 0 ? 16 : 4 * perBar;
       final lk = barKind == LatinBar.plain
           ? null
           : latinBarKicks(
               barKind,
               base,
-              grid,
-              (beatTime(barBeat + 4.0) - beatTime(barBeat.toDouble())) / grid,
+              (beatTime(barBeat + 4.0) - beatTime(barBeat.toDouble())) /
+                  (4 * perBar),
+              kickBars: perBar / 4,
             );
       if (lk != null) {
         // The program's kicks play the bar's own note (the octave pickup
@@ -4476,9 +4488,11 @@ ZaagPlan planKicks(
               : o.tone.lowPassHz,
           skip: between ? rollSkip : 0,
           // Every kick of a Latin chops part is gated (see [KickHit.gate]):
-          // its own gate, else as long as any kick may ring.
+          // its own gate, else as long as any kick may ring. A rolling
+          // line's own 16ths keep their legato choke (right at the next
+          // hit, 4 ms): gated early, the bass line would stutter.
           gate: latin ? lk?.gate[p] ?? kMaxRing : 0,
-          gateFade: !latin
+          gateFade: !latin || (rolling && !(lk?.gain.containsKey(p) ?? false))
               ? kChokeFade
               : lk != null && lk.hard.contains(p)
               ? kHardGateFade
@@ -4787,10 +4801,12 @@ ZaagPlan planKicks(
       next = math.min(next, kickFree[fp].start);
     }
     final room = next - hit.t;
-    final len = math.max(
-      0.0,
-      math.min(math.min(room - math.min(kGateLead, room / 2), hit.gate), cap),
-    );
+    // (A gated hit with the old choke fade, a rolling line's, stops right
+    // at the next hit.)
+    final lead = hit.gateFade > kChokeFade
+        ? math.min(kGateLead, room / 2)
+        : 0.0;
+    final len = math.max(0.0, math.min(math.min(room - lead, hit.gate), cap));
     hits[h] = hit.withLen(len, fade: math.min(hit.gateFade, len / 2));
   }
   return ZaagPlan(
