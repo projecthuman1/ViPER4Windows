@@ -180,6 +180,102 @@ class ZaagResult {
   String get ratioLabel => kickRatioLabel(_perBar);
 }
 
+// ------------------------------------------------------- what it heard
+
+String _bpm(double v) => (v - v.roundToDouble()).abs() < 0.05
+    ? '${v.round()}'
+    : v.toStringAsFixed(1);
+String _times(double v) => '${v.toStringAsFixed(2)}×';
+
+/// Why the song plays at the speed it does and the kicks at their tempo,
+/// in plain words, from the result's own numbers.
+List<String> explainTempo(ZaagResult r) {
+  final o = r.options == null ? null : ZaagOptions.fromJson(r.options!);
+  final song = r.songBpm, kick = r.kickBpm;
+  final st = r.songSemitones;
+  final stretched = needsAtempo(r.atempo);
+  final semis =
+      '${st.abs().toStringAsFixed(st == st.roundToDouble() ? 0 : 1)} '
+      'semitone${st.abs() == 1 ? '' : 's'}';
+  final lines = <String>[];
+  if (!needsAtempo(r.speed) && st.abs() < 0.05) {
+    lines.add(
+      r.kickRatio == 1.5
+          ? 'Three kicks on every two song beats let the song keep its own '
+                'speed: ${_bpm(song)} BPM, kicks at ${_bpm(kick)} BPM.'
+          : 'The song keeps its own speed: ${_bpm(song)} BPM, kicks at '
+                '${_bpm(kick)} BPM (${r.ratioLabel}), no time-stretch.',
+    );
+  } else if (st.abs() >= 0.05 && !stretched) {
+    lines.add(
+      'Sped up ${_times(r.speed)} like nightcore: the pitch rises $semis '
+      'with the speed, so there is no time-stretch.',
+    );
+  } else if (st.abs() >= 0.05) {
+    lines.add(
+      'The song is sped up ${_times(r.speed)}: $semis higher by resampling, '
+      'and a ${_times(r.atempo)} time-stretch for the rest (less damage '
+      'than stretching all of it).',
+    );
+  } else {
+    lines.add(
+      'The song is time-stretched ${_times(r.speed)} '
+      '(${r.speed > 1 ? 'faster' : 'slower'}), from ${_bpm(song)} to '
+      '${_bpm(song * r.speed)} BPM, so the kicks play at ${_bpm(kick)} BPM '
+      '(${r.ratioLabel}).',
+    );
+  }
+  if (o != null && (kick - o.targetBpm).abs() >= 0.5) {
+    final target = o.targetBpm;
+    final off =
+        'The kicks play at ${_bpm(kick)} BPM instead of the style\'s '
+        '${_bpm(target)}';
+    if (o.feel == TempoFeel.keep) {
+      lines.add('$off: the song keeps its speed (Song tempo).');
+    } else if (o.pitchWithSpeed) {
+      lines.add(
+        '$off: the pitch may rise at most ${maxPitchUp.round()} '
+        'semitones.',
+      );
+    } else {
+      // The stretch the style's own tempo would have needed (same kick
+      // ratio and pitch shift), against the one used.
+      final atTarget =
+          target / (song * r.kickRatio) / math.pow(2, st / 12).toDouble();
+      final saved =
+          stretchDamageDb(atTarget) -
+          (stretched ? stretchDamageDb(r.atempo) : 0);
+      lines.add(
+        saved >= 0.1
+            ? '$off: that spares the song ${saved.toStringAsFixed(1)} dB of '
+                  'time-stretch damage.'
+            : '$off, inside the style\'s range of ${_bpm(o.minBpm)}-'
+                  '${_bpm(o.maxBpm)} BPM.',
+      );
+    }
+  }
+  return lines;
+}
+
+/// What may have gone wrong in the analysis, worded with "may" (it is a
+/// guess); empty when it all looked clear.
+List<String> analysisWarnings(ZaagResult r) {
+  final a = r.analysis == null ? null : Analysis.fromJson(r.analysis!);
+  return [
+    if (r.beatLock > 0 && r.beatLock < 0.6)
+      'The beat was hard to find: the kicks may not line up with the song '
+          'everywhere. If they sound off, try "Wrong tempo?" below.',
+    if (a != null && a.key.confidence < 0.5)
+      'The key was hard to tell: the kicks may sound out of tune in places.',
+    if (!r.steadyTempo)
+      'The tempo drifts (a live recording?): the kicks follow it, but may '
+          'wander off the beat in places.',
+    if (a != null && a.bassClarity > 0 && a.bassClarity < looseBassThreshold)
+      'The bass is muddy or busy: the kicks may not match its notes (fills '
+          'keep to the root and fifth there).',
+  ];
+}
+
 // ---------------------------------------------------------------- ffmpeg
 
 /// Decodes [path] to f32 PCM ([channels] interleaved) at [sr].
@@ -685,6 +781,11 @@ class ZaagService extends ChangeNotifier {
   /// (preset names; empty = one style for the whole song).
   List<String> styleMix = [];
 
+  /// Tempos the user gave for songs whose beat was read wrong (song path
+  /// -> BPM), the oldest first; at most [maxBpmHints].
+  Map<String, double> bpmHints = {};
+  static const maxBpmHints = 200;
+
   bool busy = false;
   String step = '';
   double progress = 0;
@@ -702,8 +803,9 @@ class ZaagService extends ChangeNotifier {
       '${Platform.environment['APPDATA']}\\ViPER4Windows\\zaag.json';
   File get _file => File(settingsPath);
 
-  void load() {
-    if (_loaded) return;
+  /// Reads the settings once ([force]: again, for tests).
+  void load({bool force = false}) {
+    if (_loaded && !force) return;
     _loaded = true;
     try {
       if (_file.existsSync()) {
@@ -716,6 +818,12 @@ class ZaagService extends ChangeNotifier {
           for (final s in (j['styleMix'] as List? ?? const []))
             if (zaagPresets.any((p) => p.name == s)) s as String,
         ];
+        bpmHints = {
+          for (final e in (j['bpmHints'] as Map? ?? const {}).entries)
+            if (e.key is String && e.value is num && (e.value as num) > 0)
+              e.key as String: (e.value as num).toDouble(),
+        };
+        _trimHints();
       }
     } catch (e) {
       _log.error('load zaag.json failed: $e');
@@ -732,11 +840,38 @@ class ZaagService extends ChangeNotifier {
           'kick': kickChoice,
           'useBuiltIn': useBuiltIn,
           'styleMix': styleMix,
+          'bpmHints': bpmHints,
         }),
       );
     } catch (e) {
       _log.error('save zaag.json failed: $e');
     }
+  }
+
+  /// Keeps the newest [maxBpmHints] tempo fixes.
+  void _trimHints() {
+    while (bpmHints.length > maxBpmHints) {
+      bpmHints.remove(bpmHints.keys.first);
+    }
+  }
+
+  /// Remembers that [song] is at [bpm] (null: forget it); the beat is read
+  /// near that tempo from the next zaagify on.
+  void setBpmHint(String song, double? bpm) {
+    bpmHints.remove(song);
+    if (bpm != null && bpm > 0) bpmHints[song] = bpm;
+    _trimHints();
+    save();
+    notifyListeners();
+  }
+
+  /// Fixes [song]'s tempo (null: back to the beat finder's own) and makes
+  /// the edit again. The editor's changes are reset: they were made on the
+  /// old beat grid.
+  Future<void> retempo(String song, double? bpm) async {
+    if (busy) return;
+    setBpmHint(song, bpm);
+    await zaagify(song);
   }
 
   void update(void Function(ZaagOptions o) fn) {
@@ -1095,6 +1230,7 @@ class ZaagService extends ChangeNotifier {
         take: take,
         styleLabel: styleDisplay(style),
         tag: tag,
+        bpmHint: bpmHints[input],
       );
       final r = result!;
       if (r.editsIgnored) {

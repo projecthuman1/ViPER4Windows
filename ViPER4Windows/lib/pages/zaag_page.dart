@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -889,6 +890,7 @@ class _ZaagPageState extends State<ZaagPage> {
       'Kick${r.kickName.contains(' / ') ? 's' : ''}: ${r.kickName}, $st'
           '${r.kickNotes > 1 ? ', playing ${r.kickNotes} notes with the chords' : ''}.',
     ];
+    final warnings = analysisWarnings(r);
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -961,9 +963,186 @@ class _ZaagPageState extends State<ZaagPage> {
                 ),
             ],
           ),
+          // The likeliest problem in plain sight; all of them in the panel.
+          if (warnings.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _warning(warnings.first),
+          ],
+          const SizedBox(height: 10),
+          _heard(r, warnings),
         ],
       ),
     );
+  }
+
+  Widget _warning(String text) => InfoBar(
+    title: const Text('Check this'),
+    content: Text(text),
+    severity: InfoBarSeverity.warning,
+    isLong: true,
+  );
+
+  /// "What Zaagify heard": the tempo, key, bass, speed and kicks it found
+  /// and chose, why, what may be off, and a fix for a wrong tempo.
+  Widget _heard(ZaagResult r, List<String> warnings) {
+    final a = r.analysis == null ? null : Analysis.fromJson(r.analysis!);
+    final hint = _z.bpmHints[r.input];
+    final lock = r.beatLock > 0
+        ? ', the beat sits on the song\'s hits ${(r.beatLock * 100).round()}% '
+              'of the time'
+        : '';
+    final keyText = r.songKey.isEmpty || r.songKey == r.key
+        ? r.key
+        : '${r.songKey} (the song) → ${r.key} (played)';
+    final bass = a == null || a.bassHz <= 0
+        ? 'no clear bass found'
+        : '${a.bassHz.round()} Hz, '
+              '${a.bassClarity >= looseBassThreshold ? 'a clear bassline' : 'muddy or busy'}';
+    final rows = [
+      (
+        'Tempo',
+        '${r.songBpm.toStringAsFixed(1)} BPM'
+            '${hint != null ? ' (your tempo fix)' : ''}'
+            '${r.steadyTempo ? '' : ', drifting (live)'}$lock',
+      ),
+      (
+        'Key',
+        '$keyText${a != null && a.key.confidence < 0.5 ? ' (unsure)' : ''}',
+      ),
+      ('Bass', bass),
+      (
+        'Speed',
+        '${r.speed.toStringAsFixed(2)}×'
+            '${needsAtempo(r.atempo) ? ', time-stretch ${r.atempo.toStringAsFixed(2)}×' : ''}'
+            '${r.songSemitones.abs() >= 0.05 ? ', ${r.songSemitones > 0 ? '+' : ''}${r.songSemitones.toStringAsFixed(1)} semitones' : ''}',
+      ),
+      ('Kicks', '${r.kickBpm.round()} BPM, ${r.ratioLabel}'),
+    ];
+    const small = TextStyle(fontSize: 12, color: AppColors.subtitleText);
+    const fixTip =
+        'Finds the beat again near this tempo and makes the edit again '
+        '(your changes in the editor are reset)';
+    final busy = _z.busy;
+    final half = r.songBpm / 2, twice = r.songBpm * 2;
+    return Expander(
+      header: const Text('What Zaagify heard'),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (label, value) in rows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 60,
+                    child: Text(label, style: const TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(value, style: small)),
+                ],
+              ),
+            ),
+          const SizedBox(height: 6),
+          for (final l in explainTempo(r))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(l, style: small),
+            ),
+          for (final w in warnings)
+            Padding(padding: const EdgeInsets.only(top: 6), child: _warning(w)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text('Wrong tempo?', style: TextStyle(fontSize: 12)),
+              if (half >= 40)
+                Tooltip(
+                  message: fixTip,
+                  child: Button(
+                    onPressed: busy ? null : () => _z.retempo(r.input, half),
+                    child: Text('Half (${half.round()})'),
+                  ),
+                ),
+              if (twice <= 300)
+                Tooltip(
+                  message: fixTip,
+                  child: Button(
+                    onPressed: busy ? null : () => _z.retempo(r.input, twice),
+                    child: Text('Double (${twice.round()})'),
+                  ),
+                ),
+              Tooltip(
+                message: fixTip,
+                child: Button(
+                  onPressed: busy ? null : () => _setTempo(r),
+                  child: const Text('Set…'),
+                ),
+              ),
+              if (hint != null)
+                Tooltip(
+                  message:
+                      'Lets the beat finder choose the tempo again and makes '
+                      'the edit again (your changes in the editor are reset)',
+                  child: HyperlinkButton(
+                    onPressed: busy ? null : () => _z.retempo(r.input, null),
+                    child: const Text('Clear tempo fix'),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Asks for the song's real tempo (60-220 BPM) and makes it again.
+  Future<void> _setTempo(ZaagResult r) async {
+    var bpm = r.songBpm.round().clamp(60, 220);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: const Text('The song\'s tempo'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Beats per minute, 60 to 220. The beat is found again near this '
+              'tempo and the edit is made again; your changes in the editor '
+              'are reset.',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            NumberBox<int>(
+              value: bpm,
+              min: 60,
+              max: 220,
+              mode: SpinButtonPlacementMode.inline,
+              onChanged: (v) {
+                if (v != null) bpm = v;
+              },
+            ),
+          ],
+        ),
+        actions: [
+          Button(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Make it again'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await _z.retempo(r.input, bpm.clamp(60, 220).toDouble());
+    }
   }
 
   // ---------------------------------------------------------------- bits
