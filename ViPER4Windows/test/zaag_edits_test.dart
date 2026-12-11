@@ -125,6 +125,39 @@ void main() {
     });
   });
 
+  test('bars: chord roots and the loose-bass rule of the planner', () {
+    // No chords read: every bar plays the key's root.
+    final plain = barInfos(a);
+    expect(plain.length, a.bars);
+    expect(plain.every((b) => b.rootPc == a.key.root), isTrue);
+    expect(plain.any((b) => b.loose), isFalse);
+    expect(plain[3].start, closeTo(a.barStart(3), 1e-9));
+    expect(plain[3].end, closeTo(a.barStart(4), 1e-9));
+    expect(plain.last.end, closeTo(a.duration, 1e-9));
+
+    Analysis withBass(double clarity) => Analysis(
+      bpm: a.bpm,
+      beats: a.beats,
+      downbeat: 0,
+      key: a.key,
+      barDb: a.barDb,
+      barRoots: [for (var b = 0; b < a.bars; b++) (b * 5) % 12],
+      duration: a.duration,
+      bassClarity: clarity,
+      barBassClarity: [for (var b = 0; b < a.bars; b++) b % 3 == 0 ? 0.2 : 0.8],
+    );
+    final muddy = barInfos(withBass(0.2));
+    for (final b in muddy) {
+      expect(b.rootPc, (b.bar * 5) % 12);
+      expect(b.loose, b.bar % 3 == 0, reason: 'bar ${b.bar}');
+      expect(b.clarity, b.bar % 3 == 0 ? 0.2 : 0.8);
+    }
+    // A song with a clear bass keeps every note, even in unclear bars.
+    expect(barInfos(withBass(0.6)).any((b) => b.loose), isFalse);
+    expect(barInfos(withBass(0)).any((b) => b.loose), isFalse);
+    expect(looseBassThreshold, 0.35);
+  });
+
   group('pinned blocks', () {
     test('no locks: same as before; pins never move', () {
       final rnd = math.Random(7);
@@ -493,6 +526,177 @@ void main() {
       z.options.targetBpm = 180;
       z.notifyListeners();
       expect(c.tempoStale, isTrue);
+      c.dispose();
+    });
+
+    test('the sound of a drop: on all its blocks, undo, unheard', () {
+      final c = ZaagEditorController(z);
+      final drops = c.parts.where((p) => p.kicks).toList();
+      expect(drops.length, greaterThanOrEqualTo(2));
+      final d1 = drops[0], d2 = drops[1];
+      expect(c.styleOfPart(d1), 'Custom'); // the options name no style
+      c.selectPartAt(d1.from);
+      expect(c.selectionHasKicks, isTrue);
+      final before = jsonEncode(c.edits.toJson());
+      c.setPartStyle('Terror');
+      for (var i = d1.from; i < d1.to; i++) {
+        expect(c.edits.parts[i]?.style, 'Terror', reason: 'block $i');
+        expect(c.edits.parts[i]?.kicks, isNull, reason: 'no pins');
+      }
+      expect(
+        c.edits.parts.keys.every((i) => i >= d1.from && i < d1.to),
+        isTrue,
+      );
+      expect(c.unheard, d1.to - d1.from);
+      expect(c.styleOfPart(d1), 'Terror');
+      expect(c.styleOfPart(d2), 'Custom');
+      expect(c.shownRun.style, 'Terror');
+      // A name that is not a style is refused.
+      c.setPartStyle('Switch-up');
+      expect(c.shownRun.style, 'Terror');
+
+      c.setPartPattern(KickPattern.gallop);
+      c.setPartFills(Fills.off);
+      c.setPartGroove(Groove.syncopated);
+      for (var i = 0; i < 20; i++) {
+        c.nudgePartKickDb(1);
+      }
+      expect(c.shownRun.kickDb, 6);
+      expect(runEdit(c.edits, d1.from, d1.to).toJson(), {
+        'st': 'Terror',
+        'pt': 'gallop',
+        'f': 'off',
+        'g': 'syncopated',
+        'db': 6,
+      });
+      c.resetPartSound();
+      expect(c.edits.isEmpty, isTrue);
+      expect(c.unheard, 0);
+      c.undo();
+      expect(c.shownRun.kickDb, 6);
+      // 6 level steps, groove, fills, pattern and the style: no-ops were
+      // never recorded.
+      for (var i = 0; i < 10; i++) {
+        c.undo();
+      }
+      expect(c.canUndo, isFalse);
+      expect(jsonEncode(c.edits.toJson()), before);
+
+      // A selection across two drops changes both; each keeps its own
+      // level.
+      c.selectRange(d1.from, d2.from);
+      c.setPartStyle('Hard');
+      expect(c.styleOfPart(c.partAt(d1.from)!), 'Hard');
+      expect(c.styleOfPart(c.partAt(d2.from)!), 'Hard');
+      c.dispose();
+    });
+
+    test('the style mix names each drop\'s style', () {
+      z.styleMix
+        ..clear()
+        ..add('Hard');
+      addTearDown(z.styleMix.clear);
+      z.options.style = 'Terror';
+      final c = ZaagEditorController(z);
+      final drops = c.parts.where((p) => p.kicks).toList();
+      expect(c.styleOfPart(drops[0]), 'Terror');
+      expect(c.styleOfPart(drops[1]), 'Hard');
+      expect(c.styleOfPart(c.parts.first), '');
+      c.dispose();
+    });
+
+    test('the build into a drop', () {
+      final c = ZaagEditorController(z);
+      final drops = c.parts.where((p) => p.kicks).toList();
+      final d1 = drops[0], d2 = drops[1];
+      // The intro is no drop.
+      c.selectPartAt(0);
+      expect(c.selectionIsDrop, isFalse);
+      c.setBuild(BuildStyle.long);
+      expect(c.edits.isEmpty, isTrue);
+      // Drop 1: no dive (it comes out of the intro).
+      c.selectPartAt(d1.from);
+      expect(c.selectionIsDrop, isTrue);
+      expect(c.selectionIsFirstDrop, isTrue);
+      c.setBuild(BuildStyle.dive);
+      expect(c.edits.isEmpty, isTrue);
+      c.setBuild(BuildStyle.short);
+      expect(c.shownBuild, BuildStyle.short);
+      // Drop 2 can dive.
+      c.selectPartAt(d2.from);
+      expect(c.selectionIsFirstDrop, isFalse);
+      expect(c.shownBuild, BuildStyle.auto);
+      c.setBuild(BuildStyle.dive);
+      for (var i = d2.from; i < d2.to; i++) {
+        expect(c.edits.parts[i]!.toJson(), {'b': 'dive'});
+      }
+      expect(c.edits.parts[d1.from]!.toJson(), {'b': 'short'});
+      c.undo();
+      expect(c.shownBuild, BuildStyle.auto);
+      c.redo();
+      expect(c.shownBuild, BuildStyle.dive);
+      // Nothing to say until the planner names its builds.
+      expect(c.autoBuild, isNull);
+      c.dispose();
+    });
+
+    test('a new idea for a drop', () {
+      final c = ZaagEditorController(z);
+      final d1 = c.parts.firstWhere((p) => p.kicks);
+      c.selectPartAt(d1.from);
+      final flashes = c.flashId;
+      c.rerollSelection();
+      final r1 = c.shownRun.reroll;
+      expect(r1, greaterThan(0));
+      for (var i = d1.from; i < d1.to; i++) {
+        expect(c.edits.parts[i]!.reroll, r1, reason: 'block $i');
+      }
+      expect(
+        c.edits.parts.keys.every((i) => i >= d1.from && i < d1.to),
+        isTrue,
+      );
+      expect(c.flashId, flashes + 1);
+      expect(c.flash, {for (var i = d1.from; i < d1.to; i++) i});
+      expect(c.status, 'Drop 1: new riffs and fills. Remake to hear them.');
+      expect(c.unheard, d1.to - d1.from);
+      c.rerollSelection();
+      expect(c.shownRun.reroll, greaterThan(r1));
+      c.undo();
+      expect(c.shownRun.reroll, r1);
+      c.resetReroll();
+      expect(c.edits.isEmpty, isTrue);
+      // Breaks have no riffs.
+      c.selectPartAt(0);
+      c.rerollSelection();
+      expect(c.edits.isEmpty, isTrue);
+      c.dispose();
+    });
+
+    test('a drop that grows or splits keeps its sound', () {
+      final c = ZaagEditorController(z);
+      final d1 = c.parts.firstWhere((p) => p.kicks);
+      c.selectPartAt(d1.from);
+      c.setPartStyle('Terror');
+      c.nudgePartKickDb(2);
+      // 8 bars longer: the new blocks play the same sound.
+      c.resize(2);
+      final grown = c.selectedPart!;
+      expect(grown.to, d1.to + 2);
+      for (var i = grown.from; i < grown.to; i++) {
+        expect(c.edits.parts[i]?.style, 'Terror', reason: 'block $i');
+        expect(c.edits.parts[i]?.kickDb, 2, reason: 'block $i');
+      }
+      // Shorter again: the blocks that left carry no sound.
+      c.resize(-2);
+      for (var i = d1.to; i < d1.to + 2; i++) {
+        expect(c.edits.parts[i]?.style, isNull, reason: 'block $i');
+      }
+      // A break in the middle: both halves keep the sound.
+      c.selectRange(d1.from + 2, d1.from + 3);
+      c.setKicks(false);
+      expect(c.edits.parts[d1.from + 2]?.style, isNull);
+      expect(c.edits.parts[d1.from]?.style, 'Terror');
+      expect(c.edits.parts[d1.to - 1]?.style, 'Terror');
       c.dispose();
     });
   });

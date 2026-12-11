@@ -13,6 +13,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
@@ -31,16 +32,109 @@ String _time(double s) {
 
 String _st(int v) => v == 0 ? '0 st' : '${v > 0 ? '+' : ''}$v st';
 
-/// Lanes of the timeline (y in px).
-abstract final class _Lane {
-  static const rulerBottom = 18.0;
-  static const partsTop = 20.0, partsBottom = 64.0;
-  static const waveTop = 66.0, waveBottom = 130.0;
-  static const kicksTop = 132.0, kicksBottom = 180.0;
-  static const height = 180.0;
+/// A keyboard shortcut of the editor: the help table and the tooltips are
+/// both made from these, so they always agree.
+class _Key {
+  final String keys, what;
+  const _Key(this.keys, this.what);
+
+  /// [text] with the shortcut, for a tooltip.
+  String tip(String text) => '$text ($keys)';
 }
 
-enum TimelineLane { ruler, parts, wave, kicks, none }
+abstract final class _Keys {
+  static const play = _Key('Space', 'Play or pause');
+  static const parts = _Key('← / →', 'Previous / next part');
+  static const extend = _Key(
+    'Shift+← / →',
+    'Selection one block longer / shorter',
+  );
+  static const all = _Key('Ctrl+A', 'Select every block');
+  static const whole = _Key('Esc', 'Back to the whole song');
+  static const ends = _Key('Home / End', 'Playhead to the start / end');
+  static const kicks = _Key('K', 'Kicks here (a drop)');
+  static const breaks = _Key('N', 'No kicks here (a break)');
+  static const pitch = _Key('+ / −', 'Kick pitch a semitone up / down');
+  static const stop = _Key('S', 'Stop at the end: auto, none, kicks, silence');
+  static const resize = _Key('[ / ]', 'Part 8 bars shorter / longer');
+  static const idea = _Key('R', 'New idea for this part');
+  static const loop = _Key('L', 'Loop the part');
+  static const ab = _Key('B', 'The new render or the one before');
+  static const zoomPart = _Key('Z', 'Zoom to the part');
+  static const fit = _Key('0', 'Fit the whole song');
+  static const zoom = _Key('Ctrl+wheel', 'Zoom in / out');
+  static const copy = _Key(
+    'Ctrl+C / Ctrl+V',
+    'Copy / paste pitch, stops, sound',
+  );
+  static const auto = _Key('Delete', 'Let Auto-complete decide');
+  static const undo = _Key('Ctrl+Z', 'Undo');
+  static const redo = _Key('Ctrl+Y', 'Redo');
+  static const complete = _Key('Ctrl+Enter', 'Auto-complete');
+  static const remake = _Key('Ctrl+R', 'Remake');
+
+  static const list = [
+    play,
+    parts,
+    extend,
+    all,
+    whole,
+    ends,
+    kicks,
+    breaks,
+    pitch,
+    stop,
+    resize,
+    idea,
+    loop,
+    ab,
+    zoomPart,
+    fit,
+    zoom,
+    copy,
+    auto,
+    undo,
+    redo,
+    complete,
+    remake,
+  ];
+}
+
+String _bpm(double v) =>
+    v.toStringAsFixed((v - v.roundToDouble()).abs() < 0.05 ? 0 : 1);
+
+const _stylePalette = [
+  Color(0xFF4FC3F7),
+  Color(0xFFBA68C8),
+  Color(0xFFFF8A65),
+  Color(0xFFAED581),
+  Color(0xFFFFD54F),
+  Color(0xFF4DB6AC),
+  Color(0xFFF06292),
+  Color(0xFF9FA8DA),
+];
+
+/// A colour per style name, the same on every run (not [String.hashCode],
+/// which may change between runs).
+Color styleColor(String name) {
+  var h = 0;
+  for (final u in name.codeUnits) {
+    h = (h * 31 + u) & 0x7fffffff;
+  }
+  return _stylePalette[h % _stylePalette.length];
+}
+
+/// Lanes of the timeline (y in px).
+abstract final class TimelineLanes {
+  static const rulerBottom = 18.0;
+  static const partsTop = 20.0, partsBottom = 64.0;
+  static const chordsTop = 66.0, chordsBottom = 82.0;
+  static const waveTop = 84.0, waveBottom = 148.0;
+  static const kicksTop = 150.0, kicksBottom = 198.0;
+  static const height = 198.0;
+}
+
+enum TimelineLane { ruler, parts, chords, wave, kicks, none }
 
 /// Converts between time, x and blocks on the timeline.
 class TimelineGeometry {
@@ -57,10 +151,11 @@ class TimelineGeometry {
       Rect.fromLTRB(timeToX(starts[i]), top, timeToX(blockEnd(i)), bottom);
 
   static TimelineLane laneAt(double y) {
-    if (y < _Lane.rulerBottom + 1) return TimelineLane.ruler;
-    if (y < _Lane.partsBottom + 1) return TimelineLane.parts;
-    if (y < _Lane.waveBottom + 1) return TimelineLane.wave;
-    if (y <= _Lane.height) return TimelineLane.kicks;
+    if (y < TimelineLanes.rulerBottom + 1) return TimelineLane.ruler;
+    if (y < TimelineLanes.partsBottom + 1) return TimelineLane.parts;
+    if (y < TimelineLanes.chordsBottom + 1) return TimelineLane.chords;
+    if (y < TimelineLanes.waveBottom + 1) return TimelineLane.wave;
+    if (y <= TimelineLanes.height) return TimelineLane.kicks;
     return TimelineLane.none;
   }
 }
@@ -90,6 +185,7 @@ class _ZaagEditorState extends State<ZaagEditor>
   int _seenStatus = 0;
   int _seenFlash = 0;
   ZaagResult? _audioFor; // the result the player has decoded
+  ZaagResult? _decoded; // the same, kept while a job runs
   double? _partEnd; // "Play this part" stops here
   double zoom = 1;
   double _pxPerSec = 1;
@@ -97,6 +193,11 @@ class _ZaagEditorState extends State<ZaagEditor>
   DateTime _userScrolled = DateTime(2000);
   int? _dragAnchor;
   bool _scrubbing = false;
+  bool _rulerBars = true; // the ruler counts bars, else time
+  bool _edgeHover = false; // the pointer is on a part edge
+  final _edgeGhost = ValueNotifier<(int, int)?>(null); // edge, where to
+  final _menu = FlyoutController();
+  final _help = FlyoutController();
 
   ZaagService get z => widget.service;
 
@@ -135,6 +236,9 @@ class _ZaagEditorState extends State<ZaagEditor>
       player.stop();
     }
     _flash.dispose();
+    _menu.dispose();
+    _help.dispose();
+    _edgeGhost.dispose();
     _scroll.dispose();
     _focus.dispose();
     playhead.dispose();
@@ -195,13 +299,34 @@ class _ZaagEditorState extends State<ZaagEditor>
 
   // --------------------------------------------------------------- playing
 
+  /// The latest result remakes the one the player has decoded (same song
+  /// and take, even when it was saved under a new name): the player keeps
+  /// the one before to compare with.
+  bool get _remadeSinceDecode {
+    final d = _decoded, r = c.result;
+    return d != null &&
+        r != null &&
+        !identical(d, r) &&
+        d.input == r.input &&
+        d.take == r.take &&
+        player.ready;
+  }
+
   Future<bool> _ensureAudio() async {
     final r = c.result;
     if (r == null) return false;
     if (identical(_audioFor, r) && player.ready) return true;
+    // Still the render the player has (a remake failed or was cancelled):
+    // nothing new to decode.
+    if (identical(_decoded, r) && player.ready) {
+      _audioFor = r;
+      return true;
+    }
+    final keep = _remadeSinceDecode;
     _audioFor = r;
     try {
-      await player.load(z.ffmpegPath, r.output);
+      await player.load(z.ffmpegPath, r.output, keepPrevious: keep);
+      _decoded = r;
     } catch (_) {
       _audioFor = null;
       if (mounted) {
@@ -227,7 +352,9 @@ class _ZaagEditorState extends State<ZaagEditor>
   Future<void> _seek(double t) async {
     playhead.value = t;
     _partEnd = null;
-    if (player.playing) {
+    if (player.loop != null) {
+      await player.seek(t); // keeps looping when t is inside the loop
+    } else if (player.playing) {
       await player.play(from: t);
     } else if (player.ready) {
       await player.seek(t);
@@ -243,6 +370,39 @@ class _ZaagEditorState extends State<ZaagEditor>
     playhead.value = from;
     await player.play(from: from);
     _partEnd = end;
+  }
+
+  /// Loops the selection, or the part under the playhead; again: ends the
+  /// loop and plays on.
+  Future<void> _toggleLoop() async {
+    if (player.loop != null) {
+      await player.stopLoop();
+      return;
+    }
+    var range = c.selection;
+    if (range == null) {
+      final p = c.partAt(blockAt(c.starts, playhead.value));
+      if (p == null) return;
+      range = (p.from, p.to);
+    }
+    if (!await _ensureAudio()) return;
+    final from = c.blockStart(range.$1), to = c.blockEnd(range.$2 - 1);
+    _partEnd = null;
+    playhead.value = from;
+    await player.playLoop(from, to);
+  }
+
+  // The player's render before belongs to this result, or will once the
+  // remake is decoded.
+  bool get _canCompare =>
+      (identical(_decoded, c.result) && player.hasPrevious) ||
+      _remadeSinceDecode;
+
+  /// Hears the render before the last remake at the same spot, or back.
+  Future<void> _toggleAB() async {
+    if (!_canCompare) return;
+    if (!await _ensureAudio()) return;
+    await player.toggleAB();
   }
 
   Future<void> _remake() async {
@@ -272,6 +432,12 @@ class _ZaagEditorState extends State<ZaagEditor>
         c.autoComplete();
       } else if (k == LogicalKeyboardKey.keyR) {
         _remake();
+      } else if (k == LogicalKeyboardKey.keyC) {
+        c.copySelection();
+      } else if (k == LogicalKeyboardKey.keyV) {
+        c.pasteToSelection();
+      } else if (k == LogicalKeyboardKey.keyA) {
+        c.selectAll();
       } else {
         return KeyEventResult.ignored;
       }
@@ -284,14 +450,44 @@ class _ZaagEditorState extends State<ZaagEditor>
       _playPause();
     } else if (k == LogicalKeyboardKey.escape) {
       c.clearSelection();
+    } else if ((k == LogicalKeyboardKey.arrowLeft ||
+            k == LogicalKeyboardKey.arrowRight) &&
+        kb.isShiftPressed) {
+      c.extendSelection(
+        k == LogicalKeyboardKey.arrowLeft ? -1 : 1,
+        from: blockAt(c.starts, playhead.value),
+      );
     } else if (k == LogicalKeyboardKey.arrowLeft) {
       c.selectNextPart(-1);
     } else if (k == LogicalKeyboardKey.arrowRight) {
       c.selectNextPart(1);
+    } else if (k == LogicalKeyboardKey.home) {
+      _seekShown(0);
+    } else if (k == LogicalKeyboardKey.end) {
+      _seekShown(c.a.duration);
+    } else if (k == LogicalKeyboardKey.keyS) {
+      c.cycleStop();
+    } else if (k == LogicalKeyboardKey.keyZ) {
+      _zoomToSelection();
+    } else if (k == LogicalKeyboardKey.digit0 ||
+        k == LogicalKeyboardKey.numpad0) {
+      setState(() => zoom = 1);
     } else if (k == LogicalKeyboardKey.keyK) {
       run(() => c.setKicks(true));
     } else if (k == LogicalKeyboardKey.keyN) {
       run(() => c.setKicks(false));
+    } else if (k == LogicalKeyboardKey.keyR) {
+      c.rerollSelection();
+    } else if (k == LogicalKeyboardKey.keyL) {
+      _toggleLoop();
+    } else if (k == LogicalKeyboardKey.keyB) {
+      _toggleAB();
+    } else if (k == LogicalKeyboardKey.delete) {
+      c.letAutoDecide();
+    } else if (k == LogicalKeyboardKey.bracketLeft) {
+      c.resize(-2);
+    } else if (k == LogicalKeyboardKey.bracketRight) {
+      c.resize(2);
     } else if (k == LogicalKeyboardKey.equal ||
         k == LogicalKeyboardKey.add ||
         k == LogicalKeyboardKey.numpadAdd) {
@@ -314,6 +510,14 @@ class _ZaagEditorState extends State<ZaagEditor>
     final collapsed = z.editorCollapsed;
     final remaking = z.busy && z.remaking;
     final name = r.output.split(RegExp(r'[\\/]')).last;
+    final header = [
+      if (r.style.isNotEmpty) r.style,
+      name,
+      'song ${_bpm(r.songBpm)} → kicks ${_bpm(r.kickBpm)} BPM '
+          '(${r.ratioLabel})',
+      'key ${r.key}',
+      'kicks ${_st(c.edits.pitch)}',
+    ].join(' · ');
     return Focus(
       focusNode: _focus,
       onKeyEvent: _key,
@@ -340,15 +544,39 @@ class _ZaagEditorState extends State<ZaagEditor>
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    '$name · key ${r.key} · kicks ${_st(c.edits.pitch)}',
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppColors.subtitleText,
+                  child: Tooltip(
+                    message: header,
+                    child: Text(
+                      header,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.subtitleText,
+                      ),
                     ),
                   ),
                 ),
+                if (r.beatLock > 0 && r.beatLock < 0.6)
+                  Tooltip(
+                    message:
+                        'The beat was hard to find; check the kicks line up',
+                    child: Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _buildColor.withValues(alpha: 0.18),
+                        border: Border.all(color: _buildColor),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Text(
+                        'Beat unsure',
+                        style: TextStyle(fontSize: 11, color: _buildColor),
+                      ),
+                    ),
+                  ),
                 Tooltip(
                   message: collapsed ? 'Show the editor' : 'Hide the editor',
                   child: IconButton(
@@ -385,6 +613,15 @@ class _ZaagEditorState extends State<ZaagEditor>
                       'to use the new tempo; your changes are kept.',
                     ),
                     severity: InfoBarSeverity.warning,
+                  ),
+                ),
+              if (z.remakeNote != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: InfoBar(
+                    title: const Text('Saved as a new file'),
+                    content: Text(z.remakeNote!),
+                    onClose: () => setState(() => z.remakeNote = null),
                   ),
                 ),
               if (z.editsNote != null)
@@ -447,9 +684,20 @@ class _ZaagEditorState extends State<ZaagEditor>
     children: [
       Expanded(child: ProgressBar(value: z.progress * 100)),
       const SizedBox(width: 10),
-      Text(
-        'Remaking: ${z.step}…',
-        style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      Flexible(
+        child: Text(
+          'Remaking: ${z.step}…',
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+        ),
+      ),
+      const SizedBox(width: 10),
+      Tooltip(
+        message: 'Stop the remake; the file stays as it was',
+        child: Button(
+          onPressed: z.canCancel ? () => z.cancel() : null,
+          child: const Text('Cancel'),
+        ),
       ),
     ],
   );
@@ -508,6 +756,16 @@ class _ZaagEditorState extends State<ZaagEditor>
         item(_stopColor, 'Silence'),
         item(_kickColor, 'Kicks (higher = higher note)'),
         item(const Color(0xFFFFFFFF), 'Set by you (pinned)'),
+        item(
+          HSLColor.fromAHSL(1, 0, 0.45, 0.32).toColor(),
+          'Chords (the note the kicks follow)',
+        ),
+        if (c.bars.any((b) => b.loose))
+          item(
+            const Color(0xFFB0B0B0),
+            'No clear bass (fills keep to root/fifth)',
+            outline: true,
+          ),
       ],
     );
   }
@@ -550,29 +808,52 @@ class _ZaagEditorState extends State<ZaagEditor>
               physics: const ClampingScrollPhysics(),
               child: SizedBox(
                 width: contentW,
-                height: _Lane.height + 10,
+                height: TimelineLanes.height + 10,
                 child: Align(
                   alignment: Alignment.topLeft,
                   child: SizedBox(
                     width: contentW,
-                    height: _Lane.height,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: (d) => _tap(g, d.localPosition),
-                      onHorizontalDragStart: (d) =>
-                          _dragStart(g, d.localPosition),
-                      onHorizontalDragUpdate: (d) =>
-                          _dragUpdate(g, d.localPosition),
-                      onHorizontalDragEnd: (_) => _dragEnd(),
-                      child: RepaintBoundary(
-                        child: CustomPaint(
-                          key: const ValueKey('zaag-timeline'),
-                          painter: TimelinePainter(c, g),
-                          foregroundPainter: _OverlayPainter(
-                            c,
-                            g,
-                            playhead,
-                            _flash,
+                    height: TimelineLanes.height,
+                    child: FlyoutTarget(
+                      controller: _menu,
+                      child: MouseRegion(
+                        cursor: _edgeHover
+                            ? SystemMouseCursors.resizeColumn
+                            : MouseCursor.defer,
+                        onHover: (e) => _hover(g, e.localPosition),
+                        onExit: (_) {
+                          if (_edgeHover) setState(() => _edgeHover = false);
+                        },
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          // The drag starts where the button went down (an
+                          // edge is grabbed exactly there).
+                          dragStartBehavior: DragStartBehavior.down,
+                          onTapUp: (d) => _tap(g, d.localPosition),
+                          onSecondaryTapUp: (d) => _contextMenu(g, d),
+                          onHorizontalDragStart: (d) =>
+                              _dragStart(g, d.localPosition),
+                          onHorizontalDragUpdate: (d) =>
+                              _dragUpdate(g, d.localPosition),
+                          onHorizontalDragEnd: (_) => _dragEnd(),
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              key: const ValueKey('zaag-timeline'),
+                              painter: TimelinePainter(
+                                c,
+                                g,
+                                hearingPrevious: player.hearingPrevious,
+                                rulerBars: _rulerBars,
+                              ),
+                              foregroundPainter: _OverlayPainter(
+                                c,
+                                g,
+                                playhead,
+                                _flash,
+                                loop: player.loop,
+                                edge: _edgeGhost,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -587,8 +868,43 @@ class _ZaagEditorState extends State<ZaagEditor>
     },
   );
 
+  static const _maxZoom = 32.0;
+
+  /// Zooms so the selection (or the part at the playhead) fills about 90%
+  /// of the view, with a little room before it.
+  void _zoomToSelection() {
+    var s = c.selection;
+    if (s == null) {
+      final p = c.partAt(blockAt(c.starts, playhead.value));
+      if (p == null) return;
+      s = (p.from, p.to);
+    }
+    final t0 = c.blockStart(s.$1), t1 = c.blockEnd(s.$2 - 1);
+    final dur = math.max(1.0, c.a.duration);
+    if (t1 <= t0) return;
+    final next = (0.9 * dur / (t1 - t0)).clamp(1.0, _maxZoom);
+    setState(() => zoom = next);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final x = t0 * _pxPerSec - 0.05 * _viewW;
+      _userScrolled = DateTime.now(); // don't let the playhead pull away
+      _scroll.jumpTo(x.clamp(0, _scroll.position.maxScrollExtent));
+    });
+  }
+
+  /// Moves the playhead to [t] and scrolls it into view.
+  void _seekShown(double t) {
+    _seek(t);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final x = t * _pxPerSec - 0.5 * _viewW;
+      _scroll.jumpTo(x.clamp(0, _scroll.position.maxScrollExtent));
+    });
+    setState(() {});
+  }
+
   void _zoomTo(double next, double keepT, double vw) {
-    final zNew = next.clamp(1.0, 16.0);
+    final zNew = next.clamp(1.0, _maxZoom);
     if (zNew == zoom) return;
     final screenX =
         keepT * _pxPerSec - (_scroll.hasClients ? _scroll.offset : 0);
@@ -621,8 +937,22 @@ class _ZaagEditorState extends State<ZaagEditor>
     }
   }
 
+  /// The part edge under [p] (within 6 px, in the parts row), or null.
+  int? _edgeAt(TimelineGeometry g, Offset p) {
+    if (TimelineGeometry.laneAt(p.dy) != TimelineLane.parts) return null;
+    return c.boundaryNear(g.xToTime(p.dx), 6 / g.pxPerSec);
+  }
+
+  void _hover(TimelineGeometry g, Offset p) {
+    final on = _edgeAt(g, p) != null;
+    if (on != _edgeHover) setState(() => _edgeHover = on);
+  }
+
   void _dragStart(TimelineGeometry g, Offset p) {
-    if (TimelineGeometry.laneAt(p.dy) == TimelineLane.parts) {
+    final edge = _edgeAt(g, p);
+    if (edge != null) {
+      _edgeGhost.value = (edge, edge);
+    } else if (TimelineGeometry.laneAt(p.dy) == TimelineLane.parts) {
       _dragAnchor = g.blockAtX(p.dx);
       c.selectRange(_dragAnchor!, _dragAnchor!);
     } else {
@@ -631,9 +961,30 @@ class _ZaagEditorState extends State<ZaagEditor>
     }
   }
 
+  /// Where a dragged edge lands: the block start nearest [x], in steps of
+  /// 8 bars (4 with Alt), held back where a part would get too short.
+  int _edgeTarget(TimelineGeometry g, int edge, double x) {
+    final t = g.xToTime(x);
+    var near = 0;
+    for (var i = 0; i <= c.blocks; i++) {
+      final s = i < c.blocks ? c.starts[i] : g.duration;
+      if ((s - t).abs() < (c.blockStart(near) - t).abs()) near = i;
+    }
+    final step = HardwareKeyboard.instance.isAltPressed ? 1 : 2;
+    var to = edge + ((near - edge) / step).round() * step;
+    while (to != edge && !c.canMoveEdge(edge, to)) {
+      to -= step * (to - edge).sign;
+    }
+    return to;
+  }
+
   void _dragUpdate(TimelineGeometry g, Offset p) {
+    final edge = _edgeGhost.value;
     final a = _dragAnchor;
-    if (a != null) {
+    if (edge != null) {
+      final to = _edgeTarget(g, edge.$1, p.dx);
+      if (to != edge.$2) _edgeGhost.value = (edge.$1, to);
+    } else if (a != null) {
       final b = g.blockAtX(p.dx);
       final s = c.selection;
       if (s == null || s != (math.min(a, b), math.max(a, b) + 1)) {
@@ -645,9 +996,69 @@ class _ZaagEditorState extends State<ZaagEditor>
   }
 
   void _dragEnd() {
+    final edge = _edgeGhost.value;
+    _edgeGhost.value = null;
+    if (edge != null && edge.$1 != edge.$2) c.moveEdge(edge.$1, edge.$2);
     if (_scrubbing) _seek(playhead.value);
     _scrubbing = false;
     _dragAnchor = null;
+  }
+
+  /// Right-click on the parts row: what can be done with the part there.
+  void _contextMenu(TimelineGeometry g, TapUpDetails d) {
+    if (TimelineGeometry.laneAt(d.localPosition.dy) != TimelineLane.parts) {
+      return;
+    }
+    final b = g.blockAtX(d.localPosition.dx);
+    final s = c.selection;
+    if (s == null || b < s.$1 || b >= s.$2) c.selectPartAt(b);
+    final at = blockAt(c.starts, playhead.value);
+    MenuFlyoutItem item(String text, String key, VoidCallback? f) =>
+        MenuFlyoutItem(
+          text: Text(text),
+          trailing: key.isEmpty
+              ? null
+              : Text(
+                  key,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.subtitleText,
+                  ),
+                ),
+          onPressed: f,
+        );
+    _menu.showFlyout(
+      position: d.globalPosition,
+      barrierColor: const Color(0x00000000),
+      builder: (_) => MenuFlyout(
+        items: [
+          item('Kicks', 'K', () => c.setKicks(true)),
+          item('Break', 'N', () => c.setKicks(false)),
+          const MenuFlyoutSeparator(),
+          item(
+            'Split with a break at the playhead',
+            '',
+            c.canSplitAt(at) ? () => c.splitWithBreak(at) : null,
+          ),
+          item(
+            'Merge with next drop',
+            '',
+            c.canMergeWithNext ? c.mergeWithNext : null,
+          ),
+          const MenuFlyoutSeparator(),
+          item('Copy', 'Ctrl+C', c.copySelection),
+          item('Paste', 'Ctrl+V', c.canPaste ? c.pasteToSelection : null),
+          const MenuFlyoutSeparator(),
+          item('New idea', 'R', c.selectionHasKicks ? c.rerollSelection : null),
+          item(
+            'Let Auto-complete decide',
+            'Delete',
+            c.pinnedIn ? c.letAutoDecide : null,
+          ),
+          item('Loop', 'L', _toggleLoop),
+        ],
+      ),
+    );
   }
 
   // ----------------------------------------------------------------- panel
@@ -831,13 +1242,13 @@ class _ZaagEditorState extends State<ZaagEditor>
               'Kicks (drop)',
               kicks == true,
               () => c.setKicks(true),
-              'Kicks play here (K)',
+              _Keys.kicks.tip('Kicks play here'),
             ),
             toggle(
               'No kicks (break)',
               kicks == false,
               () => c.setKicks(false),
-              'The song plays on its own here (N)',
+              _Keys.breaks.tip('The song plays on its own here'),
             ),
           ],
         ),
@@ -866,6 +1277,8 @@ class _ZaagEditorState extends State<ZaagEditor>
         ),
         _section('KICK PITCH IN THIS PART'),
         _pitchRow(c.shownPitch, part: true),
+        if (c.selectionHasKicks) ..._soundRows(),
+        if (c.selectionIsDrop) ..._buildRows(),
         _section('STOP AT THE END'),
         Wrap(
           spacing: 6,
@@ -910,7 +1323,227 @@ class _ZaagEditorState extends State<ZaagEditor>
     );
   }
 
+  /// A labelled ComboBox for one setting of a kick part ([off]: values
+  /// that can't be picked here).
+  Widget _partCombo<T>(
+    String label,
+    T value,
+    List<(T, String)> items,
+    void Function(T) onChanged, {
+    Set<T> off = const {},
+    String offTip = '',
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Row(
+      children: [
+        SizedBox(
+          width: 64,
+          child: Text(label, style: const TextStyle(fontSize: 12)),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: ComboBox<T>(
+            isExpanded: true,
+            value: value,
+            items: [
+              for (final (v, s) in items)
+                ComboBoxItem<T>(
+                  value: v,
+                  enabled: !off.contains(v),
+                  child: off.contains(v)
+                      ? Tooltip(
+                          message: offTip,
+                          child: Text(s, overflow: TextOverflow.ellipsis),
+                        )
+                      : Text(s, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) {
+              if (v != null) onChanged(v);
+            },
+          ),
+        ),
+      ],
+    ),
+  );
+
+  /// "From the style" (-1) and every value of an enum, by index.
+  List<(int, String)> _enumItems<T extends Enum>(
+    List<T> values,
+    String Function(T) label,
+  ) => [(-1, 'From the style'), for (final v in values) (v.index, label(v))];
+
+  List<Widget> _soundRows() {
+    final run = c.shownRun;
+    final db = run.kickDb;
+    return [
+      _section('SOUND OF THIS DROP'),
+      _partCombo<String>('Style', run.style ?? '', [
+        ('', 'Same as the song'),
+        for (final name in presetLibrary().keys) (name, name),
+      ], (v) => c.setPartStyle(v.isEmpty ? null : v)),
+      _partCombo<int>(
+        'Pattern',
+        run.pattern?.index ?? -1,
+        _enumItems(KickPattern.values, (p) => p.label),
+        (i) => c.setPartPattern(i < 0 ? null : KickPattern.values[i]),
+      ),
+      _partCombo<int>(
+        'Fills',
+        run.fills?.index ?? -1,
+        _enumItems(Fills.values, (f) => f.label),
+        (i) => c.setPartFills(i < 0 ? null : Fills.values[i]),
+      ),
+      _partCombo<int>(
+        'Groove',
+        run.groove?.index ?? -1,
+        _enumItems(Groove.values, (g) => g.label),
+        (i) => c.setPartGroove(i < 0 ? null : Groove.values[i]),
+      ),
+      Row(
+        children: [
+          const SizedBox(
+            width: 70,
+            child: Text('Kick level', style: TextStyle(fontSize: 12)),
+          ),
+          Tooltip(
+            message: 'Kicks softer in this drop',
+            child: Button(
+              onPressed: db > -9 ? () => c.nudgePartKickDb(-1) : null,
+              child: const SizedBox(width: 22, child: Center(child: Text('−'))),
+            ),
+          ),
+          SizedBox(
+            width: 64,
+            child: Center(
+              child: Text(
+                db == 0 ? '0 dB' : '${db > 0 ? '+' : ''}$db dB',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Kicks louder in this drop',
+            child: Button(
+              onPressed: db < 6 ? () => c.nudgePartKickDb(1) : null,
+              child: const SizedBox(width: 22, child: Center(child: Text('+'))),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          const Text(
+            'Applies to the whole drop.',
+            style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+          const SizedBox(width: 6),
+          HyperlinkButton(
+            onPressed:
+                run.style == null &&
+                    run.pattern == null &&
+                    run.fills == null &&
+                    run.groove == null &&
+                    db == 0
+                ? null
+                : c.resetPartSound,
+            child: const Text('Reset sound', style: TextStyle(fontSize: 11)),
+          ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Tooltip(
+            message: _Keys.idea.tip(
+              'Other riffs and fills for this drop, same style',
+            ),
+            child: Button(
+              onPressed: c.rerollSelection,
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(FluentIcons.sync, size: 12),
+                  SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'New idea for this part',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (run.reroll != 0)
+            HyperlinkButton(
+              onPressed: c.resetReroll,
+              child: const Text(
+                'Back to the first idea',
+                style: TextStyle(fontSize: 11),
+              ),
+            ),
+        ],
+      ),
+    ];
+  }
+
+  List<Widget> _buildRows() {
+    final now = c.autoBuild;
+    return [
+      _section('BUILD INTO THIS DROP'),
+      _partCombo<BuildStyle>(
+        'Build',
+        c.shownBuild,
+        [
+          for (final b in BuildStyle.values)
+            (
+              b,
+              b == BuildStyle.auto && now != null && now != BuildStyle.auto
+                  ? 'Auto (now: ${now.label})'
+                  : b.label,
+            ),
+        ],
+        c.setBuild,
+        off: c.selectionIsFirstDrop ? const {BuildStyle.dive} : const {},
+        offTip: 'The first drop comes out of the quiet intro',
+      ),
+    ];
+  }
+
   // ------------------------------------------------------------ bottom bar
+
+  /// "New | Before": the latest render or the one before the last remake.
+  Widget _abToggle() {
+    final can = _canCompare && !player.loading;
+    final before = player.hearingPrevious;
+    Widget side(String label, bool prev) => ToggleButton(
+      checked: can && before == prev,
+      onChanged: can
+          ? (_) {
+              if (before != prev) _toggleAB();
+            }
+          : null,
+      child: Text(label),
+    );
+    return Tooltip(
+      message: _Keys.ab.tip(
+        can
+            ? 'Compare with the render before the last remake, at the same '
+                  'spot'
+            : 'After a remake: compare it with the render before',
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [side('New', false), side('Before', true)],
+      ),
+    );
+  }
 
   Widget _bottomBar() {
     final pending = c.pendingAuto;
@@ -950,16 +1583,45 @@ class _ZaagEditorState extends State<ZaagEditor>
             ),
           ),
         ),
+        Tooltip(
+          message: _Keys.loop.tip(
+            'Loop the selected part, or the part at the playhead; again: '
+            'play on',
+          ),
+          child: ToggleButton(
+            checked: player.loop != null,
+            onChanged: player.loading ? null : (_) => _toggleLoop(),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(FluentIcons.repeat_all, size: 12),
+                SizedBox(width: 6),
+                Text('Loop'),
+              ],
+            ),
+          ),
+        ),
+        _abToggle(),
+        if (player.hearingPrevious && c.previousEdits != null)
+          Tooltip(
+            message:
+                'Bring back the changes the render before was made with '
+                '(Undo takes it back)',
+            child: HyperlinkButton(
+              onPressed: c.restorePreviousEdits,
+              child: const Text('Use these changes'),
+            ),
+          ),
         const SizedBox(width: 4),
         Tooltip(
-          message: 'Undo (Ctrl+Z)',
+          message: _Keys.undo.tip('Undo'),
           child: IconButton(
             icon: const Icon(FluentIcons.undo, size: 14),
             onPressed: c.canUndo ? c.undo : null,
           ),
         ),
         Tooltip(
-          message: 'Redo (Ctrl+Y)',
+          message: _Keys.redo.tip('Redo'),
           child: IconButton(
             icon: const Icon(FluentIcons.redo, size: 14),
             onPressed: c.canRedo ? c.redo : null,
@@ -967,24 +1629,59 @@ class _ZaagEditorState extends State<ZaagEditor>
         ),
         const SizedBox(width: 4),
         const Text('Zoom', style: TextStyle(fontSize: 12)),
-        Button(
-          onPressed: zoom > 1 ? () => _zoomCenter(zoom / 2) : null,
-          child: const Text('−'),
+        Tooltip(
+          message: _Keys.zoom.tip('Zoom out'),
+          child: Button(
+            onPressed: zoom > 1 ? () => _zoomCenter(zoom / 2) : null,
+            child: const Text('−'),
+          ),
         ),
-        Button(
-          onPressed: zoom != 1 ? () => setState(() => zoom = 1) : null,
-          child: const Text('Fit'),
+        Tooltip(
+          message: _Keys.fit.tip('The whole song'),
+          child: Button(
+            onPressed: zoom != 1 ? () => setState(() => zoom = 1) : null,
+            child: const Text('Fit'),
+          ),
         ),
-        Button(
-          onPressed: zoom < 16 ? () => _zoomCenter(zoom * 2) : null,
-          child: const Text('+'),
+        Tooltip(
+          message: _Keys.zoom.tip('Zoom in'),
+          child: Button(
+            onPressed: zoom < _maxZoom ? () => _zoomCenter(zoom * 2) : null,
+            child: const Text('+'),
+          ),
+        ),
+        Tooltip(
+          message: _Keys.zoomPart.tip(
+            'The selected part (or the one at the playhead) across the view',
+          ),
+          child: Button(
+            onPressed: _zoomToSelection,
+            child: const Text('Zoom to part'),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Tooltip(
+          message: 'The ruler counts bars or minutes',
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final bars in [true, false])
+                ToggleButton(
+                  checked: _rulerBars == bars,
+                  onChanged: (_) => setState(() => _rulerBars = bars),
+                  child: Text(bars ? 'Bars' : 'Time'),
+                ),
+            ],
+          ),
         ),
         const SizedBox(width: 4),
         Tooltip(
           message: pending == 0
               ? 'Nothing to fill in: everything already fits'
-              : 'Fill in the parts you didn\'t set yourself, around the ones '
-                    'you did (Ctrl+Enter)',
+              : _Keys.complete.tip(
+                  'Fill in the parts you didn\'t set yourself, around the '
+                  'ones you did',
+                ),
           child: Button(
             onPressed: pending == 0 ? null : c.autoComplete,
             child: Row(
@@ -1003,8 +1700,9 @@ class _ZaagEditorState extends State<ZaagEditor>
         ),
         Tooltip(
           message:
-              'Render the edit again with your changes and the Style '
-              'settings (replaces this file) · Ctrl+R',
+              'Render again with your changes (overwrites this file, or '
+              'saves a new one if the style changed) · '
+              '${_Keys.remake.keys}',
           child: FilledButton(
             onPressed: z.busy ? null : _remake,
             child: Row(
@@ -1021,21 +1719,85 @@ class _ZaagEditorState extends State<ZaagEditor>
             ),
           ),
         ),
+        FlyoutTarget(
+          controller: _help,
+          child: Tooltip(
+            message: 'Keyboard shortcuts',
+            child: IconButton(
+              icon: const Icon(FluentIcons.keyboard_classic, size: 14),
+              onPressed: _showKeys,
+            ),
+          ),
+        ),
       ],
     );
   }
+
+  void _showKeys() => _help.showFlyout(
+    builder: (_) => FlyoutContent(
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Keyboard shortcuts',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          Table(
+            columnWidths: const {0: IntrinsicColumnWidth()},
+            children: [
+              for (final k in _Keys.list)
+                TableRow(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 14, bottom: 3),
+                      child: Text(
+                        k.keys,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(k.what, style: const TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // ---------------------------------------------------------------- painting
 
 class TimelinePainter extends CustomPainter {
-  TimelinePainter(this.c, this.g)
-    : revision = c.revision,
-      selection = c.selection;
+  TimelinePainter(
+    this.c,
+    this.g, {
+    this.hearingPrevious = false,
+    this.rulerBars = true,
+  }) : revision = c.revision,
+       selection = c.selection;
   final ZaagEditorController c;
   final TimelineGeometry g;
   final int revision;
   final (int, int)? selection;
+
+  /// The ruler counts bars (else minutes and seconds).
+  final bool rulerBars;
+
+  /// The player plays the render before the last remake (what is drawn is
+  /// the latest one).
+  final bool hearingPrevious;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1050,25 +1812,79 @@ class TimelinePainter extends CustomPainter {
     for (var i = 0; i < n; i++) {
       final x = g.timeToX(c.starts[i]);
       grid.color = Color(i % 4 == 0 ? 0x33FFFFFF : 0x18FFFFFF);
-      canvas.drawLine(Offset(x, _Lane.partsTop), Offset(x, _Lane.height), grid);
+      canvas.drawLine(
+        Offset(x, TimelineLanes.partsTop),
+        Offset(x, TimelineLanes.height),
+        grid,
+      );
     }
 
-    // Ruler.
-    final step = g.pxPerSec < 4 ? 30 : (g.pxPerSec > 40 ? 5 : 10);
-    for (var t = 0; t <= g.duration; t += step) {
-      final x = g.timeToX(t.toDouble());
+    // Ruler: bar numbers (1, 9, 17… or closer when zoomed in), or time.
+    final tick = Paint()..color = const Color(0x66FFFFFF);
+    void mark(double t, String label) {
+      final x = g.timeToX(t);
       canvas.drawLine(
-        Offset(x, _Lane.rulerBottom - 5),
-        Offset(x, _Lane.rulerBottom),
-        Paint()..color = const Color(0x66FFFFFF),
+        Offset(x, TimelineLanes.rulerBottom - 5),
+        Offset(x, TimelineLanes.rulerBottom),
+        tick,
       );
-      _text(
-        canvas,
-        _time(t.toDouble()),
-        Offset(x + 3, 2),
-        10,
-        AppColors.subtitleText,
+      _text(canvas, label, Offset(x + 3, 2), 10, AppColors.subtitleText);
+    }
+
+    final bars = c.bars;
+    if (rulerBars && bars.isNotEmpty) {
+      final barPx = g.timeToX(4 * c.a.beatSec);
+      var every = 1;
+      while (every < 64 && every * barPx < 36) {
+        every *= 2;
+      }
+      for (var b = 0; b < bars.length; b += every) {
+        mark(bars[b].start, '${b + 1}');
+      }
+    } else {
+      final step = g.pxPerSec < 4 ? 30 : (g.pxPerSec > 40 ? 5 : 10);
+      for (var t = 0; t <= g.duration; t += step) {
+        mark(t.toDouble(), _time(t.toDouble()));
+      }
+    }
+
+    // Chords: the root the kicks follow in each bar; grey hatching where
+    // the bass is unclear (fills keep to root and fifth there).
+    final cell = Paint();
+    final hatch = Paint()
+      ..color = const Color(0x88B0B0B0)
+      ..strokeWidth = 1;
+    for (final b in bars) {
+      final r = Rect.fromLTRB(
+        g.timeToX(b.start),
+        TimelineLanes.chordsTop,
+        g.timeToX(b.end),
+        TimelineLanes.chordsBottom,
       );
+      cell.color = HSLColor.fromAHSL(1, b.rootPc * 30.0, 0.45, 0.32).toColor();
+      canvas.drawRect(r.deflate(0.5), cell);
+      if (b.loose) {
+        canvas.save();
+        canvas.clipRect(r);
+        for (var x = r.left - r.height; x < r.right; x += 5) {
+          canvas.drawLine(
+            Offset(x, r.bottom),
+            Offset(x + r.height, r.top),
+            hatch,
+          );
+        }
+        canvas.restore();
+      }
+      if (r.width >= 18) {
+        _text(
+          canvas,
+          noteNames[b.rootPc % 12],
+          Offset(r.left + 3, r.top + 2),
+          10,
+          const Color(0xDDFFFFFF),
+          maxWidth: r.width - 4,
+        );
+      }
     }
 
     // Parts.
@@ -1078,7 +1894,11 @@ class TimelinePainter extends CustomPainter {
         final pinned = c.edits.parts[i]?.kicks != null;
         final faded = p.label == 'Cut (ending)';
         final base = p.kicks ? _dropColor : _breakColor;
-        final r = g.blockRect(i, _Lane.partsTop, _Lane.partsBottom);
+        final r = g.blockRect(
+          i,
+          TimelineLanes.partsTop,
+          TimelineLanes.partsBottom,
+        );
         canvas.drawRect(
           r.deflate(0.5),
           Paint()
@@ -1102,9 +1922,9 @@ class TimelinePainter extends CustomPainter {
       }
       final r = Rect.fromLTRB(
         g.timeToX(c.starts[p.from]),
-        _Lane.partsTop,
+        TimelineLanes.partsTop,
         g.timeToX(g.blockEnd(p.to - 1)),
-        _Lane.partsBottom,
+        TimelineLanes.partsBottom,
       );
       // Part outline and label.
       canvas.drawRRect(
@@ -1113,12 +1933,26 @@ class TimelinePainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..color = const Color(0x40FFFFFF),
       );
+      // A strip in the colour of the part's style.
+      final style = c.styleOfPart(p);
+      if (p.kicks) {
+        canvas.drawRect(
+          Rect.fromLTRB(
+            r.left + 1,
+            TimelineLanes.partsBottom - 3.5,
+            r.right - 1,
+            TimelineLanes.partsBottom - 0.5,
+          ),
+          Paint()..color = styleColor(style),
+        );
+      }
       if (r.width >= 36) {
         final sh = c.edits.shiftAt(p.from);
+        final other = p.kicks && style != c.songStyle ? ' · $style' : '';
         _text(
           canvas,
-          '${p.label}${sh != 0 && p.kicks ? '  ${_st(sh)}' : ''}',
-          Offset(r.left + 6, _Lane.partsTop + 6),
+          '${p.label}$other${sh != 0 && p.kicks ? '  ${_st(sh)}' : ''}',
+          Offset(r.left + 6, TimelineLanes.partsTop + 6),
           12,
           const Color(0xFFFFFFFF),
           maxWidth: r.width - 10,
@@ -1128,7 +1962,12 @@ class TimelinePainter extends CustomPainter {
     }
     if (cut != null && cut < g.duration) {
       canvas.drawRect(
-        Rect.fromLTRB(g.timeToX(cut), _Lane.partsTop, w, _Lane.height),
+        Rect.fromLTRB(
+          g.timeToX(cut),
+          TimelineLanes.partsTop,
+          w,
+          TimelineLanes.height,
+        ),
         Paint()..color = const Color(0x66000000),
       );
     }
@@ -1137,9 +1976,9 @@ class TimelinePainter extends CustomPainter {
     for (final b in plan.builds) {
       final r = Rect.fromLTRB(
         g.timeToX(b.start),
-        _Lane.partsBottom - 12,
+        TimelineLanes.partsBottom - 12,
         g.timeToX(b.end),
-        _Lane.partsBottom,
+        TimelineLanes.partsBottom,
       );
       canvas.drawRect(r, Paint()..color = _buildColor.withValues(alpha: 0.55));
       canvas.save();
@@ -1158,9 +1997,9 @@ class TimelinePainter extends CustomPainter {
       canvas.drawRect(
         Rect.fromLTRB(
           g.timeToX(s.start),
-          _Lane.waveTop,
+          TimelineLanes.waveTop,
           g.timeToX(s.end),
-          _Lane.waveBottom,
+          TimelineLanes.waveBottom,
         ),
         Paint()..color = _dropColor.withValues(alpha: 0.10),
       );
@@ -1168,8 +2007,8 @@ class TimelinePainter extends CustomPainter {
 
     // Waveform (output loudness of the last render).
     if (env.isNotEmpty) {
-      final mid = (_Lane.waveTop + _Lane.waveBottom) / 2;
-      final half = (_Lane.waveBottom - _Lane.waveTop) / 2 - 2;
+      final mid = (TimelineLanes.waveTop + TimelineLanes.waveBottom) / 2;
+      final half = (TimelineLanes.waveBottom - TimelineLanes.waveTop) / 2 - 2;
       final path = Path();
       const stepS = ZaagResult.envelopeStep;
       final cols = math.min(w, g.timeToX(env.length * stepS)).floor();
@@ -1199,19 +2038,28 @@ class TimelinePainter extends CustomPainter {
           ..strokeWidth = 1
           ..color = _waveColor.withValues(alpha: dirty ? 0.45 : 1),
       );
-      if (dirty) {
+      if (dirty && !hearingPrevious) {
         _text(
           canvas,
           'waveform: last render',
-          Offset(4, _Lane.waveTop + 2),
+          Offset(4, TimelineLanes.waveTop + 2),
           10,
           AppColors.subtitleText,
         );
       }
     }
+    if (hearingPrevious) {
+      _text(
+        canvas,
+        'hearing: previous render',
+        Offset(4, TimelineLanes.waveTop + 2),
+        10,
+        _buildColor,
+      );
+    }
 
     // Kicks: one tick per hit, higher notes higher up.
-    final midK = (_Lane.kicksTop + _Lane.kicksBottom) / 2 + 6;
+    final midK = (TimelineLanes.kicksTop + TimelineLanes.kicksBottom) / 2 + 6;
     canvas.drawLine(
       Offset(0, midK),
       Offset(w, midK),
@@ -1220,11 +2068,14 @@ class TimelinePainter extends CustomPainter {
         ..strokeWidth = 1,
     );
     final kp = Paint();
+    // Faded while the render before plays: these are the new kicks.
+    final kickAlpha = hearingPrevious ? 0.4 : 1.0;
     for (final h in plan.hits) {
       final note = (h.step + h.rise + h.shift).clamp(-12, 24);
       final y = midK - note * 1.4;
       kp.color = _kickColor.withValues(
         alpha:
+            kickAlpha *
             (h.gain.clamp(0.15, 1.0)) *
             (h.hp > 0 ? 0.5 : 1) *
             (h.lp > 0 && h.lp < 4000 ? 0.6 : 1),
@@ -1236,7 +2087,12 @@ class TimelinePainter extends CustomPainter {
     for (final p in plan.pauses) {
       final x0 = g.timeToX(p.start);
       final x1 = math.max(g.timeToX(p.end), x0 + 3);
-      final r = Rect.fromLTRB(x0, _Lane.waveTop, x1, _Lane.kicksBottom);
+      final r = Rect.fromLTRB(
+        x0,
+        TimelineLanes.waveTop,
+        x1,
+        TimelineLanes.kicksBottom,
+      );
       if (p.cutMusic) {
         canvas.drawRect(r, Paint()..color = _stopColor.withValues(alpha: 0.4));
         canvas.save();
@@ -1265,9 +2121,9 @@ class TimelinePainter extends CustomPainter {
     if (s != null && s.$1 < n) {
       final r = Rect.fromLTRB(
         g.timeToX(c.starts[s.$1]),
-        _Lane.partsTop - 1,
+        TimelineLanes.partsTop - 1,
         g.timeToX(g.blockEnd(math.min(n - 1, s.$2 - 1))),
-        _Lane.height,
+        TimelineLanes.height,
       );
       canvas.drawRect(r, Paint()..color = const Color(0x1AFFFFFF));
       canvas.drawRRect(
@@ -1285,6 +2141,8 @@ class TimelinePainter extends CustomPainter {
       old.revision != revision ||
       old.g.pxPerSec != g.pxPerSec ||
       old.selection != selection ||
+      old.hearingPrevious != hearingPrevious ||
+      old.rulerBars != rulerBars ||
       !identical(old.c, c);
 }
 
@@ -1314,21 +2172,81 @@ void _text(
 }
 
 class _OverlayPainter extends CustomPainter {
-  _OverlayPainter(this.c, this.g, this.playhead, this.flash)
-    : super(repaint: Listenable.merge([playhead, flash]));
+  _OverlayPainter(
+    this.c,
+    this.g,
+    this.playhead,
+    this.flash, {
+    this.loop,
+    required this.edge,
+  }) : super(repaint: Listenable.merge([playhead, flash, edge]));
   final ZaagEditorController c;
   final TimelineGeometry g;
   final ValueNotifier<double> playhead;
   final Animation<double> flash;
+  final (double, double)? loop;
+  final ValueNotifier<(int, int)?> edge; // a part edge being dragged
 
   @override
   void paint(Canvas canvas, Size size) {
+    // The dragged edge: where it goes and how the drop changes.
+    final e = edge.value;
+    if (e != null && e.$1 != e.$2) {
+      final (from, to) = e;
+      final x0 = g.timeToX(c.blockStart(math.min(from, to)));
+      final x1 = g.timeToX(c.blockStart(math.max(from, to)));
+      final r = Rect.fromLTRB(
+        x0,
+        TimelineLanes.partsTop,
+        x1,
+        TimelineLanes.partsBottom,
+      );
+      canvas.drawRect(r, Paint()..color = const Color(0x55FFFFFF));
+      final xe = g.timeToX(c.blockStart(to));
+      canvas.drawLine(
+        Offset(xe, TimelineLanes.partsTop - 2),
+        Offset(xe, TimelineLanes.partsBottom + 2),
+        Paint()
+          ..color = const Color(0xFFFFFFFF)
+          ..strokeWidth = 2,
+      );
+      // Bars the drop on this edge gains (+) or loses (-).
+      final leftKicks = c.partAt(from - 1)?.kicks ?? false;
+      final bars = 4 * (to - from) * (leftKicks ? 1 : -1);
+      _text(
+        canvas,
+        '${bars > 0 ? '+' : '−'}${bars.abs()} bars',
+        Offset(x1 + 4, TimelineLanes.partsTop + 4),
+        12,
+        const Color(0xFFFFFFFF),
+        bold: true,
+      );
+    }
+    final l = loop;
+    if (l != null) {
+      final r = Rect.fromLTRB(
+        g.timeToX(l.$1),
+        0,
+        g.timeToX(l.$2),
+        TimelineLanes.rulerBottom,
+      );
+      canvas.drawRect(r, Paint()..color = _kickColor.withValues(alpha: 0.25));
+      final edge = Paint()
+        ..color = _kickColor
+        ..strokeWidth = 1.5;
+      for (final x in [r.left, r.right]) {
+        canvas.drawLine(Offset(x, 0), Offset(x, size.height), edge);
+      }
+    }
     final t = flash.value;
     if (flash.isAnimating && c.flash.isNotEmpty) {
       final p = Paint()..color = _flashColor.withValues(alpha: (1 - t) * 0.45);
       for (final i in c.flash) {
         if (i < c.starts.length) {
-          canvas.drawRect(g.blockRect(i, _Lane.partsTop, _Lane.partsBottom), p);
+          canvas.drawRect(
+            g.blockRect(i, TimelineLanes.partsTop, TimelineLanes.partsBottom),
+            p,
+          );
         }
       }
     }
@@ -1349,5 +2267,5 @@ class _OverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_OverlayPainter old) =>
-      old.g.pxPerSec != g.pxPerSec || !identical(old.c, c);
+      old.g.pxPerSec != g.pxPerSec || old.loop != loop || !identical(old.c, c);
 }

@@ -188,9 +188,14 @@ void main() {
       // Click the first drop in the parts row.
       final plan = planKicks(a, 1, z.options);
       final first = plan.blockOn.indexOf(true);
-      await t.tapAt(at(starts[first + 1] + 0.5, 40));
+      await t.tapAt(at(starts[first + 1] + 0.5, _partsY));
       await t.pump();
       expect(find.text('Drop 1'), findsWidgets);
+      expect(
+        find.textContaining('song 150 → kicks 150 BPM (x1) · key Am'),
+        findsOneWidget,
+      );
+      expect(find.text('Beat unsure'), findsNothing);
       expect(find.text('Remake'), findsOneWidget);
 
       // Make it a break: one change waiting for a remake.
@@ -215,7 +220,7 @@ void main() {
 
       // Click the waveform: the playhead moves; Space plays from there.
       final t0 = starts[first + 2];
-      await t.tapAt(at(t0, 100));
+      await t.tapAt(at(t0, _waveY));
       await t.pump();
       await t.sendKeyEvent(LogicalKeyboardKey.space);
       await t.pump();
@@ -225,7 +230,7 @@ void main() {
       expect(from, closeTo(t0, a.duration / tl.width * 2));
       await t.pump(const Duration(milliseconds: 100));
       // A click elsewhere while playing jumps there.
-      await t.tapAt(at(starts[1], 160));
+      await t.tapAt(at(starts[1], _kicksY));
       await t.pump();
       expect(player.calls.last, startsWith('play '));
       await t.sendKeyEvent(LogicalKeyboardKey.space);
@@ -236,6 +241,305 @@ void main() {
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pump();
       expect(find.text('KICK PITCH FOR THE WHOLE SONG'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('the sound of a drop: pick a style', (t) async {
+      t.view.physicalSize = const Size(1500, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: _FakePlayer())],
+          ),
+        ),
+      );
+      await t.pump();
+      final a = Analysis.fromJson(z.result!.analysis!);
+      final starts = blockStarts(a);
+      final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      final first = planKicks(a, 1, z.options).blockOn.indexOf(true);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[first] + 0.5) / a.duration * tl.width,
+          tl.top + _partsY,
+        ),
+      );
+      await t.pump();
+      expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
+      expect(find.text('Applies to the whole drop.'), findsOneWidget);
+      await t.tap(find.text('Same as the song'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Terror').last);
+      await t.pumpAndSettle();
+      final drop = blockAt(starts, starts[first] + 0.5);
+      final p = partsOf(
+        planKicks(a, 1, z.options).blockOn,
+      ).firstWhere((p) => p.kicks);
+      expect(runEdit(z.edits, drop, p.to).style, 'Terror');
+      expect(find.text('Remake (${p.to - p.from} changes)'), findsOneWidget);
+
+      // The build into it: no dive into the first drop.
+      expect(find.text('BUILD INTO THIS DROP'), findsOneWidget);
+      await t.tap(find.byType(ComboBox<BuildStyle>));
+      await t.pumpAndSettle();
+      final dive = t.widget<ComboBoxItem<BuildStyle>>(
+        find.ancestor(
+          of: find.text(BuildStyle.dive.label),
+          matching: find.byType(ComboBoxItem<BuildStyle>),
+        ),
+      );
+      expect(dive.enabled, isFalse);
+      await t.tap(find.text(BuildStyle.long.label).last);
+      await t.pumpAndSettle();
+      expect(runEdit(z.edits, drop, p.to).build, BuildStyle.long);
+
+      // R: a new idea for the drop; Ctrl+R remakes instead.
+      expect(find.text('Back to the first idea'), findsNothing);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await t.pump();
+      final r1 = runEdit(z.edits, drop, p.to).reroll;
+      expect(r1, greaterThan(0));
+      expect(find.text('Back to the first idea'), findsOneWidget);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pump();
+      expect(runEdit(z.edits, drop, p.to).reroll, r1);
+      await t.tap(find.text('New idea for this part'));
+      await t.pump();
+      expect(runEdit(z.edits, drop, p.to).reroll, greaterThan(r1));
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('loop a part; compare with the render before a remake', (
+      t,
+    ) async {
+      t.view.physicalSize = const Size(1500, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final player = _FakePlayer();
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: player)],
+          ),
+        ),
+      );
+      await t.pump();
+      final a = Analysis.fromJson(z.result!.analysis!);
+      final starts = blockStarts(a);
+      final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      final first = planKicks(a, 1, z.options).blockOn.indexOf(true);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[first] + 0.5) / a.duration * tl.width,
+          tl.top + _partsY,
+        ),
+      );
+      await t.pump();
+      ToggleButton toggle(String label) => t.widget<ToggleButton>(
+        find.ancestor(
+          of: find.text(label),
+          matching: find.byType(ToggleButton),
+        ),
+      );
+      // Nothing to compare yet.
+      expect(toggle('Before').onChanged, isNull);
+
+      // L loops the selected drop; L again plays on.
+      await t.sendKeyEvent(LogicalKeyboardKey.keyL);
+      await t.pump();
+      expect(player.calls, contains('load'));
+      expect(
+        player.calls.last,
+        startsWith('loop ${starts[first].toStringAsFixed(2)}-'),
+      );
+      expect(toggle('Loop').checked, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyL);
+      await t.pump();
+      expect(player.calls.last, 'stopLoop');
+      expect(toggle('Loop').checked, isFalse);
+
+      // A remake of the same take (changes were made): the player keeps
+      // the render before, and B switches to it.
+      final c0 = ZaagEdits.empty(z.result!.input, starts.length).withPitch(3);
+      final old = z.result!;
+      z.result = ZaagResult(
+        output: old.output,
+        songBpm: old.songBpm,
+        kickBpm: old.kickBpm,
+        speed: old.speed,
+        kicksPerBeat: old.kicksPerBeat,
+        key: old.key,
+        kickName: old.kickName,
+        kickSemitones: old.kickSemitones,
+        sections: old.sections,
+        drops: old.drops,
+        seconds: old.seconds,
+        stats: old.stats,
+        input: old.input,
+        analysis: old.analysis,
+        options: old.options,
+        envelope: old.envelope,
+        editsJson: c0.toJson(),
+        take: old.take,
+      );
+      z.notifyListeners();
+      await t.pump();
+      expect(toggle('Before').onChanged, isNotNull);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await t.pump();
+      expect(player.calls, contains('load keep'));
+      expect(player.calls.last, 'ab');
+      expect(toggle('Before').checked, isTrue);
+      // The render before had no changes: they can come back.
+      await t.sendKeyEvent(LogicalKeyboardKey.equal);
+      await t.pump();
+      expect(z.edits!.isEmpty, isFalse);
+      expect(find.text('Use these changes'), findsOneWidget);
+      await t.tap(find.text('Use these changes'));
+      await t.pump();
+      expect(z.edits!.isEmpty, isTrue);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('the song on the timeline: chords, ruler, an unsure beat', (
+      t,
+    ) async {
+      z.result = _fakeResult(z.options, beatLock: 0.4);
+      t.view.physicalSize = const Size(1500, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final player = _FakePlayer();
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: player)],
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.text('Beat unsure'), findsOneWidget);
+      expect(find.text('Chords (the note the kicks follow)'), findsOneWidget);
+      // The ruler counts bars or time.
+      await t.tap(find.text('Time'));
+      await t.pump();
+      expect(t.takeException(), isNull);
+      // A click in the chords row plays from there.
+      final a = Analysis.fromJson(z.result!.analysis!);
+      final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      await t.tapAt(
+        Offset(
+          tl.left + 40 / a.duration * tl.width,
+          tl.top + (TimelineLanes.chordsTop + TimelineLanes.chordsBottom) / 2,
+        ),
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pump();
+      expect(
+        double.parse(player.calls.last.substring(5)),
+        closeTo(40, a.duration / tl.width * 2),
+      );
+      expect(
+        TimelineGeometry.laneAt(
+          (TimelineLanes.chordsTop + TimelineLanes.chordsBottom) / 2,
+        ),
+        TimelineLane.chords,
+      );
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('remake: a note when saved as a new file, cancel', (t) async {
+      t.view.physicalSize = const Size(560, 2400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      z.remakeNote =
+          'Style changed: saved as Song (Hard Zaag Edit).mp3. '
+          'The earlier file is kept.';
+      addTearDown(() => z.remakeNote = null);
+      final player = _FakePlayer();
+      // The page rebuilds the editor when the service changes.
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ListenableBuilder(
+            listenable: z,
+            builder: (_, _) => ScaffoldPage.scrollable(
+              children: [ZaagEditor(service: z, player: player)],
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.text('Saved as a new file'), findsOneWidget);
+      expect(find.textContaining('The earlier file is kept.'), findsOneWidget);
+      final close = find.descendant(
+        of: find.byType(InfoBar),
+        matching: find.byType(IconButton),
+      );
+      await t.tap(close.first);
+      await t.pump();
+      expect(find.text('Saved as a new file'), findsNothing);
+      expect(z.remakeNote, isNull);
+
+      // While remaking: a Cancel button, usable only when the job can stop.
+      z.busy = true;
+      z.remaking = true;
+      addTearDown(() {
+        z.busy = false;
+        z.remaking = false;
+      });
+      z.notifyListeners();
+      await t.pump();
+      final cancel = t.widget<Button>(
+        find.ancestor(of: find.text('Cancel'), matching: find.byType(Button)),
+      );
+      expect(cancel.onPressed == null, !z.canCancel);
+      expect(t.takeException(), isNull);
+      z.busy = false;
+      z.remaking = false;
+      z.notifyListeners();
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('a drop\'s panel fits at 560 px', (t) async {
+      t.view.physicalSize = const Size(560, 2400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: _FakePlayer())],
+          ),
+        ),
+      );
+      await t.pump();
+      final a = Analysis.fromJson(z.result!.analysis!);
+      final starts = blockStarts(a);
+      final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      final first = planKicks(a, 1, z.options).blockOn.indexOf(true);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[first] + 0.5) / a.duration * tl.width,
+          tl.top + _partsY,
+        ),
+      );
+      await t.pump();
+      expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
@@ -288,7 +592,12 @@ void main() {
   });
 }
 
-ZaagResult _fakeResult(ZaagOptions o) {
+// The middle of each row on the timeline.
+const _partsY = (TimelineLanes.partsTop + TimelineLanes.partsBottom) / 2;
+const _waveY = (TimelineLanes.waveTop + TimelineLanes.waveBottom) / 2;
+const _kicksY = (TimelineLanes.kicksTop + TimelineLanes.kicksBottom) / 2;
+
+ZaagResult _fakeResult(ZaagOptions o, {double beatLock = 0}) {
   const bpm = 150.0;
   final barDb = [
     ...List.filled(16, -30.0),
@@ -323,6 +632,7 @@ ZaagResult _fakeResult(ZaagOptions o) {
     input: '$tmp/Song.mp3',
     analysis: a.toJson(),
     options: o.toJson(),
+    beatLock: beatLock,
     envelope: [
       for (var i = 0; i < a.duration / 0.05; i++) -30 + 20 * ((i ~/ 40) % 2),
     ],
@@ -343,9 +653,24 @@ class _FakePlayer extends ZaagPlayer {
   double get position => _pos;
   @override
   double get duration => 1000;
+  (double, double)? _loop;
+  bool _hasPrev = false, _hearingPrev = false;
   @override
-  Future<void> load(String ffmpeg, String file) async {
-    calls.add('load');
+  (double, double)? get loop => _loop;
+  @override
+  bool get hasPrevious => _hasPrev;
+  @override
+  bool get hearingPrevious => _hearingPrev;
+
+  @override
+  Future<void> load(
+    String ffmpeg,
+    String file, {
+    bool keepPrevious = false,
+  }) async {
+    calls.add(keepPrevious ? 'load keep' : 'load');
+    _hasPrev = keepPrevious && _ready;
+    _hearingPrev = false;
     _ready = true;
     notifyListeners();
   }
@@ -353,8 +678,33 @@ class _FakePlayer extends ZaagPlayer {
   @override
   Future<void> play({double? from}) async {
     _pos = from ?? _pos;
+    _loop = null;
     calls.add('play ${_pos.toStringAsFixed(2)}');
     _playing = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> playLoop(double from, double to) async {
+    _pos = from;
+    _loop = (from, to);
+    calls.add('loop ${from.toStringAsFixed(2)}-${to.toStringAsFixed(2)}');
+    _playing = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stopLoop() async {
+    calls.add('stopLoop');
+    _loop = null;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> toggleAB() async {
+    if (!_hasPrev) return;
+    calls.add('ab');
+    _hearingPrev = !_hearingPrev;
     notifyListeners();
   }
 
@@ -362,6 +712,7 @@ class _FakePlayer extends ZaagPlayer {
   Future<void> pause() async {
     calls.add('pause');
     _playing = false;
+    _loop = null;
     notifyListeners();
   }
 
@@ -375,6 +726,7 @@ class _FakePlayer extends ZaagPlayer {
   Future<void> stop() async {
     calls.add('stop');
     _playing = false;
+    _loop = null;
     notifyListeners();
   }
 }
