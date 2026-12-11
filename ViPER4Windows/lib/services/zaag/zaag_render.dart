@@ -1886,13 +1886,22 @@ int phraseLenOf(ZaagOptions o) =>
 
 /// Whether the phrase-stop grid stops the kicks at the end of [bar]
 /// (0-based in the part): every [stopEvery] bars, never with [chops]
-/// (holes have their own grid).
+/// (holes have their own grid). Where every phrase end ([phraseLen]
+/// bars) would be a stop, only the ends of even phrases stop and the odd
+/// ones keep their fill (8/8: bar 7 a fill, 15 a stop, 23 a fill, 31 a
+/// stop), so slow songs don't lose every fill to the stops.
 bool gridStop(
   int bar, {
   required int stopEvery,
   required int phraseLen,
   required bool chops,
-}) => !chops && (bar + 1) % stopEvery == 0;
+}) {
+  if (chops || (bar + 1) % stopEvery != 0) return false;
+  if (phraseLen % stopEvery == 0 && (bar + 1) % phraseLen == 0) {
+    return ((bar + 1) ~/ phraseLen).isEven;
+  }
+  return true;
+}
 
 /// The planner's fake-drop (muted-bass start) condition for a part: zaag
 /// or tekk kicks, not subtle, not rolling, at least 16 bars.
