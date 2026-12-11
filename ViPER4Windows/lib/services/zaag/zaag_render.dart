@@ -1515,14 +1515,51 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
 /// shape, or a song under 8 blocks, the blocks stay as they are.
 /// [locks]: blocks the user pinned in the editor (true = kicks, false =
 /// none, null = automatic); they never change, the rest fits around them.
-/// [dice]: the take's structure dice (not used yet: every take arranges
-/// as [StructureDice.off]).
+/// [dice]: the take's structure dice. Off arranges as always; on, the
+/// drops get a little longer or shorter, a break may take another place
+/// that costs about as much (never a loud one), and the intro and outro
+/// may take their other size. The first drop never gets shorter than
+/// without dice.
 ({List<bool> on, bool introForced}) arrangeBlocks(
   List<bool> input,
   List<double> score,
   StructureShape? s, {
   List<bool?> locks = const [],
   StructureDice dice = StructureDice.off,
+}) {
+  final off = _arrangePass(input, score, s, locks, StructureDice.off, null);
+  if (!dice.on || s == null) return (on: off.on, introForced: off.introForced);
+  int firstLen(List<bool> on) {
+    final f = on.indexOf(true);
+    if (f < 0) return 0;
+    var e = f;
+    while (e < on.length && on[e]) {
+      e++;
+    }
+    return e - f;
+  }
+
+  // The first drop keeps at least its length: without the intro dice, else
+  // without dice.
+  var r = _arrangePass(input, score, s, locks, dice, off);
+  if (firstLen(r.on) < firstLen(off.on)) {
+    r = _arrangePass(input, score, s, locks, dice, off, introDice: false);
+    if (firstLen(r.on) < firstLen(off.on)) r = off;
+  }
+  return (on: r.on, introForced: r.introForced);
+}
+
+/// One [arrangeBlocks] pass with [dice]. [off]: the pass without dice
+/// (null for that pass). Also gives the first kick run's length where the
+/// breaks are made (step 4), and where its first break went.
+({List<bool> on, bool introForced, int firstRun, int? firstSplit}) _arrangePass(
+  List<bool> input,
+  List<double> score,
+  StructureShape? s,
+  List<bool?> locks,
+  StructureDice dice,
+  ({List<bool> on, bool introForced, int firstRun, int? firstSplit})? off, {
+  bool introDice = true,
 }) {
   final n = input.length;
   bool fixed(int k) => k < locks.length && locks[k] != null;
@@ -1531,8 +1568,9 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
       (i < locks.length ? locks[i] : null) ?? input[i],
   ];
   if (s == null || n < 8 || !seeded.contains(true)) {
-    return (on: seeded, introForced: false);
+    return (on: seeded, introForced: false, firstRun: 0, firstSplit: null);
   }
+  final some = dice.on && !dice.lots;
   final on = [...seeded];
   final hi = hiScore(score);
   void setOff(int from, int to) {
@@ -1575,12 +1613,34 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
     setOff(0, own);
   }
   final first = on.indexOf(true);
+  var introChanged = false;
   if (first < (s.intro / 2).ceil()) {
-    final intro = math.min(s.intro, 2 * (n ~/ 8));
-    var later = 0;
-    for (var k = intro; k < n; k++) {
-      if (on[k]) later++;
+    int laterThan(int from) {
+      var c = 0;
+      for (var k = from; k < n; k++) {
+        if (on[k]) c++;
+      }
+      return c;
     }
+
+    var intro = math.min(s.intro, 2 * (n ~/ 8));
+    // The dice: the other size. A longer intro only takes from a first
+    // drop that gets split anyway.
+    if (introDice &&
+        off != null &&
+        dice.chance(DiceTag.introLen, 0, dice.lots ? 0.45 : 0.30)) {
+      if (intro == 4) {
+        intro = 2;
+        introChanged = true;
+      } else if (intro == 2 &&
+          off.firstRun > s.maxDrop + 1 &&
+          4 <= 2 * (n ~/ 8) &&
+          laterThan(4) >= 2) {
+        intro = 4;
+        introChanged = true;
+      }
+    }
+    final later = laterThan(intro);
     if (later >= 2) {
       var firstPinned = n;
       for (var k = 0; k < n; k++) {
@@ -1596,16 +1656,26 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
 
   // 3. Outro: the song finishes without kicks (if the last drop stays long
   //    enough).
+  //    The dice may give it its other size (1 <-> 2 blocks); with Some,
+  //    only when the intro kept its own.
+  var outro = s.outro;
+  var r0 = n - 1;
+  while (r0 > 0 && on[r0 - 1]) {
+    r0--;
+  }
+  if (outro > 0 &&
+      off != null &&
+      !(some && introChanged) &&
+      (n - r0) - (3 - outro) >= s.minDrop &&
+      dice.chance(DiceTag.outroLen, 0, dice.lots ? 0.50 : 0.30)) {
+    outro = 3 - outro;
+  }
   var pinnedEnd = false;
-  for (var k = math.max(0, n - s.outro); k < n; k++) {
+  for (var k = math.max(0, n - outro); k < n; k++) {
     if (k < locks.length && locks[k] == true) pinnedEnd = true;
   }
-  if (s.outro > 0 && on[n - 1] && n >= 12 && !pinnedEnd) {
-    var r0 = n - 1;
-    while (r0 > 0 && on[r0 - 1]) {
-      r0--;
-    }
-    if ((n - r0) - s.outro >= s.minDrop) setOff(n - s.outro, n);
+  if (outro > 0 && on[n - 1] && n >= 12 && !pinnedEnd) {
+    if ((n - r0) - outro >= s.minDrop) setOff(n - outro, n);
   }
 
   // 4. Long kick runs get breaks: as evenly as possible, on the quietest
@@ -1626,6 +1696,9 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
   // Breaks made on the song's own one-block dip before a drop (step 5
   // leaves them one block long: the build fills them).
   final dipBreaks = <int>{};
+  final firstStart = on.indexOf(true);
+  var firstRun = 0;
+  int? firstSplit;
   var i = 0;
   while (i < n) {
     if (!on[i]) {
@@ -1636,9 +1709,20 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
     while (j < n && on[j]) {
       j++;
     }
+    if (i == firstStart) firstRun = j - i;
     var start = i;
+    var splitNo = 0;
     while (j - start > s.maxDrop + 1) {
       final len = j - start;
+      final idx = i * 256 + splitNo;
+      // The dice move the drop length they aim for by a pair of blocks.
+      final jitter = dice.on
+          ? const [-2, 0, 2][dice.pick(
+              DiceTag.dropLen,
+              idx,
+              dice.lots ? const [30.0, 40.0, 30.0] : const [20.0, 60.0, 20.0],
+            )]
+          : 0;
       // Full-size drops around a full break, then a short break; a run far
       // too long for both (over 1.5 drops) still splits, into shorter
       // drops. The song's own one-block dip before a lift is a break too,
@@ -1660,10 +1744,10 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
         while (m < len && (len - m * bl) / (m + 1) > s.maxDrop + 1) {
           m++;
         }
-        final d = (2 * ((len - m * bl) / (m + 1) / 2).round()).clamp(
-          md,
-          s.maxDrop,
-        );
+        final d =
+            ((2 * ((len - m * bl) / (m + 1) / 2).round()).clamp(md, s.maxDrop) +
+                    jitter)
+                .clamp(md, s.maxDrop);
         final top = math.min(start + s.maxDrop, j - md - bl);
         for (var c = start + md; c <= top; c += dip ? 1 : 2) {
           var pinned = false;
@@ -1707,7 +1791,9 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
       // It lands on loud music (or one louder than the drop after it):
       // every layout competes, penalties and all (ties: the earlier try,
       // then the later block).
-      if (best.penalty > 0) {
+      final firstTry = best.tryNo;
+      final gate = best.penalty > 0;
+      if (gate) {
         for (final x in cands) {
           final d = x.full - best!.full;
           if (d < -1e-9 ||
@@ -1716,10 +1802,41 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
           }
         }
       }
-      final pick = best!;
+      var pick = best!;
+      if (dice.on) {
+        // The dice: one of the places that cost about as much (the
+        // cheaper, the likelier), never a loud one or one the drop after
+        // it would not lift from; the first drop no shorter than without
+        // dice.
+        final strong = i == firstStart && splitNo == 0 ? off?.firstSplit : null;
+        final pool = [
+          for (final x in cands)
+            if ((gate || x.tryNo == firstTry) &&
+                x.anticlimax == 0 &&
+                x.loudPen <= 0.5 &&
+                (strong == null || x.c >= strong))
+              x,
+        ];
+        if (pool.isNotEmpty) {
+          var low = double.infinity;
+          for (final x in pool) {
+            low = math.min(low, x.full);
+          }
+          final near = [
+            for (final x in pool)
+              if (x.full <= low + (dice.lots ? 1.5 : 0.75) + 1e-9) x,
+          ];
+          pick =
+              near[dice.pick(DiceTag.split, idx, [
+                for (final x in near) math.exp(-(x.full - low) / 0.4),
+              ])];
+        }
+      }
+      if (i == firstStart && splitNo == 0) firstSplit = pick.c;
       setOff(pick.c, pick.c + pick.bl);
       if (pick.dip) dipBreaks.add(pick.c);
       start = pick.c + pick.bl;
+      splitNo++;
     }
     i = j;
   }
@@ -1762,14 +1879,21 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
       if (re - rs == 1 && !fixed(rs)) on[rs] = false;
     }
   }
-  if (!on.contains(true)) return (on: seeded, introForced: false);
+  if (!on.contains(true)) {
+    return (on: seeded, introForced: false, firstRun: 0, firstSplit: null);
+  }
   assert(() {
     for (var k = 0; k < n; k++) {
       if (fixed(k) && on[k] != locks[k]) return false;
     }
     return true;
   }(), 'a pinned block moved');
-  return (on: on, introForced: introForced);
+  return (
+    on: on,
+    introForced: introForced,
+    firstRun: firstRun,
+    firstSplit: firstSplit,
+  );
 }
 
 /// The automatic arrangement for [o], around the user's [locks], with the

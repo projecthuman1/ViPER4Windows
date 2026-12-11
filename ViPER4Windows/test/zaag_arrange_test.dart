@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_script.dart';
 
 import 'zaag_golden_test.dart' show goldenSongs;
 import 'zaag_plan_checks.dart';
@@ -237,6 +238,278 @@ void main() {
         }
       }
     }
+  });
+
+  group('arrangement dice', _diceTests);
+}
+
+/// The dice of take [take] at [level] (as [StructureDice.forTake] makes
+/// them, for a made-up song).
+StructureDice _dice(Randomize level, int take) =>
+    StructureDice(level, runSeed(0x5EED ^ 0x51A7E5, take, 0));
+
+/// Length of the first kick run.
+int _firstLen(List<bool> on) {
+  final f = on.indexOf(true);
+  if (f < 0) return 0;
+  var e = f;
+  while (e < on.length && on[e]) {
+    e++;
+  }
+  return e - f;
+}
+
+/// 4 quiet blocks, [loud] loud ones that wave by a few dB (so several
+/// places are about as good for a break), 2 quiet ones.
+List<double> _plateau(int loud) => [
+  ...List.filled(4, -40.0),
+  for (var k = 0; k < loud; k++) -20.0 - const [0, 3, 1, 4, 2, 5, 0][k % 7],
+  ...List.filled(2, -40.0),
+];
+
+// The 14-block loud plateau with one quieter block (see above).
+final _plateau14 = [
+  ...List.filled(4, -40.0),
+  for (var k = 4; k < 18; k++) k == 9 ? -23.0 : -20.0,
+  ...List.filled(2, -40.0),
+];
+
+void _diceTests() {
+  const levels = [Randomize.some, Randomize.lots];
+  final natural = ZaagOptions()..ending = Ending.natural;
+  final shapes = {
+    'built 0.3': StructureShape.of(ZaagOptions(), 0.3),
+    'tight 0.3': StructureShape.of(
+      ZaagOptions(structure: Structure.tight),
+      0.3,
+    ),
+    'natural 0.3': StructureShape.of(natural, 0.3),
+    'natural 128': StructureShape.of(natural, 60 / 128),
+    'slow 128': StructureShape.of(preset('Slowtempo'), 60 / 128.04),
+    'long 174': StructureShape.of(
+      ZaagOptions()..dropLen = DropLength.long,
+      60 / 174,
+    ),
+  };
+  // Random songs (with and without steps), the plateaus and Rechnung.
+  final songs = <({String name, List<double> score, List<bool?> locks})>[
+    (name: 'rechnung', score: rechnungBlocks, locks: const []),
+    (name: 'plateau14', score: _plateau14, locks: const []),
+    (name: 'plateau40', score: _plateau(34), locks: const []),
+  ];
+  final r = math.Random(5);
+  for (var t = 0; t < 40; t++) {
+    final c = _randomCase(r, t);
+    songs.add((name: 'random $t', score: c.score, locks: c.locks));
+  }
+  List<bool> inputOf(List<double> score) =>
+      chooseKickBlocks(score, KickAmount.auto);
+
+  test('Off and take 0 arrange as without dice', () {
+    final a = steadySong(150, List.filled(4 * rechnungBlocks.length, -20));
+    for (final song in songs) {
+      for (final MapEntry(key: name, value: s) in shapes.entries) {
+        final input = inputOf(song.score);
+        final plain = arrangeBlocks(input, song.score, s, locks: song.locks);
+        for (final d in [
+          StructureDice.off,
+          const StructureDice(Randomize.off, 1234),
+          StructureDice.forTake(a, ZaagOptions(randomize: Randomize.lots), 0),
+          StructureDice.forTake(a, ZaagOptions(), 7),
+        ]) {
+          final x = arrangeBlocks(
+            input,
+            song.score,
+            s,
+            locks: song.locks,
+            dice: d,
+          );
+          expect(pattern(x.on), pattern(plain.on), reason: song.name + name);
+          expect(x.introForced, plain.introForced);
+        }
+      }
+    }
+  });
+
+  test('the same take arranges the same; pins never move', () {
+    for (final song in songs) {
+      for (final MapEntry(key: name, value: s) in shapes.entries) {
+        for (final level in levels) {
+          for (var take = 1; take <= 20; take++) {
+            final d = _dice(level, take);
+            final input = inputOf(song.score);
+            final x = arrangeBlocks(
+              input,
+              song.score,
+              s,
+              locks: song.locks,
+              dice: d,
+            );
+            final y = arrangeBlocks(
+              input,
+              song.score,
+              s,
+              locks: song.locks,
+              dice: _dice(level, take),
+            );
+            expect(pattern(x.on), pattern(y.on));
+            for (var k = 0; k < song.locks.length; k++) {
+              if (song.locks[k] case final pin?) {
+                expect(x.on[k], pin, reason: '${song.name} $name $k');
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test('a long loud plateau gets several arrangements at Lots', () {
+    final score = _plateau(34);
+    final s = shapes['built 0.3']!;
+    final seen = <String>{
+      for (var take = 1; take <= 40; take++)
+        pattern(
+          arrangeBlocks(
+            inputOf(score),
+            score,
+            s,
+            dice: _dice(Randomize.lots, take),
+          ).on,
+        ),
+    };
+    expect(seen.length, greaterThanOrEqualTo(3), reason: '$seen');
+    expect(seen, contains(pattern(arrangeBlocks(inputOf(score), score, s).on)));
+  });
+
+  test('the first drop is never shorter than without dice', () {
+    for (final song in songs) {
+      for (final MapEntry(key: name, value: s) in shapes.entries) {
+        final input = inputOf(song.score);
+        final off = _firstLen(
+          arrangeBlocks(input, song.score, s, locks: song.locks).on,
+        );
+        for (final level in levels) {
+          for (var take = 1; take <= 200; take++) {
+            final on = arrangeBlocks(
+              input,
+              song.score,
+              s,
+              locks: song.locks,
+              dice: _dice(level, take),
+            ).on;
+            expect(
+              _firstLen(on),
+              greaterThanOrEqualTo(off),
+              reason: '${song.name} $name $level take $take',
+            );
+          }
+        }
+      }
+    }
+  });
+
+  test('no loud break and none the drop after it would not lift from', () {
+    for (final (score, s) in [
+      (rechnungBlocks, StructureShape.of(preset('Slowtempo'), 60 / 128.04)),
+      (_plateau14, shapes['built 0.3']!),
+      (_plateau14, StructureShape.of(ZaagOptions(), 60 / 128)),
+      (_plateau14, StructureShape.of(ZaagOptions(), 60 / 174)),
+    ]) {
+      final hi = hiScore(score);
+      final input = inputOf(score);
+      for (final level in levels) {
+        for (var take = 1; take <= 200; take++) {
+          final on = arrangeBlocks(
+            input,
+            score,
+            s,
+            dice: _dice(level, take),
+          ).on;
+          for (final (:g0, :g1) in _breaks(on)) {
+            // The song's own breaks are not chosen.
+            if (!input.sublist(g0, g1).contains(true)) continue;
+            final mean =
+                score.sublist(g0, g1).reduce((x, y) => x + y) / (g1 - g0);
+            final next = g1 + 1 < score.length
+                ? (score[g1] + score[g1 + 1]) / 2
+                : double.infinity;
+            final why = '${pattern(on)} $level take $take';
+            expect(mean, lessThan(hi - 1), reason: why);
+            expect(mean, lessThan(next), reason: why);
+          }
+        }
+      }
+    }
+  });
+
+  test('the intro and outro take their other size only when they may', () {
+    var introMoves = 0, outroMoves = 0;
+    // Songs loud from the first block to the last (a forced intro, an
+    // outro), the plateaus and Rechnung.
+    final loudSongs = [
+      for (var n = 12; n <= 40; n += 2)
+        (
+          name: 'loud $n',
+          score: [
+            for (var k = 0; k < n; k++)
+              -20.0 - const [0, 3, 1, 4, 2, 5, 0][k % 7],
+          ],
+          locks: const <bool?>[],
+        ),
+      ...songs.take(3),
+    ];
+    for (final song in loudSongs) {
+      for (final MapEntry(key: name, value: s) in shapes.entries) {
+        final input = inputOf(song.score);
+        final off = arrangeBlocks(input, song.score, s, locks: song.locks);
+        final n = off.on.length;
+        int tail(List<bool> on) => n - 1 - on.lastIndexOf(true);
+        for (final level in levels) {
+          for (var take = 1; take <= 60; take++) {
+            final x = arrangeBlocks(
+              input,
+              song.score,
+              s,
+              locks: song.locks,
+              dice: _dice(level, take),
+            );
+            final why = '${song.name} $name $level take $take';
+            final introMoved = x.on.indexOf(true) != off.on.indexOf(true);
+            final outroMoved = tail(x.on) != tail(off.on);
+            if (introMoved) {
+              introMoves++;
+              // Only a forced intro, to its other size.
+              expect(off.introForced, isTrue, reason: why);
+              expect(x.introForced, isTrue, reason: why);
+              expect({2, 4}.contains(x.on.indexOf(true)), isTrue, reason: why);
+            }
+            if (outroMoved) {
+              outroMoves++;
+              expect(s.outro, isNot(0), reason: why);
+              expect({1, 2}.contains(tail(x.on)), isTrue, reason: why);
+              // The kicks before it keep a drop's length (as without dice,
+              // checked before the breaks are made; a break may still leave
+              // a short last drop, never a single block).
+              var r0 = x.on.lastIndexOf(true);
+              while (r0 > 0 && x.on[r0 - 1]) {
+                r0--;
+              }
+              expect(
+                x.on.lastIndexOf(true) + 1 - r0,
+                greaterThanOrEqualTo(2),
+                reason: why,
+              );
+            }
+            if (level == Randomize.some) {
+              expect(introMoved && outroMoved, isFalse, reason: why);
+            }
+          }
+        }
+      }
+    }
+    expect(introMoves, greaterThan(0));
+    expect(outroMoves, greaterThan(0));
   });
 }
 

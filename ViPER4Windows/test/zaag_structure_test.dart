@@ -2,9 +2,12 @@
 // breaks that never fall on the song's loudest blocks (the Rechnung 1:39
 // "fake drop in the break"), loud breaks and builds over loud music, and
 // a stop before a song lift that cuts the music too.
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
@@ -310,6 +313,77 @@ void main() {
         expectInKey(p, a, pr.name);
         expectNoRub(p, a, pr.name);
       }
+    });
+  });
+
+  group('arrangement dice in the editor', () {
+    late Directory tmp;
+    late ZaagService z;
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('zaag_structure');
+      z = ZaagService.instance
+        ..settingsPath = '${tmp.path}/zaag.json'
+        ..libraryDir = '${tmp.path}/library'
+        ..builtInDir = '${tmp.path}/builtin';
+    });
+    tearDown(() {
+      z.result = null;
+      z.edits = null;
+      tmp.deleteSync(recursive: true);
+    });
+
+    test('a frozen take with moved breaks has nothing pending', () {
+      // 12 loud, 4 quiet, 10 loud blocks at 150 BPM: a forced intro and
+      // an outro the dice may size.
+      final a = steadySong(150, [
+        ...List.filled(48, -12.0),
+        ...List.filled(16, -26.0),
+        ...List.filled(40, -12.0),
+      ]);
+      final o = ZaagOptions(randomize: Randomize.some);
+      final off = planKicks(a, 1, o).blockOn;
+      // A take whose dice move the arrangement.
+      var take = 1;
+      while (take < 200 &&
+          planKicks(a, 1, o, take: take).blockOn.join() == off.join()) {
+        take++;
+      }
+      expect(take, lessThan(200));
+      final moved = planKicks(a, 1, o, take: take).blockOn;
+      z.options = o;
+      z.edits = ZaagEdits.empty(
+        '${tmp.path}\\song.mp3',
+        off.length,
+      ).withArrangement(Arrangement(moved, arrangementBasis(o, a)));
+      z.result = ZaagResult(
+        output: '${tmp.path}\\out.mp3',
+        songBpm: 150,
+        kickBpm: 150,
+        speed: 1,
+        kicksPerBeat: 1,
+        key: 'Am',
+        kickName: 'Kick 01',
+        kickSemitones: 0,
+        sections: 2,
+        drops: 2,
+        seconds: 1,
+        stats: const RenderStats(0, 0, 0, 0, 0),
+        input: '${tmp.path}\\song.mp3',
+        analysis: a.toJson(),
+        options: o.toJson(),
+        envelope: List.filled(100, -20.0),
+        take: take,
+      );
+      final c = ZaagEditorController(z);
+      expect(c.ready, isTrue);
+      expect(c.edits.arrangement, isNotNull);
+      expect(c.plan.blockOn, moved);
+      expect(c.pendingAuto, 0);
+      // Auto-complete gives the take's own arrangement, not the one
+      // without dice.
+      c.autoComplete();
+      expect(c.plan.blockOn, moved);
+      c.dispose();
     });
   });
 }
