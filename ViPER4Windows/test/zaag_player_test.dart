@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
@@ -10,13 +11,22 @@ void main() {
   const sr = ZaagPlayer.sr;
   final calls = <MethodCall>[];
   var remaining = 10.0; // what 'clipRemaining' answers
+  // The next call of [holdMethod] waits for [hold] (a slow send).
+  String? holdMethod;
+  Completer<void>? hold;
 
   setUp(() {
     calls.clear();
     remaining = 10.0;
+    holdMethod = null;
+    hold = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
           calls.add(call);
+          if (call.method == holdMethod) {
+            holdMethod = null;
+            await hold!.future;
+          }
           return call.method == 'clipRemaining' ? remaining : null;
         });
   });
@@ -173,5 +183,108 @@ void main() {
     await p.toggleAB(); // back to the 2 s render: the position is clamped
     expect(p.position, closeTo(2, 1e-9));
     p.dispose();
+  });
+
+  group('a request while a clip is still being sent', () {
+    List<String> methods() => [for (final c in calls) c.method];
+
+    test('pause: the clip is stopped and never started', () async {
+      final p = ZaagPlayer();
+      p.debugSetPcm('a.mp3', constant(10, 0.25));
+      await p.load('ffmpeg', 'a.mp3');
+      calls.clear();
+      holdMethod = 'playClip';
+      hold = Completer<void>();
+      final f = p.play(from: 2);
+      await pumpEventQueue();
+      expect(methods(), ['stopClips', 'playClip']);
+      // On its way counts as playing (Space pauses, not plays again).
+      expect(p.playing, isTrue);
+      expect(p.position, closeTo(2, 1e-9));
+      await p.pause();
+      hold!.complete();
+      await f;
+      expect(p.playing, isFalse);
+      expect(methods(), ['stopClips', 'playClip', 'stopClips']);
+      expect(p.position, closeTo(2, 1e-9));
+      p.dispose();
+    });
+
+    test('pause before the clip went out: it is not sent', () async {
+      final p = ZaagPlayer();
+      p.debugSetPcm('a.mp3', constant(10, 0.25));
+      await p.load('ffmpeg', 'a.mp3');
+      calls.clear();
+      holdMethod = 'stopClips';
+      hold = Completer<void>();
+      final f = p.play(from: 1);
+      await pumpEventQueue();
+      await p.pause();
+      hold!.complete();
+      await f;
+      expect(p.playing, isFalse);
+      expect(methods(), ['stopClips', 'stopClips']);
+      p.dispose();
+    });
+
+    test('the loop sent again while pausing: it stays paused', () async {
+      final p = ZaagPlayer();
+      p.debugSetPcm('a.mp3', constant(10, 0.25));
+      await p.load('ffmpeg', 'a.mp3');
+      await p.playLoop(2, 4);
+      holdMethod = 'playClip';
+      hold = Completer<void>();
+      final f = p.seek(3); // inside the loop: its clip is sent again
+      await pumpEventQueue();
+      await p.pause();
+      final at = p.position;
+      hold!.complete();
+      await f;
+      expect(p.playing, isFalse);
+      expect(p.loop, isNull);
+      expect(calls.last.method, 'stopClips');
+      expect(p.position, closeTo(at, 1e-9));
+      p.dispose();
+    });
+
+    test('A/B during the first send: the render chosen plays', () async {
+      final p = ZaagPlayer();
+      p.debugSetPcm('a.mp3', constant(5, 0.5));
+      await p.load('ffmpeg', 'a.mp3');
+      p.debugSetPcm('a.mp3', constant(6, -0.25));
+      await p.load('ffmpeg', 'a.mp3', keepPrevious: true);
+      holdMethod = 'playClip';
+      hold = Completer<void>();
+      final f = p.play(from: 1);
+      await pumpEventQueue();
+      await p.toggleAB();
+      hold!.complete();
+      await f;
+      expect(p.hearingPrevious, isTrue);
+      expect(p.playing, isTrue);
+      expect(lastClip().first, closeTo(0.5, 1e-4)); // the render before
+      expect(lastClip().length / 2 / sr, closeTo(4, 0.01)); // from 1 s
+      await p.stop();
+      p.dispose();
+    });
+  });
+
+  test('disposed while loading: it never gets ready or plays', () async {
+    final p = ZaagPlayer();
+    p.debugSetPcm('a.mp3', constant(3, 0.25));
+    await p.load('ffmpeg', 'a.mp3');
+    await p.play(from: 0);
+    holdMethod = 'stopClips';
+    hold = Completer<void>();
+    final f = p.load('ffmpeg', 'a.mp3'); // stops first: that waits
+    await pumpEventQueue();
+    p.dispose();
+    hold!.complete();
+    await f; // no "used after being disposed"
+    expect(p.ready, isFalse);
+    calls.clear();
+    await p.play(from: 0);
+    await p.playLoop(0, 1);
+    expect(calls, isEmpty);
   });
 }

@@ -58,26 +58,12 @@ class ZaagEditorController extends ChangeNotifier {
 
   // ----------------------------------------------------------------- load
 
-  /// The changes the render before this one was made with, when this one
-  /// remade it (same song and take), to go back to after comparing them.
-  ZaagEdits? previousEdits;
-
   void load(ZaagResult r) {
-    final old = result;
     result = r;
     a = Analysis.fromJson(r.analysis!);
     starts = blockStarts(a);
     bars = barInfos(a);
     final n = starts.length;
-    final remade =
-        old != null &&
-        !identical(old, r) &&
-        old.input == r.input &&
-        old.take == r.take;
-    final before = remade
-        ? (_editsOf(old.editsJson) ?? ZaagEdits.empty(r.input, n))
-        : null;
-    previousEdits = before != null && before.fits(r.input, n) ? before : null;
     final e = service.edits;
     edits = e != null && e.fits(r.input, n) ? e : ZaagEdits.empty(r.input, n);
     _renderedEdits = _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n);
@@ -346,14 +332,33 @@ class ZaagEditorController extends ChangeNotifier {
   /// style in turn, as [planKicks] does). '' for a part without kicks.
   String styleOfPart(Part p) {
     if (!p.kicks) return '';
-    final own = runEdit(edits, p.from, p.to).style;
-    if (own != null) return own;
+    return runEdit(edits, p.from, p.to).style ?? _turnStyle(p);
+  }
+
+  /// The style mix's turn for kick part [p] (the song's style without a
+  /// mix): what it plays when no style is picked for it.
+  String _turnStyle(Part p) {
     final mix = service.sectionStyles;
     final idx = parts.where((q) => q.kicks && q.from < p.from).length;
     final n = idx % (mix.length + 1);
     if (n == 0) return songStyle;
     final name = mix[n - 1].style;
     return name.isEmpty ? 'Custom' : name;
+  }
+
+  /// The style the first selected drop plays when none is picked for it
+  /// (the style mix's turn for it, else the song's style).
+  String get autoPartStyle {
+    final r = _selRuns;
+    return r.isEmpty ? songStyle : _turnStyle(r.first);
+  }
+
+  /// The song's own style when it is no preset (a My style), so a drop can
+  /// be pinned to it: with a style mix, "automatic" may be another style.
+  /// null for a preset (it is in the list) or Custom (it has no name).
+  String? get pinnableSongStyle {
+    final s = service.options.style;
+    return s.isEmpty || presetLibrary().containsKey(s) ? null : s;
   }
 
   /// Changes the sound settings of every kick part the selection touches:
@@ -377,9 +382,16 @@ class ZaagEditorController extends ChangeNotifier {
     }
   }
 
-  /// The style the selected drops play (null = the style mix decides).
+  /// The style the selected drops play (null = the style mix decides): a
+  /// preset, or the song's own style (the planner plays a name equal to
+  /// it as the song's settings).
   void setPartStyle(String? name) {
-    if (name != null && !presetLibrary().containsKey(name)) return;
+    if (name != null &&
+        (name.isEmpty ||
+            name != service.options.style &&
+                !presetLibrary().containsKey(name))) {
+      return;
+    }
     _perRun((b, _) => b.copyWith(style: name));
   }
 
@@ -482,15 +494,28 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// Every kick part carries its sound on all of its blocks and no other
   /// block carries one: a part that grows, shrinks, splits or merges keeps
-  /// one sound (per setting the first one set, as [runEdit] reads it), and a
-  /// block that leaves a part never brings its old sound into the next part
-  /// it joins.
-  ZaagEdits _syncRuns(ZaagEdits e) {
+  /// one sound, and a block that leaves a part never brings its old sound
+  /// into the next part it joins.
+  ///
+  /// A part made of parts there were before ([was], e.g. two drops merged
+  /// through the break between them) gets the first one's whole sound,
+  /// defaults included: a setting left automatic there is no gap for the
+  /// second one's to fill (as [runEdit] over the whole part would).
+  ZaagEdits _syncRuns(ZaagEdits e, List<Part> was) {
     final inRun = List.filled(blocks, false);
     var next = e;
     for (final p in parts) {
       if (!p.kicks) continue;
-      final r = runEdit(e, p.from, p.to);
+      final first = was
+          .where((o) => o.kicks && o.from < p.to && o.to > p.from)
+          .firstOrNull;
+      final r = first == null
+          ? runEdit(e, p.from, p.to)
+          : runEdit(
+              e,
+              math.max(first.from, p.from),
+              math.min(first.to, p.to),
+            );
       final idx = [for (var i = p.from; i < p.to && i < blocks; i++) i];
       for (final i in idx) {
         inRun[i] = true;
@@ -597,11 +622,12 @@ class ZaagEditorController extends ChangeNotifier {
     _undo.add(jsonEncode(edits.toJson()));
     if (_undo.length > 100) _undo.removeAt(0);
     _redo.clear();
+    final was = parts;
     edits = e;
     service.edits = e;
     replan();
     // The parts may have moved: their sounds follow (see [_syncRuns]).
-    final synced = _syncRuns(edits);
+    final synced = _syncRuns(edits, was);
     if (jsonEncode(synced.toJson()) != jsonEncode(edits.toJson())) {
       edits = synced;
       service.edits = synced;
@@ -913,11 +939,15 @@ class ZaagEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The changes are what the render before was made with again (Undo
-  /// takes it back).
-  void restorePreviousEdits() {
-    final p = previousEdits;
-    if (p == null || jsonEncode(p.toJson()) == jsonEncode(edits.toJson())) {
+  /// The changes are what render [r] was made with again (Undo takes it
+  /// back): an earlier render of this song and take, the one the player
+  /// compares with (not always the result just before this one).
+  void restoreEditsOf(ZaagResult r) {
+    final cur = result;
+    if (cur == null || r.input != cur.input || r.take != cur.take) return;
+    final p = _editsOf(r.editsJson) ?? ZaagEdits.empty(cur.input, blocks);
+    if (!p.fits(cur.input, blocks) ||
+        jsonEncode(p.toJson()) == jsonEncode(edits.toJson())) {
       return;
     }
     _commit(p);
