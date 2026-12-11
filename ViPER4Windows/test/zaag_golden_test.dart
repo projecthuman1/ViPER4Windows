@@ -152,7 +152,9 @@ void main() {
       for (final s in goldenSongs.entries)
         for (final p in zaagPresets)
           for (var t = 0; t <= 3; t++)
-            '${s.key}|${p.name}|$t': fnv64(planKey(goldenPlan(s.value, p, t))),
+            '${s.key}|${p.name}|$t': fnv64(
+              planKey(goldenPlan(s.value, p, t)),
+            ),
     };
     if (Platform.environment['ZAAG_GOLDEN_UPDATE'] == '1') {
       final b = StringBuffer('const _golden = <String, String>{\n');
