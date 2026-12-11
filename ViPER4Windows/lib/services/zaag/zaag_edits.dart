@@ -94,9 +94,7 @@ class BlockEdit {
     pitch: pitch ?? this.pitch,
     stop: stop ?? this.stop,
     style: identical(style, _keep) ? this.style : style as String?,
-    pattern: identical(pattern, _keep)
-        ? this.pattern
-        : pattern as KickPattern?,
+    pattern: identical(pattern, _keep) ? this.pattern : pattern as KickPattern?,
     fills: identical(fills, _keep) ? this.fills : fills as Fills?,
     groove: identical(groove, _keep) ? this.groove : groove as Groove?,
     kickDb: kickDb ?? this.kickDb,

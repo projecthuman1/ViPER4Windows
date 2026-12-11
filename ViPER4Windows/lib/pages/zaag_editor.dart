@@ -112,6 +112,7 @@ class _ZaagEditorState extends State<ZaagEditor>
   int _seenStatus = 0;
   int _seenFlash = 0;
   ZaagResult? _audioFor; // the result the player has decoded
+  ZaagResult? _decoded; // the same, kept while a job runs
   double? _partEnd; // "Play this part" stops here
   double zoom = 1;
   double _pxPerSec = 1;
@@ -217,13 +218,34 @@ class _ZaagEditorState extends State<ZaagEditor>
 
   // --------------------------------------------------------------- playing
 
+  /// The latest result remakes the one the player has decoded (same song
+  /// and take, even when it was saved under a new name): the player keeps
+  /// the one before to compare with.
+  bool get _remadeSinceDecode {
+    final d = _decoded, r = c.result;
+    return d != null &&
+        r != null &&
+        !identical(d, r) &&
+        d.input == r.input &&
+        d.take == r.take &&
+        player.ready;
+  }
+
   Future<bool> _ensureAudio() async {
     final r = c.result;
     if (r == null) return false;
     if (identical(_audioFor, r) && player.ready) return true;
+    // Still the render the player has (a remake failed or was cancelled):
+    // nothing new to decode.
+    if (identical(_decoded, r) && player.ready) {
+      _audioFor = r;
+      return true;
+    }
+    final keep = _remadeSinceDecode;
     _audioFor = r;
     try {
-      await player.load(z.ffmpegPath, r.output);
+      await player.load(z.ffmpegPath, r.output, keepPrevious: keep);
+      _decoded = r;
     } catch (_) {
       _audioFor = null;
       if (mounted) {
@@ -249,7 +271,9 @@ class _ZaagEditorState extends State<ZaagEditor>
   Future<void> _seek(double t) async {
     playhead.value = t;
     _partEnd = null;
-    if (player.playing) {
+    if (player.loop != null) {
+      await player.seek(t); // keeps looping when t is inside the loop
+    } else if (player.playing) {
       await player.play(from: t);
     } else if (player.ready) {
       await player.seek(t);
@@ -265,6 +289,35 @@ class _ZaagEditorState extends State<ZaagEditor>
     playhead.value = from;
     await player.play(from: from);
     _partEnd = end;
+  }
+
+  /// Loops the selection, or the part under the playhead; again: ends the
+  /// loop and plays on.
+  Future<void> _toggleLoop() async {
+    if (player.loop != null) {
+      await player.stopLoop();
+      return;
+    }
+    var range = c.selection;
+    if (range == null) {
+      final p = c.partAt(blockAt(c.starts, playhead.value));
+      if (p == null) return;
+      range = (p.from, p.to);
+    }
+    if (!await _ensureAudio()) return;
+    final from = c.blockStart(range.$1), to = c.blockEnd(range.$2 - 1);
+    _partEnd = null;
+    playhead.value = from;
+    await player.playLoop(from, to);
+  }
+
+  bool get _canCompare => player.hasPrevious || _remadeSinceDecode;
+
+  /// Hears the render before the last remake at the same spot, or back.
+  Future<void> _toggleAB() async {
+    if (!_canCompare) return;
+    if (!await _ensureAudio()) return;
+    await player.toggleAB();
   }
 
   Future<void> _remake() async {
@@ -316,6 +369,10 @@ class _ZaagEditorState extends State<ZaagEditor>
       run(() => c.setKicks(false));
     } else if (k == LogicalKeyboardKey.keyR) {
       c.rerollSelection();
+    } else if (k == LogicalKeyboardKey.keyL) {
+      _toggleLoop();
+    } else if (k == LogicalKeyboardKey.keyB) {
+      _toggleAB();
     } else if (k == LogicalKeyboardKey.equal ||
         k == LogicalKeyboardKey.add ||
         k == LogicalKeyboardKey.numpadAdd) {
@@ -591,12 +648,17 @@ class _ZaagEditorState extends State<ZaagEditor>
                       child: RepaintBoundary(
                         child: CustomPaint(
                           key: const ValueKey('zaag-timeline'),
-                          painter: TimelinePainter(c, g),
+                          painter: TimelinePainter(
+                            c,
+                            g,
+                            hearingPrevious: player.hearingPrevious,
+                          ),
                           foregroundPainter: _OverlayPainter(
                             c,
                             g,
                             playhead,
                             _flash,
+                            loop: player.loop,
                           ),
                         ),
                       ),
@@ -984,25 +1046,17 @@ class _ZaagEditorState extends State<ZaagEditor>
   List<(int, String)> _enumItems<T extends Enum>(
     List<T> values,
     String Function(T) label,
-  ) => [
-    (-1, 'From the style'),
-    for (final v in values) (v.index, label(v)),
-  ];
+  ) => [(-1, 'From the style'), for (final v in values) (v.index, label(v))];
 
   List<Widget> _soundRows() {
     final run = c.shownRun;
     final db = run.kickDb;
     return [
       _section('SOUND OF THIS DROP'),
-      _partCombo<String>(
-        'Style',
-        run.style ?? '',
-        [
-          ('', 'Same as the song'),
-          for (final name in presetLibrary().keys) (name, name),
-        ],
-        (v) => c.setPartStyle(v.isEmpty ? null : v),
-      ),
+      _partCombo<String>('Style', run.style ?? '', [
+        ('', 'Same as the song'),
+        for (final name in presetLibrary().keys) (name, name),
+      ], (v) => c.setPartStyle(v.isEmpty ? null : v)),
       _partCombo<int>(
         'Pattern',
         run.pattern?.index ?? -1,
@@ -1137,6 +1191,31 @@ class _ZaagEditorState extends State<ZaagEditor>
 
   // ------------------------------------------------------------ bottom bar
 
+  /// "New | Before": the latest render or the one before the last remake.
+  Widget _abToggle() {
+    final can = _canCompare && !player.loading;
+    final before = player.hearingPrevious;
+    Widget side(String label, bool prev) => ToggleButton(
+      checked: can && before == prev,
+      onChanged: can
+          ? (_) {
+              if (before != prev) _toggleAB();
+            }
+          : null,
+      child: Text(label),
+    );
+    return Tooltip(
+      message: can
+          ? 'Compare with the render before the last remake, at the same '
+                'spot (B)'
+          : 'After a remake: compare it with the render before (B)',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [side('New', false), side('Before', true)],
+      ),
+    );
+  }
+
   Widget _bottomBar() {
     final pending = c.pendingAuto;
     final unheard = c.unheard;
@@ -1175,6 +1254,34 @@ class _ZaagEditorState extends State<ZaagEditor>
             ),
           ),
         ),
+        Tooltip(
+          message:
+              'Loop the selected part, or the part at the playhead; again: '
+              'play on (L)',
+          child: ToggleButton(
+            checked: player.loop != null,
+            onChanged: player.loading ? null : (_) => _toggleLoop(),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(FluentIcons.repeat_all, size: 12),
+                SizedBox(width: 6),
+                Text('Loop'),
+              ],
+            ),
+          ),
+        ),
+        _abToggle(),
+        if (player.hearingPrevious && c.previousEdits != null)
+          Tooltip(
+            message:
+                'Bring back the changes the render before was made with '
+                '(Undo takes it back)',
+            child: HyperlinkButton(
+              onPressed: c.restorePreviousEdits,
+              child: const Text('Use these changes'),
+            ),
+          ),
         const SizedBox(width: 4),
         Tooltip(
           message: 'Undo (Ctrl+Z)',
@@ -1254,13 +1361,17 @@ class _ZaagEditorState extends State<ZaagEditor>
 // ---------------------------------------------------------------- painting
 
 class TimelinePainter extends CustomPainter {
-  TimelinePainter(this.c, this.g)
+  TimelinePainter(this.c, this.g, {this.hearingPrevious = false})
     : revision = c.revision,
       selection = c.selection;
   final ZaagEditorController c;
   final TimelineGeometry g;
   final int revision;
   final (int, int)? selection;
+
+  /// The player plays the render before the last remake (what is drawn is
+  /// the latest one).
+  final bool hearingPrevious;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1438,7 +1549,7 @@ class TimelinePainter extends CustomPainter {
           ..strokeWidth = 1
           ..color = _waveColor.withValues(alpha: dirty ? 0.45 : 1),
       );
-      if (dirty) {
+      if (dirty && !hearingPrevious) {
         _text(
           canvas,
           'waveform: last render',
@@ -1447,6 +1558,15 @@ class TimelinePainter extends CustomPainter {
           AppColors.subtitleText,
         );
       }
+    }
+    if (hearingPrevious) {
+      _text(
+        canvas,
+        'hearing: previous render',
+        Offset(4, _Lane.waveTop + 2),
+        10,
+        _buildColor,
+      );
     }
 
     // Kicks: one tick per hit, higher notes higher up.
@@ -1459,11 +1579,14 @@ class TimelinePainter extends CustomPainter {
         ..strokeWidth = 1,
     );
     final kp = Paint();
+    // Faded while the render before plays: these are the new kicks.
+    final kickAlpha = hearingPrevious ? 0.4 : 1.0;
     for (final h in plan.hits) {
       final note = (h.step + h.rise + h.shift).clamp(-12, 24);
       final y = midK - note * 1.4;
       kp.color = _kickColor.withValues(
         alpha:
+            kickAlpha *
             (h.gain.clamp(0.15, 1.0)) *
             (h.hp > 0 ? 0.5 : 1) *
             (h.lp > 0 && h.lp < 4000 ? 0.6 : 1),
@@ -1524,6 +1647,7 @@ class TimelinePainter extends CustomPainter {
       old.revision != revision ||
       old.g.pxPerSec != g.pxPerSec ||
       old.selection != selection ||
+      old.hearingPrevious != hearingPrevious ||
       !identical(old.c, c);
 }
 
@@ -1553,15 +1677,32 @@ void _text(
 }
 
 class _OverlayPainter extends CustomPainter {
-  _OverlayPainter(this.c, this.g, this.playhead, this.flash)
+  _OverlayPainter(this.c, this.g, this.playhead, this.flash, {this.loop})
     : super(repaint: Listenable.merge([playhead, flash]));
   final ZaagEditorController c;
   final TimelineGeometry g;
   final ValueNotifier<double> playhead;
   final Animation<double> flash;
+  final (double, double)? loop;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final l = loop;
+    if (l != null) {
+      final r = Rect.fromLTRB(
+        g.timeToX(l.$1),
+        0,
+        g.timeToX(l.$2),
+        _Lane.rulerBottom,
+      );
+      canvas.drawRect(r, Paint()..color = _kickColor.withValues(alpha: 0.25));
+      final edge = Paint()
+        ..color = _kickColor
+        ..strokeWidth = 1.5;
+      for (final x in [r.left, r.right]) {
+        canvas.drawLine(Offset(x, 0), Offset(x, size.height), edge);
+      }
+    }
     final t = flash.value;
     if (flash.isAnimating && c.flash.isNotEmpty) {
       final p = Paint()..color = _flashColor.withValues(alpha: (1 - t) * 0.45);
@@ -1588,5 +1729,5 @@ class _OverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_OverlayPainter old) =>
-      old.g.pxPerSec != g.pxPerSec || !identical(old.c, c);
+      old.g.pxPerSec != g.pxPerSec || old.loop != loop || !identical(old.c, c);
 }

@@ -510,7 +510,10 @@ void main() {
         expect(c.edits.parts[i]?.style, 'Terror', reason: 'block $i');
         expect(c.edits.parts[i]?.kicks, isNull, reason: 'no pins');
       }
-      expect(c.edits.parts.keys.every((i) => i >= d1.from && i < d1.to), isTrue);
+      expect(
+        c.edits.parts.keys.every((i) => i >= d1.from && i < d1.to),
+        isTrue,
+      );
       expect(c.unheard, d1.to - d1.from);
       expect(c.styleOfPart(d1), 'Terror');
       expect(c.styleOfPart(d2), 'Custom');
@@ -526,10 +529,13 @@ void main() {
         c.nudgePartKickDb(1);
       }
       expect(c.shownRun.kickDb, 6);
-      expect(
-        runEdit(c.edits, d1.from, d1.to).toJson(),
-        {'st': 'Terror', 'pt': 'gallop', 'f': 'off', 'g': 'syncopated', 'db': 6},
-      );
+      expect(runEdit(c.edits, d1.from, d1.to).toJson(), {
+        'st': 'Terror',
+        'pt': 'gallop',
+        'f': 'off',
+        'g': 'syncopated',
+        'db': 6,
+      });
       c.resetPartSound();
       expect(c.edits.isEmpty, isTrue);
       expect(c.unheard, 0);
@@ -612,7 +618,10 @@ void main() {
       for (var i = d1.from; i < d1.to; i++) {
         expect(c.edits.parts[i]!.reroll, r1, reason: 'block $i');
       }
-      expect(c.edits.parts.keys.every((i) => i >= d1.from && i < d1.to), isTrue);
+      expect(
+        c.edits.parts.keys.every((i) => i >= d1.from && i < d1.to),
+        isTrue,
+      );
       expect(c.flashId, flashes + 1);
       expect(c.flash, {for (var i = d1.from; i < d1.to; i++) i});
       expect(c.status, 'Drop 1: new riffs and fills. Remake to hear them.');

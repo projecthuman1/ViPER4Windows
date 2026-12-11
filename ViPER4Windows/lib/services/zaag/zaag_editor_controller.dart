@@ -57,11 +57,25 @@ class ZaagEditorController extends ChangeNotifier {
 
   // ----------------------------------------------------------------- load
 
+  /// The changes the render before this one was made with, when this one
+  /// remade it (same song and take), to go back to after comparing them.
+  ZaagEdits? previousEdits;
+
   void load(ZaagResult r) {
+    final old = result;
     result = r;
     a = Analysis.fromJson(r.analysis!);
     starts = blockStarts(a);
     final n = starts.length;
+    final remade =
+        old != null &&
+        !identical(old, r) &&
+        old.input == r.input &&
+        old.take == r.take;
+    final before = remade
+        ? (_editsOf(old.editsJson) ?? ZaagEdits.empty(r.input, n))
+        : null;
+    previousEdits = before != null && before.fits(r.input, n) ? before : null;
     final e = service.edits;
     edits = e != null && e.fits(r.input, n) ? e : ZaagEdits.empty(r.input, n);
     _renderedEdits = _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n);
@@ -685,6 +699,18 @@ class ZaagEditorController extends ChangeNotifier {
           : 'Filled in around your $pins pinned blocks: '
                 '${changed.length} blocks changed.',
     );
+    notifyListeners();
+  }
+
+  /// The changes are what the render before was made with again (Undo
+  /// takes it back).
+  void restorePreviousEdits() {
+    final p = previousEdits;
+    if (p == null || jsonEncode(p.toJson()) == jsonEncode(edits.toJson())) {
+      return;
+    }
+    _commit(p);
+    _say('Back to the changes of the render before (Undo takes it back).');
     notifyListeners();
   }
 

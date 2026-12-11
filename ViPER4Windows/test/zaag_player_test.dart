@@ -1,0 +1,164 @@
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_player.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('v4w/stream');
+  const sr = ZaagPlayer.sr;
+  final calls = <MethodCall>[];
+  var remaining = 10.0; // what 'clipRemaining' answers
+
+  setUp(() {
+    calls.clear();
+    remaining = 10.0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return call.method == 'clipRemaining' ? remaining : null;
+        });
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
+  // [seconds] of stereo at a constant [v].
+  Float32List constant(double seconds, double v) =>
+      Float32List((seconds * sr).round() * 2)
+        ..fillRange(0, (seconds * sr).round() * 2, v);
+
+  Float32List lastClip() =>
+      calls.lastWhere((c) => c.method == 'playClip').arguments['pcm']
+          as Float32List;
+
+  test('a loop clip: whole repeats, at least 60 s, faded joins', () {
+    final seg = constant(1.25, 0.5);
+    final clip = ZaagPlayer.loopClip(seg);
+    final frames = seg.length ~/ 2;
+    expect(clip.length % seg.length, 0);
+    final repeats = clip.length ~/ seg.length;
+    expect(repeats / sr * frames, greaterThanOrEqualTo(60 - 1e-9));
+    expect(repeats, 48);
+    for (var r = 1; r < repeats; r++) {
+      final j = 2 * frames * r;
+      // The last frame before the join and the first after it are close
+      // to silent; the middle of the repeat is untouched.
+      expect(clip[j - 2].abs(), lessThan(0.01));
+      expect(clip[j].abs(), lessThan(0.01));
+      expect(clip[j + frames], closeTo(0.5, 1e-6));
+    }
+    // Equal power: in and out add up to one at mirrored frames.
+    final fade = (ZaagPlayer.loopFadeSec * sr).round();
+    for (var i = 0; i < fade; i++) {
+      final gin = clip[2 * i] / 0.5;
+      final gout = clip[2 * (frames - fade + i)] / 0.5;
+      expect(gin * gin + gout * gout, closeTo(1, 1e-3));
+    }
+    // A long stretch still repeats (twice).
+    expect(ZaagPlayer.loopClip(constant(40, 0.1)).length, 2 * 40 * sr * 2);
+  });
+
+  test('play a loop; ending it plays straight on', () async {
+    final p = ZaagPlayer();
+    p.debugSetPcm('a.mp3', constant(10, 0.25));
+    await p.load('ffmpeg', 'a.mp3');
+    expect(p.ready, isTrue);
+    expect(p.duration, closeTo(10, 1e-9));
+    await p.playLoop(2, 4);
+    expect(p.loop, (2.0, 4.0));
+    expect(
+      calls.map((c) => c.method),
+      containsAllInOrder(['stopClips', 'playClip']),
+    );
+    expect(lastClip().length, 30 * 2 * sr * 2); // 60 s of a 2 s loop
+    expect(p.position, inInclusiveRange(2, 4));
+    await p.stopLoop();
+    expect(p.loop, isNull);
+    expect(p.playing, isTrue);
+    // Straight on: the rest of the song from where the loop was.
+    expect(lastClip().length, lessThanOrEqualTo(8 * sr * 2));
+    await p.pause();
+    expect(p.playing, isFalse);
+    p.dispose();
+  });
+
+  test('the loop is sent again when its clip runs out', () async {
+    final p = ZaagPlayer();
+    p.debugSetPcm('a.mp3', constant(4, 0.25));
+    await p.load('ffmpeg', 'a.mp3');
+    await p.playLoop(0, 1);
+    final sent = calls.where((c) => c.method == 'playClip').length;
+    remaining = 0;
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    expect(
+      calls.where((c) => c.method == 'playClip').length,
+      greaterThan(sent),
+    );
+    expect(p.playing, isTrue);
+    expect(p.loop, (0.0, 1.0));
+    await p.stop();
+    p.dispose();
+  });
+
+  test('keep the render before, and switch between them', () async {
+    final p = ZaagPlayer();
+    p.debugSetPcm('a.mp3', constant(5, 0.5));
+    await p.load('ffmpeg', 'a.mp3');
+    expect(p.hasPrevious, isFalse);
+    // The remake: the same file again, keeping the one before.
+    p.debugSetPcm('a.mp3', constant(6, -0.25));
+    await p.load('ffmpeg', 'a.mp3', keepPrevious: true);
+    expect(p.hasPrevious, isTrue);
+    expect(p.hearingPrevious, isFalse);
+    expect(p.duration, closeTo(6, 1e-9));
+
+    await p.play(from: 1);
+    calls.clear();
+    await p.toggleAB();
+    expect(p.hearingPrevious, isTrue);
+    expect(p.duration, closeTo(5, 1e-9));
+    expect(calls.map((c) => c.method).toList(), ['stopClips', 'playClip']);
+    final clip = lastClip();
+    expect(clip.first, closeTo(0.5, 1e-4)); // the render before
+    // Same position: the rest of the 5 s from about 1 s.
+    expect(clip.length / 2 / sr, closeTo(4, 0.1));
+    await p.toggleAB();
+    expect(p.hearingPrevious, isFalse);
+    expect(lastClip().first, closeTo(-0.25, 1e-6));
+
+    // A/B while looping keeps the loop.
+    await p.playLoop(1, 2);
+    await p.toggleAB();
+    expect(p.loop, (1.0, 2.0));
+    expect(lastClip().length, closeTo(60 * sr * 2, 0.05 * sr * 2));
+    expect(lastClip()[sr], closeTo(0.5, 1e-4));
+
+    // Another song: nothing to compare with.
+    p.debugSetPcm('b.mp3', constant(3, 0.1));
+    await p.load('ffmpeg', 'b.mp3');
+    expect(p.hasPrevious, isFalse);
+    expect(p.hearingPrevious, isFalse);
+    expect(p.loop, isNull);
+    p.dispose();
+  });
+
+  test('A/B while stopped only moves which render plays next', () async {
+    final p = ZaagPlayer();
+    p.debugSetPcm('a.mp3', constant(5, 0.5));
+    await p.load('ffmpeg', 'a.mp3');
+    p.debugSetPcm('a.mp3', constant(2, -0.25));
+    await p.load('ffmpeg', 'a.mp3', keepPrevious: true);
+    await p.seek(1.5);
+    calls.clear();
+    await p.toggleAB();
+    expect(calls, isEmpty);
+    expect(p.position, closeTo(1.5, 1e-9));
+    await p.seek(4);
+    await p.toggleAB(); // back to the 2 s render: the position is clamped
+    expect(p.position, closeTo(2, 1e-9));
+    p.dispose();
+  });
+}
