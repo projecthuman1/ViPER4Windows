@@ -248,7 +248,8 @@ int expectNoRub(ZaagPlan plan, Analysis a, String why) {
   for (final b in plan.builds) {
     for (final h in plan.hits) {
       if (h.t < b.start || h.t >= b.end - plan.kickBeat - 1e-6) continue;
-      final bar = ((h.t - a.beats.first) / a.beatSec / 4).floor();
+      // A hit on a downbeat belongs to that bar (float noise aside).
+      final bar = ((h.t - a.beats.first) / a.beatSec / 4 + 1e-6).floor();
       final d = ((h.step - barChord(a, bar)) % 12 + 12) % 12;
       expect(
         [1, 6, 11].contains(d),
