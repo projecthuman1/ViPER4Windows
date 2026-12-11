@@ -8,6 +8,8 @@
 // [scriptTake] for the take's [TakeScript] and plays it; [planNotes] reads
 // the finished plan back.
 
+import 'dart:math' as math;
+
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -371,8 +373,326 @@ List<int> stopCandidates(
   return out;
 }
 
-/// The take's structure. Step 0 stub (the planner's own everywhere); WP-B
-/// implements.
+// ------------------------------------------------------------ the script
+
+/// The randomizer's style families (see [styleGroupOf]); each has its own
+/// weights for the intro look, the builds and the stops.
+enum StyleGroup { rolling, slow, hardstyle, hard, uptempo }
+
+/// [part]'s family under the [main] style, first match wins: rolling kicks;
+/// slow kicks; hardstyle kicks (and oldschool under 190 BPM); hard (lots
+/// of stops or chops with zaag or tekk kicks); else uptempo (Uptempo, Sped
+/// up, Drops only and the like).
+StyleGroup styleGroupOf(ZaagOptions main, ZaagOptions part) {
+  if (part.pattern == KickPattern.roll) return StyleGroup.rolling;
+  final k = main.kickKind;
+  if (k == KickKind.slow) return StyleGroup.slow;
+  if (k == KickKind.hardstyle ||
+      (k == KickKind.oldschool && main.targetBpm < 190)) {
+    return StyleGroup.hardstyle;
+  }
+  if ((main.pauses == Pauses.lots || main.pauses == Pauses.chops) &&
+      (k == KickKind.zaag || k == KickKind.tekk)) {
+    return StyleGroup.hard;
+  }
+  return StyleGroup.uptempo;
+}
+
+/// Euphoric styles (subtle hardstyle, or the voice well up front): long
+/// rolls and climbing builds.
+bool euphoricStyle(ZaagOptions main, ZaagOptions part) =>
+    (styleGroupOf(main, part) == StyleGroup.hardstyle &&
+        part.variation == Variation.subtle) ||
+    main.vocalDb >= 5;
+
+/// Bright styles (the song sped up and higher, or the voice well up
+/// front): their first drop never starts with the bass muted.
+bool brightStyle(ZaagOptions main) =>
+    (main.feel == TempoFeel.full && main.pitchWithSpeed) || main.vocalDb >= 5;
+
+/// The inner stops / chops the planner's own grid places in [p] (what
+/// planKicks reports as [ZaagPlan.gridStops]).
+int gridStopCount(ScriptPart p, Pauses pauses) {
+  if (pauses == Pauses.off) return 0;
+  final chops = pauses == Pauses.chops;
+  final every = pauses == Pauses.lots
+      ? (p.barSec >= 1.9 ? 4 : 8)
+      : chops
+      ? 8
+      : (p.barSec >= 1.9 ? 8 : 16);
+  var n = 0;
+  for (var r = 0; r <= p.bars - 2; r++) {
+    final stop = chops
+        ? (r + 1) % 8 == 0
+        : gridStop(r, stopEvery: every, phraseLen: p.phraseLen, chops: false);
+    if (stop) n++;
+  }
+  return n;
+}
+
+// Build kinds in the order of the build weight tables.
+const _buildKinds = [
+  BuildStyle.none,
+  BuildStyle.short,
+  BuildStyle.roll,
+  BuildStyle.long,
+  BuildStyle.climb,
+  BuildStyle.halfTime,
+  BuildStyle.dive,
+];
+
+// Intro looks in the order of the intro weight tables (filtered is the
+// planner's own look, stored as auto).
+const _introLooks = [IntroStyle.auto, IntroStyle.clean, IntroStyle.kicks];
+
+/// Intro look weights [filtered, clean, kick tease].
+List<double> _introWeights(StyleGroup g, bool lots) => switch (g) {
+  StyleGroup.uptempo || StyleGroup.hard => lots ? [50, 20, 30] : [70, 15, 15],
+  StyleGroup.hardstyle => lots ? [40, 20, 40] : [55, 15, 30],
+  StyleGroup.slow => lots ? [55, 30, 15] : [70, 30, 0],
+  StyleGroup.rolling => lots ? [55, 15, 30] : [75, 10, 15],
+};
+
+/// Opener weights in [DropOpen.values] order (auto, full, mutedBass,
+/// filtered, kickSolo, halfTime). A masked pick becomes full.
+List<double> _openerWeights(ScriptPart p, ZaagOptions main, bool lots) {
+  if (p.isFirstDrop) {
+    if (brightStyle(main)) return [0, 60, 0, 20, 20, 0];
+    if (p.autoMuted) {
+      return lots ? [30, 30, 0, 25, 15, 0] : [40, 35, 0, 15, 10, 0];
+    }
+    return lots ? [0, 50, 10, 25, 15, 0] : [0, 70, 0, 20, 10, 0];
+  }
+  if (p.loudBreak) return [0, 85, 0, 0, 15, 0];
+  return lots ? [0, 50, 10, 15, 10, 15] : [0, 70, 5, 10, 5, 10];
+}
+
+/// Build weights in [_buildKinds] order. A masked pick becomes a roll.
+List<double> _buildWeights(
+  ScriptPart p,
+  ZaagOptions main,
+  bool lots,
+  bool chops,
+) {
+  final pos = p.isFirstDrop ? 0 : (p.isLastDrop ? 2 : 1);
+  final dive = chops ? (lots ? 25.0 : 20.0) : 0.0;
+  if (p.loudBreak && !p.isFirstDrop) return [0, 0, 50, 20, 20, 10, 0];
+  if (styleGroupOf(main, p.o) == StyleGroup.rolling) {
+    return const <List<double>>[
+      [0, 0, 80, 20, 0, 0, 0],
+      [0, 20, 40, 0, 0, 0, 40],
+      [0, 0, 50, 50, 0, 0, 0],
+    ][pos];
+  }
+  if (euphoricStyle(main, p.o)) {
+    return const <List<double>>[
+      [0, 0, 40, 45, 15, 0, 0],
+      [0, 0, 0, 30, 45, 25, 0],
+      [0, 0, 30, 70, 0, 0, 0],
+    ][pos];
+  }
+  if (lots) {
+    return <List<double>>[
+      [0, 0, 50, 25, 25, 0, 0],
+      [10, 10, 15, 0, 25, 25, dive],
+      [0, 0, 35, 40, 15, 10, 0],
+    ][pos];
+  }
+  return <List<double>>[
+    [0, 0, 70, 15, 15, 0, 0],
+    [0, 10, 20, 0, 35, 35, dive],
+    [0, 0, 55, 35, 10, 0, 0],
+  ][pos];
+}
+
+/// The build that plays into [p] when the script asks for [script]: the
+/// editor's pick wins; script builds play only with the part's Builds
+/// switch on; a dive out of the song's first part is a roll.
+BuildStyle _effBuild(ScriptPart p, BuildStyle script) {
+  final want = p.edit.build != BuildStyle.auto ? p.edit.build : script;
+  if (want == BuildStyle.none) return BuildStyle.none;
+  if (p.edit.build == BuildStyle.auto && !p.o.builds) return BuildStyle.none;
+  if (want == BuildStyle.auto) return p.autoBuild;
+  if (want == BuildStyle.dive && p.si == 0) return BuildStyle.roll;
+  return want;
+}
+
+/// Whether the dice may give [p] build [k] (B4's masks). [next]: the
+/// planner's own build into the next drop (never the same non-roll kind
+/// twice in a row).
+bool _buildAllowed(ScriptPart p, BuildStyle k, BuildStyle? next, bool chops) {
+  if (k == BuildStyle.long && p.longRollBars <= p.autoRollBars) return false;
+  if (k == BuildStyle.climb && p.loudBuild && !p.loudBreak && !p.looseBuild) {
+    return false;
+  }
+  if (p.isFirstDrop &&
+      k != BuildStyle.roll &&
+      k != BuildStyle.long &&
+      k != BuildStyle.climb) {
+    return false;
+  }
+  if (p.o.variation == Variation.subtle &&
+      k != BuildStyle.roll &&
+      k != BuildStyle.long &&
+      k != BuildStyle.short &&
+      k != BuildStyle.climb) {
+    return false;
+  }
+  if (k == BuildStyle.none && p.gapBeats < 1) return false;
+  if (k == BuildStyle.dive && (!chops || p.isFirstDrop || p.si == 0)) {
+    return false;
+  }
+  if (k != BuildStyle.roll && k == next) return false;
+  return true;
+}
+
+/// The opening the planner plays on [p] for [open] (auto: its own muted
+/// start on [ScriptPart.autoMuted] drops, else straight in).
+DropOpen _openKind(ScriptPart p, DropOpen open) => open != DropOpen.auto
+    ? open
+    : (p.autoMuted ? DropOpen.mutedBass : DropOpen.full);
+
+/// [k] as stored: auto when it is what the planner plays anyway.
+DropOpen _normOpen(ScriptPart p, DropOpen k) =>
+    k == _openKind(p, DropOpen.auto) ? DropOpen.auto : k;
+
+/// Whether the dice may give [p] opening [k] (B3's masks for the part
+/// itself; the song-wide ones come after the budget).
+bool _openerAllowed(
+  ScriptPart p,
+  DropOpen k,
+  ZaagOptions main,
+  IntroStyle intro,
+  bool introForced,
+) {
+  if (k == DropOpen.auto) return !(p.isFirstDrop && intro == IntroStyle.kicks);
+  if (k == DropOpen.full) return true;
+  final g = styleGroupOf(main, p.o);
+  if (k == DropOpen.mutedBass) {
+    if (p.isFirstDrop) {
+      if (g != StyleGroup.hardstyle || p.o.variation == Variation.subtle) {
+        return false;
+      }
+      if (intro == IntroStyle.kicks) return false;
+    } else if (!p.fakeEligible) {
+      return false;
+    }
+  }
+  if (p.bars < (k == DropOpen.halfTime || k == DropOpen.mutedBass ? 16 : 8)) {
+    return false;
+  }
+  if (g == StyleGroup.rolling &&
+      (k == DropOpen.mutedBass || k == DropOpen.halfTime)) {
+    return false;
+  }
+  if (p.isLastDrop && k != DropOpen.mutedBass) return false;
+  if (p.isFirstDrop && k == DropOpen.halfTime) return false;
+  if (p.isFirstDrop &&
+      k == DropOpen.filtered &&
+      introForced &&
+      intro != IntroStyle.clean) {
+    return false;
+  }
+  return true;
+}
+
+/// Most stops per 32 bars by group (Pauses.lots: 5 for any group).
+int _perGroup(StyleGroup g, Pauses pauses) => pauses == Pauses.lots
+    ? 5
+    : switch (g) {
+        StyleGroup.hard => 5,
+        StyleGroup.hardstyle || StyleGroup.slow => 2,
+        StyleGroup.uptempo || StyleGroup.rolling => 4,
+      };
+
+/// How many of the sorted bars [c] can be kept at least [spacing] bars
+/// apart.
+int _spacedCap(List<int> c, int spacing) {
+  var n = 0;
+  int? last;
+  for (final x in c) {
+    if (last == null || x - last >= spacing) {
+      n++;
+      last = x;
+    }
+  }
+  return n;
+}
+
+/// [n] of the candidates [c], evenly spread (the i-th at candidate index
+/// round((i + 1) * |c| / (n + 1)) - 1, kept distinct).
+List<int> _evenStops(List<int> c, int n) {
+  final out = <int>[];
+  var prev = -1;
+  for (var i = 0; i < n; i++) {
+    var j = ((i + 1) * c.length / (n + 1)).round() - 1;
+    j = math.max(j, prev + 1);
+    j = math.min(j, c.length - (n - i));
+    out.add(c[j]);
+    prev = j;
+  }
+  return out;
+}
+
+/// Stop kind weights in [StopKind.values] order (beat, twoBeats, halfBar,
+/// bar, breath, hole, stutter).
+List<double> _stopKindWeights(StyleGroup g, bool lots, bool chops, bool end16) {
+  if (chops) {
+    return lots ? [0, 15, 15, 0, 0, 45, 25] : [0, 0, 15, 0, 0, 70, 15];
+  }
+  if (end16) {
+    if (lots) {
+      return g == StyleGroup.slow
+          ? [20, 50, 15, 0, 15, 0, 0]
+          : [20, 30, 15, 20, 15, 0, 0];
+    }
+    return g == StyleGroup.hardstyle || g == StyleGroup.slow
+        ? [40, 60, 0, 0, 0, 0, 0]
+        : [35, 50, 0, 15, 0, 0, 0];
+  }
+  return lots ? [55, 0, 45, 0, 0, 0, 0] : [80, 0, 20, 0, 0, 0, 0];
+}
+
+/// The planner's own stop kind at bar [r] (today's grid).
+StopKind _todayKind(int r, bool chops) => chops
+    ? StopKind.hole
+    : ((r + 1) % 16 == 0 ? StopKind.twoBeats : StopKind.beat);
+
+/// One part's choices while the script is worked out.
+class _Work {
+  DropOpen open = DropOpen.auto;
+  bool openForced = false; // the editor's or the option's
+  DropOpen openPre = DropOpen.auto; // after the budget, before song rules
+  BuildStyle build = BuildStyle.auto;
+  bool buildForced = false;
+  GapLen? gap;
+  bool? pickup;
+  Map<int, StopKind>? stops;
+  DropEnd end = DropEnd.auto;
+  SwitchPlan switches = SwitchPlan.auto;
+  int? rotation;
+  int? phraseLen;
+  bool ownPhrase4 = false; // this part drew the 4-bar fills itself
+  int? breakdownAt;
+  bool tease = false;
+}
+
+/// The take's structure: for each kick part, how its drop starts, the
+/// build and gap into it, its stops and chops, its end, fills, groove
+/// switches, a mid-drop breakdown and a kick tease in the break before;
+/// plus the intro's look and the fade length.
+///
+/// Each field resolves as: the editor's value > the option > the dice
+/// (when [dice] is on) > the planner's own (auto / null). With the dice
+/// off, every option at auto and no editor values, this is
+/// [TakeScript.none]. Every decision draws from its own dice stream
+/// ([DiceTag]; per part at firstBlock * 256 + sub, with the part's
+/// reroll), so one decision never moves another. Per part, at most one
+/// big change at Some and two at Lots (opener, build, breakdown,
+/// switches, tease, in that order); the song-wide rules after the budget
+/// (one muted start, no two openings or the same build kind in a row, the
+/// opening against the build and gap) only turn a choice back to auto,
+/// straight in or a roll.
 TakeScript scriptTake(
   StructureDice dice,
   ZaagOptions main,
@@ -380,8 +700,721 @@ TakeScript scriptTake(
   required bool introForced,
   required double barSec,
   required double beatSec,
-}) => TakeScript.none;
+}) {
+  if (parts.isEmpty) return TakeScript.none;
+  final lots = dice.lots;
+  final budget = lots ? 2 : 1;
+  final chops = main.pauses == Pauses.chops;
+  final n = parts.length;
+  int sub(ScriptPart p, int s) => p.firstBlock * 256 + s;
 
-/// The result card's notes, read from the finished plan. Step 0 stub;
-/// WP-B implements.
-List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) => const [];
+  ScriptPart? firstDrop;
+  for (final p in parts) {
+    if (p.isFirstDrop) {
+      firstDrop = p;
+      break;
+    }
+  }
+
+  // Take-wide: the intro look, then the fade (they share one budget).
+  IntroStyle intro;
+  if (main.intro != IntroStyle.auto) {
+    intro = main.intro == IntroStyle.filtered ? IntroStyle.auto : main.intro;
+  } else if (dice.on && (introForced || parts.first.breakBars > 0)) {
+    final ref = firstDrop ?? parts.first;
+    final w = _introWeights(styleGroupOf(main, ref.o), lots);
+    if (!introForced) w[1] = 0; // clean only replaces the forced look
+    final mutedFirst =
+        firstDrop != null &&
+        (firstDrop.edit.open == DropOpen.mutedBass ||
+            (firstDrop.edit.open == DropOpen.auto &&
+                main.opener == DropOpen.mutedBass));
+    if (ref.o.variation == Variation.subtle || mutedFirst) w[2] = 0;
+    intro = _introLooks[dice.pick(DiceTag.introLook, 0, w)];
+  } else {
+    intro = IntroStyle.auto;
+  }
+  int? fade;
+  if (dice.on &&
+      lots &&
+      main.ending == Ending.fade &&
+      dice.chance(DiceTag.fade, 0, 0.30) &&
+      (intro != IntroStyle.auto ? 1 : 0) < budget) {
+    fade = 16;
+  }
+
+  // The break tease: at most one per song, drawn for the whole take (so a
+  // part's new idea never moves another part's tease).
+  var teaseAt = -1;
+  if (dice.on) {
+    final eligible = [
+      for (var si = 0; si < n; si++)
+        if (parts[si].isDrop &&
+            !parts[si].isFirstDrop &&
+            parts[si].breakBars >= 12 &&
+            !parts[si].loudBreak)
+          si,
+    ];
+    final p1 = lots ? 0.20 : 0.10;
+    if (eligible.isNotEmpty &&
+        dice.chance(
+          DiceTag.tease,
+          0,
+          1 - math.pow(1 - p1, eligible.length).toDouble(),
+        )) {
+      teaseAt =
+          eligible[dice.pick(
+            DiceTag.tease,
+            1,
+            List.filled(eligible.length, 1.0),
+          )];
+    }
+  }
+
+  final work = [for (var i = 0; i < n; i++) _Work()];
+  var mutedUsed = false;
+  var phrase4Used = false;
+  var prevDrop = -1;
+  for (var si = 0; si < n; si++) {
+    final p = parts[si];
+    final x = work[si];
+    final rr = p.edit.reroll;
+    final idx = sub(p, 0);
+    final g = styleGroupOf(main, p.o);
+
+    if (p.isDrop) {
+      // The planner's own build into the next drop (never the same
+      // non-roll kind twice in a row).
+      BuildStyle? nextAuto;
+      for (var j = si + 1; j < n; j++) {
+        if (parts[j].isDrop) {
+          nextAuto = _effBuild(parts[j], BuildStyle.auto);
+          break;
+        }
+      }
+      // Build.
+      if (p.edit.build == BuildStyle.auto && main.builds && p.o.builds) {
+        final opt = main.buildStyle;
+        if (opt != BuildStyle.auto && opt != BuildStyle.none) {
+          final firstKeeps =
+              p.isFirstDrop &&
+              (opt == BuildStyle.short || opt == BuildStyle.dive);
+          if (!firstKeeps) {
+            x.build = opt == p.autoBuild ? BuildStyle.auto : opt;
+            x.buildForced = x.build != BuildStyle.auto;
+          }
+        } else if (dice.on) {
+          final w = _buildWeights(p, main, lots, chops);
+          var k = _buildKinds[dice.pick(DiceTag.build, idx, w, reroll: rr)];
+          if (k == BuildStyle.halfTime &&
+              p.o.variation == Variation.subtle &&
+              euphoricStyle(main, p.o)) {
+            k = BuildStyle.climb;
+          }
+          if (!_buildAllowed(p, k, nextAuto, chops)) k = BuildStyle.roll;
+          x.build = k == p.autoBuild ? BuildStyle.auto : k;
+          // The first drop stays strong: where the planner's own build
+          // into it is no roll, long roll or climb (a dive after a part
+          // from the song's start), the dice's build always stays.
+          x.buildForced =
+              p.isFirstDrop &&
+              x.build != BuildStyle.auto &&
+              !_buildAllowed(p, p.autoBuild, null, chops);
+        }
+      }
+      // Gap and pickups (only where the user set no stop before the drop
+      // and the planner leaves a gap).
+      if (dice.on && p.userGap == PartStop.auto && p.gapBeats >= 1) {
+        if (p.isLastDrop) {
+          if (dice.chance(DiceTag.gap, idx, 0.20, reroll: rr)) {
+            x.gap = GapLen.long;
+          }
+        } else if (!p.isFirstDrop && lots) {
+          if (dice.chance(DiceTag.gap, idx, 0.15, reroll: rr)) {
+            x.gap = GapLen.slam;
+          }
+        }
+        if (chops) {
+          final keep = dice.chance(
+            DiceTag.pickup,
+            idx,
+            lots ? 0.70 : 0.80,
+            reroll: rr,
+          );
+          if (!keep) x.pickup = false;
+        } else if (dice.chance(
+          DiceTag.pickup,
+          idx,
+          lots ? 0.25 : 0.10,
+          reroll: rr,
+        )) {
+          x.pickup = true;
+        }
+      }
+      // Opener.
+      if (p.edit.open != DropOpen.auto) {
+        x.open = _normOpen(p, p.edit.open);
+        x.openForced = true;
+      } else if (p.isFirstDrop && main.opener != DropOpen.auto) {
+        var k = main.opener;
+        final minBars = k == DropOpen.halfTime || k == DropOpen.mutedBass
+            ? 16
+            : 8;
+        if (k != DropOpen.full && p.bars < minBars) k = DropOpen.full;
+        x.open = _normOpen(p, k);
+        x.openForced = true;
+      } else if (dice.on) {
+        final w = _openerWeights(p, main, lots);
+        var k = DropOpen.values[dice.pick(DiceTag.opener, idx, w, reroll: rr)];
+        if (!_openerAllowed(p, k, main, intro, introForced)) k = DropOpen.full;
+        x.open = _normOpen(p, k);
+      } else if (p.autoMuted && intro == IntroStyle.kicks) {
+        // A kick-tease intro (the option) never leads into a muted start.
+        x.open = DropOpen.full;
+        x.openForced = true;
+      }
+      // Breakdown: 4 half-time bars in the middle of a long later drop.
+      if (dice.on &&
+          !p.isFirstDrop &&
+          p.bars >= 32 &&
+          g != StyleGroup.rolling &&
+          _openKind(p, x.open) != DropOpen.halfTime) {
+        final bd = 8 * ((p.bars ~/ 8) ~/ 2);
+        if (bd >= 8 &&
+            bd + 4 <= p.bars - 8 &&
+            dice.chance(
+              DiceTag.breakdown,
+              idx,
+              lots ? 0.20 : 0.08,
+              reroll: rr,
+            )) {
+          x.breakdownAt = bd;
+        }
+      }
+      // Kick tease in the break before (picked take-wide above).
+      if (si == teaseAt && _openKind(p, x.open) != DropOpen.kickSolo) {
+        x.tease = true;
+      }
+    }
+
+    // Groove switches: lively straight or gallop parts only.
+    if (dice.on &&
+        (p.o.pattern == KickPattern.straight ||
+            p.o.pattern == KickPattern.gallop) &&
+        p.o.variation == Variation.lively) {
+      final w = lots
+          ? <double>[35, 20, 15, 10, 20]
+          : <double>[50, 25, 25, 0, 0];
+      const plans = [
+        SwitchPlan.auto,
+        SwitchPlan.secondHalf,
+        SwitchPlan.lastPhrase,
+        SwitchPlan.none,
+        SwitchPlan.pushes,
+      ];
+      var k = plans[dice.pick(DiceTag.switches, idx, w, reroll: rr)];
+      final phrases = (p.bars / 8).ceil();
+      if ((k == SwitchPlan.secondHalf || k == SwitchPlan.lastPhrase) &&
+          phrases < 2) {
+        k = SwitchPlan.auto;
+      }
+      x.switches = k;
+    }
+
+    // The budget: the editor's and the options' changes always stay and
+    // count first; then the dice's, in priority order, up to the budget.
+    var used = 0;
+    if (x.openForced && x.open != DropOpen.auto) used++;
+    if (x.buildForced) used++;
+    if (p.edit.build != BuildStyle.auto && p.edit.build != p.autoBuild) used++;
+    bool take() {
+      if (used >= budget) return false;
+      used++;
+      return true;
+    }
+
+    if (!x.openForced && x.open != DropOpen.auto && !take()) {
+      x.open = DropOpen.auto;
+    }
+    if (!x.buildForced && x.build != BuildStyle.auto && !take()) {
+      x.build = BuildStyle.auto;
+    }
+    if (x.breakdownAt != null && !take()) x.breakdownAt = null;
+    if (x.switches != SwitchPlan.auto && !take()) x.switches = SwitchPlan.auto;
+    if (x.tease && !take()) x.tease = false;
+    x.openPre = x.open;
+
+    if (p.isDrop) {
+      final prev = prevDrop >= 0 ? parts[prevDrop] : null;
+      final pw = prevDrop >= 0 ? work[prevDrop] : null;
+      // Never the same non-roll build twice in a row.
+      if (prev != null && !x.buildForced && x.build != BuildStyle.auto) {
+        final eff = _effBuild(p, x.build);
+        final pe = _effBuild(prev, pw!.build);
+        if (eff != BuildStyle.roll && eff == pe) {
+          final ownOk =
+              p.autoBuild != pe && _buildAllowed(p, p.autoBuild, null, chops);
+          x.build = ownOk || p.autoBuild == BuildStyle.roll
+              ? BuildStyle.auto
+              : BuildStyle.roll;
+        }
+      }
+      final eb = _effBuild(p, x.build);
+      if (x.gap == GapLen.slam && eb == BuildStyle.none) x.gap = null;
+      if (x.gap == GapLen.slam) x.pickup = null; // the slam has its own
+      // The opening against the song so far, the build and the gap.
+      if (!x.openForced && x.open != DropOpen.auto) {
+        var k = x.open;
+        final pk = prev == null ? DropOpen.full : _openKind(prev, pw!.open);
+        if (k == DropOpen.mutedBass && mutedUsed) k = DropOpen.full;
+        if (k != DropOpen.full && prev != null && pk != DropOpen.full) {
+          k = DropOpen.full;
+        }
+        if (k == DropOpen.halfTime && eb == BuildStyle.halfTime) {
+          k = DropOpen.full;
+        }
+        if ((k == DropOpen.mutedBass || k == DropOpen.filtered) &&
+            (eb == BuildStyle.none || x.gap == GapLen.slam)) {
+          k = DropOpen.full;
+        }
+        if (k == DropOpen.kickSolo && x.gap == GapLen.slam) k = DropOpen.full;
+        x.open = _normOpen(p, k);
+      }
+      if (_openKind(p, x.open) == DropOpen.mutedBass) mutedUsed = true;
+      prevDrop = si;
+
+      // The end of the drop (not before the last drop, not the last part).
+      if (dice.on &&
+          main.pauses != Pauses.off &&
+          si < n - 1 &&
+          !parts[si + 1].isLastDrop) {
+        final k = dice.pick(
+          DiceTag.dropEnd,
+          idx,
+          lots ? [55, 30, 15] : [70, 30, 0],
+          reroll: rr,
+        );
+        x.end = switch (k) {
+          0 => DropEnd.auto,
+          1 => chops ? DropEnd.stop : DropEnd.cut,
+          _ => DropEnd.ring,
+        };
+      }
+    }
+
+    // Fill density: one later part of 16+ bars gets fills every 4 bars.
+    if (dice.on &&
+        si > 0 &&
+        !p.isFirstDrop &&
+        p.bars >= 16 &&
+        p.phraseLen == 8) {
+      x.ownPhrase4 = dice.chance(
+        DiceTag.fills,
+        idx,
+        lots ? 0.20 : 0.15,
+        reroll: rr,
+      );
+      if (x.ownPhrase4 && !phrase4Used) {
+        x.phraseLen = 4;
+        phrase4Used = true;
+      }
+    }
+    // Wild parts: where the kick riffs' rotation starts.
+    if (dice.on && p.o.variation == Variation.wild) {
+      x.rotation = dice.pick(DiceTag.rotation, idx, [1, 1, 1], reroll: rr);
+    }
+  }
+
+  // Chops: if no drop got pickup kicks, the last drop gets them.
+  if (dice.on && chops) {
+    final ds = [
+      for (var si = 0; si < n; si++)
+        if (parts[si].isDrop) si,
+    ];
+    bool got(int si) =>
+        work[si].gap == GapLen.slam ||
+        (parts[si].gapBeats >= 1 && work[si].pickup != false);
+    if (ds.isNotEmpty && !ds.any(got)) {
+      final last = parts[ds.last];
+      if (last.userGap == PartStop.auto && last.gapBeats >= 1) {
+        work[ds.last].pickup = null;
+      }
+    }
+  }
+
+  // Stops and chops.
+  if (main.pauses != Pauses.off) {
+    _scriptStops(dice, main, parts, work, sub);
+  }
+
+  final out = TakeScript(
+    parts: [
+      for (final x in work)
+        PartScript(
+          open: x.open,
+          build: x.build,
+          gap: x.gap,
+          pickup: x.pickup,
+          stops: x.stops,
+          end: x.end,
+          switches: x.switches,
+          rotation: x.rotation,
+          phraseLen: x.phraseLen,
+          breakdownAt: x.breakdownAt,
+          tease: x.tease,
+        ),
+    ],
+    intro: intro,
+    fadeBars: fade,
+  );
+  return out.isNone ? TakeScript.none : out;
+}
+
+/// B6: how many stops / chops each part gets, where and which kind.
+void _scriptStops(
+  StructureDice dice,
+  ZaagOptions main,
+  List<ScriptPart> parts,
+  List<_Work> work,
+  int Function(ScriptPart p, int s) sub,
+) {
+  final n = parts.length;
+  final lots = dice.lots;
+  final chops = main.pauses == Pauses.chops;
+  final spacing = lots ? 4 : 8;
+  final amount = switch (main.stopAmount) {
+    StopAmount.fewer => -1,
+    StopAmount.more => 1,
+    StopAmount.auto => 0,
+  };
+  final cands = <List<int>>[];
+  final counts = List<int?>.filled(n, null);
+  final his = List<int>.filled(n, 0);
+  final fromEditor = List<bool>.filled(n, false);
+  // Chops: each candidate's draw over its keep chance (< 1 = kept).
+  final chopScore = List<Map<int, double>>.generate(n, (_) => {});
+  for (var si = 0; si < n; si++) {
+    final p = parts[si];
+    final x = work[si];
+    final c = stopCandidates(
+      p,
+      main.pauses,
+      open: x.openPre,
+      breakdownAt: x.breakdownAt,
+      extra: lots,
+    );
+    cands.add(c);
+    final grid = gridStopCount(p, main.pauses);
+    final lo = chops ? 1 : (p.bars >= 16 ? 1 : 0);
+    final hi = chops
+        ? (p.bars / 8).ceil() + (lots ? 1 : 0)
+        : (p.bars * _perGroup(styleGroupOf(main, p.o), main.pauses) / 32)
+              .ceil();
+    his[si] = hi;
+    int clampN(int v) => math.min(v.clamp(lo, math.max(lo, hi)), c.length);
+    if (p.edit.stopCount != null) {
+      counts[si] = math.min(p.edit.stopCount!, c.length);
+      fromEditor[si] = true;
+    } else if (!dice.on) {
+      if (amount != 0) counts[si] = clampN(grid + amount);
+    } else if (chops) {
+      var kept = 0;
+      for (final r in c) {
+        final pc = (r + 1) % 8 == 0 ? (lots ? 0.65 : 0.75) : 0.5;
+        final u = dice.unit(
+          DiceTag.stopCount,
+          sub(p, r),
+          reroll: p.edit.reroll,
+        );
+        chopScore[si][r] = u / pc;
+        if (u < pc) kept++;
+      }
+      counts[si] = clampN(kept + amount);
+    } else {
+      final delta = lots
+          ? const [-1, 0, 1, 2][dice.pick(DiceTag.stopCount, sub(p, 0), [
+              20,
+              35,
+              30,
+              15,
+            ], reroll: p.edit.reroll)]
+          : const [-1, 0, 1][dice.pick(DiceTag.stopCount, sub(p, 0), [
+              25,
+              50,
+              25,
+            ], reroll: p.edit.reroll)];
+      // As many as fit apart (the count shrinks when spacing can't be met).
+      counts[si] = math.min(
+        clampN(grid + delta + amount),
+        _spacedCap(c, spacing),
+      );
+    }
+  }
+  // The last drop is at least as busy as the first.
+  final f = parts.indexWhere((p) => p.isFirstDrop);
+  final l = parts.indexWhere((p) => p.isLastDrop);
+  if (f >= 0 &&
+      l >= 0 &&
+      counts[f] != null &&
+      counts[l] != null &&
+      !fromEditor[l] &&
+      counts[l]! < counts[f]!) {
+    final cap = math.min(
+      his[l],
+      dice.on && !chops ? _spacedCap(cands[l], spacing) : cands[l].length,
+    );
+    counts[l] = math.max(counts[l]!, math.min(counts[f]!, cap));
+  }
+  // Where, and which kind.
+  for (var si = 0; si < n; si++) {
+    final cnt = counts[si];
+    if (cnt == null) continue;
+    final p = parts[si];
+    final x = work[si];
+    final c = cands[si];
+    List<int> bars;
+    if (fromEditor[si] || !dice.on) {
+      bars = _evenStops(c, cnt);
+    } else if (chops) {
+      final s = chopScore[si];
+      bars =
+          ([...c]..sort((a, b) {
+                final d = s[a]!.compareTo(s[b]!);
+                return d != 0 ? d : a.compareTo(b);
+              }))
+              .take(cnt)
+              .toList()
+            ..sort();
+    } else {
+      bars = _placeSpaced(dice, p, c, cnt, spacing, sub(p, 0));
+    }
+    final m = <int, StopKind>{};
+    if (!dice.on) {
+      for (final r in bars) {
+        m[r] = _todayKind(r, chops);
+      }
+    } else {
+      final g = styleGroupOf(main, p.o);
+      final breathOk = p.phraseLen == 8 && !x.ownPhrase4;
+      var barUsed = false, breathUsed = false;
+      final hist = <StopKind>[];
+      for (final r in bars) {
+        final end16 = (r + 1) % 16 == 0;
+        var k =
+            StopKind.values[dice.pick(
+              DiceTag.stopKind,
+              sub(p, r),
+              _stopKindWeights(g, lots, chops, end16),
+              reroll: p.edit.reroll,
+            )];
+        if (k == StopKind.stutter && p.perBar < 8) k = StopKind.hole;
+        if (k == StopKind.bar && (barUsed || p.isFirstDrop)) {
+          k = StopKind.twoBeats;
+        }
+        if (k == StopKind.breath && (!end16 || !breathOk || breathUsed)) {
+          k = StopKind.twoBeats;
+        }
+        if (hist.length >= 2 &&
+            hist[hist.length - 1] == k &&
+            hist[hist.length - 2] == k) {
+          final alts = chops
+              ? const [StopKind.hole, StopKind.halfBar]
+              : end16
+              ? const [StopKind.twoBeats, StopKind.beat]
+              : const [StopKind.beat, StopKind.halfBar];
+          k = alts.firstWhere((a) => a != k);
+        }
+        if (k == StopKind.bar) barUsed = true;
+        if (k == StopKind.breath) breathUsed = true;
+        hist.add(k);
+        m[r] = k;
+      }
+    }
+    x.stops = m;
+  }
+}
+
+/// [count] of the candidates [c], drawn one by one (16-bar ends twice as
+/// likely), at least [spacing] bars apart; each draw only from bars that
+/// leave room for the rest.
+List<int> _placeSpaced(
+  StructureDice dice,
+  ScriptPart p,
+  List<int> c,
+  int count,
+  int spacing,
+  int index,
+) {
+  final chosen = <int>[];
+  var avail = [...c];
+  List<int> apart(List<int> from, int x) => [
+    for (final y in from)
+      if ((y - x).abs() >= spacing) y,
+  ];
+  for (var j = 0; j < count; j++) {
+    final need = count - j - 1;
+    final ok = [
+      for (final x in avail)
+        if (_spacedCap(apart(avail, x), spacing) >= need) x,
+    ];
+    if (ok.isEmpty) break;
+    final x =
+        ok[dice.pick(DiceTag.stopPlace, index + j, [
+          for (final y in ok) (y + 1) % 16 == 0 ? 2.0 : 1.0,
+        ], reroll: p.edit.reroll)];
+    chosen.add(x);
+    avail = apart(avail, x);
+  }
+  return chosen..sort();
+}
+
+// ------------------------------------------------------------ notes
+
+String? _openerNote(DropOpen k) => switch (k) {
+  DropOpen.mutedBass => 'bass muted first',
+  DropOpen.filtered => 'filtered start',
+  DropOpen.kickSolo => 'kicks alone first',
+  DropOpen.halfTime => 'half-time start',
+  DropOpen.auto || DropOpen.full => null,
+};
+
+String _buildNote(BuildStyle k) => switch (k) {
+  BuildStyle.long => 'long roll',
+  BuildStyle.short => 'short roll',
+  BuildStyle.roll || BuildStyle.auto => 'roll build',
+  BuildStyle.climb => 'climbing build',
+  BuildStyle.halfTime => 'half-time build',
+  BuildStyle.dive => 'dive build',
+  BuildStyle.none => 'no build',
+};
+
+/// The most characters one note may take.
+const noteMaxChars = 80;
+
+/// [head] + [bits] joined, dropping trailing bits until it fits.
+String _fitNote(String head, List<String> bits) {
+  for (var k = bits.length; k > 1; k--) {
+    final s = head + bits.take(k).join(', ');
+    if (s.length <= noteMaxChars) return s;
+  }
+  final s = head + bits.first;
+  return s.length <= noteMaxChars ? s : s.substring(0, noteMaxChars);
+}
+
+/// The result card's notes on what this take did, read only from the
+/// finished [plan] (so every note is true, even where the planner fell
+/// back): the intro's look, then per drop (at its time, m:ss) its opening,
+/// a build other than the planner's own, a count of the take's stops
+/// other than the grid's, a half-time breakdown, the groove switch and a
+/// kick tease in the break before; then a longer fade. The planner's own muted-bass
+/// start is not news. At most 8 notes (drops first), each at most
+/// [noteMaxChars] characters. [a]: the analysis the plan was made on.
+List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
+  const eps = 1e-3;
+  final secs = plan.kickSections;
+  int sectionAt(double t) {
+    for (var i = 0; i < secs.length; i++) {
+      if ((secs[i].start - t).abs() < eps) return i;
+    }
+    return -1;
+  }
+
+  String clock(double t) {
+    final s = t.isFinite && t > 0 ? t.floor() : 0;
+    return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+  }
+
+  final chops = main.pauses == Pauses.chops;
+  // Every drop (dropTimes is empty without drop stops).
+  final byBuild = plan.buildDrops.isNotEmpty;
+  final drops = byBuild ? plan.buildDrops : plan.dropTimes;
+  final dropNotes = <String>[];
+  for (var i = 0; i < drops.length; i++) {
+    final t = drops[i];
+    final si = sectionAt(t);
+    final bits = <String>[];
+    for (final op in plan.openers) {
+      if ((op.start - t).abs() >= eps) continue;
+      final own =
+          op.kind == DropOpen.mutedBass &&
+          si >= 0 &&
+          si < plan.scriptParts.length &&
+          plan.scriptParts[si].autoMuted;
+      final s = own ? null : _openerNote(op.kind);
+      if (s != null) bits.add(s);
+      break;
+    }
+    if (byBuild &&
+        i < plan.buildKinds.length &&
+        i < plan.autoBuildKinds.length &&
+        plan.buildKinds[i] != plan.autoBuildKinds[i]) {
+      bits.add(_buildNote(plan.buildKinds[i]));
+    }
+    if (si >= 0) {
+      final sec = secs[si];
+      // Only where the take placed the stops (the planner's own grid can
+      // lose one to an overlap or the ending; that is no news).
+      if (si < plan.gridStops.length && plan.script.part(si).stops != null) {
+        final s = stopBarsIn(plan, a, sec).length;
+        if (s != plan.gridStops[si]) {
+          final word = chops ? 'chop' : 'stop';
+          bits.add(s == 0 ? 'no stops' : '$s $word${s == 1 ? '' : 's'}');
+        }
+      }
+      if (plan.breakdowns.any(
+        (b) => b.start >= sec.start - eps && b.end <= sec.end + eps,
+      )) {
+        bits.add('half-time break in the middle');
+      }
+      if (si < plan.switchPlans.length) {
+        final pattern = si < plan.scriptParts.length
+            ? plan.scriptParts[si].o.pattern
+            : main.pattern;
+        final alt = pattern == KickPattern.gallop
+            ? 'straight kicks'
+            : 'double kicks';
+        final s = switch (plan.switchPlans[si]) {
+          SwitchPlan.secondHalf => '$alt in the second half',
+          SwitchPlan.lastPhrase => '$alt in the last phrase',
+          SwitchPlan.none => 'no double-kick switch',
+          SwitchPlan.pushes => 'pushed kicks every other phrase',
+          SwitchPlan.auto || SwitchPlan.oddPhrases => null,
+        };
+        if (s != null) bits.add(s);
+      }
+      if (si > 0 &&
+          plan.teases.any(
+            (s) => s.start >= secs[si - 1].end - eps && s.end <= t + eps,
+          )) {
+        bits.add('kick tease in the break before');
+      }
+    }
+    if (bits.isNotEmpty) {
+      dropNotes.add(_fitNote('Drop ${i + 1} (${clock(t)}): ', bits));
+    }
+  }
+
+  String? introNote;
+  if (plan.introLook == IntroStyle.clean) {
+    introNote = 'Intro: clean';
+  } else if (plan.introLook == IntroStyle.kicks) {
+    final firstBuild = plan.builds.isNotEmpty
+        ? plan.builds.first.start
+        : (secs.isNotEmpty ? secs.first.start : double.infinity);
+    if (plan.teases.any((s) => s.end <= firstBuild + eps)) {
+      introNote = 'Intro: kick tease';
+    }
+  }
+  final fadeNote = main.ending == Ending.fade && plan.fadeBars != 8
+      ? 'Fade over ${plan.fadeBars} bars'
+      : null;
+
+  final kept = dropNotes.take(8).toList();
+  final room = 8 - kept.length;
+  final withIntro = introNote != null && room > 0;
+  return [
+    if (withIntro) introNote,
+    ...kept,
+    if (fadeNote != null && room - (withIntro ? 1 : 0) > 0) fadeNote,
+  ];
+}
