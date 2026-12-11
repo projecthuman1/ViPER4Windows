@@ -24,6 +24,7 @@ class ZaagEditorController extends ChangeNotifier {
   ZaagResult? result;
   late Analysis a;
   late List<double> starts;
+  List<BarInfo> bars = const []; // chord root and bass per bar
   late ZaagEdits edits;
   late ZaagPlan plan;
   late ZaagPlan rendered; // what the file has now
@@ -66,6 +67,7 @@ class ZaagEditorController extends ChangeNotifier {
     result = r;
     a = Analysis.fromJson(r.analysis!);
     starts = blockStarts(a);
+    bars = barInfos(a);
     final n = starts.length;
     final remade =
         old != null &&

@@ -125,6 +125,39 @@ void main() {
     });
   });
 
+  test('bars: chord roots and the loose-bass rule of the planner', () {
+    // No chords read: every bar plays the key's root.
+    final plain = barInfos(a);
+    expect(plain.length, a.bars);
+    expect(plain.every((b) => b.rootPc == a.key.root), isTrue);
+    expect(plain.any((b) => b.loose), isFalse);
+    expect(plain[3].start, closeTo(a.barStart(3), 1e-9));
+    expect(plain[3].end, closeTo(a.barStart(4), 1e-9));
+    expect(plain.last.end, closeTo(a.duration, 1e-9));
+
+    Analysis withBass(double clarity) => Analysis(
+      bpm: a.bpm,
+      beats: a.beats,
+      downbeat: 0,
+      key: a.key,
+      barDb: a.barDb,
+      barRoots: [for (var b = 0; b < a.bars; b++) (b * 5) % 12],
+      duration: a.duration,
+      bassClarity: clarity,
+      barBassClarity: [for (var b = 0; b < a.bars; b++) b % 3 == 0 ? 0.2 : 0.8],
+    );
+    final muddy = barInfos(withBass(0.2));
+    for (final b in muddy) {
+      expect(b.rootPc, (b.bar * 5) % 12);
+      expect(b.loose, b.bar % 3 == 0, reason: 'bar ${b.bar}');
+      expect(b.clarity, b.bar % 3 == 0 ? 0.2 : 0.8);
+    }
+    // A song with a clear bass keeps every note, even in unclear bars.
+    expect(barInfos(withBass(0.6)).any((b) => b.loose), isFalse);
+    expect(barInfos(withBass(0)).any((b) => b.loose), isFalse);
+    expect(looseBassThreshold, 0.35);
+  });
+
   group('pinned blocks', () {
     test('no locks: same as before; pins never move', () {
       final rnd = math.Random(7);

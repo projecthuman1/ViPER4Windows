@@ -32,6 +32,9 @@ String _time(double s) {
 
 String _st(int v) => v == 0 ? '0 st' : '${v > 0 ? '+' : ''}$v st';
 
+String _bpm(double v) =>
+    v.toStringAsFixed((v - v.roundToDouble()).abs() < 0.05 ? 0 : 1);
+
 const _stylePalette = [
   Color(0xFF4FC3F7),
   Color(0xFFBA68C8),
@@ -57,12 +60,13 @@ Color styleColor(String name) {
 abstract final class TimelineLanes {
   static const rulerBottom = 18.0;
   static const partsTop = 20.0, partsBottom = 64.0;
-  static const waveTop = 66.0, waveBottom = 130.0;
-  static const kicksTop = 132.0, kicksBottom = 180.0;
-  static const height = 180.0;
+  static const chordsTop = 66.0, chordsBottom = 82.0;
+  static const waveTop = 84.0, waveBottom = 148.0;
+  static const kicksTop = 150.0, kicksBottom = 198.0;
+  static const height = 198.0;
 }
 
-enum TimelineLane { ruler, parts, wave, kicks, none }
+enum TimelineLane { ruler, parts, chords, wave, kicks, none }
 
 /// Converts between time, x and blocks on the timeline.
 class TimelineGeometry {
@@ -81,6 +85,7 @@ class TimelineGeometry {
   static TimelineLane laneAt(double y) {
     if (y < TimelineLanes.rulerBottom + 1) return TimelineLane.ruler;
     if (y < TimelineLanes.partsBottom + 1) return TimelineLane.parts;
+    if (y < TimelineLanes.chordsBottom + 1) return TimelineLane.chords;
     if (y < TimelineLanes.waveBottom + 1) return TimelineLane.wave;
     if (y <= TimelineLanes.height) return TimelineLane.kicks;
     return TimelineLane.none;
@@ -120,6 +125,7 @@ class _ZaagEditorState extends State<ZaagEditor>
   DateTime _userScrolled = DateTime(2000);
   int? _dragAnchor;
   bool _scrubbing = false;
+  bool _rulerBars = true; // the ruler counts bars, else time
   bool _edgeHover = false; // the pointer is on a part edge
   final _edgeGhost = ValueNotifier<(int, int)?>(null); // edge, where to
   final _menu = FlyoutController();
@@ -410,6 +416,14 @@ class _ZaagEditorState extends State<ZaagEditor>
     final collapsed = z.editorCollapsed;
     final remaking = z.busy && z.remaking;
     final name = r.output.split(RegExp(r'[\\/]')).last;
+    final header = [
+      if (r.style.isNotEmpty) r.style,
+      name,
+      'song ${_bpm(r.songBpm)} → kicks ${_bpm(r.kickBpm)} BPM '
+          '(${r.ratioLabel})',
+      'key ${r.key}',
+      'kicks ${_st(c.edits.pitch)}',
+    ].join(' · ');
     return Focus(
       focusNode: _focus,
       onKeyEvent: _key,
@@ -436,15 +450,39 @@ class _ZaagEditorState extends State<ZaagEditor>
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    '$name · key ${r.key} · kicks ${_st(c.edits.pitch)}',
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppColors.subtitleText,
+                  child: Tooltip(
+                    message: header,
+                    child: Text(
+                      header,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.subtitleText,
+                      ),
                     ),
                   ),
                 ),
+                if (r.beatLock > 0 && r.beatLock < 0.6)
+                  Tooltip(
+                    message:
+                        'The beat was hard to find; check the kicks line up',
+                    child: Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _buildColor.withValues(alpha: 0.18),
+                        border: Border.all(color: _buildColor),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Text(
+                        'Beat unsure',
+                        style: TextStyle(fontSize: 11, color: _buildColor),
+                      ),
+                    ),
+                  ),
                 Tooltip(
                   message: collapsed ? 'Show the editor' : 'Hide the editor',
                   child: IconButton(
@@ -604,6 +642,16 @@ class _ZaagEditorState extends State<ZaagEditor>
         item(_stopColor, 'Silence'),
         item(_kickColor, 'Kicks (higher = higher note)'),
         item(const Color(0xFFFFFFFF), 'Set by you (pinned)'),
+        item(
+          HSLColor.fromAHSL(1, 0, 0.45, 0.32).toColor(),
+          'Chords (the note the kicks follow)',
+        ),
+        if (c.bars.any((b) => b.loose))
+          item(
+            const Color(0xFFB0B0B0),
+            'No clear bass (fills keep to root/fifth)',
+            outline: true,
+          ),
       ],
     );
   }
@@ -681,6 +729,7 @@ class _ZaagEditorState extends State<ZaagEditor>
                                 c,
                                 g,
                                 hearingPrevious: player.hearingPrevious,
+                                rulerBars: _rulerBars,
                               ),
                               foregroundPainter: _OverlayPainter(
                                 c,
@@ -1440,6 +1489,21 @@ class _ZaagEditorState extends State<ZaagEditor>
         ),
         const SizedBox(width: 4),
         Tooltip(
+          message: 'The ruler counts bars or minutes',
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final bars in [true, false])
+                ToggleButton(
+                  checked: _rulerBars == bars,
+                  onChanged: (_) => setState(() => _rulerBars = bars),
+                  child: Text(bars ? 'Bars' : 'Time'),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 4),
+        Tooltip(
           message: pending == 0
               ? 'Nothing to fill in: everything already fits'
               : 'Fill in the parts you didn\'t set yourself, around the ones '
@@ -1488,13 +1552,20 @@ class _ZaagEditorState extends State<ZaagEditor>
 // ---------------------------------------------------------------- painting
 
 class TimelinePainter extends CustomPainter {
-  TimelinePainter(this.c, this.g, {this.hearingPrevious = false})
-    : revision = c.revision,
-      selection = c.selection;
+  TimelinePainter(
+    this.c,
+    this.g, {
+    this.hearingPrevious = false,
+    this.rulerBars = true,
+  }) : revision = c.revision,
+       selection = c.selection;
   final ZaagEditorController c;
   final TimelineGeometry g;
   final int revision;
   final (int, int)? selection;
+
+  /// The ruler counts bars (else minutes and seconds).
+  final bool rulerBars;
 
   /// The player plays the render before the last remake (what is drawn is
   /// the latest one).
@@ -1520,22 +1591,72 @@ class TimelinePainter extends CustomPainter {
       );
     }
 
-    // Ruler.
-    final step = g.pxPerSec < 4 ? 30 : (g.pxPerSec > 40 ? 5 : 10);
-    for (var t = 0; t <= g.duration; t += step) {
-      final x = g.timeToX(t.toDouble());
+    // Ruler: bar numbers (1, 9, 17… or closer when zoomed in), or time.
+    final tick = Paint()..color = const Color(0x66FFFFFF);
+    void mark(double t, String label) {
+      final x = g.timeToX(t);
       canvas.drawLine(
         Offset(x, TimelineLanes.rulerBottom - 5),
         Offset(x, TimelineLanes.rulerBottom),
-        Paint()..color = const Color(0x66FFFFFF),
+        tick,
       );
-      _text(
-        canvas,
-        _time(t.toDouble()),
-        Offset(x + 3, 2),
-        10,
-        AppColors.subtitleText,
+      _text(canvas, label, Offset(x + 3, 2), 10, AppColors.subtitleText);
+    }
+
+    final bars = c.bars;
+    if (rulerBars && bars.isNotEmpty) {
+      final barPx = g.timeToX(4 * c.a.beatSec);
+      var every = 1;
+      while (every < 64 && every * barPx < 36) {
+        every *= 2;
+      }
+      for (var b = 0; b < bars.length; b += every) {
+        mark(bars[b].start, '${b + 1}');
+      }
+    } else {
+      final step = g.pxPerSec < 4 ? 30 : (g.pxPerSec > 40 ? 5 : 10);
+      for (var t = 0; t <= g.duration; t += step) {
+        mark(t.toDouble(), _time(t.toDouble()));
+      }
+    }
+
+    // Chords: the root the kicks follow in each bar; grey hatching where
+    // the bass is unclear (fills keep to root and fifth there).
+    final cell = Paint();
+    final hatch = Paint()
+      ..color = const Color(0x88B0B0B0)
+      ..strokeWidth = 1;
+    for (final b in bars) {
+      final r = Rect.fromLTRB(
+        g.timeToX(b.start),
+        TimelineLanes.chordsTop,
+        g.timeToX(b.end),
+        TimelineLanes.chordsBottom,
       );
+      cell.color = HSLColor.fromAHSL(1, b.rootPc * 30.0, 0.45, 0.32).toColor();
+      canvas.drawRect(r.deflate(0.5), cell);
+      if (b.loose) {
+        canvas.save();
+        canvas.clipRect(r);
+        for (var x = r.left - r.height; x < r.right; x += 5) {
+          canvas.drawLine(
+            Offset(x, r.bottom),
+            Offset(x + r.height, r.top),
+            hatch,
+          );
+        }
+        canvas.restore();
+      }
+      if (r.width >= 18) {
+        _text(
+          canvas,
+          noteNames[b.rootPc % 12],
+          Offset(r.left + 3, r.top + 2),
+          10,
+          const Color(0xDDFFFFFF),
+          maxWidth: r.width - 4,
+        );
+      }
     }
 
     // Parts.
@@ -1793,6 +1914,7 @@ class TimelinePainter extends CustomPainter {
       old.g.pxPerSec != g.pxPerSec ||
       old.selection != selection ||
       old.hearingPrevious != hearingPrevious ||
+      old.rulerBars != rulerBars ||
       !identical(old.c, c);
 }
 

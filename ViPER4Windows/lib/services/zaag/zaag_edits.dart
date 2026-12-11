@@ -322,6 +322,58 @@ int blockAt(List<double> starts, double t) {
   return lo;
 }
 
+/// One bar of the song as the planner reads it: the chord root the kicks
+/// follow, and how clearly the bass plays one note there.
+class BarInfo {
+  final int bar;
+  final double start, end; // seconds
+  final int rootPc; // pitch class
+  final double clarity; // see [Analysis.barBassClarity]; 0 = not measured
+
+  /// No clear bass note: fills keep to root, fifth and octave here (the
+  /// planner's looseBass rule).
+  final bool loose;
+  const BarInfo(
+    this.bar,
+    this.start,
+    this.end,
+    this.rootPc,
+    this.clarity,
+    this.loose,
+  );
+}
+
+List<BarInfo> barInfos(Analysis a) {
+  final n = a.bars;
+  final roots = a.barRoots, cl = a.barBassClarity;
+  // As planKicks' looseBass: only in a song whose bass is unclear overall.
+  final muddy =
+      a.bassClarity > 0 && a.bassClarity < looseBassThreshold && cl.isNotEmpty;
+  double at(int bar) {
+    final i = a.downbeat + 4 * bar;
+    if (i < a.beats.length) return a.beats[i];
+    return math.min(
+      a.duration,
+      a.beats.last + (i - a.beats.length + 1) * a.beatSec,
+    );
+  }
+
+  return [
+    for (var b = 0; b < n; b++)
+      () {
+        final c = cl.isEmpty ? 0.0 : cl[b.clamp(0, cl.length - 1)];
+        return BarInfo(
+          b,
+          at(b),
+          math.min(a.duration, at(b + 1)),
+          roots.isEmpty ? a.key.root : roots[b.clamp(0, roots.length - 1)],
+          c,
+          muddy && c < looseBassThreshold,
+        );
+      }(),
+  ];
+}
+
 /// A named run of blocks for the editor ("Intro", "Drop 2", "Break 1").
 class Part {
   final int from, to; // blocks [from, to)

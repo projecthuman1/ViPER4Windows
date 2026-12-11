@@ -188,9 +188,14 @@ void main() {
       // Click the first drop in the parts row.
       final plan = planKicks(a, 1, z.options);
       final first = plan.blockOn.indexOf(true);
-      await t.tapAt(at(starts[first + 1] + 0.5, 40));
+      await t.tapAt(at(starts[first + 1] + 0.5, _partsY));
       await t.pump();
       expect(find.text('Drop 1'), findsWidgets);
+      expect(
+        find.textContaining('song 150 → kicks 150 BPM (x1) · key Am'),
+        findsOneWidget,
+      );
+      expect(find.text('Beat unsure'), findsNothing);
       expect(find.text('Remake'), findsOneWidget);
 
       // Make it a break: one change waiting for a remake.
@@ -215,7 +220,7 @@ void main() {
 
       // Click the waveform: the playhead moves; Space plays from there.
       final t0 = starts[first + 2];
-      await t.tapAt(at(t0, 100));
+      await t.tapAt(at(t0, _waveY));
       await t.pump();
       await t.sendKeyEvent(LogicalKeyboardKey.space);
       await t.pump();
@@ -225,7 +230,7 @@ void main() {
       expect(from, closeTo(t0, a.duration / tl.width * 2));
       await t.pump(const Duration(milliseconds: 100));
       // A click elsewhere while playing jumps there.
-      await t.tapAt(at(starts[1], 160));
+      await t.tapAt(at(starts[1], _kicksY));
       await t.pump();
       expect(player.calls.last, startsWith('play '));
       await t.sendKeyEvent(LogicalKeyboardKey.space);
@@ -408,6 +413,54 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
 
+    testWidgets('the song on the timeline: chords, ruler, an unsure beat', (
+      t,
+    ) async {
+      z.result = _fakeResult(z.options, beatLock: 0.4);
+      t.view.physicalSize = const Size(1500, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final player = _FakePlayer();
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: player)],
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.text('Beat unsure'), findsOneWidget);
+      expect(find.text('Chords (the note the kicks follow)'), findsOneWidget);
+      // The ruler counts bars or time.
+      await t.tap(find.text('Time'));
+      await t.pump();
+      expect(t.takeException(), isNull);
+      // A click in the chords row plays from there.
+      final a = Analysis.fromJson(z.result!.analysis!);
+      final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      await t.tapAt(
+        Offset(
+          tl.left + 40 / a.duration * tl.width,
+          tl.top + (TimelineLanes.chordsTop + TimelineLanes.chordsBottom) / 2,
+        ),
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pump();
+      expect(
+        double.parse(player.calls.last.substring(5)),
+        closeTo(40, a.duration / tl.width * 2),
+      );
+      expect(
+        TimelineGeometry.laneAt(
+          (TimelineLanes.chordsTop + TimelineLanes.chordsBottom) / 2,
+        ),
+        TimelineLane.chords,
+      );
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
     testWidgets('a drop\'s panel fits at 560 px', (t) async {
       t.view.physicalSize = const Size(560, 2400);
       t.view.devicePixelRatio = 1;
@@ -485,10 +538,12 @@ void main() {
   });
 }
 
-// The middle of the parts row on the timeline.
-const _partsY = 40.0;
+// The middle of each row on the timeline.
+const _partsY = (TimelineLanes.partsTop + TimelineLanes.partsBottom) / 2;
+const _waveY = (TimelineLanes.waveTop + TimelineLanes.waveBottom) / 2;
+const _kicksY = (TimelineLanes.kicksTop + TimelineLanes.kicksBottom) / 2;
 
-ZaagResult _fakeResult(ZaagOptions o) {
+ZaagResult _fakeResult(ZaagOptions o, {double beatLock = 0}) {
   const bpm = 150.0;
   final barDb = [
     ...List.filled(16, -30.0),
@@ -523,6 +578,7 @@ ZaagResult _fakeResult(ZaagOptions o) {
     input: '$tmp/Song.mp3',
     analysis: a.toJson(),
     options: o.toJson(),
+    beatLock: beatLock,
     envelope: [
       for (var i = 0; i < a.duration / 0.05; i++) -30 + 20 * ((i ~/ 40) % 2),
     ],
