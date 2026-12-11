@@ -779,8 +779,13 @@ void main() {
       expect(identical(plan.script, s), isTrue);
       final off = preset('Uptempo')..structure = Structure.off;
       expect(planFor(a, off, take: 2).script.isNone, isTrue);
+      final offLots = preset('Uptempo', randomize: Randomize.lots)
+        ..structure = Structure.off;
+      expect(planFor(a, offLots, take: 2).script.isNone, isTrue);
+      // A built structure at Lots asks the script (WP-B: a real one).
       final lots = preset('Uptempo', randomize: Randomize.lots);
-      expect(planFor(a, lots, take: 2).script.isNone, isTrue);
+      expect(planFor(a, lots, take: 2).script.isNone, isFalse);
+      expect(planFor(a, lots).script.isNone, isTrue); // take 0
     });
 
     test('results carry the notes and the new mix lists', () {
