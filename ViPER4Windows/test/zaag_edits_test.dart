@@ -566,6 +566,41 @@ void main() {
       c.dispose();
     });
 
+    test('the build into a drop', () {
+      final c = ZaagEditorController(z);
+      final drops = c.parts.where((p) => p.kicks).toList();
+      final d1 = drops[0], d2 = drops[1];
+      // The intro is no drop.
+      c.selectPartAt(0);
+      expect(c.selectionIsDrop, isFalse);
+      c.setBuild(BuildStyle.long);
+      expect(c.edits.isEmpty, isTrue);
+      // Drop 1: no dive (it comes out of the intro).
+      c.selectPartAt(d1.from);
+      expect(c.selectionIsDrop, isTrue);
+      expect(c.selectionIsFirstDrop, isTrue);
+      c.setBuild(BuildStyle.dive);
+      expect(c.edits.isEmpty, isTrue);
+      c.setBuild(BuildStyle.short);
+      expect(c.shownBuild, BuildStyle.short);
+      // Drop 2 can dive.
+      c.selectPartAt(d2.from);
+      expect(c.selectionIsFirstDrop, isFalse);
+      expect(c.shownBuild, BuildStyle.auto);
+      c.setBuild(BuildStyle.dive);
+      for (var i = d2.from; i < d2.to; i++) {
+        expect(c.edits.parts[i]!.toJson(), {'b': 'dive'});
+      }
+      expect(c.edits.parts[d1.from]!.toJson(), {'b': 'short'});
+      c.undo();
+      expect(c.shownBuild, BuildStyle.auto);
+      c.redo();
+      expect(c.shownBuild, BuildStyle.dive);
+      // Nothing to say until the planner names its builds.
+      expect(c.autoBuild, isNull);
+      c.dispose();
+    });
+
     test('a drop that grows or splits keeps its sound', () {
       final c = ZaagEditorController(z);
       final d1 = c.parts.firstWhere((p) => p.kicks);

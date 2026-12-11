@@ -889,6 +889,7 @@ class _ZaagEditorState extends State<ZaagEditor>
         _section('KICK PITCH IN THIS PART'),
         _pitchRow(c.shownPitch, part: true),
         if (c.selectionHasKicks) ..._soundRows(),
+        if (c.selectionIsDrop) ..._buildRows(),
         _section('STOP AT THE END'),
         Wrap(
           spacing: 6,
@@ -933,13 +934,16 @@ class _ZaagEditorState extends State<ZaagEditor>
     );
   }
 
-  /// A labelled ComboBox for one setting of a kick part.
+  /// A labelled ComboBox for one setting of a kick part ([off]: values
+  /// that can't be picked here).
   Widget _partCombo<T>(
     String label,
     T value,
     List<(T, String)> items,
-    void Function(T) onChanged,
-  ) => Padding(
+    void Function(T) onChanged, {
+    Set<T> off = const {},
+    String offTip = '',
+  }) => Padding(
     padding: const EdgeInsets.only(bottom: 6),
     child: Row(
       children: [
@@ -956,7 +960,13 @@ class _ZaagEditorState extends State<ZaagEditor>
               for (final (v, s) in items)
                 ComboBoxItem<T>(
                   value: v,
-                  child: Text(s, overflow: TextOverflow.ellipsis),
+                  enabled: !off.contains(v),
+                  child: off.contains(v)
+                      ? Tooltip(
+                          message: offTip,
+                          child: Text(s, overflow: TextOverflow.ellipsis),
+                        )
+                      : Text(s, overflow: TextOverflow.ellipsis),
                 ),
             ],
             onChanged: (v) {
@@ -1061,6 +1071,29 @@ class _ZaagEditorState extends State<ZaagEditor>
             child: const Text('Reset sound', style: TextStyle(fontSize: 11)),
           ),
         ],
+      ),
+    ];
+  }
+
+  List<Widget> _buildRows() {
+    final now = c.autoBuild;
+    return [
+      _section('BUILD INTO THIS DROP'),
+      _partCombo<BuildStyle>(
+        'Build',
+        c.shownBuild,
+        [
+          for (final b in BuildStyle.values)
+            (
+              b,
+              b == BuildStyle.auto && now != null && now != BuildStyle.auto
+                  ? 'Auto (now: ${now.label})'
+                  : b.label,
+            ),
+        ],
+        c.setBuild,
+        off: c.selectionIsFirstDrop ? const {BuildStyle.dive} : const {},
+        offTip: 'The first drop comes out of the quiet intro',
       ),
     ];
   }

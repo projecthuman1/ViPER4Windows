@@ -280,6 +280,21 @@ void main() {
         find.text('Remake (${p.to - p.from} changes)'),
         findsOneWidget,
       );
+
+      // The build into it: no dive into the first drop.
+      expect(find.text('BUILD INTO THIS DROP'), findsOneWidget);
+      await t.tap(find.byType(ComboBox<BuildStyle>));
+      await t.pumpAndSettle();
+      final dive = t.widget<ComboBoxItem<BuildStyle>>(
+        find.ancestor(
+          of: find.text(BuildStyle.dive.label),
+          matching: find.byType(ComboBoxItem<BuildStyle>),
+        ),
+      );
+      expect(dive.enabled, isFalse);
+      await t.tap(find.text(BuildStyle.long.label).last);
+      await t.pumpAndSettle();
+      expect(runEdit(z.edits, drop, p.to).build, BuildStyle.long);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));

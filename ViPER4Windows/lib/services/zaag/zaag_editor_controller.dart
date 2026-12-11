@@ -388,6 +388,60 @@ class ZaagEditorController extends ChangeNotifier {
     ),
   );
 
+  // ---------------------------------------------------------------- builds
+
+  /// The kick part the selection starts in, when something comes before it
+  /// (a drop that can have a build into it).
+  Part? get _dropRun {
+    final s = selection;
+    if (s == null) return null;
+    final p = partAt(s.$1);
+    return p != null && p.kicks && p.from > 0 ? p : null;
+  }
+
+  bool get selectionIsDrop => _dropRun != null;
+
+  /// The selected drop is the first one (it comes out of the intro).
+  bool get selectionIsFirstDrop {
+    final p = _dropRun;
+    return p != null && !parts.any((q) => q.kicks && q.from < p.from);
+  }
+
+  BuildStyle get shownBuild {
+    final p = _dropRun;
+    return p == null ? BuildStyle.auto : runEdit(edits, p.from, p.to).build;
+  }
+
+  /// The build the planner chose for the selected drop (null when it
+  /// doesn't say, see [ZaagPlan.buildKinds]).
+  BuildStyle? get autoBuild {
+    final p = _dropRun;
+    final kinds = plan.buildKinds;
+    if (p == null || kinds.isEmpty) return null;
+    final t = blockStart(p.from);
+    final tol = 8 * a.beatSec; // half a block
+    // One kind per drop, or one per build: whichever the list matches.
+    if (kinds.length == plan.dropTimes.length) {
+      for (var i = 0; i < kinds.length; i++) {
+        if ((plan.dropTimes[i] - t).abs() < tol) return kinds[i];
+      }
+    }
+    if (kinds.length == plan.builds.length) {
+      for (var i = 0; i < kinds.length; i++) {
+        if ((plan.builds[i].end - t).abs() < tol) return kinds[i];
+      }
+    }
+    return null;
+  }
+
+  /// The build into the selected drop. A dive needs a drop before it, so
+  /// the first drop can't have one.
+  void setBuild(BuildStyle b) {
+    final p = _dropRun;
+    if (p == null || (b == BuildStyle.dive && selectionIsFirstDrop)) return;
+    _perRunOf([p], (x, _) => x.copyWith(build: b));
+  }
+
   /// Every kick part carries its sound on all of its blocks and no other
   /// block carries one: a part that grows, shrinks, splits or merges keeps
   /// one sound (per setting the first one set, as [runEdit] reads it), and a
