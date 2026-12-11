@@ -631,12 +631,16 @@ void main() {
       expect(roll.last.lp, 0);
       expect(roll.last.gain, greaterThan(0.8));
       // The build into drop 2 comes out of the playing song: no fade-in.
+      // On a flat song the break is as loud as the drops (a loud break):
+      // the song's sub is out, so the build kicks start louder and whole.
       final roll2 = plan.hits
           .where(
             (h) => h.t > a.barStart(48) + 1e-6 && h.t < a.barStart(64) - 1e-6,
           )
           .toList();
-      expect(roll2.first.gain, closeTo(0.35, 1e-9));
+      expect(plan.loudBreaks, hasLength(1));
+      expect(roll2.first.gain, closeTo(0.5, 1e-9));
+      expect(roll2.first.hp, 0);
       expect(roll2.every((h) => h.lp == 0), isTrue);
       // The intro starts quiet and muffled.
       expect(plan.levels.first.fromDb, -9);

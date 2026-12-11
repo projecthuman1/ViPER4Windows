@@ -2058,12 +2058,62 @@ BuildStyle autoBuildKind({
 }
 
 /// Kickless block spans `[g0, g1)` between two kick runs that stay about
-/// as loud as the drops around them. Not detected yet: always none.
+/// as loud as the drops around them: within 3 score units of the mean of
+/// both runs' blocks, within 3 of `hi` ([hiScore]), or (with [lowDb], one
+/// dB value per block for the low band) carried by the song's drums and
+/// bass: a low band within 1.5 dB of the drops' and a score within 6 of
+/// `hi`.
 List<({int g0, int g1})> loudBreakBlocks(
   List<bool> on,
   List<double> score, {
   List<double> lowDb = const [],
-}) => const [];
+}) {
+  final n = math.min(on.length, score.length);
+  final hi = hiScore(score);
+  final useLow = lowDb.length >= n;
+  double mean(List<double> v, Iterable<int> ks) {
+    var s = 0.0, c = 0;
+    for (final k in ks) {
+      s += v[k];
+      c++;
+    }
+    return c == 0 ? double.negativeInfinity : s / c;
+  }
+
+  final out = <({int g0, int g1})>[];
+  for (var g = 1; g < n; g++) {
+    if (on[g] || !on[g - 1]) continue;
+    var e = g;
+    while (e < n && !on[e]) {
+      e++;
+    }
+    if (e >= n) break;
+    var r0 = g - 1;
+    while (r0 > 0 && on[r0 - 1]) {
+      r0--;
+    }
+    var r1 = e;
+    while (r1 < n && on[r1]) {
+      r1++;
+    }
+    final span = [for (var k = g; k < e; k++) k];
+    final drops = [
+      for (var k = r0; k < g; k++) k,
+      for (var k = e; k < r1; k++) k,
+    ];
+    final meanS = mean(score, span);
+    final loud =
+        meanS >= mean(score, drops) - 3 ||
+        meanS >= hi - 3 ||
+        (useLow &&
+            lowDb.isNotEmpty &&
+            mean(lowDb, span) >= mean(lowDb, drops) - 1.5 &&
+            meanS >= hi - 6);
+    if (loud) out.add((g0: g, g1: e));
+    g = e;
+  }
+  return out;
+}
 
 /// High-pass corner on the music over a loud break, Hz.
 const kLoudBreakHz = 200.0;
@@ -2629,6 +2679,39 @@ ZaagPlan planKicks(
           db >= 2 &&
           blockDb[db] - math.max(blockDb[db - 1], blockDb[db - 2]) >= 12.0;
       final soft = first || quietBreak;
+      // A break as loud as the drops around it, or a build over loud
+      // music: the song's sub goes out from the build's first beat (the
+      // build kicks carry the low end), so the drop clearly hits harder.
+      final loudBreak = scriptParts[si].loudBreak;
+      final loudMusic = !soft && (loudBreak || scriptParts[si].loudBuild);
+      if (loudBreak) {
+        // A loud break gets a filter-down: its low end is held out from
+        // its first beat up to the build (or the drop's gap).
+        final holdEnd = doBuild ? rollStart : rampEnd;
+        final e1 = math.min(prevEnd + a.beatSec, holdEnd);
+        if (e1 > prevEnd + 1e-3) {
+          filters.add(
+            FilterRamp(
+              prevEnd,
+              e1,
+              lowPass: false,
+              fromHz: 40,
+              toHz: kLoudBreakHz,
+            ),
+          );
+        }
+        if (holdEnd - e1 > 0.05) {
+          filters.add(
+            FilterRamp(
+              e1,
+              holdEnd,
+              lowPass: false,
+              fromHz: kLoudBreakHz,
+              toHz: kLoudBreakHz,
+            ),
+          );
+        }
+      }
       // With chops, a later build may be a dive instead: steady kicks,
       // then a bar of 8ths falling by semitones from the fifth down to
       // just under the drop's note, fading and darkening into the gap.
@@ -2730,6 +2813,12 @@ ZaagPlan planKicks(
                   lp = toneLp > 0
                       ? math.min(open, toneLp)
                       : (open >= 16000 ? 0 : open);
+                } else if (loudMusic) {
+                  // The song's sub is out: the steady kicks carry the low
+                  // end for the first half.
+                  g = 0.5 + 0.25 * u;
+                  hp = u < 0.5 ? 0 : 120;
+                  lp = toneLp;
                 } else {
                   g = 0.45 + 0.25 * u;
                   hp = 120;
@@ -2784,6 +2873,15 @@ ZaagPlan planKicks(
               lp = toneLp > 0
                   ? math.min(open, toneLp)
                   : (open >= 16000 ? 0 : open);
+            } else if (loudMusic) {
+              // Over loud music the song's sub is out from the first beat:
+              // the build kicks replace it (whole low end, louder), then
+              // thin out from 40 Hz in the second half.
+              gain = 0.5 + 0.4 * u;
+              hp = u < 0.5
+                  ? 0
+                  : 40 * math.pow(400 / 40, (u - 0.5) / 0.5).toDouble();
+              lp = toneLp;
             } else {
               gain = 0.35 + 0.5 * u;
               hp = u < 0.5
@@ -2827,14 +2925,23 @@ ZaagPlan planKicks(
                   : (allow32 ? 0.125 : 0.25),
           };
         }
+        // Soft builds (out of the intro or a very quiet break) keep the
+        // gentle ramp from 40 Hz; over a loud break or loud music the
+        // ramp starts with the sub already out and rises sooner.
         filters.add(
           FilterRamp(
             rollStart,
             rampEnd,
             lowPass: false,
-            fromHz: 40,
+            fromHz: soft
+                ? 40
+                : loudBreak
+                ? kLoudBreakHz
+                : loudMusic
+                ? kLoudBuildHz
+                : 40,
             toHz: o.variation == Variation.subtle ? 700 : 1500,
-            curve: 2,
+            curve: loudMusic ? 1.5 : 2,
           ),
         );
       }
@@ -3422,12 +3529,20 @@ ZaagPlan planKicks(
         );
       }
       if (sec.end < a.duration - 0.5) {
-        // With chops the drop ends in a hard cut: everything stops.
+        // With chops the drop ends in a hard cut: everything stops. So
+        // does a stop right before the song lifts (the music would only
+        // get louder under a kicks-only stop).
+        final j = blockAt(starts, sec.end + 1e-3);
+        final lifts =
+            j >= 1 &&
+            j < n &&
+            (blockStart(j) - sec.end).abs() < 0.05 &&
+            blockDb[j] - blockDb[j - 1] >= 3;
         addPause(
           Pause(
             beatTime(beatIndex(sec.end) - kickBeats(stopBeats.toDouble(), kS)),
             sec.end,
-            cutMusic: chops,
+            cutMusic: chops || lifts,
           ),
         );
       }

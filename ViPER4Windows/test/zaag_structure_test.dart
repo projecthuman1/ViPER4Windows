@@ -4,8 +4,11 @@
 // a stop before a song lift that cuts the music too.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 
+import 'zaag_golden_test.dart' show goldenSongs, goldenPlan;
 import 'zaag_plan_checks.dart';
 
 /// [a] as [planFor] scales it for [o].
@@ -48,28 +51,38 @@ void main() {
       bool g(int bar, int every, int phrase, {bool chops = false}) =>
           gridStop(bar, stopEvery: every, phraseLen: phrase, chops: chops);
       // 8/8: every phrase end would be a stop.
-      expect([for (final b in [7, 15, 23, 31]) g(b, 8, 8)], [
-        false,
-        true,
-        false,
-        true,
-      ]);
+      expect(
+        [
+          for (final b in [7, 15, 23, 31]) g(b, 8, 8),
+        ],
+        [false, true, false, true],
+      );
       // Stops every 4 bars, phrases of 8.
-      expect([for (final b in [3, 7, 11, 15]) g(b, 4, 8)], [
-        true,
-        false,
-        true,
-        true,
-      ]);
-      expect([for (final b in [3, 7]) g(b, 4, 4)], [false, true]);
-      expect([for (final b in [7, 15]) g(b, 16, 8)], [false, true]);
+      expect(
+        [
+          for (final b in [3, 7, 11, 15]) g(b, 4, 8),
+        ],
+        [true, false, true, true],
+      );
+      expect(
+        [
+          for (final b in [3, 7]) g(b, 4, 4),
+        ],
+        [false, true],
+      );
+      expect(
+        [
+          for (final b in [7, 15]) g(b, 16, 8),
+        ],
+        [false, true],
+      );
       // Unchanged: stops every 8 with phrases of 4.
-      expect([for (final b in [3, 7, 11, 15]) g(b, 8, 4)], [
-        false,
-        true,
-        false,
-        true,
-      ]);
+      expect(
+        [
+          for (final b in [3, 7, 11, 15]) g(b, 8, 4),
+        ],
+        [false, true, false, true],
+      );
       for (final b in [3, 7, 15, 31]) {
         expect(g(b, 8, 8, chops: true), isFalse);
       }
@@ -102,6 +115,201 @@ void main() {
       // Bar 16 (index 15) still stops.
       expect(stopEndsBar(p, a, 0, 15), isTrue, reason: 'bar 16 lost its stop');
       expect(p.gridStops.first, 1);
+    });
+  });
+
+  group('A3 loud breaks and builds over loud music', () {
+    test('Rechnung: drop 2 on the biggest drop, a filtered-down dip', () {
+      final o = preset('Slowtempo');
+      final p = planFor(rechnungSong(), o);
+      final a = scaledFor(rechnungSong(), o);
+      double block(int i) => a.barStart(4 * i);
+      expect(
+        p.dropTimes.any((t) => (t - block(12)).abs() < 0.05),
+        isTrue,
+        reason: 'drops ${p.dropTimes}',
+      );
+      expect(p.dropTimes.any((t) => (t - block(14)).abs() < 0.05), isFalse);
+      // The dip before it is a loud break.
+      expect(p.loudBreaks, hasLength(1));
+      final lb = p.loudBreaks.single;
+      expect((lb.start - block(11)).abs(), lessThan(0.05));
+      final build = p.builds.firstWhere(
+        (b) => (b.end - block(12)).abs() < 1e-6,
+      );
+      // Its low end is out from its first beat up to the build: rising to
+      // 200 Hz over the first beat, then held there.
+      double hpAt(double t) => [
+        0.0,
+        for (final f in p.filters)
+          if (!f.lowPass && t >= f.start - 1e-9 && t < f.end) f.hzAt(t),
+      ].reduce((x, y) => x > y ? x : y);
+      expect(
+        p.filters.any(
+          (f) =>
+              !f.lowPass &&
+              (f.start - lb.start).abs() < 1e-6 &&
+              f.fromHz == 40 &&
+              f.toHz == kLoudBreakHz,
+        ),
+        isTrue,
+      );
+      for (var t = lb.start + a.beatSec; t < build.start; t += 0.05) {
+        expect(
+          hpAt(t),
+          greaterThanOrEqualTo(kLoudBreakHz - 1e-6),
+          reason: '$t',
+        );
+      }
+      // The build ramp starts with the sub out.
+      final ramp = p.filters.firstWhere(
+        (f) => !f.lowPass && (f.start - build.start).abs() < 1e-6,
+      );
+      expect(ramp.fromHz, kLoudBreakHz);
+      expect(ramp.curve, 1.5);
+      // The build kicks carry the low end in the first half of the roll
+      // (before the gap).
+      final gap = p.pauses.firstWhere((q) => (q.end - build.end).abs() < 1e-6);
+      final mid = (build.start + gap.start) / 2;
+      final firstHalf = [
+        for (final h in p.hits)
+          if (h.t >= build.start - 1e-6 && h.t < mid) h,
+      ];
+      expect(firstHalf, isNotEmpty);
+      for (final h in firstHalf) {
+        expect(h.hp, 0, reason: 'hit at ${h.t}');
+        expect(h.gain, greaterThanOrEqualTo(0.5 - 1e-9));
+      }
+    });
+
+    test('loud break detection', () {
+      final on = [
+        false, false, true, true, true, false, false, true, true, true, //
+      ];
+      // A break as loud as the drops.
+      final loud = <double>[-40.0, -40, -20, -20, -20, -21, -21, -20, -20, -20];
+      expect(loudBreakBlocks(on, loud), [(g0: 5, g1: 7)]);
+      // A quiet breakdown.
+      final quiet = <double>[
+        -40.0,
+        -40,
+        -20,
+        -20,
+        -20,
+        -32,
+        -32,
+        -20,
+        -20,
+        -20,
+      ];
+      expect(loudBreakBlocks(on, quiet), isEmpty);
+      // Quieter overall, but the low band (drums and bass) is as loud as
+      // the drops'.
+      final mid = <double>[
+        -40.0,
+        -40,
+        -20,
+        -20,
+        -20,
+        -24.5,
+        -24.5,
+        -20,
+        -20,
+        -20,
+      ];
+      expect(loudBreakBlocks(on, mid), isEmpty);
+      final low = <double>[-50.0, -50, -10, -10, -10, -11, -11, -10, -10, -10];
+      expect(loudBreakBlocks(on, mid, lowDb: low), [(g0: 5, g1: 7)]);
+      // A verse 5 under hi with a strong bass (3 dB under the drops' low
+      // band) is no loud break; 7 under hi is none even with the drops'
+      // low band.
+      final verse = <double>[
+        -40.0,
+        -40,
+        -20,
+        -20,
+        -20,
+        -25,
+        -25,
+        -20,
+        -20,
+        -20,
+      ];
+      final bass = <double>[-50.0, -50, -10, -10, -10, -13, -13, -10, -10, -10];
+      expect(loudBreakBlocks(on, verse, lowDb: bass), isEmpty);
+      final deep = <double>[-40.0, -40, -20, -20, -20, -27, -27, -20, -20, -20];
+      expect(loudBreakBlocks(on, deep, lowDb: low), isEmpty);
+      // The song's intro and outro are no breaks.
+      expect(
+        loudBreakBlocks([false, true, true, false], [-20.0, -20, -20, -20]),
+        isEmpty,
+      );
+    });
+
+    test('quiet breaks keep today\'s builds (golden G and E)', () {
+      for (final song in ['G', 'E']) {
+        for (final name in [for (final p in zaagPresets) p.name]) {
+          for (var take = 0; take <= 1; take++) {
+            final p = goldenPlan(
+              goldenSongs[song]!,
+              zaagPresets.firstWhere((x) => x.name == name),
+              take,
+            );
+            expect(p.loudBreaks, isEmpty, reason: '$song $name');
+            for (final b in p.builds) {
+              for (final f in p.filters) {
+                if (f.lowPass || (f.start - b.start).abs() > 1e-6) continue;
+                expect(f.fromHz, 40, reason: '$song $name build at ${b.start}');
+                expect(f.curve, 2);
+              }
+            }
+          }
+        }
+      }
+    });
+
+    test('a drop followed by a lift ends in a cut, music too', () {
+      // 150 BPM, a quiet intro, a loud part, then 4 units louder from block
+      // 10; the editor keeps blocks 10-11 without kicks.
+      final song = steadySong(150, [
+        ...List.filled(8, -30.0),
+        ...List.filled(32, -10.0),
+        ...List.filled(16, -8.0),
+        ...List.filled(16, -10.0),
+        ...List.filled(8, -30.0),
+      ]);
+      final o = preset('Hardstyle');
+      final edits = ZaagEdits(
+        input: 'song',
+        blocks: 20,
+        parts: {
+          10: const BlockEdit(kicks: false),
+          11: const BlockEdit(kicks: false),
+        },
+      );
+      final p = planFor(song, o, edits: edits);
+      final a = scaledFor(song, o);
+      expect(p.blockOn.sublist(10, 12), [false, false]);
+      Pause endOf(Section s) =>
+          p.pauses.firstWhere((q) => (q.end - s.end).abs() < 1e-6);
+      final lift = a.barStart(40);
+      final sec = p.kickSections.firstWhere((s) => (s.end - lift).abs() < 1e-3);
+      expect(endOf(sec).cutMusic, isTrue);
+      expect(endOf(sec).cutKicks, isTrue);
+      // The drop before the quiet outro keeps its kicks-only stop.
+      final last = p.kickSections.last;
+      expect(last.end, lessThan(a.duration - 1));
+      expect(endOf(last).cutMusic, isFalse);
+    });
+
+    test('Rechnung plans stay in key and never rub, every style', () {
+      for (final pr in zaagPresets) {
+        final o = preset(pr.name);
+        final p = planFor(rechnungSong(), o);
+        final a = scaledFor(rechnungSong(), o);
+        expectInKey(p, a, pr.name);
+        expectNoRub(p, a, pr.name);
+      }
     });
   });
 }

@@ -184,10 +184,10 @@ void main() {
     });
 
     test('a whole song of edits survives a save and load', () {
-      final e = ZaagEdits.empty('song.mp3', 8).updateBlocks(
-        [2, 3],
-        (b) => b.copyWith(style: 'Hard', build: BuildStyle.long, reroll: 9),
-      );
+      final e = ZaagEdits.empty('song.mp3', 8).updateBlocks([
+        2,
+        3,
+      ], (b) => b.copyWith(style: 'Hard', build: BuildStyle.long, reroll: 9));
       final back = ZaagEdits.fromJson(_json(e.toJson()));
       expect(back.toJson(), e.toJson());
       expect(back.parts[3]!.build, BuildStyle.long);
@@ -708,7 +708,13 @@ void main() {
           final plan = goldenPlan(s.value, p, 0);
           final why = '${s.key}|${p.name}';
           expect(plan.script.isNone, isTrue, reason: why);
-          expect(plan.loudBreaks, isEmpty, reason: why);
+          // Only Rechnung has a break as loud as its drops.
+          if (s.key != 'R') expect(plan.loudBreaks, isEmpty, reason: why);
+          expect(
+            plan.loudBreaks.length,
+            plan.scriptParts.where((x) => x.loudBreak).length,
+            reason: why,
+          );
           expect(plan.breakdowns, isEmpty, reason: why);
           expect(plan.teases, isEmpty, reason: why);
           expect(plan.fadeBars, 8, reason: why);
@@ -733,7 +739,13 @@ void main() {
             expect(sp.si, si);
             expect(sp.startSec, plan.kickSections[si].start);
             expect(sp.phraseLen, phraseLenOf(sp.o));
-            expect(sp.loudBreak, isFalse);
+            expect(
+              sp.loudBreak,
+              si > 0 &&
+                  plan.loudBreaks.any(
+                    (b) => (b.end - sp.startSec).abs() < 1e-9,
+                  ),
+            );
             // The grid's stops, minus any an overlap or the ending took.
             final bars = stopBarsIn(plan, s.value, plan.kickSections[si]);
             expect(

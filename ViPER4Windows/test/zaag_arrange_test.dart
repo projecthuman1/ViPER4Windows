@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
+import 'zaag_golden_test.dart' show goldenSongs;
 import 'zaag_plan_checks.dart';
 
 String pattern(List<bool> on) => [for (final b in on) b ? '#' : '.'].join();
@@ -98,6 +99,61 @@ void main() {
       ).substring(12, 14),
       '..',
     );
+  });
+
+  test('for every song: carved breaks are quiet or known to be loud', () {
+    final r = math.Random(7);
+    final songs = <String, List<double>>{
+      for (var t = 0; t < 500; t++) 'random $t': _randomCase(r, t).score,
+      for (final e in goldenSongs.entries) e.key: blockScores(e.value),
+    };
+    // On near-flat random songs many breaks are as loud as the drop after
+    // them (nothing quieter exists): those must be known loud breaks,
+    // which get the filter-down so the drop still hits harder.
+    var breaks = 0, asLoud = 0;
+    final unhandled = <String>[];
+    for (final MapEntry(key: name, value: score) in songs.entries) {
+      final hi = hiScore(score);
+      for (final structure in [Structure.built, Structure.tight]) {
+        for (final amount in [KickAmount.auto, KickAmount.whole]) {
+          for (final bs in [60 / 100, 60 / 128, 60 / 174]) {
+            final o = ZaagOptions(structure: structure, amount: amount);
+            final input = chooseKickBlocks(score, amount);
+            final on = arrangeBlocks(input, score, StructureShape.of(o, bs)).on;
+            final loud = loudBreakBlocks(on, score);
+            for (final b in _breaks(on)) {
+              final span = score.sublist(b.g0, b.g1);
+              // Carved: the planner took the kicks off (not a gap in the
+              // song's own loud parts, not a "Whole song" breakdown).
+              if (!input.sublist(b.g0, b.g1).every((x) => x)) continue;
+              if (amount == KickAmount.whole && span.every((x) => x < hi - 8)) {
+                continue;
+              }
+              breaks++;
+              final mean = span.reduce((x, y) => x + y) / span.length;
+              final why = '$name $structure $amount $bs ${pattern(on)} $b';
+              expect(mean < hi - 1 || loud.contains(b), isTrue, reason: why);
+              final next = b.g1 + 1 < score.length && on[b.g1 + 1]
+                  ? (score[b.g1] + score[b.g1 + 1]) / 2
+                  : score[b.g1];
+              if (mean < next) continue;
+              asLoud++;
+              if (!loud.contains(b)) unhandled.add(why);
+            }
+          }
+        }
+      }
+    }
+    // ignore: avoid_print
+    print(
+      '$breaks carved breaks, $asLoud at least as loud as the drop after '
+      'them, ${unhandled.length} of those not a known loud break:\n'
+      '${unhandled.join('\n')}',
+    );
+    expect(breaks, greaterThan(1000));
+    expect(unhandled.length, lessThanOrEqualTo(breaks * 0.05));
+    // Ordinary and real songs: none.
+    expect(unhandled.where((u) => !u.startsWith('random')), isEmpty);
   });
 
   test('a loud plateau breaks on its quieter block, not the even split', () {
