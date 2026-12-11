@@ -1018,19 +1018,24 @@ double kickSubRatioDb(Float32List stereo, int sr) {
   for (var k = (25 / bin).floor(); k < hi; k++) {
     mx = math.max(mx, m[k]);
   }
+  // Only a real peak counts: a pitch-swept kick's skirt falls all the way
+  // through 150 Hz, and its edge bin is no partial (interpolating there
+  // runs off to a made-up pitch, or NaN).
   final lo = (150 / bin).floor() + 1;
-  var bk = lo;
+  var bk = -1;
   for (var k = lo; k < hi; k++) {
-    if (m[k] > m[bk]) bk = k;
+    if (m[k] >= m[k - 1] && m[k] >= m[k + 1] && (bk < 0 || m[k] > m[bk])) {
+      bk = k;
+    }
   }
-  if (mx <= 0 || m[bk] <= 0) return (interval: 0, db: -120);
+  if (bk < 0 || mx <= 0 || m[bk] <= 0) return (interval: 0, db: -120);
   // Parabolic interpolation on the log magnitudes: the bins are 2.7 Hz
   // apart, a third of a semitone near 150 Hz.
   final a = math.log(m[bk - 1] + 1e-12),
       c = math.log(m[bk] + 1e-12),
       d = math.log(m[bk + 1] + 1e-12);
   final den = a - 2 * c + d;
-  final delta = den < 0 ? 0.5 * (a - d) / den : 0.0;
+  final delta = den < 0 ? (0.5 * (a - d) / den).clamp(-0.5, 0.5) : 0.0;
   final midi = 12 * math.log((bk + delta) * bin / 440) / math.ln2 + 69;
   return (
     interval: ((midi - kickPc) % 12 + 12) % 12,
@@ -1047,6 +1052,7 @@ double kickSubRatioDb(Float32List stereo, int sr) {
 bool kickTopRubs(Float32List stereo, int sr, int? kickPc) {
   if (kickPc == null || stereo.length < 2 * (0.05 * sr).round()) return false;
   final t = kickTop(stereo, sr, kickPc);
+  if (!t.interval.isFinite || !t.db.isFinite) return false;
   final r = t.interval.round() % 12;
   return t.db >= -12 && (r == 1 || r == 6 || r == 11);
 }
@@ -3162,10 +3168,15 @@ ZaagPlan planKicks(
           // The dive starts on the last kick-bar line that leaves it at
           // least 2 kick beats before the gap (a whole kick bar when the
           // whole roll plays); its fall spreads over the 8ths it has.
-          final diveFrom = math.max(
+          // A short 3:2 roll has no such line: it keeps half its beats as
+          // steady kicks, so after a quiet break the dive still fades in.
+          var diveFrom = math.max(
             0.0,
             4.0 * ((playBeats - 2) / 4).floorToDouble(),
           );
+          if (diveFrom < 1e-9 && playBeats >= 4) {
+            diveFrom = (playBeats / 2).floorToDouble();
+          }
           final diveBeats = playBeats - diveFrom;
           // The falling line keeps one chord: the drop's, unless it rubs
           // against a bar the dive sounds in, then one of those bars'
@@ -3323,10 +3334,12 @@ ZaagPlan planKicks(
           // up fully right up to it.
           q += switch (buildKind) {
             // Half-time: halves, then quarters, 8ths at the very end.
+            // (A step only when a full last segment is still left after
+            // it: a short 3:2 roll still ends in 8ths.)
             BuildStyle.halfTime =>
-              f < 0.5
+              f < 0.5 && left - 2 > math.max(seg, 1) + 1e-9
                   ? 2
-                  : left > seg + 1e-9
+                  : left - 1 >= math.max(seg, 1) - 1e-9
                   ? 1
                   : 0.5,
             // Climbing notes: steady kicks, 8ths in the last bars.

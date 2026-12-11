@@ -408,6 +408,51 @@ void main() {
     expect(climbs, greaterThan(0));
   });
 
+  test('short 3:2 builds: half-time still ends in 8ths, a dive fades in on '
+      'steady kicks first', () {
+    // Rechnung at 3:2: the 4-bar dip before drop 2 gives a one-bar roll.
+    final a = rechnungSong();
+    var halves = 0, dives = 0, short = 0;
+    for (final style in ['Slowtempo', 'Uptempo', 'Rawstyle']) {
+      final o = preset(style)..ratio = TempoRatio.triplet;
+      final tp = tempoPlanFor(a.bpm, o);
+      expect(tp.kickRatio, 1.5);
+      final kBeat = a.beatSec / tp.speed / tp.kickRatio;
+      final base = planFor(a, o);
+      for (var drop = 1; drop < base.kickSections.length; drop++) {
+        for (final kind in [BuildStyle.halfTime, BuildStyle.dive]) {
+          final p = planFor(a, o, edits: buildEdit(base, drop, kind));
+          final b = buildInto(p, drop);
+          if (b == null || p.buildKinds[drop] != kind) continue;
+          // The roll's own kicks (a chops style's pickup into the drop is
+          // not part of it).
+          final hits = [
+            for (final h in hitsIn(p, b))
+              if (h.t < b.end - 1.25 * kBeat) h,
+          ];
+          if ((b.end - b.start) / kBeat < 6.5) short++;
+          final reason = '$style drop $drop $kind';
+          final n = hits.length;
+          if (kind == BuildStyle.halfTime) {
+            halves++;
+            expect(
+              hits[n - 1].t - hits[n - 2].t,
+              closeTo(kBeat / 2, 1e-6),
+              reason: reason,
+            );
+          } else {
+            dives++;
+            // Steady kicks (a kick beat apart) before the falling 8ths.
+            expect(hits[1].t - hits[0].t, closeTo(kBeat, 1e-6), reason: reason);
+          }
+        }
+      }
+    }
+    expect(halves, greaterThan(0));
+    expect(dives, greaterThan(0));
+    expect(short, greaterThan(0));
+  });
+
   test('a build whose gap is a whole song bar is as it was', () {
     // Uptempo at 160 (one kick per beat): the last drop's gap is 4 kick
     // beats, a whole song bar, so its build was on the grid already.

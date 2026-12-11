@@ -88,6 +88,41 @@ void main() {
       // Shorter than 50 ms.
       expect(kickTopRubs(Float32List(2 * 2000), 44100, 7), isFalse);
     });
+
+    test('a pitch-swept kick with no top neither crashes nor rubs', () {
+      // A sine sweeping down from f0 to fe (time constant tau), decaying
+      // over 0.5 s: its skirt falls all the way through 150 Hz.
+      Float32List swept(double f0, double fe, double tau) {
+        const sr = 44100;
+        final x = Float32List(2 * (0.8 * sr).round());
+        var ph = 0.0;
+        for (var i = 0; i < x.length ~/ 2; i++) {
+          final t = i / sr;
+          ph += 2 * math.pi * (fe + (f0 - fe) * math.exp(-t / tau)) / sr;
+          final v = math.exp(-t / 0.5) * math.sin(ph);
+          x[2 * i] = v;
+          x[2 * i + 1] = v;
+        }
+        return x;
+      }
+
+      for (final (f0, fe, tau) in [
+        (250.0, 41.0, 0.04),
+        (400.0, 55.0, 0.06),
+        (400.0, 39.0, 0.06),
+        (400.0, 41.0, 0.1),
+        (250.0, 46.0, 0.1),
+        (250.0, 49.0, 0.1),
+        (250.0, 55.0, 0.1),
+      ]) {
+        final k = swept(f0, fe, tau);
+        for (var pc = 0; pc < 12; pc++) {
+          final t = kickTop(k, 44100, pc);
+          expect(t.interval.isFinite, isTrue, reason: '$f0 $fe $tau');
+          expect(kickTopRubs(k, 44100, pc), isFalse, reason: '$f0 $fe $tau');
+        }
+      }
+    });
   });
 
   group('poolCandidates', () {
