@@ -1439,6 +1439,79 @@ List<double> blockScores(Analysis a) {
   ];
 }
 
+/// Where [p]'s kicks fall in song bar [bar], as fractions of the bar, with
+/// [perBar] kick beats per song bar (4: x1, 8: x2, 6: 3:2). The pattern
+/// runs on in kick bars of 4 kick beats; at 3:2 a kick bar spans one and a
+/// half song bars, so odd bars start half way through one.
+List<double> kickPositions(KickPattern p, int bar, int perBar) => [
+  for (var x = 0; x < perBar; x++)
+    for (final s in p.sixteenths)
+      if (s ~/ 4 == (bar * perBar + x) % 4) (x + (s % 4) / 4) / perBar,
+];
+
+// Groove cells, in 16ths of one kick bar (0-15), or of two (0-31). Each
+// starts on the 1 and leaves at least an 8th between kicks.
+const _syncCells = [
+  [0, 4, 8, 14],
+  [0, 6, 8, 12],
+  [0, 4, 10, 12],
+  [0, 6, 12],
+  [0, 4, 8, 11, 14],
+];
+const _brokenCells = [
+  [0, 10, 16, 26],
+  [0, 6, 10, 16, 22, 28],
+  [0, 10, 16, 19, 26],
+  [0, 6, 16, 22, 26],
+];
+const _hemiola = [0, 6, 12, 18, 24, 28]; // 3+3+3+3+2+2 eighths
+
+/// The kick 16ths (0-15) of kick bar [kickBar] for groove [g], or null:
+/// play the bar's normal groove. [bar]: the song bar in the part; [m]: kick
+/// bars per song bar (1 or 2); [anchor]: a bar that stays plain (a phrase's
+/// first bar, a phrase end, a stop, the fake drop, the part's last bar);
+/// [phrase]: the phrase in the part; [start]: the part's dice offset.
+/// Half-time, dembow and bounce already syncopate: they keep their own.
+List<int>? grooveCell(
+  Groove g,
+  KickPattern base, {
+  required int bar,
+  required int kickBar,
+  required int m,
+  required bool anchor,
+  required int phrase,
+  required int start,
+}) {
+  if (g == Groove.onBeat || anchor) return null;
+  if (base != KickPattern.straight &&
+      base != KickPattern.gallop &&
+      base != KickPattern.roll) {
+    return null;
+  }
+  List<int> half(List<int> cell, int h) => [
+    for (final s in cell)
+      if (s ~/ 16 == h) s % 16,
+  ];
+  switch (g) {
+    case Groove.onBeat:
+      return null;
+    case Groove.syncopated:
+      // Every other bar, so the groove comes home on the 1 in between.
+      return bar.isOdd ? _syncCells[(start + phrase) % _syncCells.length] : null;
+    case Groove.broken:
+      // A 2-bar cell, a new one each phrase (never the same twice in a row).
+      return half(
+        _brokenCells[(start + phrase) % _brokenCells.length],
+        (kickBar - m) % 2,
+      );
+    case Groove.threeOverFour:
+      // Threes across bars 1-2 of each 4, resolving on bar 3.
+      final r = bar % 4;
+      if (r != 1 && r != 2) return null;
+      return half(_hemiola, (kickBar - m * (bar - r + 1)) % 2);
+  }
+}
+
 /// [kicksPerBeat]: kick beats per song beat ([TempoPlan.kickRatio]; only
 /// whole numbers for now). [styleLib]: the styles a part may be switched
 /// to in the editor, by name (see [presetLibrary]); not used yet.
@@ -2031,21 +2104,19 @@ ZaagPlan planKicks(
     // Kicks bar by bar, with variation: riffs (the kick jumps to the fifth
     // or the octave on some beats, as repeating 4-bar riffs), groove
     // switches every 8 bars and fills at the end of phrases.
-    final step = 1 / (4 * k); // one kick beat, as a fraction of a bar
-    List<double> groove(KickPattern p) => [
-      for (var j = 0; j < k; j++)
-        for (final s in p.sixteenths) (j + s / 16) / k,
-    ];
-    final mainGroove = groove(o.pattern);
-    final altGroove = switch (o.pattern) {
-      KickPattern.straight => groove(KickPattern.gallop),
-      KickPattern.gallop => groove(KickPattern.straight),
-      _ => mainGroove,
+    final perBar = (4 * k).round(); // kick beats per song bar
+    final step = 1 / perBar; // one kick beat, as a fraction of a bar
+    List<double> mainGroove(int bar) => kickPositions(o.pattern, bar, perBar);
+    List<double> altGroove(int bar) => switch (o.pattern) {
+      KickPattern.straight => kickPositions(KickPattern.gallop, bar, perBar),
+      KickPattern.gallop => kickPositions(KickPattern.straight, bar, perBar),
+      _ => mainGroove(bar),
     };
     // Off-beat push: the 2nd and 4th kick beats land half a beat late.
-    final pushGroove = [
-      for (final p in mainGroove)
-        ((p * 4 * k).floor() % 2 == 1 && (p * 4 * k) % 1 == 0)
+    List<double> pushGroove(int bar) => [
+      for (final p in mainGroove(bar))
+        ((bar * perBar + (p * perBar).floor()) % 2 == 1 &&
+                (p * perBar) % 1 == 0)
             ? p + step / 2
             : p,
     ];
@@ -2107,14 +2178,27 @@ ZaagPlan planKicks(
       },
       Variation.wild => roll(4) == 0 ? null : riffs[roll(riffs.length)],
     };
+    // Off the 1:1 grid (see [Groove]): only at one or two kicks per beat
+    // (3:2 is off the grid already) and on patterns that play the beats.
+    final m = perBar ~/ 4; // kick bars per song bar
+    final grooved =
+        o.groove != Groove.onBeat &&
+        (perBar == 4 || perBar == 8) &&
+        (o.pattern == KickPattern.straight ||
+            o.pattern == KickPattern.gallop ||
+            rolling);
+    // The part's groove dice, read without taking a draw: a groove change
+    // never reshuffles the part's riffs or fills.
+    final grooveStart = grooved ? ((seed >> 8) ^ (seed >> 19)) % 5 : 0;
     List<double> grooveFor(int bar) => switch (o.variation) {
-      _ when rolling => mainGroove,
-      Variation.subtle => mainGroove,
-      Variation.lively => (bar ~/ 8).isOdd ? altGroove : mainGroove,
+      _ when rolling => mainGroove(bar),
+      Variation.subtle => mainGroove(bar),
+      Variation.lively => (bar ~/ 8).isOdd ? altGroove(bar) : mainGroove(bar),
       Variation.wild => switch ((bar ~/ 4 + si) % 3) {
-        0 => mainGroove,
-        1 => altGroove,
-        _ => pushGroove,
+        0 => mainGroove(bar),
+        1 => altGroove(bar),
+        // A groove already moves the kicks: the push would stack on it.
+        _ => grooved ? mainGroove(bar) : pushGroove(bar),
       },
     };
     final phraseLen = o.fills == Fills.lots || o.variation == Variation.wild
@@ -2128,10 +2212,7 @@ ZaagPlan planKicks(
       final barBeat = b0 + bar * 4;
       if (beatTime(barBeat.toDouble()) >= sec.end - kb * 0.5) break;
       final lastBar = beatTime(barBeat + 4.0) >= sec.end - kb * 0.5;
-      final base = grooveFor(bar);
-      var pos = base;
-      var extraGain = <double, double>{};
-      var extraRise = <double, int>{};
+      var base = grooveFor(bar);
       // A bar ending in a stop plays its groove up to the stop, no fill.
       // (A chop hole only covers beats 2-3: the bar still gets its fill,
       // and the fill's kicks inside the hole drop out, so it comes in
@@ -2140,6 +2221,47 @@ ZaagPlan planKicks(
           mainO.pauses != Pauses.off &&
           (((bar + 1) % stopEvery == 0 && !chops) ||
               (si == 0 && fakeEnd != null && bar == fakeBars - 1));
+      // The groove's cell per kick bar (null: the bar's own groove). Bars
+      // that hold the part together stay plain, so drops, stops, builds
+      // and fills line up as without a groove.
+      List<List<int>?>? cells;
+      if (grooved) {
+        final anchor =
+            bar % phraseLen == 0 ||
+            bar % phraseLen == phraseLen - 1 ||
+            lastBar ||
+            stopHere ||
+            (si == 0 && fakeEnd != null && bar < fakeBars);
+        final c = [
+          for (var j = 0; j < m; j++)
+            grooveCell(
+              o.groove,
+              o.pattern,
+              bar: bar,
+              kickBar: bar * m + j,
+              m: m,
+              anchor: anchor,
+              phrase: bar ~/ phraseLen,
+              start: grooveStart,
+            ),
+        ];
+        if (c.any((x) => x != null)) cells = c;
+      }
+      // Rolling keeps every 16th (the cell picks the whole kicks); other
+      // patterns play the cell instead of the bar's kicks.
+      if (cells != null && !rolling) {
+        base = [
+          for (var j = 0; j < m; j++)
+            if (cells[j] case final cell?)
+              for (final s in cell) (j + s / 16) / m
+            else
+              for (final p in base)
+                if (p * m >= j - 1e-9 && p * m < j + 1 - 1e-9) p,
+        ];
+      }
+      var pos = base;
+      var extraGain = <double, double>{};
+      var extraRise = <double, int>{};
       if (o.fills != Fills.off &&
           !lastBar &&
           !stopHere &&
@@ -2250,20 +2372,31 @@ ZaagPlan planKicks(
         // would fall outside it).
         final riffStep = riff == null
             ? 0
-            : keyRise(chord, riff[(p * 4 * k + 1e-6).floor() % 4]);
+            : keyRise(
+                chord,
+                riff[(bar * perBar + (p * perBar + 1e-6).floor()) % 4],
+              );
         final fake = fakeEnd != null && si == 0 && t < fakeEnd - 1e-6;
         // Rolling: the 16th inside the kick beat sets accent and note.
-        final s16 = ((p * 4 * k) % 1 * 4).round() % 4;
-        final onGrid = ((p * 16 * k) - (p * 16 * k).round()).abs() < 1e-6;
+        final s16 = ((p * perBar) % 1 * 4).round() % 4;
+        final onGrid =
+            ((p * 4 * perBar) - (p * 4 * perBar).round()).abs() < 1e-6;
         final rollNote = rolling && onGrid && !extraRise.containsKey(p);
+        // The groove cell over this 16th: a kick of the cell is a whole
+        // kick; one off the kick beat plays a little softer.
+        final j = cells == null ? 0 : (p * m + 1e-9).floor().clamp(0, m - 1);
+        final cell = cells?[j];
+        final inCell =
+            cell != null && cell.contains(((p * m - j) * 16).round());
+        final offCell = inCell && ((p * m - j) * 16).round() % 4 != 0;
         // Inside a running roll (the 16th before plays too), between the
-        // beats: the kick's dark tone without its click, not ducking. A hit
-        // after a gap keeps its whole kick.
-        final prev = p - 1 / (16 * k);
+        // beats (or off the groove's kicks): the kick's dark tone without
+        // its click, not ducking. A hit after a gap keeps its whole kick.
+        final prev = p - 1 / (4 * perBar);
         final between =
             rolling &&
             onGrid &&
-            s16 != 0 &&
+            (cell == null ? s16 != 0 : !inCell) &&
             pos.any((q) => (q - prev).abs() < 1e-9);
         var rise =
             (extraRise[p] == null ? null : keyRise(chord, extraRise[p]!)) ??
@@ -2278,11 +2411,20 @@ ZaagPlan planKicks(
         hits.add(
           KickHit(
             t,
-            (extraGain[p] ?? (rolling && onGrid ? rollGains[s16] : 1.0)) *
+            (extraGain[p] ??
+                    (offCell
+                        ? 0.92
+                        : inCell
+                        ? 1.0
+                        : rolling && onGrid
+                        ? rollGains[s16]
+                        : 1.0)) *
                 level *
                 (fake ? 0.8 : 1.0),
             0,
-            !rolling ? o.sidechain : (between ? 0 : o.sidechain * 0.6),
+            !rolling
+                ? (offCell ? o.sidechain * 0.8 : o.sidechain)
+                : (between ? 0 : o.sidechain * 0.6),
             bank: mapBank(bank),
             step: chord,
             rise: rise,
