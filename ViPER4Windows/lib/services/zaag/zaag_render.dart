@@ -1121,9 +1121,18 @@ class ZaagPlan {
   final bool introForced;
   final double? fakeEnd;
 
-  /// The build into each drop that has one, in order: the kind it got
-  /// (see [BuildStyle]; [BuildStyle.none] where a drop has no build).
+  /// The build into each drop, in order: the kind it got (see
+  /// [BuildStyle]; [BuildStyle.none] where a drop has no build).
   final List<BuildStyle> buildKinds;
+
+  /// The start of the drop each [buildKinds] entry is for (whether or not
+  /// [dropTimes] lists it, and whether or not it has a build).
+  final List<double> buildDrops;
+
+  /// The editor's per-part kick level: dB on the kick track from [start]
+  /// to [end] (seconds), put on after the mix has measured the kicks (see
+  /// [applyPartKickDb]).
+  final List<({double start, double end, double db})> partKickDb;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -1143,7 +1152,32 @@ class ZaagPlan {
     this.introForced = false,
     this.fakeEnd,
     this.buildKinds = const [],
+    this.buildDrops = const [],
+    this.partKickDb = const [],
   });
+}
+
+/// Puts the editor's per-part kick levels ([ZaagPlan.partKickDb]) on the
+/// interleaved stereo [track], with 5 ms ramps before each span's edges
+/// (each kick's attack stays whole).
+void applyPartKickDb(
+  Float32List track,
+  int sr,
+  List<({double start, double end, double db})> spans,
+) {
+  final frames = track.length ~/ 2;
+  final ramp = math.max(1, (0.005 * sr).round());
+  for (final s in spans) {
+    final g = math.pow(10, s.db / 20).toDouble();
+    final a = (s.start * sr).round(), b = (s.end * sr).round();
+    for (var i = math.max(0, a - ramp); i < math.min(frames, b); i++) {
+      final up = ((i - (a - ramp)) / ramp).clamp(0.0, 1.0);
+      final down = ((b - i) / ramp).clamp(0.0, 1.0);
+      final x = 1 + (g - 1) * math.min(up, down);
+      track[2 * i] *= x;
+      track[2 * i + 1] *= x;
+    }
+  }
 }
 
 /// Which 4-bar blocks get kicks, from their scores (dB, higher = more
@@ -1893,7 +1927,15 @@ ZaagPlan planKicks(
             so = ZaagOptions.fromJson(lib.toJson());
           }
         }
-        final own = identical(so, o);
+        // A part on the main's kick tempo (the main style itself, or a copy
+        // of it such as a switch-up part) plays the main's ratio, 3:2
+        // included; another style one or two kicks per beat by its own
+        // kick tempo.
+        final sameTempo =
+            identical(so, o) ||
+            (so.targetBpm == o.targetBpm &&
+                so.ratio == o.ratio &&
+                so.feel == o.feel);
         if (r.pattern != null || r.fills != null || r.groove != null) {
           so = ZaagOptions.fromJson(so.toJson())
             ..pattern = r.pattern ?? so.pattern
@@ -1902,12 +1944,13 @@ ZaagPlan planKicks(
         }
         return (
           o: so,
-          // The main style's ratio; another style one or two kicks per beat
-          // by its own kick tempo.
-          k: own ? kpb : (so.targetBpm / a.bpm >= 1.5 ? 2.0 : 1.0),
-          level: math
-              .pow(10, (so.kickDb - o.kickDb + r.kickDb) / 20)
-              .toDouble(),
+          k: sameTempo ? kpb : (so.targetBpm / a.bpm >= 1.5 ? 2.0 : 1.0),
+          // The style's level against the main's. The editor's per-part
+          // level is not in the hits: renderZaag puts it on the part's span
+          // of the kick track after measuring it (see
+          // [ZaagPlan.partKickDb]), so the mix doesn't undo it or spread it
+          // over the other parts.
+          level: math.pow(10, (so.kickDb - o.kickDb) / 20).toDouble(),
           edit: r,
           first: first,
         );
@@ -1949,8 +1992,11 @@ ZaagPlan planKicks(
   final fakeBars = blockSec <= 7 ? 4 : 2;
   double? fakeEnd; // end of the fake drop (its kicks play without low end)
   final buildKinds = <BuildStyle>[];
+  final buildDrops = <double>[]; // the drop each buildKinds entry is for
+  final partHits = <int>[]; // index of each part's first hit in [hits]
   final baseSeed = seed;
   for (var si = 0; si < sections.length; si++) {
+    partHits.add(hits.length);
     final run = runs[si];
     final level = run.level;
     final k = run.k;
@@ -1986,9 +2032,11 @@ ZaagPlan planKicks(
         }
       }
       // The build picked in the editor: none, a short or long roll, or a
-      // kind (auto: the planner's own, below).
+      // kind (auto: the planner's own, below). The style's Builds switch
+      // only decides Auto: a build picked in the editor plays anyway.
       final want = r.build;
-      final doBuild = o.builds && want != BuildStyle.none;
+      final doBuild =
+          want != BuildStyle.none && (want != BuildStyle.auto || o.builds);
       if (want == BuildStyle.short) rollBars = 2;
       if (want == BuildStyle.long) {
         for (final l in const [8, 4]) {
@@ -2064,6 +2112,7 @@ ZaagPlan planKicks(
               _ => want,
             };
       buildKinds.add(buildKind);
+      buildDrops.add(sec.start);
       if (doBuild) {
         final allow32 = kb / 8 >= 0.045;
         final target = chordStep(barOfBeat(b0.toDouble()));
@@ -2121,16 +2170,34 @@ ZaagPlan planKicks(
                 );
               } else {
                 final u = q / math.max(1, rollBeats - diveBeats);
+                // After a very quiet break the steady kicks fade in like a
+                // soft roll's (quiet, low-passed, full-bodied), up to the
+                // loud ramp's end, and the dive takes over from there.
+                final double g, hp, lp;
+                if (soft) {
+                  g = 0.15 + 0.55 * math.pow(u, 1.4).toDouble();
+                  hp = u < 0.4
+                      ? 0
+                      : 30 * math.pow(120 / 30, (u - 0.4) / 0.6).toDouble();
+                  final open = 250 * math.pow(80, math.pow(u, 1.6)).toDouble();
+                  lp = toneLp > 0
+                      ? math.min(open, toneLp)
+                      : (open >= 16000 ? 0 : open);
+                } else {
+                  g = 0.45 + 0.25 * u;
+                  hp = 120;
+                  lp = toneLp;
+                }
                 hits.add(
                   KickHit(
                     t,
-                    (0.45 + 0.25 * u) * level,
+                    g * level,
                     0,
                     o.sidechain * 0.5,
                     bank: mapBank(dropBank),
                     step: s,
-                    hp: 120,
-                    lp: toneLp,
+                    hp: hp,
+                    lp: lp,
                   ),
                 );
               }
@@ -2303,14 +2370,17 @@ ZaagPlan planKicks(
         }
       }
     } else if (drops.contains(sec.start) &&
-        (!o.builds || r.build == BuildStyle.none)) {
+        (r.build == BuildStyle.none ||
+            (!o.builds && r.build == BuildStyle.auto))) {
       buildKinds.add(BuildStyle.none);
+      buildDrops.add(sec.start);
     } else if (drops.contains(sec.start)) {
       // Roll over the 8 kicks before the drop: 4 straight, then 8ths,
       // 16ths, and a short stop (the drop stop) right before the drop.
       // The roll climbs up to the drop's note. (Only the editor's "No
       // build" changes it.)
       buildKinds.add(BuildStyle.roll);
+      buildDrops.add(sec.start);
       const pattern = <double>[
         0, 1, 2, 3, //
         4, 4.5, 5, 5.5, //
@@ -2729,6 +2799,20 @@ ZaagPlan planKicks(
       }
     }
   }
+  // Where each part's kicks start: its first hit (the build into it, if
+  // any), else its start.
+  final partFrom = [
+    for (var si = 0; si < sections.length; si++)
+      [
+        sections[si].start,
+        for (
+          var h = partHits[si];
+          h < (si + 1 < sections.length ? partHits[si + 1] : hits.length);
+          h++
+        )
+          hits[h].t,
+      ].reduce(math.min),
+  ];
   // Stops: the kicks drop out for a beat or two (the song plays on) at
   // phrase ends inside the drops (every 8 or 16 bars, 4 or 8 with "Lots";
   // the longer stop on 16-bar boundaries) and at the end of each drop,
@@ -2910,6 +2994,18 @@ ZaagPlan planKicks(
     introForced: arr.introForced,
     fakeEnd: fakeEnd,
     buildKinds: buildKinds,
+    buildDrops: buildDrops,
+    // Each kick rings until the next one, so a part's sound lasts from its
+    // first kick to the next part's.
+    partKickDb: [
+      for (var si = 0; si < sections.length; si++)
+        if (runs[si].edit.kickDb != 0)
+          (
+            start: partFrom[si],
+            end: si + 1 < sections.length ? partFrom[si + 1] : a.duration,
+            db: runs[si].edit.kickDb.toDouble(),
+          ),
+    ],
   );
 }
 
@@ -4097,6 +4193,10 @@ RenderStats renderZaag(
             ) -
             _spansDb(music, bassOn, bassBand, mid: true, pre: settle)
       : 0.0;
+  // The editor's per-part kick levels go on only now: the level match and
+  // the rules above measured the kicks without them, so a part turned up
+  // or down moves by just that and the other parts stay as they were.
+  applyPartKickDb(kickTrack, sr, plan.partKickDb);
   for (var i = 0; i < music.length; i++) {
     music[i] += kickTrack[i] * kickGain;
   }

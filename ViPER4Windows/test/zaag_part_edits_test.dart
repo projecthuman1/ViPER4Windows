@@ -1,6 +1,9 @@
 // The editor's per-part changes as the planner plays them: a part's own
 // style, kick level, the build into it and "new idea" dice. Each change
 // stays inside its part.
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
@@ -167,22 +170,84 @@ void main() {
     });
   });
 
-  test('kick level +6 dB on drop 1 doubles its kicks only', () {
+  test('kick level +6 dB on drop 1: the hits stay, the part gets a span', () {
     final o = preset('Uptempo');
     final base = plan(g, o);
+    expect(base.partKickDb, isEmpty);
     final p = plan(g, o, edits: editDrop(base, 0, const BlockEdit(kickDb: 6)));
-    expect(p.hits.length, base.hits.length);
-    final from = leadIn(base, 0), to = base.kickSections[0].end;
-    for (var i = 0; i < p.hits.length; i++) {
-      final h = p.hits[i], b = base.hits[i];
-      expect(h.t, b.t);
-      final inPart = b.t >= from - 1e-6 && b.t < to;
-      expect(
-        h.gain / b.gain,
-        closeTo(inPart ? 1.995 : 1.0, inPart ? 0.02 : 1e-9),
-        reason: 'hit at ${b.t}',
-      );
+    // The level is not in the hits (the mix would measure it and undo it
+    // over every part), but on the part's span of the kick track.
+    expect(
+      [for (final h in p.hits) hitKey(h)],
+      [for (final h in base.hits) hitKey(h)],
+    );
+    expect(p.partKickDb.length, 1);
+    final s = p.partKickDb.single;
+    expect(s.db, 6);
+    // From the part's first kick (its build) to the next part's first.
+    final first = base.hits.firstWhere((h) => h.t >= leadIn(base, 0) - 1e-6);
+    expect(s.start, closeTo(first.t, 1e-9));
+    final next = base.hits.firstWhere((h) => h.t >= leadIn(base, 1) - 1e-6);
+    expect(s.end, closeTo(next.t, 1e-9));
+    expect(s.end, greaterThanOrEqualTo(base.kickSections[0].end - 1e-6));
+  });
+
+  test('per-part level: 5 ms ramps before the edges, exact inside', () {
+    const sr = 1000;
+    final x = Float32List(2 * 3 * sr)..fillRange(0, 2 * 3 * sr, 1);
+    applyPartKickDb(x, sr, const [(start: 1.0, end: 2.0, db: 6.0)]);
+    final g = math.pow(10, 6 / 20);
+    expect(x[2 * 994], 1); // before the ramp
+    expect(x[2 * 997], inExclusiveRange(1, g)); // ramping up
+    expect(x[2 * 1000], closeTo(g, 1e-6)); // the part's first kick: whole
+    expect(x[2 * 1500 + 1], closeTo(g, 1e-6));
+    expect(x[2 * 1997], inExclusiveRange(1, g)); // ramping down
+    expect(x[2 * 2000], 1); // the next part's first kick: untouched
+  });
+
+  test('per-part level: the mix measures the kicks without it', () {
+    // Three drops; drop 2 turned up 6 dB. The level match and the rules
+    // see the same kicks as without the change, so they move nothing
+    // (they used to pull every drop down to make up for it).
+    final a = steadySong(160, [
+      ...List.filled(8, -30.0),
+      for (var d = 0; d < 3; d++) ...[
+        ...List.filled(16, -12.0),
+        ...List.filled(8, -26.0),
+      ],
+    ]);
+    const sr = 8000;
+    final frames = (a.duration * sr).round();
+    final rnd = math.Random(3);
+    final music = Float32List(2 * frames);
+    for (var i = 0; i < frames; i++) {
+      music[2 * i] = music[2 * i + 1] =
+          0.2 * (rnd.nextDouble() * 2 - 1) +
+          0.3 * math.sin(2 * math.pi * 50 * i / sr);
     }
+    final kick = Float32List(2 * (0.3 * sr).round());
+    for (var i = 0; i < kick.length ~/ 2; i++) {
+      final t = i / sr;
+      kick[2 * i] = kick[2 * i + 1] =
+          math.exp(-t * 9) * math.sin(2 * math.pi * 55 * t) +
+          0.6 * math.exp(-t * 30) * math.sin(2 * math.pi * 1500 * t);
+    }
+    final o = preset('Uptempo');
+    final base = plan(a, o, k: 1);
+    expect(drops(base).length, 3);
+    final up = plan(
+      a,
+      o,
+      k: 1,
+      edits: editDrop(base, 1, const BlockEdit(kickDb: 6)),
+    );
+    RenderStats render(ZaagPlan p) =>
+        renderZaag(Float32List.fromList(music), sr, p, (_) => kick, o);
+    final s0 = render(base), s1 = render(up);
+    expect(s1.kickTrackDb, closeTo(s0.kickTrackDb, 1e-9));
+    expect(s1.rawHitK, closeTo(s0.rawHitK, 1e-9));
+    expect(s1.kickCorrDb, closeTo(s0.kickCorrDb, 1e-9));
+    expect(s1.carveDb, closeTo(s0.carveDb, 1e-9));
   });
 
   group('the build into a drop', () {

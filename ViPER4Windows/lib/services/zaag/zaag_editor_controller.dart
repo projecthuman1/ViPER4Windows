@@ -462,19 +462,12 @@ class ZaagEditorController extends ChangeNotifier {
   BuildStyle? get autoBuild {
     final p = _dropRun;
     final kinds = plan.buildKinds;
-    if (p == null || kinds.isEmpty) return null;
+    final at = plan.buildDrops;
+    if (p == null || kinds.isEmpty || kinds.length != at.length) return null;
     final t = blockStart(p.from);
     final tol = 8 * a.beatSec; // half a block
-    // One kind per drop, or one per build: whichever the list matches.
-    if (kinds.length == plan.dropTimes.length) {
-      for (var i = 0; i < kinds.length; i++) {
-        if ((plan.dropTimes[i] - t).abs() < tol) return kinds[i];
-      }
-    }
-    if (kinds.length == plan.builds.length) {
-      for (var i = 0; i < kinds.length; i++) {
-        if ((plan.builds[i].end - t).abs() < tol) return kinds[i];
-      }
+    for (var i = 0; i < kinds.length; i++) {
+      if ((at[i] - t).abs() < tol) return kinds[i];
     }
     return null;
   }

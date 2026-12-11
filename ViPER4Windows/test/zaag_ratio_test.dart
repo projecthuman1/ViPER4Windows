@@ -259,6 +259,47 @@ void main() {
       }
     });
 
+    test('switch-up parts keep the 3:2 kick tempo', () {
+      // 150 BPM kicks on the 100 BPM song: target over song tempo is 1.5,
+      // which used to snap every switch-up part to x2 (200 BPM kicks).
+      final o = preset('Switch-up')
+        ..targetBpm = 150
+        ..ratio = TempoRatio.triplet;
+      for (var take = 0; take <= 2; take++) {
+        final plan = planKicks(
+          a,
+          k,
+          o,
+          mix: switchUpStyles(o, take),
+          take: take,
+        );
+        expect(plan.kickSections.length, greaterThanOrEqualTo(2));
+        for (final s in plan.kickSections) {
+          // The most common step between the kicks that duck: a kick beat,
+          // or an 8th or 16th of one (rolling kicks).
+          final on = [
+            for (final h in plan.hits)
+              if (h.duck > 0 && h.t >= s.start - 1e-6 && h.t < s.end) h.t,
+          ];
+          final steps = <int, int>{};
+          for (var i = 1; i < on.length; i++) {
+            final key = ((on[i] - on[i - 1]) * 1000).round();
+            steps[key] = (steps[key] ?? 0) + 1;
+          }
+          final common = steps.entries
+              .reduce((x, y) => y.value > x.value ? y : x)
+              .key;
+          expect(
+            common,
+            isIn([
+              for (final d in [1, 2, 4]) (kb * 1000 / d).round(),
+            ]),
+            reason: 'take $take, part at ${s.start}',
+          );
+        }
+      }
+    });
+
     test('render: no clipping on a 3:2 plan', () {
       const sr = 44100;
       final short = steadySong(100, bars.sublist(0, 56));

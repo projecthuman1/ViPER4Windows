@@ -152,9 +152,7 @@ void main() {
       for (final s in goldenSongs.entries)
         for (final p in zaagPresets)
           for (var t = 0; t <= 3; t++)
-            '${s.key}|${p.name}|$t': fnv64(
-              planKey(goldenPlan(s.value, p, t)),
-            ),
+            '${s.key}|${p.name}|$t': fnv64(planKey(goldenPlan(s.value, p, t))),
     };
     if (Platform.environment['ZAAG_GOLDEN_UPDATE'] == '1') {
       final b = StringBuffer('const _golden = <String, String>{\n');
@@ -201,13 +199,13 @@ const _golden = <String, String>{
   'G|Oldschool hardcore|2': '0b9d01560624595f',
   'G|Oldschool hardcore|3': '4acfb8d90419a876',
   'G|Terror|0': 'c8ff6a1c8fb1e795',
-  'G|Terror|1': '5ab4b8be22833c49',
-  'G|Terror|2': 'd57fd9d5557113db',
-  'G|Terror|3': '2aa9de36a8ee670e',
+  'G|Terror|1': '4be5fc7a75d7a89f',
+  'G|Terror|2': '045d5c93c0fce9bc',
+  'G|Terror|3': 'bfe9a4996ac16ba4',
   'G|Switch-up|0': '4d6d4647d0c84c37',
-  'G|Switch-up|1': 'fc7a8221d3f3e2ce',
-  'G|Switch-up|2': 'b6b1672855d9b383',
-  'G|Switch-up|3': '4442061087b8f94e',
+  'G|Switch-up|1': '98a977ea68f8d86b',
+  'G|Switch-up|2': '9cd089847d08cd80',
+  'G|Switch-up|3': '1cb0c1518526aa11',
   'G|Slowtempo|0': 'c6b6cb0a8fdf781c',
   'G|Slowtempo|1': 'f448679b430777af',
   'G|Slowtempo|2': 'd09da5738555146c',

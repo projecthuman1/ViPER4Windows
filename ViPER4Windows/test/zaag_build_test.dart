@@ -255,6 +255,82 @@ void main() {
     // The intro's own fade stays the first part's only.
     expect(quiet.levels.where((g) => g.start == 0).length, 1);
   });
+
+  test('a dive after a very quiet break fades in too', () {
+    final o = preset('Terror')..amount = KickAmount.drops;
+    ZaagPlan dive(double breakDb) {
+      final a = fourDrops(breakDb: breakDb);
+      final base = planKicks(a, 1, o);
+      final p = planKicks(a, 1, o, edits: buildEdit(base, 1, BuildStyle.dive));
+      expect(p.buildKinds[1], BuildStyle.dive);
+      return p;
+    }
+
+    final quiet = dive(-24);
+    final q = hitsIn(quiet, buildInto(quiet, 1)!);
+    expect(q.first.gain, lessThanOrEqualTo(0.2));
+    expect(q.first.lp, greaterThan(0));
+    expect(q.first.hp, 0);
+    // The steady kicks rise to the loud ramp's end, then the dive.
+    final steady = q.takeWhile((h) => h.gain < 0.85).toList();
+    expect(steady.length, greaterThanOrEqualTo(4));
+    expect(steady.last.gain, inInclusiveRange(0.5, 0.7));
+    for (var i = 1; i < steady.length; i++) {
+      expect(steady[i].gain, greaterThanOrEqualTo(steady[i - 1].gain));
+    }
+    // Out of a playing break it jumps in as before.
+    final loud = dive(-14);
+    final l = hitsIn(loud, buildInto(loud, 1)!);
+    expect(l.first.gain, closeTo(0.45, 1e-9));
+    expect(l.first.hp, 120);
+  });
+
+  test('a build picked in the editor plays with Builds off', () {
+    for (final structure in [Structure.built, Structure.off]) {
+      final o = preset('Uptempo')
+        ..builds = false
+        ..structure = structure;
+      final a = fourDrops();
+      final base = planKicks(a, 1, o, take: 1);
+      expect(base.buildKinds, everyElement(BuildStyle.none));
+      final pick = structure == Structure.off
+          ? BuildStyle.roll
+          : BuildStyle.climb;
+      final p = planKicks(a, 1, o, take: 1, edits: buildEdit(base, 1, pick));
+      expect(p.buildKinds[1], pick, reason: structure.name);
+      // Auto still follows the switch.
+      expect(p.buildKinds[2], BuildStyle.none, reason: structure.name);
+      if (structure == Structure.built) {
+        expect(buildInto(p, 1), isNotNull);
+        expect(buildInto(p, 2), isNull);
+      } else {
+        final d = p.kickSections[1].start;
+        expect(
+          p.hits.where((h) => h.t < d - 1e-6 && h.t > d - 8 * p.kickBeat),
+          isNotEmpty,
+          reason: 'the roll into drop 2',
+        );
+      }
+    }
+  });
+
+  test('every build kind names the drop it is for', () {
+    final a = fourDrops();
+    for (final dropStops in [true, false]) {
+      final o = preset('Uptempo')..dropStops = dropStops;
+      final base = planKicks(a, 1, o, take: 1);
+      final p = planKicks(
+        a,
+        1,
+        o,
+        take: 1,
+        edits: buildEdit(base, 1, BuildStyle.none),
+      );
+      expect(p.buildDrops, [for (final s in p.kickSections) s.start]);
+      expect(p.buildKinds.length, p.buildDrops.length);
+      expect(p.buildKinds[1], BuildStyle.none);
+    }
+  });
 }
 
 const _firstBuilds = <String, String>{

@@ -641,6 +641,23 @@ void main() {
       c.dispose();
     });
 
+    test('the planner\'s build shows with drop stops off and a drop '
+        'without a build', () {
+      z.options.dropStops = false;
+      final c = ZaagEditorController(z);
+      final drops = c.parts.where((p) => p.kicks).toList();
+      expect(drops.length, 2);
+      c.selectPartAt(drops[0].from);
+      c.setBuild(BuildStyle.none);
+      expect(c.plan.dropTimes, isEmpty);
+      expect(c.plan.builds.length, c.plan.buildKinds.length - 1);
+      expect(c.autoBuild, BuildStyle.none);
+      c.selectPartAt(drops[1].from);
+      expect(c.autoBuild, isNotNull);
+      expect(c.autoBuild, isNot(BuildStyle.none));
+      c.dispose();
+    });
+
     test('a new idea for a drop', () {
       final c = ZaagEditorController(z);
       final d1 = c.parts.firstWhere((p) => p.kicks);
