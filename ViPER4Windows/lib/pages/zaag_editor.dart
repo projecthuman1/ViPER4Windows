@@ -1453,6 +1453,12 @@ class _ZaagEditorState extends State<ZaagEditor>
         _enumItems(Groove.values, (g) => g.label),
         (i) => c.setPartGroove(i < 0 ? null : Groove.values[i]),
       ),
+      _partCombo<int>(
+        'Percussion',
+        run.perc?.index ?? -1,
+        _enumItems(Percussion.values, (p) => p.label),
+        (i) => c.setPartPerc(i < 0 ? null : Percussion.values[i]),
+      ),
       Row(
         children: [
           const SizedBox(
@@ -1499,6 +1505,7 @@ class _ZaagEditorState extends State<ZaagEditor>
                     run.pattern == null &&
                     run.fills == null &&
                     run.groove == null &&
+                    run.perc == null &&
                     db == 0
                 ? null
                 : c.resetPartSound,

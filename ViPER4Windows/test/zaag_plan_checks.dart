@@ -3,10 +3,12 @@
 // Rechnung regression song, plans as the app makes them, the golden plan
 // key, and temp folders that clean up after themselves.
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -155,7 +157,106 @@ String planKey(ZaagPlan p) {
     ..write('\nend ${p.endTime == null ? '-' : r(p.endTime!, 1e-4)}')
     ..write(' fake ${p.fakeEnd == null ? '-' : r(p.fakeEnd!, 1e-4)}')
     ..write(' banks ${p.banks}');
+  // The percussion layer only when there is one (plans without it keep
+  // their keys).
+  if (p.perc.isNotEmpty) {
+    b.write('\nperc');
+    for (final h in p.perc) {
+      b.write(
+        ' ${r(h.t, 1e-4)}|${h.voice.index}|${r(h.gain, 0.01)}|${h.variant}'
+        '|${r(h.pitchHz, 0.1)}|${r(h.maxLen, 0.001)}',
+      );
+    }
+  }
   return b.toString();
+}
+
+/// The percussion layer's invariants: sorted and finite; never within
+/// 20 ms of a kick; nothing in a silent gap (a pause that cuts the music, a
+/// breath) or after the end; in the kick parts, or a snare-only lead-in of
+/// at most [maxLeadBars] bars (the intro, a break tease) that stays out of
+/// the bar right before the drop's lead-in. Returns how many hits it
+/// checked.
+int expectPercSane(ZaagPlan p, String why, {int maxLeadBars = 8}) {
+  final hits = p.perc;
+  for (var i = 0; i < hits.length; i++) {
+    final h = hits[i];
+    final at = '$why: ${h.voice.name} at ${h.t.toStringAsFixed(3)}';
+    expect(
+      h.t.isFinite && h.gain.isFinite && h.maxLen.isFinite,
+      isTrue,
+      reason: at,
+    );
+    expect(h.gain, greaterThan(0), reason: at);
+    expect(h.maxLen, inInclusiveRange(0, 0.25), reason: at);
+    if (i > 0) expect(h.t, greaterThanOrEqualTo(hits[i - 1].t), reason: at);
+    for (final k in p.hits) {
+      expect((k.t - h.t).abs(), greaterThanOrEqualTo(0.02), reason: at);
+    }
+    for (final s in p.pauses) {
+      if (!s.cutMusic) continue;
+      expect(
+        h.t >= s.start - 0.002 && h.t < s.end - 0.002,
+        isFalse,
+        reason: '$at in a silent gap',
+      );
+    }
+    for (final m in p.muteSpans) {
+      expect(h.t >= m.start && h.t < m.end, isFalse, reason: '$at in a breath');
+    }
+    if (p.endTime != null) expect(h.t, lessThan(p.endTime!), reason: at);
+    final inPart = p.kickSections.any((s) => h.t >= s.start && h.t < s.end);
+    if (inPart) continue;
+    // A lead-in: snares only, before a drop, out of the bar right before
+    // the drop's own lead-in (its build, silent gap or pickups), at most
+    // [maxLeadBars] bars ahead of that.
+    expect(h.voice, PercVoice.snare, reason: '$at outside the kick parts');
+    final next = p.kickSections
+        .where((s) => s.start > h.t)
+        .map((s) => s.start)
+        .fold(double.infinity, math.min);
+    expect(next.isFinite, isTrue, reason: '$at after the last kick part');
+    // The silent bar: the one before the lead-in, or with a lead-in of a
+    // bar or less the drop's last.
+    final lead = _leadIn(p, next);
+    final silent = (next - lead <= p.barSec + 1e-3 ? next : lead) - p.barSec;
+    expect(
+      h.t,
+      lessThan(silent + 1e-3),
+      reason: '$at in the silent bar before ${lead.toStringAsFixed(3)}',
+    );
+    expect(lead - h.t, lessThan(p.barSec * (maxLeadBars + 1)), reason: at);
+  }
+  return hits.length;
+}
+
+/// Where the lead-in into the kick part starting at [start] begins: its
+/// build or sweep, a silent gap before it, or the first kick after the
+/// part before it that is not a tease ([start] when there is none).
+double _leadIn(ZaagPlan p, double start) {
+  final prevEnd = p.kickSections
+      .where((s) => s.end <= start + 1e-3 && s.start < start - 1e-3)
+      .map((s) => s.end)
+      .fold(0.0, math.max);
+  var lead = start;
+  for (final b in [...p.builds, ...p.sweeps]) {
+    if ((b.end - start).abs() < 0.05 && b.start > prevEnd) {
+      lead = math.min(lead, b.start);
+    }
+  }
+  for (final s in p.pauses) {
+    if (s.cutMusic && s.start > prevEnd && s.end <= start + 1e-3) {
+      lead = math.min(lead, s.start);
+    }
+  }
+  for (final k in p.hits) {
+    if (k.t > prevEnd + 1e-3 &&
+        k.t < lead &&
+        !p.teases.any((s) => k.t >= s.start - 1e-3 && k.t < s.end)) {
+      lead = k.t;
+    }
+  }
+  return lead;
 }
 
 /// FNV-1a, 64 bit, over the UTF-16 code units, as 16 hex digits.

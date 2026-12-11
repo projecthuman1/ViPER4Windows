@@ -592,6 +592,8 @@ void main() {
             o.breakLen = BreakLength.long,
         'Stops and chops: ${StopAmount.more.label}': (o) =>
             o.stopAmount = StopAmount.more,
+        'Percussion: ${Percussion.full.label}': (o) => o.perc = Percussion.full,
+        'Percussion level -3 dB': (o) => o.percDb = -3,
       };
       expect(presetDiff(base, p), isEmpty);
       for (final c in changes.entries) {
@@ -666,6 +668,61 @@ void main() {
       expect(runEdit(e, 4, 5).open, DropOpen.halfTime);
       expect(runEdit(e, 4, 5).stopCount, isNull);
       expect(runEdit(e, 5, 8).isEmpty, isTrue);
+    });
+  });
+
+  group('percussion', () {
+    test('the options survive a save and load; old settings read as off', () {
+      final o = ZaagOptions(perc: Percussion.full, percDb: -4);
+      final back = ZaagOptions.fromJson(_json(o.toJson()));
+      expect(back.perc, Percussion.full);
+      expect(back.percDb, -4);
+      final old = ZaagOptions.fromJson(
+        _json(ZaagOptions().toJson())
+          ..remove('perc')
+          ..remove('percDb'),
+      );
+      expect(old.perc, Percussion.off);
+      expect(old.percDb, 0);
+      expect(ZaagOptions.fromJson({'perc': 'bongos'}).perc, Percussion.off);
+      expect(ZaagOptions.fromJson({'percDb': 30}).percDb, 6);
+      expect(ZaagOptions.fromJson({'percDb': -30}).percDb, -12);
+      // Every style plays without it.
+      for (final p in zaagPresets) {
+        final x = ZaagOptions();
+        p.apply(x);
+        expect(x.perc, Percussion.off, reason: p.name);
+        expect(x.percDb, 0, reason: p.name);
+      }
+    });
+
+    test('the block edit survives a save and load, as the key pc', () {
+      const b = BlockEdit(perc: Percussion.dembow);
+      final j = _json(b.toJson());
+      expect(j, {'pc': 'dembow'});
+      expect(BlockEdit.fromJson(j).perc, Percussion.dembow);
+      expect(b.isEmpty, isFalse);
+      expect(const BlockEdit(perc: Percussion.off).isEmpty, isFalse);
+      expect(BlockEdit.fromJson({'pc': 'cowbell'}).perc, isNull);
+      expect(BlockEdit.fromJson({'pc': 'cowbell'}).isEmpty, isTrue);
+      expect(b.copyWith(pitch: 1).perc, Percussion.dembow);
+      expect(b.copyWith(perc: null).perc, isNull);
+      expect(b.copyWith(perc: Percussion.full).perc, Percussion.full);
+    });
+
+    test('runEdit takes the first percussion of the run', () {
+      final e = ZaagEdits(
+        input: 'song.mp3',
+        blocks: 6,
+        parts: const {
+          1: BlockEdit(pitch: 2),
+          2: BlockEdit(perc: Percussion.full),
+          3: BlockEdit(perc: Percussion.off),
+        },
+      );
+      expect(runEdit(e, 1, 4).perc, Percussion.full);
+      expect(runEdit(e, 3, 4).perc, Percussion.off);
+      expect(runEdit(e, 4, 6).perc, isNull);
     });
   });
 

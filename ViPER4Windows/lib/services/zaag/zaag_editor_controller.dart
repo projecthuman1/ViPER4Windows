@@ -429,6 +429,7 @@ class ZaagEditorController extends ChangeNotifier {
       _perRun((b, _) => b.copyWith(pattern: p));
   void setPartFills(Fills? f) => _perRun((b, _) => b.copyWith(fills: f));
   void setPartGroove(Groove? g) => _perRun((b, _) => b.copyWith(groove: g));
+  void setPartPerc(Percussion? p) => _perRun((b, _) => b.copyWith(perc: p));
 
   /// The selected drops' kicks louder or softer by [d] dB.
   void nudgePartKickDb(int d) =>
@@ -443,6 +444,7 @@ class ZaagEditorController extends ChangeNotifier {
       fills: null,
       groove: null,
       kickDb: 0,
+      perc: null,
     ),
   );
 
@@ -688,6 +690,7 @@ class ZaagEditorController extends ChangeNotifier {
     reroll: r.reroll,
     open: r.open,
     stopCount: r.stopCount,
+    perc: r.perc,
   );
 
   // ------------------------------------------------------------ selection

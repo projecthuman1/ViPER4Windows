@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 
@@ -742,6 +743,14 @@ Future<ZaagResult> runZaagify({
     kickFor,
     o,
     adaptiveMix: adaptiveMix,
+    // The percussion is synthesised (tuned in the planner to the key the
+    // song plays in; "sped up" adds its fractional shift).
+    percFor: plan.perc.isEmpty
+        ? null
+        : percKit(
+            sr: zaagSampleRate,
+            semitones: pitchShift - pitchShift.round(),
+          ),
   );
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) h.bank % chosen.length};
@@ -831,7 +840,12 @@ Future<ZaagResult> runZaagify({
     tag: tag,
     songKey: a0.key.toString(),
     bpmHint: bpmHint,
-    notes: planNotes(plan, a, o),
+    notes: [
+      ...planNotes(plan, a, o),
+      if (stats.songDembow)
+        'Percussion: the song has its own dembow snare, so the added snare '
+            'plays ${(-kSongDembowCutDb).round()} dB lower',
+    ],
   );
 }
 
@@ -2109,6 +2123,8 @@ void Function(ZaagOptions) _style({
   DropLength dropLen = DropLength.auto,
   BreakLength breakLen = BreakLength.auto,
   StopAmount stopAmount = StopAmount.auto,
+  Percussion perc = Percussion.off,
+  double percDb = 0,
 }) =>
     (o) => o
       ..setKickTempo(bpm)
@@ -2141,7 +2157,9 @@ void Function(ZaagOptions) _style({
       ..buildStyle = buildStyle
       ..dropLen = dropLen
       ..breakLen = breakLen
-      ..stopAmount = stopAmount;
+      ..stopAmount = stopAmount
+      ..perc = perc
+      ..percDb = percDb;
 
 /// The styles one kick part can be switched to in the editor, by name:
 /// every preset but Switch-up (a mix of styles, not one part's sound).
@@ -2551,6 +2569,8 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'kicks': (o) => 'Kick type: ${o.kicks.label}',
   'pattern': (o) => 'Kick pattern: ${o.pattern.label}',
   'groove': (o) => 'Groove: ${o.groove.label}',
+  'perc': (o) => 'Percussion: ${o.perc.label}',
+  'percDb': (o) => 'Percussion level ${_signedDb(o.percDb)}',
   'tone': (o) => 'Kick tone: ${o.tone.label}',
   'ending': (o) => 'Ending: ${o.ending.label}',
   'variety': (o) => 'Kick variety: ${o.variety.label}',
