@@ -278,6 +278,10 @@ List<String> analysisWarnings(ZaagResult r) {
 
 // ---------------------------------------------------------------- ffmpeg
 
+/// Called with an ffmpeg process's id when it starts ([running] true) and
+/// once it has ended (false), so a cancelled job can stop it.
+typedef PidReport = void Function(int pid, bool running);
+
 /// Decodes [path] to f32 PCM ([channels] interleaved) at [sr].
 Future<Float32List> decodeFile(
   String ffmpeg,
@@ -285,6 +289,7 @@ Future<Float32List> decodeFile(
   required int sr,
   required int channels,
   String? filter,
+  PidReport? onPid,
 }) async {
   final p = await Process.start(ffmpeg, [
     '-hide_banner',
@@ -303,6 +308,7 @@ Future<Float32List> decodeFile(
     '$sr',
     'pipe:1',
   ]);
+  onPid?.call(p.pid, true);
   final out = BytesBuilder(copy: false);
   final err = StringBuffer();
   await Future.wait([
@@ -310,8 +316,12 @@ Future<Float32List> decodeFile(
     p.stderr.transform(utf8.decoder).forEach(err.write),
   ]);
   final code = await p.exitCode;
+  onPid?.call(p.pid, false);
   if (code != 0) {
-    throw StateError('Could not read the file: ${err.toString().trim()}');
+    final name = path.split(RegExp(r'[\\/]')).last;
+    throw StateError(
+      'Could not read the file "$name": ${err.toString().trim()}',
+    );
   }
   // Copy so the float view is 4-byte aligned.
   final bytes = Uint8List.fromList(out.takeBytes());
@@ -325,6 +335,7 @@ Future<void> encodeFile(
   String output, {
   String? title,
   String? metadataFrom,
+  PidReport? onPid,
 }) async {
   final ext = output.toLowerCase().split('.').last;
   final codec = switch (ext) {
@@ -353,6 +364,7 @@ Future<void> encodeFile(
     if (title != null) ...['-metadata', 'title=$title'],
     output,
   ]);
+  onPid?.call(p.pid, true);
   final err = StringBuffer();
   final errDone = p.stderr.transform(utf8.decoder).forEach(err.write);
   final outDone = p.stdout.drain<void>();
@@ -370,14 +382,19 @@ Future<void> encodeFile(
   await p.stdin.close();
   await Future.wait([errDone, outDone]);
   final code = await p.exitCode;
+  onPid?.call(p.pid, false);
   if (code != 0) {
     throw StateError('Could not save the file: ${err.toString().trim()}');
   }
 }
 
 /// True peak of an audio file in dBFS (ffmpeg's EBU R128 meter), or null.
-Future<double?> measureTruePeak(String ffmpeg, String path) async {
-  final r = await Process.run(ffmpeg, [
+Future<double?> measureTruePeak(
+  String ffmpeg,
+  String path, {
+  PidReport? onPid,
+}) async {
+  final p = await Process.start(ffmpeg, [
     '-hide_banner',
     '-nostats',
     '-i',
@@ -388,9 +405,17 @@ Future<double?> measureTruePeak(String ffmpeg, String path) async {
     'null',
     '-',
   ]);
+  onPid?.call(p.pid, true);
+  final err = StringBuffer();
+  await Future.wait([
+    p.stdout.drain<void>(),
+    p.stderr.transform(utf8.decoder).forEach(err.write),
+  ]);
+  await p.exitCode;
+  onPid?.call(p.pid, false);
   final m = RegExp(
     r'Peak:\s+(-?[\d.]+|-inf) dBFS',
-  ).allMatches('${r.stderr}').lastOrNull;
+  ).allMatches('$err').lastOrNull;
   return m == null ? null : double.tryParse(m.group(1)!);
 }
 
@@ -445,13 +470,20 @@ Future<ZaagResult> runZaagify({
   double? bpmHint,
   String styleLabel = '',
   String tag = '',
+  PidReport? onPid,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
   if (kicks.isEmpty) throw StateError('Choose a kick first.');
 
   step('Reading the song', 0.02);
-  final mono = await decodeFile(ffmpeg, input, sr: 22050, channels: 1);
+  final mono = await decodeFile(
+    ffmpeg,
+    input,
+    sr: 22050,
+    channels: 1,
+    onPid: onPid,
+  );
   if (mono.length < 22050 * 10) {
     throw StateError('The song is too short (needs at least 10 seconds).');
   }
@@ -478,6 +510,7 @@ Future<ZaagResult> runZaagify({
     sr: zaagSampleRate,
     channels: 2,
     filter: speedFilter(tp.speed, tp.semitones),
+    onPid: onPid,
   );
 
   // atempo moves hits by ~20 ms; find and undo that shift (resampling alone
@@ -505,8 +538,14 @@ Future<ZaagResult> runZaagify({
   final poolSize = o.variety == KickVariety.one ? 1 : 3;
   final keyed = <(ZaagKick, int?)>[];
   final decoded = <String, Float32List>{};
-  Future<Float32List> raw(ZaagKick k) async => decoded[k.path] ??=
-      await decodeFile(ffmpeg, k.path, sr: zaagSampleRate, channels: 2);
+  Future<Float32List> raw(ZaagKick k) async =>
+      decoded[k.path] ??= await decodeFile(
+        ffmpeg,
+        k.path,
+        sr: zaagSampleRate,
+        channels: 2,
+        onPid: onPid,
+      );
   for (final k in kicks.take(400)) {
     keyed.add((k, k.keyPc ?? detectKickKey(await raw(k), zaagSampleRate)));
   }
@@ -620,11 +659,12 @@ Future<ZaagResult> runZaagify({
     tmp,
     title: tag.isEmpty ? '$base (Zaag Edit)' : '$base ($tag Zaag Edit)',
     metadataFrom: input,
+    onPid: onPid,
   );
   await save();
   // MP3 encoding can push loud, dense mixes over 0 dBFS between samples.
   // Measure the saved file and, if needed, turn it down and save again.
-  final peak = await measureTruePeak(ffmpeg, tmp);
+  final peak = await measureTruePeak(ffmpeg, tmp, onPid: onPid);
   if (peak != null && peak > -0.5) {
     step('Saving (level fix)', 0.95);
     final g = math.pow(10, (-0.8 - peak) / 20).toDouble();
@@ -704,8 +744,11 @@ Future<ZaagResult> runZaagify({
 /// Runs [runZaagify] on a background isolate. Top-level on purpose: a
 /// closure made inside a ZaagService method would carry the service (and,
 /// through its listeners, the whole widget tree) into the isolate message,
-/// which can't be sent. Only plain values cross over; progress comes back
-/// as [step, fraction] lists on [progress].
+/// which can't be sent. Only plain values cross over, both ways: progress
+/// comes back as [step, fraction] lists on [progress], the result as a
+/// plain map (see [zaagResultToMap]). [onStart] gets the isolate (to kill
+/// it on cancel), [onPid] the ffmpeg processes it runs. A failure comes
+/// back as a [ZaagJobError].
 Future<ZaagResult> runZaagifyInBackground({
   required String ffmpeg,
   required String input,
@@ -719,30 +762,318 @@ Future<ZaagResult> runZaagifyInBackground({
   double? bpmHint,
   String styleLabel = '',
   String tag = '',
-}) {
-  final kickData = [
-    for (final k in kicks) [k.path, k.name, k.keyPc],
-  ];
-  final opts = options.toJson();
-  final mixJson = [for (final m in mix) m.toJson()];
-  return Isolate.run(
-    () => runZaagify(
-      ffmpeg: ffmpeg,
-      input: input,
-      output: output,
+  void Function(Isolate job)? onStart,
+  PidReport? onPid,
+}) async {
+  final args = <String, Object?>{
+    'ffmpeg': ffmpeg,
+    'input': input,
+    'output': output,
+    'kicks': [
+      for (final k in kicks) [k.path, k.name, k.keyPc],
+    ],
+    'options': options.toJson(),
+    'mix': [for (final m in mix) m.toJson()],
+    'edits': edits,
+    'take': take,
+    'bpmHint': bpmHint,
+    'styleLabel': styleLabel,
+    'tag': tag,
+  };
+  final port = ReceivePort();
+  final done = Completer<ZaagResult>();
+  // One port for everything, so the isolate's exit (null, always its last
+  // message) comes after anything it sent before.
+  port.listen((m) {
+    if (done.isCompleted) return;
+    if (m == null) {
+      done.completeError(
+        const ZaagJobError(
+          'The job stopped before it was done.',
+          'the isolate exited',
+        ),
+      );
+    } else if (m is List && m.isNotEmpty) {
+      switch (m[0]) {
+        case 'step':
+          progress.send([m[1], m[2]]);
+        case 'pid':
+          onPid?.call(m[1] as int, m[2] as bool);
+        case 'done':
+          done.complete(zaagResultFromMap(m[1] as Map));
+        case 'error':
+          done.completeError(ZaagJobError(m[1] as String, m[2] as String));
+        default:
+          // An uncaught error: [error, stack trace] (onError).
+          done.completeError(
+            ZaagJobError(
+              friendlyError('${m[0]}'),
+              '${m[0]}\n${m.length > 1 ? m[1] : ''}',
+            ),
+          );
+      }
+    }
+  });
+  try {
+    final job = await Isolate.spawn(
+      _zaagJob,
+      [port.sendPort, args],
+      onExit: port.sendPort,
+      onError: port.sendPort,
+    );
+    onStart?.call(job);
+    return await done.future;
+  } finally {
+    port.close();
+  }
+}
+
+/// The background job (see [runZaagifyInBackground]).
+Future<void> _zaagJob(List<Object?> message) async {
+  final send = message[0] as SendPort;
+  final a = message[1] as Map;
+  final ZaagResult r;
+  try {
+    r = await runZaagify(
+      ffmpeg: a['ffmpeg'] as String,
+      input: a['input'] as String,
+      output: a['output'] as String,
       kicks: [
-        for (final k in kickData)
+        for (final k in a['kicks'] as List)
           ZaagKick(k[0] as String, k[1] as String, k[2] as int?),
       ],
-      o: ZaagOptions.fromJson(opts),
-      mix: [for (final m in mixJson) ZaagOptions.fromJson(m)],
-      progress: (s, f) => progress.send([s, f]),
-      edits: _editsFrom(edits),
-      take: take,
-      bpmHint: bpmHint,
-      styleLabel: styleLabel,
-      tag: tag,
+      o: ZaagOptions.fromJson(a['options'] as Map),
+      mix: [for (final m in a['mix'] as List) ZaagOptions.fromJson(m as Map)],
+      progress: (s, f) => send.send(['step', s, f]),
+      edits: _editsFrom((a['edits'] as Map?)?.cast<String, dynamic>()),
+      take: a['take'] as int,
+      bpmHint: a['bpmHint'] as double?,
+      styleLabel: a['styleLabel'] as String,
+      tag: a['tag'] as String,
+      onPid: (pid, running) => send.send(['pid', pid, running]),
+    );
+  } catch (e) {
+    send.send(['error', friendlyError(e), '$e']);
+    return;
+  }
+  Isolate.exit(send, ['done', zaagResultToMap(r)]);
+}
+
+/// A failed job: [message] for the user, [details] for the log.
+class ZaagJobError implements Exception {
+  final String message;
+  final String details;
+  const ZaagJobError(this.message, [this.details = '']);
+
+  @override
+  String toString() => details.isEmpty ? message : details;
+}
+
+/// What went wrong, in words the user can act on.
+String friendlyError(Object e) {
+  if (e is ZaagJobError) return e.message;
+  final msg = switch (e) {
+    StateError(:final message) => message,
+    FileSystemException(:final message, :final osError) =>
+      osError == null ? message : '$message: ${osError.message}',
+    ProcessException(:final message) => message,
+    _ => '$e',
+  }.trim();
+  final code = switch (e) {
+    FileSystemException(:final osError) => osError?.errorCode,
+    ProcessException(:final errorCode) => errorCode,
+    OSError(:final errorCode) => errorCode,
+    _ => null,
+  };
+  final low = msg.toLowerCase();
+  // Already in plain words.
+  if (low.contains('too short') || low.startsWith('add kicks first')) {
+    return msg;
+  }
+  // Windows error 2: the file isn't there (here: ffmpeg itself).
+  if (low.contains('ffmpeg is missing') ||
+      (e is ProcessException && (code == 2 || code == 3))) {
+    return 'ffmpeg is missing (reinstall ViPER4Windows).';
+  }
+  // Windows error 112: the disk is full.
+  if (code == 112 ||
+      low.contains('no space left') ||
+      low.contains('not enough space') ||
+      low.contains('disk is full')) {
+    return 'The disk is full. Free some space and try again.';
+  }
+  // Windows error 32: another program has the file open.
+  if (code == 32 ||
+      low.contains('used by another process') ||
+      low.contains('could not replace the edit')) {
+    return 'The file is in use by another program (a music player?). Close '
+        'it there and try again.';
+  }
+  final read = RegExp(r'^Could not read the file "(.*?)"').firstMatch(msg);
+  if (read != null) {
+    return 'Could not read "${read[1]}": it may be damaged, or not a sound '
+        'file.';
+  }
+  if (low.startsWith('could not read the file') ||
+      (e is FileSystemException && code == 2)) {
+    return 'Could not read the file: it may be missing, damaged, or not a '
+        'sound file.';
+  }
+  final short = msg.endsWith('.') ? msg.substring(0, msg.length - 1) : msg;
+  return 'Something went wrong: $short. Details are in the log.';
+}
+
+/// [r] as plain values, to cross from the background job (and maybe, one
+/// day, to be saved).
+Map<String, dynamic> zaagResultToMap(ZaagResult r) {
+  final s = r.stats;
+  return {
+    'output': r.output,
+    'songBpm': r.songBpm,
+    'kickBpm': r.kickBpm,
+    'speed': r.speed,
+    'atempo': r.atempo,
+    'songSemitones': r.songSemitones,
+    'kicksPerBeat': r.kicksPerBeat,
+    'key': r.key,
+    'kickName': r.kickName,
+    'kickSemitones': r.kickSemitones,
+    'kickNotes': r.kickNotes,
+    'sections': r.sections,
+    'drops': r.drops,
+    'pauses': r.pauses,
+    'seconds': r.seconds,
+    'stats': {
+      'musicGainDb': s.musicGainDb,
+      'masterGainDb': s.masterGainDb,
+      'maxReductionDb': s.maxReductionDb,
+      'outRmsDb': s.outRmsDb,
+      'outPeak': s.outPeak,
+      'oldKickVsSongDb': s.oldKickVsSongDb,
+      'vocalVsKickDb': s.vocalVsKickDb,
+      'frames': s.frames,
+      'hits': s.hits,
+      'kickHitVsMusicK': s.kickHitVsMusicK,
+      'onHitVoiceDb': s.onHitVoiceDb,
+      'onHitBassDb': s.onHitBassDb,
+      'limOnHitDb': s.limOnHitDb,
+      'punchDb': s.punchDb,
+      'restGapLu': s.restGapLu,
+      'hpHz': s.hpHz,
+      'bassResidueDb': s.bassResidueDb,
+      'bodyLossDb': s.bodyLossDb,
+      'carveDb': s.carveDb,
+      'kickCorrDb': s.kickCorrDb,
+      'masterTrimDb': s.masterTrimDb,
+      'restCorrDb': s.restCorrDb,
+      'rawHitK': s.rawHitK,
+      'rawVoiceDb': s.rawVoiceDb,
+      'rawResidueDb': s.rawResidueDb,
+      'rawRestGapLu': s.rawRestGapLu,
+      'kickTrackDb': s.kickTrackDb,
+    },
+    'kickTimes': r.kickTimes,
+    'steadyTempo': r.steadyTempo,
+    'alignShiftMs': r.alignShiftMs,
+    'beatLock': r.beatLock,
+    'lockOnHalf': r.lockOnHalf,
+    'input': r.input,
+    'analysis': r.analysis,
+    'options': r.options,
+    'mix': r.mix,
+    'banks': r.banks,
+    'otherBanks': r.otherBanks,
+    'bankNames': r.bankNames,
+    'envelope': r.envelope,
+    'editsJson': r.editsJson,
+    'editsIgnored': r.editsIgnored,
+    'take': r.take,
+    'perBar': r.perBar,
+    'style': r.style,
+    'tag': r.tag,
+    'songKey': r.songKey,
+    'bpmHint': r.bpmHint,
+  };
+}
+
+/// The result [zaagResultToMap] made [m] from.
+ZaagResult zaagResultFromMap(Map m) {
+  double d(Map j, String k) => (j[k] as num).toDouble();
+  List<double> ds(Object? v) => [
+    for (final x in v as List? ?? const []) (x as num).toDouble(),
+  ];
+  Map<String, dynamic>? map(Object? v) =>
+      v == null ? null : Map<String, dynamic>.from(v as Map);
+  final s = m['stats'] as Map;
+  return ZaagResult(
+    output: m['output'] as String,
+    songBpm: d(m, 'songBpm'),
+    kickBpm: d(m, 'kickBpm'),
+    speed: d(m, 'speed'),
+    atempo: d(m, 'atempo'),
+    songSemitones: d(m, 'songSemitones'),
+    kicksPerBeat: m['kicksPerBeat'] as int,
+    key: m['key'] as String,
+    kickName: m['kickName'] as String,
+    kickSemitones: d(m, 'kickSemitones'),
+    kickNotes: m['kickNotes'] as int,
+    sections: m['sections'] as int,
+    drops: m['drops'] as int,
+    pauses: m['pauses'] as int,
+    seconds: d(m, 'seconds'),
+    stats: RenderStats(
+      d(s, 'musicGainDb'),
+      d(s, 'masterGainDb'),
+      d(s, 'maxReductionDb'),
+      d(s, 'outRmsDb'),
+      d(s, 'outPeak'),
+      oldKickVsSongDb: d(s, 'oldKickVsSongDb'),
+      vocalVsKickDb: d(s, 'vocalVsKickDb'),
+      frames: s['frames'] as int,
+      hits: s['hits'] as int,
+      kickHitVsMusicK: d(s, 'kickHitVsMusicK'),
+      onHitVoiceDb: d(s, 'onHitVoiceDb'),
+      onHitBassDb: d(s, 'onHitBassDb'),
+      limOnHitDb: d(s, 'limOnHitDb'),
+      punchDb: d(s, 'punchDb'),
+      restGapLu: d(s, 'restGapLu'),
+      hpHz: d(s, 'hpHz'),
+      bassResidueDb: d(s, 'bassResidueDb'),
+      bodyLossDb: d(s, 'bodyLossDb'),
+      carveDb: d(s, 'carveDb'),
+      kickCorrDb: d(s, 'kickCorrDb'),
+      masterTrimDb: d(s, 'masterTrimDb'),
+      restCorrDb: d(s, 'restCorrDb'),
+      rawHitK: d(s, 'rawHitK'),
+      rawVoiceDb: d(s, 'rawVoiceDb'),
+      rawResidueDb: d(s, 'rawResidueDb'),
+      rawRestGapLu: d(s, 'rawRestGapLu'),
+      kickTrackDb: d(s, 'kickTrackDb'),
     ),
+    kickTimes: ds(m['kickTimes']),
+    steadyTempo: m['steadyTempo'] as bool,
+    alignShiftMs: d(m, 'alignShiftMs'),
+    beatLock: d(m, 'beatLock'),
+    lockOnHalf: d(m, 'lockOnHalf'),
+    input: m['input'] as String,
+    analysis: map(m['analysis']),
+    options: map(m['options']),
+    mix: [for (final x in m['mix'] as List? ?? const []) map(x)!],
+    banks: m['banks'] as int,
+    otherBanks: {
+      for (final e in (m['otherBanks'] as Map? ?? const {}).entries)
+        e.key as String: e.value as int,
+    },
+    bankNames: [for (final x in m['bankNames'] as List? ?? const []) '$x'],
+    envelope: ds(m['envelope']),
+    editsJson: map(m['editsJson']),
+    editsIgnored: m['editsIgnored'] as bool,
+    take: m['take'] as int,
+    perBar: m['perBar'] as int,
+    style: m['style'] as String,
+    tag: m['tag'] as String,
+    songKey: m['songKey'] as String,
+    bpmHint: (m['bpmHint'] as num?)?.toDouble(),
   );
 }
 
@@ -1128,10 +1459,52 @@ class ZaagService extends ChangeNotifier {
   /// A one-off note after a remake (e.g. it was saved as a new file).
   String? remakeNote;
 
-  /// Stops the running job. Not possible yet: it does nothing, and
-  /// [canCancel] is false.
-  Future<void> cancel() async {}
-  bool get canCancel => false;
+  // The running job, so it can be cancelled: its isolate, the ffmpeg
+  // processes it has running, and when it is over.
+  Isolate? _job;
+  final _pids = <int>{};
+  bool _cancelled = false;
+  Completer<void>? _jobDone;
+
+  /// Stops the running job: the background work and its ffmpeg processes
+  /// end, the half-saved file is deleted, and nothing else changes (a
+  /// remake leaves the earlier file as it was: it is only replaced once
+  /// the new one is complete). Returns when the job is over.
+  Future<void> cancel() async {
+    if (!busy) return;
+    if (!_cancelled) {
+      _cancelled = true;
+      step = 'Cancelling';
+      notifyListeners();
+      _job?.kill(priority: Isolate.immediate);
+      // Only processes this job started and that are still running (an
+      // ended one's id may already belong to another program).
+      for (final pid in _pids) {
+        try {
+          Process.killPid(pid);
+        } catch (_) {
+          // already gone
+        }
+      }
+      _pids.clear();
+    }
+    await _jobDone?.future;
+  }
+
+  bool get canCancel => busy && !_cancelled;
+
+  /// Deletes what a cancelled job left of [output] (ffmpeg may hold it a
+  /// moment longer after it was stopped).
+  static Future<void> _removePart(String output) async {
+    final part = File('$output.part.mp3');
+    for (var i = 0; i < 30 && part.existsSync(); i++) {
+      try {
+        part.deleteSync();
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+  }
 
   /// Called before a job starts (the editor stops playback and lets go of
   /// the file it may overwrite).
@@ -1171,14 +1544,20 @@ class ZaagService extends ChangeNotifier {
   }) async {
     final input = song;
     if (busy) return;
+    // What a cancelled job puts back, as if it never started.
+    final before = (result: result, edits: edits, input: this.input);
     if (!keepEdits || edits?.input != song) edits = null;
     this.input = song;
     final kicks = _kicksForJob;
     if (kicks.isEmpty) {
-      error = 'Choose a folder with your kicks first.';
+      error = 'Add kicks first (Add sounds…) or turn on the built-in kicks.';
       notifyListeners();
       return;
     }
+    _cancelled = false;
+    _job = null;
+    _pids.clear();
+    final jobDone = _jobDone = Completer<void>();
     busy = true;
     error = null;
     remakeNote = null;
@@ -1193,7 +1572,8 @@ class ZaagService extends ChangeNotifier {
 
     final port = ReceivePort();
     final sub = port.listen((m) {
-      if (m is List && m.length == 2) {
+      // Steps still on their way after a cancel are old news.
+      if (m is List && m.length == 2 && !_cancelled) {
         step = m[0] as String;
         progress = (m[1] as num).toDouble();
         notifyListeners();
@@ -1215,6 +1595,7 @@ class ZaagService extends ChangeNotifier {
     final editsJson = edits?.toJson();
     try {
       await beforeJob?.call();
+      if (_cancelled) throw const ZaagJobError('Cancelled');
       if (!File(ffmpeg).existsSync()) {
         throw StateError('ffmpeg is missing (reinstall ViPER4Windows).');
       }
@@ -1231,6 +1612,12 @@ class ZaagService extends ChangeNotifier {
         styleLabel: styleDisplay(style),
         tag: tag,
         bpmHint: bpmHints[input],
+        onStart: (job) {
+          _job = job;
+          // Cancelled while it was starting.
+          if (_cancelled) job.kill(priority: Isolate.immediate);
+        },
+        onPid: (pid, running) => running ? _pids.add(pid) : _pids.remove(pid),
       );
       final r = result!;
       if (r.editsIgnored) {
@@ -1250,14 +1637,30 @@ class ZaagService extends ChangeNotifier {
         '${r.seconds.toStringAsFixed(1)} s',
       );
     } catch (e) {
-      error = e is StateError ? e.message : '$e';
-      _log.error('zaagify failed: $e');
+      if (_cancelled) {
+        _log.info('zaagify cancelled: "$input"');
+        step = 'Cancelled';
+        error = null;
+        if (!remaking) {
+          result = before.result;
+          edits = before.edits;
+          this.input = before.input;
+        }
+      } else {
+        error = friendlyError(e);
+        _log.error('zaagify failed: $e');
+      }
     } finally {
       await sub.cancel();
       port.close();
+      if (_cancelled) await _removePart(out);
       busy = false;
       remaking = false;
+      _job = null;
+      _pids.clear();
+      _cancelled = false;
       notifyListeners();
+      jobDone.complete();
     }
   }
 }

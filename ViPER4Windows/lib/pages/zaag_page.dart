@@ -59,7 +59,12 @@ class _ZaagPageState extends State<ZaagPage> {
   void _changed() {
     if (!mounted) return;
     // A fresh edit is done: bring its editor into view.
-    final done = _wasBusy && !_z.busy && !_z.remaking && _z.result != null;
+    final done =
+        _wasBusy &&
+        !_z.busy &&
+        !_z.remaking &&
+        _z.result != null &&
+        _z.step != 'Cancelled';
     _wasBusy = _z.busy;
     setState(() {});
     if (done) {
@@ -826,7 +831,7 @@ class _ZaagPageState extends State<ZaagPage> {
         const Padding(
           padding: EdgeInsets.only(top: 8),
           child: Text(
-            'Choose your kick folder first.',
+            'Add kicks first (Add sounds…) or turn on the built-in kicks.',
             style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
           ),
         ),
@@ -836,16 +841,37 @@ class _ZaagPageState extends State<ZaagPage> {
           children: [
             Expanded(child: ProgressBar(value: _z.progress * 100)),
             const SizedBox(width: 10),
-            Text(
-              '${_z.step}…',
-              style: const TextStyle(
-                fontSize: 12,
-                color: AppColors.subtitleText,
+            Flexible(
+              child: Text(
+                '${_z.step}…',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Tooltip(
+              message:
+                  'Stops making this edit; nothing is saved (a remake keeps '
+                  'the earlier file as it was)',
+              child: Button(
+                onPressed: _z.canCancel ? _z.cancel : null,
+                child: const Text('Cancel'),
               ),
             ),
           ],
         ),
       ],
+      if (!busy && _z.step == 'Cancelled' && _z.error == null)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text(
+            'Cancelled: nothing was saved.',
+            style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+        ),
       if (_z.error != null) ...[
         const SizedBox(height: 12),
         InfoBar(
