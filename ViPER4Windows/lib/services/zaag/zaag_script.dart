@@ -390,6 +390,21 @@ double fadeFrom(
 bool stopBeforeFade(ScriptPart p, int r, double fadeStart) =>
     p.startSec + (r + 1) * p.barSec - p.barSec / 4 < fadeStart - 1e-3;
 
+/// Whether the song's ending keeps a stop at the end of bar [r] of [p]:
+/// before a fade-out ([stopBeforeFade]), and with a tape stop not in the
+/// last two bars of the song's last kick part ([last]; the planner keeps
+/// no pause in the slow-down, up to 2 s before the cut, and the last
+/// part ends at the cut).
+bool stopBeforeEnd(
+  ScriptPart p,
+  int r,
+  ZaagOptions main,
+  double fadeStart, {
+  required bool last,
+}) =>
+    stopBeforeFade(p, r, fadeStart) &&
+    !(last && main.ending == Ending.tapeStop && r >= p.bars - 2);
+
 // ------------------------------------------------------------ the script
 
 /// The randomizer's style families (see [styleGroupOf]); each has its own
@@ -429,22 +444,26 @@ bool brightStyle(ZaagOptions main) =>
 
 /// The inner stops / chops the planner's own grid places in [p] (what
 /// planKicks reports as [ZaagPlan.gridStops]).
-int gridStopCount(ScriptPart p, Pauses pauses) {
-  if (pauses == Pauses.off) return 0;
+int gridStopCount(ScriptPart p, Pauses pauses) =>
+    gridStopBars(p, pauses).length;
+
+/// The bars (0-based in [p]) of the planner's own grid stops / chops:
+/// what [p] plays when the take places none.
+List<int> gridStopBars(ScriptPart p, Pauses pauses) {
+  if (pauses == Pauses.off) return const [];
   final chops = pauses == Pauses.chops;
   final every = pauses == Pauses.lots
       ? (p.barSec >= 1.9 ? 4 : 8)
       : chops
       ? 8
       : (p.barSec >= 1.9 ? 8 : 16);
-  var n = 0;
-  for (var r = 0; r <= p.bars - 2; r++) {
-    final stop = chops
-        ? (r + 1) % 8 == 0
-        : gridStop(r, stopEvery: every, phraseLen: p.phraseLen, chops: false);
-    if (stop) n++;
-  }
-  return n;
+  return [
+    for (var r = 0; r <= p.bars - 2; r++)
+      if (chops
+          ? (r + 1) % 8 == 0
+          : gridStop(r, stopEvery: every, phraseLen: p.phraseLen, chops: false))
+        r,
+  ];
 }
 
 // Build kinds in the order of the build weight tables.
@@ -534,6 +553,13 @@ BuildStyle _effBuild(ScriptPart p, BuildStyle script) {
   return want;
 }
 
+/// Build [k] as it sounds on [p]: a long roll with no room to be longer
+/// than the planner's roll plays that roll (nothing else in it differs).
+BuildStyle _heardBuild(ScriptPart p, BuildStyle k) =>
+    k == BuildStyle.long && p.longRollBars <= p.autoRollBars
+    ? BuildStyle.roll
+    : k;
+
 /// Whether the dice may give [p] build [k] (B4's masks). [next]: the
 /// planner's own build into the next drop (never the same non-roll kind
 /// twice in a row).
@@ -572,6 +598,13 @@ DropOpen _openKind(ScriptPart p, DropOpen open) => open != DropOpen.auto
 /// [k] as stored: auto when it is what the planner plays anyway.
 DropOpen _normOpen(ScriptPart p, DropOpen k) =>
     k == _openKind(p, DropOpen.auto) ? DropOpen.auto : k;
+
+/// Whether a song rule takes the planner's muted start on [p] away: a
+/// kick-tease intro never leads into it, and a bright style's first drop
+/// never starts with the bass muted. Straight in is then the rule's, not
+/// a change of the take's.
+bool _mutedBanned(ScriptPart p, ZaagOptions main, IntroStyle intro) =>
+    p.autoMuted && (intro == IntroStyle.kicks || brightStyle(main));
 
 /// Whether the dice may give [p] opening [k] (B3's masks for the part
 /// itself; the song-wide ones come after the budget).
@@ -678,7 +711,8 @@ StopKind _todayKind(int r, bool chops) => chops
 /// One part's choices while the script is worked out.
 class _Work {
   DropOpen open = DropOpen.auto;
-  bool openForced = false; // the editor's or the option's
+  bool openForced = false; // the editor's, the option's or a song rule's
+  bool openRule = false; // straight in by a song rule (no budget)
   DropOpen openPre = DropOpen.auto; // after the budget, before song rules
   BuildStyle build = BuildStyle.auto;
   bool buildForced = false;
@@ -706,11 +740,14 @@ class _Work {
 /// ([DiceTag]; per part at firstBlock * 256 + sub, with the part's
 /// reroll), so one decision never moves another. Per part, at most one
 /// big change at Some and two at Lots (opener, build, breakdown,
-/// switches, tease, in that order); the song-wide rules after the budget
+/// switches, tease, in that order; straight in by a song rule costs
+/// nothing, and an opening the budget drops on the planner's muted start
+/// comes in straight, never muted); the song-wide rules after the budget
 /// (one muted start, no two openings or the same build kind in a row, the
 /// opening against the build and gap) only turn a choice back to auto,
 /// straight in or a roll. [songSec]: the song's length, so no stop is
-/// placed inside a fade-out ending (the planner would drop it).
+/// placed inside a fade-out ending (the planner would drop it); nor in
+/// the last two bars of a tape-stop ending.
 TakeScript scriptTake(
   StructureDice dice,
   ZaagOptions main,
@@ -819,7 +856,10 @@ TakeScript scriptTake(
               p.isFirstDrop &&
               (opt == BuildStyle.short || opt == BuildStyle.dive);
           if (!firstKeeps) {
-            x.build = opt == p.autoBuild ? BuildStyle.auto : opt;
+            // As it sounds: a long roll with no room to be longer is the
+            // planner's roll (no change, no budget, no note).
+            final k = _heardBuild(p, opt);
+            x.build = k == p.autoBuild ? BuildStyle.auto : k;
             x.buildForced = x.build != BuildStyle.auto;
           }
         } else if (dice.on) {
@@ -887,10 +927,15 @@ TakeScript scriptTake(
         var k = DropOpen.values[dice.pick(DiceTag.opener, idx, w, reroll: rr)];
         if (!_openerAllowed(p, k, main, intro, introForced)) k = DropOpen.full;
         x.open = _normOpen(p, k);
+        // Straight in where a rule takes the muted start away stays, and
+        // takes nothing from the budget.
+        if (x.open == DropOpen.full && _mutedBanned(p, main, intro)) {
+          x.openForced = x.openRule = true;
+        }
       } else if (p.autoMuted && intro == IntroStyle.kicks) {
         // A kick-tease intro (the option) never leads into a muted start.
         x.open = DropOpen.full;
-        x.openForced = true;
+        x.openForced = x.openRule = true;
       }
       // Breakdown: 4 half-time bars in the middle of a long later drop.
       if (dice.on &&
@@ -932,20 +977,29 @@ TakeScript scriptTake(
         SwitchPlan.pushes,
       ];
       var k = plans[dice.pick(DiceTag.switches, idx, w, reroll: rr)];
+      // A plan that plays like the planner's own for the part's phrases is
+      // its own (no budget, no note): phrase 0 always plays the main
+      // groove, so one phrase never switches, and over two phrases the
+      // second half and the last phrase are phrase 1, as with auto.
       final phrases = (p.bars / 8).ceil();
-      if ((k == SwitchPlan.secondHalf || k == SwitchPlan.lastPhrase) &&
-          phrases < 2) {
+      if (phrases < 2 ||
+          (phrases < 3 &&
+              (k == SwitchPlan.secondHalf || k == SwitchPlan.lastPhrase))) {
         k = SwitchPlan.auto;
       }
       x.switches = k;
     }
 
     // The budget: the editor's and the options' changes always stay and
-    // count first; then the dice's, in priority order, up to the budget.
+    // count first (a song rule's straight in costs nothing); then the
+    // dice's, in priority order, up to the budget.
     var used = 0;
-    if (x.openForced && x.open != DropOpen.auto) used++;
+    if (x.openForced && !x.openRule && x.open != DropOpen.auto) used++;
     if (x.buildForced) used++;
-    if (p.edit.build != BuildStyle.auto && p.edit.build != p.autoBuild) used++;
+    if (p.edit.build != BuildStyle.auto &&
+        _heardBuild(p, p.edit.build) != p.autoBuild) {
+      used++;
+    }
     bool take() {
       if (used >= budget) return false;
       used++;
@@ -953,7 +1007,9 @@ TakeScript scriptTake(
     }
 
     if (!x.openForced && x.open != DropOpen.auto && !take()) {
-      x.open = DropOpen.auto;
+      // On the planner's muted start, auto is a change of its own (the
+      // muted start): a dropped opening comes in straight instead.
+      x.open = p.autoMuted ? DropOpen.full : DropOpen.auto;
     }
     if (!x.buildForced && x.build != BuildStyle.auto && !take()) {
       x.build = BuildStyle.auto;
@@ -1113,21 +1169,29 @@ void _scriptStops(
   final counts = List<int?>.filled(n, null);
   final his = List<int>.filled(n, 0);
   final fromEditor = List<bool>.filled(n, false);
+  // Off with More / Fewer: the planner's own grid bars the ending keeps
+  // (what Auto plays) and every bar the count may use.
+  final offOwn = List<List<int>?>.filled(n, null);
+  final offPool = List<List<int>?>.filled(n, null);
   // Chops: each candidate's draw over its keep chance (< 1 = kept).
   final chopScore = List<Map<int, double>>.generate(n, (_) => {});
   for (var si = 0; si < n; si++) {
     final p = parts[si];
     final x = work[si];
+    final offAmount = !dice.on && amount != 0 && p.edit.stopCount == null;
+    // The ending drops every pause in a fade-out or a tape stop's slow-down.
+    bool kept(int r) => stopBeforeEnd(p, r, main, fadeStart, last: si == n - 1);
     final c = [
       for (final r in stopCandidates(
         p,
         main.pauses,
         open: x.openPre,
         breakdownAt: x.breakdownAt,
-        extra: lots,
+        // More chops at Off may also take the 4-bar ends in the last 8
+        // bars, as Lots does (every 8-bar end already chops).
+        extra: lots || (offAmount && amount > 0),
       ))
-        // The fade-out drops every pause inside it.
-        if (stopBeforeFade(p, r, fadeStart)) r,
+        if (kept(r)) r,
     ];
     cands.add(c);
     final grid = gridStopCount(p, main.pauses);
@@ -1137,12 +1201,27 @@ void _scriptStops(
         : (p.bars * _perGroup(styleGroupOf(main, p.o), main.pauses) / 32)
               .ceil();
     his[si] = hi;
-    int clampN(int v) => math.min(v.clamp(lo, math.max(lo, hi)), c.length);
+    int limit(int v) => v.clamp(lo, math.max(lo, hi));
+    int clampN(int v) => math.min(limit(v), c.length);
     if (p.edit.stopCount != null) {
       counts[si] = math.min(p.edit.stopCount!, c.length);
       fromEditor[si] = true;
+    } else if (offAmount) {
+      // Next to what Auto plays, so More never plays fewer and Fewer
+      // never more: More keeps every stop of the planner's own grid and
+      // adds one, Fewer keeps all but one, within the drop's limits.
+      final own = [
+        for (final r in gridStopBars(p, main.pauses))
+          if (kept(r)) r,
+      ];
+      final pool = {...own, ...c}.toList()..sort();
+      offOwn[si] = own;
+      offPool[si] = pool;
+      counts[si] = amount > 0
+          ? math.min(math.max(own.length, limit(own.length + 1)), pool.length)
+          : math.min(own.length, limit(own.length - 1));
     } else if (!dice.on) {
-      if (amount != 0) counts[si] = clampN(grid + amount);
+      // Auto at Off: the planner's own grid.
     } else if (chops) {
       var kept = 0;
       for (final r in c) {
@@ -1185,9 +1264,15 @@ void _scriptStops(
       counts[l] != null &&
       !fromEditor[l] &&
       counts[l]! < counts[f]!) {
+    final own = offOwn[l], pool = offPool[l];
     final cap = math.min(
       his[l],
-      dice.on && !chops ? _spacedCap(cands[l], spacing) : cands[l].length,
+      own != null && pool != null
+          // Off: Fewer never more than Auto plays.
+          ? (amount < 0 ? own.length : pool.length)
+          : dice.on && !chops
+          ? _spacedCap(cands[l], spacing)
+          : cands[l].length,
     );
     counts[l] = math.max(counts[l]!, math.min(counts[f]!, cap));
   }
@@ -1199,7 +1284,10 @@ void _scriptStops(
     final x = work[si];
     final c = cands[si];
     List<int> bars;
-    if (fromEditor[si] || !dice.on) {
+    final own = offOwn[si], pool = offPool[si];
+    if (own != null && pool != null) {
+      bars = _offStops(own, pool, c, cnt);
+    } else if (fromEditor[si] || !dice.on) {
       bars = _evenStops(c, cnt);
     } else if (chops) {
       final s = chopScore[si];
@@ -1258,6 +1346,30 @@ void _scriptStops(
     }
     x.stops = m;
   }
+}
+
+/// [n] stops at Off next to the planner's own grid bars [own]: at least
+/// all of them, the rest evenly from the other bars of [pool]; fewer, the
+/// ones the script may use ([c]: not in the first drop's first 8 bars or
+/// the opening) first, evenly spread.
+List<int> _offStops(List<int> own, List<int> pool, List<int> c, int n) {
+  if (n >= own.length) {
+    final rest = [
+      for (final r in pool)
+        if (!own.contains(r)) r,
+    ];
+    return [...own, ..._evenStops(rest, n - own.length)]..sort();
+  }
+  final inC = [
+    for (final r in own)
+      if (c.contains(r)) r,
+  ];
+  if (n <= inC.length) return _evenStops(inC, n);
+  final rest = [
+    for (final r in own)
+      if (!c.contains(r)) r,
+  ];
+  return [...inC, ..._evenStops(rest, n - inC.length)]..sort();
 }
 
 /// [count] of the candidates [c], drawn one by one (16-bar ends twice as
@@ -1372,9 +1484,12 @@ List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
     }
     if (byBuild &&
         i < plan.buildKinds.length &&
-        i < plan.autoBuildKinds.length &&
-        plan.buildKinds[i] != plan.autoBuildKinds[i]) {
-      bits.add(_buildNote(plan.buildKinds[i]));
+        i < plan.autoBuildKinds.length) {
+      // As it sounds (a long roll with no room to be longer is a roll).
+      final k = si >= 0 && si < plan.scriptParts.length
+          ? _heardBuild(plan.scriptParts[si], plan.buildKinds[i])
+          : plan.buildKinds[i];
+      if (k != plan.autoBuildKinds[i]) bits.add(_buildNote(k));
     }
     if (si >= 0) {
       final sec = secs[si];
