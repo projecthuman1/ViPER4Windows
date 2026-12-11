@@ -894,6 +894,23 @@ class ZaagService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ------------------------------------------------------------ styles
+
+  /// Which style the current settings are (see [styleStateOf]).
+  StyleState get styleState => styleStateOf(options, styleMix);
+
+  /// What the settings changed from that style, readable.
+  List<String> get changesFromStyle => styleChanges(options, styleState);
+
+  /// Sets every option to [p]'s.
+  void applyPreset(ZaagPreset p) => update(p.apply);
+
+  /// Back to the style the settings come from, as it comes (the mix stays).
+  void resetStyle() {
+    final p = presetNamed(styleState.base);
+    if (p != null) applyPreset(p);
+  }
+
   /// Options for each kick part after the first (the current style): a
   /// switch-up style's own parts in the order of [take], else the mixed-in
   /// styles in turn.
@@ -1387,3 +1404,198 @@ final zaagPresets = <ZaagPreset>[
     ),
   ),
 ];
+
+// ------------------------------------------------------------ style state
+
+/// One of the user's own styles: every option and the styles mixed in,
+/// saved under a name ("My styles"). The options keep the built-in style
+/// they started from in [ZaagOptions.style], so the mix still aims for
+/// that style's sound (see [mixRefFor]).
+class UserStyle {
+  String name;
+  Map<String, dynamic> options;
+  List<String> styleMix;
+  UserStyle(this.name, this.options, [this.styleMix = const []]);
+
+  /// The options as the app reads them (missing or old values filled in).
+  ZaagOptions get zaagOptions => ZaagOptions.fromJson(options);
+
+  /// Whether [o] still has exactly this style's options.
+  bool matches(ZaagOptions o) => _sameOptions(zaagOptions.toJson(), o.toJson());
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'options': options,
+    'styleMix': styleMix,
+  };
+
+  /// null when [j] is not a saved style. Mixed-in styles that are no
+  /// longer built in are dropped.
+  static UserStyle? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final name = j['name'];
+    final options = j['options'];
+    if (name is! String || name.trim().isEmpty || options is! Map) {
+      return null;
+    }
+    return UserStyle(
+      name,
+      ZaagOptions.fromJson(options).toJson(),
+      _presetsOnly(j['styleMix']),
+    );
+  }
+}
+
+/// The names in [mix] that are built-in styles.
+List<String> _presetsOnly(Object? mix) => [
+  for (final s in (mix is List ? mix : const []))
+    if (s is String && presetNamed(s) != null) s,
+];
+
+/// Which style the options are and how they got there: [base] is the
+/// built-in (or, with [user], saved) style they come from ('' = none),
+/// [modified] whether an option was changed since, [mix] the styles that
+/// take turns with it.
+typedef StyleState = ({
+  String base,
+  bool modified,
+  List<String> mix,
+  bool user,
+});
+
+/// The built-in style called [name], or null.
+ZaagPreset? presetNamed(String name) {
+  for (final p in zaagPresets) {
+    if (p.name == name) return p;
+  }
+  return null;
+}
+
+ZaagOptions _presetOptions(ZaagPreset p) {
+  final o = ZaagOptions();
+  p.apply(o);
+  return o;
+}
+
+/// Saved options against each other, leaving out the style's name; numbers
+/// may differ by rounding (a save and load).
+bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
+  for (final k in {...a.keys, ...b.keys}) {
+    if (k == 'style') continue;
+    final x = a[k], y = b[k];
+    if (x is num && y is num) {
+      if ((x - y).abs() > 1e-6) return false;
+    } else if (x != y) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Whether [o] has every option of [p] (its name aside).
+bool presetMatches(ZaagPreset p, ZaagOptions o) =>
+    _sameOptions(_presetOptions(p).toJson(), o.toJson());
+
+String _onOff(bool v) => v ? 'on' : 'off';
+String _signedDb(double v) {
+  final n = v == v.roundToDouble()
+      ? v.round().toString()
+      : v.toStringAsFixed(1);
+  return '${v > 0 ? '+' : ''}$n dB';
+}
+
+/// How each option reads in a list of changes, in the order of Fine-tune.
+/// The kick tempo and its range are one entry (see [presetDiff]).
+final _optionText = <String, String Function(ZaagOptions o)>{
+  'feel': (o) => 'Song tempo: ${o.feel.label}',
+  'pitchWithSpeed': (o) =>
+      'Sped up (pitch rises): ${_onOff(o.pitchWithSpeed)}',
+  'ratio': (o) => 'Kick ratio: ${o.ratio.label}',
+  'amount': (o) => 'Kicks in: ${o.amount.label}',
+  'structure': (o) => 'Structure: ${o.structure.label}',
+  'kicks': (o) => 'Kick type: ${o.kicks.label}',
+  'pattern': (o) => 'Kick pattern: ${o.pattern.label}',
+  'groove': (o) => 'Groove: ${o.groove.label}',
+  'tone': (o) => 'Kick tone: ${o.tone.label}',
+  'ending': (o) => 'Ending: ${o.ending.label}',
+  'variety': (o) => 'Kick variety: ${o.variety.label}',
+  'variation': (o) => 'Variation: ${o.variation.label}',
+  'fills': (o) => 'Fills: ${o.fills.label}',
+  'pauses': (o) => 'Pauses: ${o.pauses.label}',
+  'followChords': (o) => 'Kick follows the chords: ${_onOff(o.followChords)}',
+  'vocalDb': (o) =>
+      o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
+  'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',
+  'sidechain': (o) => 'Ducking ${(o.sidechain * 100).round()}%',
+  'builds': (o) => 'Kick roll before each drop: ${_onOff(o.builds)}',
+  'dropStops': (o) => 'Stop before each drop: ${_onOff(o.dropStops)}',
+  'switchUp': (o) => 'Switch up: ${_onOff(o.switchUp)}',
+};
+
+/// What [o] changed from [p], readable ('Fills: Off (straight kicks)',
+/// 'Kick tempo 170 BPM'); empty when it is [p] as it comes.
+List<String> presetDiff(ZaagOptions o, ZaagPreset p) =>
+    _diff(o, _presetOptions(p));
+
+List<String> _diff(ZaagOptions o, ZaagOptions from) {
+  final a = o.toJson(), b = from.toJson();
+  bool differs(String k) => !_sameOptions({k: a[k]}, {k: b[k]});
+  return [
+    if (differs('targetBpm'))
+      'Kick tempo ${o.targetBpm.round()} BPM'
+    else if (differs('minBpm') || differs('maxBpm'))
+      'Kick tempo range ${o.minBpm.round()}-${o.maxBpm.round()} BPM',
+    for (final e in _optionText.entries)
+      if (differs(e.key)) e.value(o),
+  ];
+}
+
+/// Which style [o] (with [mix] taking turns) is. A saved style of the
+/// user's ([user], the one picked last) comes first; else the style named
+/// in the options, else the first built-in style they match exactly
+/// (settings saved before the name was kept). The mix is empty while
+/// switch-up is on (its own parts take turns then).
+StyleState styleStateOf(ZaagOptions o, List<String> mix, {UserStyle? user}) {
+  final m = o.switchUp ? const <String>[] : List<String>.unmodifiable(mix);
+  if (user != null) {
+    // The saved mix is part of the saved style; another mix changes it.
+    final sameMix = o.switchUp || listEquals(m, _presetsOnly(user.styleMix));
+    return (
+      base: user.name,
+      modified: !user.matches(o) || !sameMix,
+      mix: sameMix ? const <String>[] : m,
+      user: true,
+    );
+  }
+  var p = presetNamed(o.style);
+  if (p == null) {
+    for (final q in zaagPresets) {
+      if (presetMatches(q, o)) {
+        p = q;
+        break;
+      }
+    }
+  }
+  if (p == null) return (base: '', modified: false, mix: m, user: false);
+  return (base: p.name, modified: !presetMatches(p, o), mix: m, user: false);
+}
+
+/// The style as the app shows it: 'Terror', 'Terror (modified)', 'Custom',
+/// 'Terror → Zaagahton'.
+String styleDisplay(StyleState s) {
+  final name = s.base.isEmpty
+      ? 'Custom'
+      : s.modified
+      ? '${s.base} (modified)'
+      : s.base;
+  return [name, ...s.mix].join(' → ');
+}
+
+/// What [o] changed from the style [s] stands for (empty when nothing did,
+/// or there is no style). [user]: the saved style when [s] is one.
+List<String> styleChanges(ZaagOptions o, StyleState s, {UserStyle? user}) {
+  if (!s.modified) return const [];
+  if (s.user && user != null) return _diff(o, user.zaagOptions);
+  final p = presetNamed(s.base);
+  return p == null ? const [] : presetDiff(o, p);
+}

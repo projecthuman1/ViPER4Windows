@@ -276,8 +276,77 @@ class _ZaagPageState extends State<ZaagPage> {
 
   // ---------------------------------------------------------------- style
 
+  /// A style's button: filled with a check while the settings are that
+  /// style, outlined in the accent colour once they were changed from it.
+  Widget _styleButton(
+    String name, {
+    required bool active,
+    required bool modified,
+    VoidCallback? onPressed,
+  }) {
+    if (active && !modified) {
+      return FilledButton(
+        onPressed: onPressed,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(FluentIcons.check_mark, size: 12),
+            const SizedBox(width: 6),
+            Text(name),
+          ],
+        ),
+      );
+    }
+    return Button(
+      onPressed: onPressed,
+      style: active
+          ? ButtonStyle(
+              shape: WidgetStatePropertyAll(
+                RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(4),
+                  side: BorderSide(color: AppColors.accent, width: 2),
+                ),
+              ),
+            )
+          : null,
+      child: Text(name),
+    );
+  }
+
+  /// "Style: Terror (modified): Fills off, …  Reset to Terror".
+  Widget _styleStatus(StyleState s) {
+    final changes = _z.changesFromStyle;
+    final shown = changes.take(3).join(', ');
+    final more = changes.length > 3 ? ' +${changes.length - 3} more' : '';
+    final name = styleDisplay((
+      base: s.base,
+      modified: s.modified,
+      mix: const [],
+      user: s.user,
+    ));
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      children: [
+        Text(
+          'Style: $name${changes.isEmpty ? '' : ': $shown$more'}',
+          style: const TextStyle(fontSize: 12),
+        ),
+        if (s.modified)
+          HyperlinkButton(
+            onPressed: _z.busy ? null : _z.resetStyle,
+            child: Text('Reset to ${s.base}'),
+          ),
+      ],
+    );
+  }
+
   Widget _styleCard(ZaagOptions o) {
     final busy = _z.busy;
+    final s = _z.styleState;
+    // The style the settings come from takes part 1; mixing it in again
+    // would only repeat it.
+    final main = presetNamed(o.style)?.name ?? (s.user ? '' : s.base);
     return _card([
       _label('2. Style'),
       Wrap(
@@ -287,13 +356,17 @@ class _ZaagPageState extends State<ZaagPage> {
           for (final p in zaagPresets)
             Tooltip(
               message: p.help,
-              child: Button(
-                onPressed: busy ? null : () => _z.update(p.apply),
-                child: Text(p.name),
+              child: _styleButton(
+                p.name,
+                active: !s.user && s.base == p.name,
+                modified: s.modified,
+                onPressed: busy ? null : () => _z.applyPreset(p),
               ),
             ),
         ],
       ),
+      const SizedBox(height: 8),
+      _styleStatus(s),
       const SizedBox(height: 12),
       const Text(
         'Style mixer: mix in other styles',
@@ -306,10 +379,16 @@ class _ZaagPageState extends State<ZaagPage> {
         children: [
           for (final p in zaagPresets)
             Tooltip(
-              message: p.help,
+              message: p.name == main && !_z.styleMix.contains(p.name)
+                  ? 'Already your main style'
+                  : p.help,
               child: ToggleButton(
                 checked: _z.styleMix.contains(p.name),
-                onChanged: busy ? null : (_) => _z.toggleMix(p.name),
+                onChanged:
+                    busy ||
+                        (p.name == main && !_z.styleMix.contains(p.name))
+                    ? null
+                    : (_) => _z.toggleMix(p.name),
                 child: Text(
                   _z.styleMix.contains(p.name)
                       ? '${_z.styleMix.indexOf(p.name) + 2}. ${p.name}'
@@ -652,7 +731,8 @@ class _ZaagPageState extends State<ZaagPage> {
           _ => 'tape-stop ending',
         },
     ];
-    return '${o.targetBpm.round()} BPM, $speed, $amount'
+    return '${styleDisplay(_z.styleState)}: '
+        '${o.targetBpm.round()} BPM, $speed, $amount'
         '${extras.isEmpty ? '' : ', ${extras.join(', ')}'}.';
   }
 
