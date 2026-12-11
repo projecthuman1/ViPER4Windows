@@ -32,6 +32,74 @@ String _time(double s) {
 
 String _st(int v) => v == 0 ? '0 st' : '${v > 0 ? '+' : ''}$v st';
 
+/// A keyboard shortcut of the editor: the help table and the tooltips are
+/// both made from these, so they always agree.
+class _Key {
+  final String keys, what;
+  const _Key(this.keys, this.what);
+
+  /// [text] with the shortcut, for a tooltip.
+  String tip(String text) => '$text ($keys)';
+}
+
+abstract final class _Keys {
+  static const play = _Key('Space', 'Play or pause');
+  static const parts = _Key('← / →', 'Previous / next part');
+  static const extend = _Key(
+    'Shift+← / →',
+    'Selection one block longer / shorter',
+  );
+  static const all = _Key('Ctrl+A', 'Select every block');
+  static const whole = _Key('Esc', 'Back to the whole song');
+  static const ends = _Key('Home / End', 'Playhead to the start / end');
+  static const kicks = _Key('K', 'Kicks here (a drop)');
+  static const breaks = _Key('N', 'No kicks here (a break)');
+  static const pitch = _Key('+ / −', 'Kick pitch a semitone up / down');
+  static const stop = _Key('S', 'Stop at the end: auto, none, kicks, silence');
+  static const resize = _Key('[ / ]', 'Part 8 bars shorter / longer');
+  static const idea = _Key('R', 'New idea for this part');
+  static const loop = _Key('L', 'Loop the part');
+  static const ab = _Key('B', 'The new render or the one before');
+  static const zoomPart = _Key('Z', 'Zoom to the part');
+  static const fit = _Key('0', 'Fit the whole song');
+  static const zoom = _Key('Ctrl+wheel', 'Zoom in / out');
+  static const copy = _Key(
+    'Ctrl+C / Ctrl+V',
+    'Copy / paste pitch, stops, sound',
+  );
+  static const auto = _Key('Delete', 'Let Auto-complete decide');
+  static const undo = _Key('Ctrl+Z', 'Undo');
+  static const redo = _Key('Ctrl+Y', 'Redo');
+  static const complete = _Key('Ctrl+Enter', 'Auto-complete');
+  static const remake = _Key('Ctrl+R', 'Remake');
+
+  static const list = [
+    play,
+    parts,
+    extend,
+    all,
+    whole,
+    ends,
+    kicks,
+    breaks,
+    pitch,
+    stop,
+    resize,
+    idea,
+    loop,
+    ab,
+    zoomPart,
+    fit,
+    zoom,
+    copy,
+    auto,
+    undo,
+    redo,
+    complete,
+    remake,
+  ];
+}
+
 String _bpm(double v) =>
     v.toStringAsFixed((v - v.roundToDouble()).abs() < 0.05 ? 0 : 1);
 
@@ -129,6 +197,7 @@ class _ZaagEditorState extends State<ZaagEditor>
   bool _edgeHover = false; // the pointer is on a part edge
   final _edgeGhost = ValueNotifier<(int, int)?>(null); // edge, where to
   final _menu = FlyoutController();
+  final _help = FlyoutController();
 
   ZaagService get z => widget.service;
 
@@ -168,6 +237,7 @@ class _ZaagEditorState extends State<ZaagEditor>
     }
     _flash.dispose();
     _menu.dispose();
+    _help.dispose();
     _edgeGhost.dispose();
     _scroll.dispose();
     _focus.dispose();
@@ -362,6 +432,8 @@ class _ZaagEditorState extends State<ZaagEditor>
         c.copySelection();
       } else if (k == LogicalKeyboardKey.keyV) {
         c.pasteToSelection();
+      } else if (k == LogicalKeyboardKey.keyA) {
+        c.selectAll();
       } else {
         return KeyEventResult.ignored;
       }
@@ -374,10 +446,28 @@ class _ZaagEditorState extends State<ZaagEditor>
       _playPause();
     } else if (k == LogicalKeyboardKey.escape) {
       c.clearSelection();
+    } else if ((k == LogicalKeyboardKey.arrowLeft ||
+            k == LogicalKeyboardKey.arrowRight) &&
+        kb.isShiftPressed) {
+      c.extendSelection(
+        k == LogicalKeyboardKey.arrowLeft ? -1 : 1,
+        from: blockAt(c.starts, playhead.value),
+      );
     } else if (k == LogicalKeyboardKey.arrowLeft) {
       c.selectNextPart(-1);
     } else if (k == LogicalKeyboardKey.arrowRight) {
       c.selectNextPart(1);
+    } else if (k == LogicalKeyboardKey.home) {
+      _seekShown(0);
+    } else if (k == LogicalKeyboardKey.end) {
+      _seekShown(c.a.duration);
+    } else if (k == LogicalKeyboardKey.keyS) {
+      c.cycleStop();
+    } else if (k == LogicalKeyboardKey.keyZ) {
+      _zoomToSelection();
+    } else if (k == LogicalKeyboardKey.digit0 ||
+        k == LogicalKeyboardKey.numpad0) {
+      setState(() => zoom = 1);
     } else if (k == LogicalKeyboardKey.keyK) {
       run(() => c.setKicks(true));
     } else if (k == LogicalKeyboardKey.keyN) {
@@ -754,8 +844,43 @@ class _ZaagEditorState extends State<ZaagEditor>
     },
   );
 
+  static const _maxZoom = 32.0;
+
+  /// Zooms so the selection (or the part at the playhead) fills about 90%
+  /// of the view, with a little room before it.
+  void _zoomToSelection() {
+    var s = c.selection;
+    if (s == null) {
+      final p = c.partAt(blockAt(c.starts, playhead.value));
+      if (p == null) return;
+      s = (p.from, p.to);
+    }
+    final t0 = c.blockStart(s.$1), t1 = c.blockEnd(s.$2 - 1);
+    final dur = math.max(1.0, c.a.duration);
+    if (t1 <= t0) return;
+    final next = (0.9 * dur / (t1 - t0)).clamp(1.0, _maxZoom);
+    setState(() => zoom = next);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final x = t0 * _pxPerSec - 0.05 * _viewW;
+      _userScrolled = DateTime.now(); // don't let the playhead pull away
+      _scroll.jumpTo(x.clamp(0, _scroll.position.maxScrollExtent));
+    });
+  }
+
+  /// Moves the playhead to [t] and scrolls it into view.
+  void _seekShown(double t) {
+    _seek(t);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final x = t * _pxPerSec - 0.5 * _viewW;
+      _scroll.jumpTo(x.clamp(0, _scroll.position.maxScrollExtent));
+    });
+    setState(() {});
+  }
+
   void _zoomTo(double next, double keepT, double vw) {
-    final zNew = next.clamp(1.0, 16.0);
+    final zNew = next.clamp(1.0, _maxZoom);
     if (zNew == zoom) return;
     final screenX =
         keepT * _pxPerSec - (_scroll.hasClients ? _scroll.offset : 0);
@@ -1093,13 +1218,13 @@ class _ZaagEditorState extends State<ZaagEditor>
               'Kicks (drop)',
               kicks == true,
               () => c.setKicks(true),
-              'Kicks play here (K)',
+              _Keys.kicks.tip('Kicks play here'),
             ),
             toggle(
               'No kicks (break)',
               kicks == false,
               () => c.setKicks(false),
-              'The song plays on its own here (N)',
+              _Keys.breaks.tip('The song plays on its own here'),
             ),
           ],
         ),
@@ -1311,7 +1436,9 @@ class _ZaagEditorState extends State<ZaagEditor>
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Tooltip(
-            message: 'Other riffs and fills for this drop, same style (R)',
+            message: _Keys.idea.tip(
+              'Other riffs and fills for this drop, same style',
+            ),
             child: Button(
               onPressed: c.rerollSelection,
               child: const Row(
@@ -1381,10 +1508,12 @@ class _ZaagEditorState extends State<ZaagEditor>
       child: Text(label),
     );
     return Tooltip(
-      message: can
-          ? 'Compare with the render before the last remake, at the same '
-                'spot (B)'
-          : 'After a remake: compare it with the render before (B)',
+      message: _Keys.ab.tip(
+        can
+            ? 'Compare with the render before the last remake, at the same '
+                  'spot'
+            : 'After a remake: compare it with the render before',
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [side('New', false), side('Before', true)],
@@ -1431,9 +1560,10 @@ class _ZaagEditorState extends State<ZaagEditor>
           ),
         ),
         Tooltip(
-          message:
-              'Loop the selected part, or the part at the playhead; again: '
-              'play on (L)',
+          message: _Keys.loop.tip(
+            'Loop the selected part, or the part at the playhead; again: '
+            'play on',
+          ),
           child: ToggleButton(
             checked: player.loop != null,
             onChanged: player.loading ? null : (_) => _toggleLoop(),
@@ -1460,14 +1590,14 @@ class _ZaagEditorState extends State<ZaagEditor>
           ),
         const SizedBox(width: 4),
         Tooltip(
-          message: 'Undo (Ctrl+Z)',
+          message: _Keys.undo.tip('Undo'),
           child: IconButton(
             icon: const Icon(FluentIcons.undo, size: 14),
             onPressed: c.canUndo ? c.undo : null,
           ),
         ),
         Tooltip(
-          message: 'Redo (Ctrl+Y)',
+          message: _Keys.redo.tip('Redo'),
           child: IconButton(
             icon: const Icon(FluentIcons.redo, size: 14),
             onPressed: c.canRedo ? c.redo : null,
@@ -1475,17 +1605,35 @@ class _ZaagEditorState extends State<ZaagEditor>
         ),
         const SizedBox(width: 4),
         const Text('Zoom', style: TextStyle(fontSize: 12)),
-        Button(
-          onPressed: zoom > 1 ? () => _zoomCenter(zoom / 2) : null,
-          child: const Text('−'),
+        Tooltip(
+          message: _Keys.zoom.tip('Zoom out'),
+          child: Button(
+            onPressed: zoom > 1 ? () => _zoomCenter(zoom / 2) : null,
+            child: const Text('−'),
+          ),
         ),
-        Button(
-          onPressed: zoom != 1 ? () => setState(() => zoom = 1) : null,
-          child: const Text('Fit'),
+        Tooltip(
+          message: _Keys.fit.tip('The whole song'),
+          child: Button(
+            onPressed: zoom != 1 ? () => setState(() => zoom = 1) : null,
+            child: const Text('Fit'),
+          ),
         ),
-        Button(
-          onPressed: zoom < 16 ? () => _zoomCenter(zoom * 2) : null,
-          child: const Text('+'),
+        Tooltip(
+          message: _Keys.zoom.tip('Zoom in'),
+          child: Button(
+            onPressed: zoom < _maxZoom ? () => _zoomCenter(zoom * 2) : null,
+            child: const Text('+'),
+          ),
+        ),
+        Tooltip(
+          message: _Keys.zoomPart.tip(
+            'The selected part (or the one at the playhead) across the view',
+          ),
+          child: Button(
+            onPressed: _zoomToSelection,
+            child: const Text('Zoom to part'),
+          ),
         ),
         const SizedBox(width: 4),
         Tooltip(
@@ -1506,8 +1654,10 @@ class _ZaagEditorState extends State<ZaagEditor>
         Tooltip(
           message: pending == 0
               ? 'Nothing to fill in: everything already fits'
-              : 'Fill in the parts you didn\'t set yourself, around the ones '
-                    'you did (Ctrl+Enter)',
+              : _Keys.complete.tip(
+                  'Fill in the parts you didn\'t set yourself, around the '
+                  'ones you did',
+                ),
           child: Button(
             onPressed: pending == 0 ? null : c.autoComplete,
             child: Row(
@@ -1544,9 +1694,62 @@ class _ZaagEditorState extends State<ZaagEditor>
             ),
           ),
         ),
+        FlyoutTarget(
+          controller: _help,
+          child: Tooltip(
+            message: 'Keyboard shortcuts',
+            child: IconButton(
+              icon: const Icon(FluentIcons.keyboard_classic, size: 14),
+              onPressed: _showKeys,
+            ),
+          ),
+        ),
       ],
     );
   }
+
+  void _showKeys() => _help.showFlyout(
+    builder: (_) => FlyoutContent(
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Keyboard shortcuts',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          Table(
+            columnWidths: const {0: IntrinsicColumnWidth()},
+            children: [
+              for (final k in _Keys.list)
+                TableRow(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 14, bottom: 3),
+                      child: Text(
+                        k.keys,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(k.what, style: const TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // ---------------------------------------------------------------- painting

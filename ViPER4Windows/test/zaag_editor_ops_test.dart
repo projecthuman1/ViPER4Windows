@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
@@ -219,6 +220,42 @@ void main() {
     c.dispose();
   });
 
+  test('Shift+arrows grow and shrink the selection; S cycles the stop', () {
+    final c = ZaagEditorController(z);
+    final d1 = c.parts.firstWhere((p) => p.kicks);
+    c.selectPartAt(d1.from);
+    c.extendSelection(1);
+    expect(c.selection, (d1.from, d1.to + 1));
+    c.extendSelection(-1);
+    c.extendSelection(-1);
+    expect(c.selection, (d1.from, d1.to - 1));
+    // Past the anchor it grows the other way.
+    for (var i = 0; i < d1.to - d1.from - 1; i++) {
+      c.extendSelection(-1);
+    }
+    expect(c.selection, (d1.from - 1, d1.from + 1));
+    // Nothing selected: it starts at the given block.
+    c.clearSelection();
+    c.extendSelection(1, from: 3);
+    expect(c.selection, (3, 4));
+    c.selectAll();
+    expect(c.selection, (0, c.blocks));
+
+    c.selectPartAt(d1.from);
+    final stops = <PartStop>[];
+    for (var i = 0; i < 4; i++) {
+      c.cycleStop();
+      stops.add(c.shownStop);
+    }
+    expect(stops, [
+      PartStop.none,
+      PartStop.kicks,
+      PartStop.silence,
+      PartStop.auto,
+    ]);
+    c.dispose();
+  });
+
   group('widget', () {
     Future<Rect> pump(WidgetTester t) async {
       t.view.physicalSize = const Size(1500, 1600);
@@ -254,6 +291,62 @@ void main() {
       expect(z.edits!.parts[end + 1]?.kicks, isTrue);
       expect(z.edits!.parts[end + 2]?.kicks, isNull);
       expect(find.text('Remake (2 changes)'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('keys: zoom to a part, grow it, cycle its stop, help', (
+      t,
+    ) async {
+      final tl = await pump(t);
+      final starts = blockStarts(a);
+      final on = planKicks(a, 1, z.options).blockOn;
+      final first = on.indexOf(true);
+      final end = on.indexOf(false, first);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[first] + 0.5) / a.duration * tl.width,
+          partsY(tl),
+        ),
+      );
+      await t.pump();
+      // Z: the drop fills about 90% of the view.
+      await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await t.pumpAndSettle();
+      final zoomed = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      double x(double sec) => zoomed.left + sec / a.duration * zoomed.width;
+      final dropEnd = end < starts.length ? starts[end] : a.duration;
+      final w = x(dropEnd) - x(starts[first]);
+      expect(w / tl.width, closeTo(0.9, 0.02));
+      expect(x(starts[first]) - tl.left, closeTo(0.05 * tl.width, 2));
+      // 0: the whole song again.
+      await t.sendKeyEvent(LogicalKeyboardKey.digit0);
+      await t.pumpAndSettle();
+      expect(
+        t.getRect(find.byKey(const ValueKey('zaag-timeline'))).width,
+        closeTo(tl.width, 0.5),
+      );
+
+      // Shift+Right: one block more.
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.pump();
+      expect(find.text('Bars ${4 * first + 1}-${4 * (end + 1)}'), findsWidgets);
+      // S three times: no stop, kick stop, silence at the end.
+      for (var i = 0; i < 3; i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.keyS);
+        await t.pump();
+      }
+      expect(z.edits!.stopAt(end), PartStop.silence);
+
+      // The shortcut help.
+      await t.tap(find.byIcon(FluentIcons.keyboard_classic));
+      await t.pumpAndSettle();
+      expect(find.text('Keyboard shortcuts'), findsWidgets);
+      expect(find.text('Ctrl+R'), findsOneWidget);
+      expect(find.text('Zoom to the part'), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));

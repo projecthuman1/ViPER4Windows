@@ -557,6 +557,41 @@ class ZaagEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Shift+arrows move one end of the selection (the caret) and keep the
+  // other (the anchor); [_caretSel] is the selection they made last, so any
+  // other way of selecting starts them afresh.
+  int _anchor = 0, _caret = 0;
+  (int, int)? _caretSel;
+
+  /// Moves the selection's end by [dir] blocks (Shift+arrows): it grows or
+  /// shrinks around where it started. With nothing selected it starts at
+  /// block [from].
+  void extendSelection(int dir, {int from = 0}) {
+    if (blocks == 0) return;
+    final s = selection;
+    if (s == null) {
+      _anchor = _caret = from.clamp(0, blocks - 1);
+    } else {
+      if (_caretSel != s) {
+        _anchor = s.$1;
+        _caret = s.$2 - 1;
+      }
+      _caret = (_caret + dir).clamp(0, blocks - 1);
+    }
+    selection = (math.min(_anchor, _caret), math.max(_anchor, _caret) + 1);
+    _caretSel = selection;
+    revision++;
+    notifyListeners();
+  }
+
+  /// Every block.
+  void selectAll() {
+    if (blocks == 0) return;
+    selection = (0, blocks);
+    revision++;
+    notifyListeners();
+  }
+
   Iterable<int> get _sel {
     final s = selection;
     if (s == null) return const [];
@@ -851,6 +886,12 @@ class ZaagEditorController extends ChangeNotifier {
     final sel = selection;
     if (sel == null || edits.stopAt(sel.$2 - 1) == s) return;
     _commit(edits.updateBlocks([sel.$2 - 1], (b) => b.copyWith(stop: s)));
+  }
+
+  /// The next stop at the end of the selection: auto, none, kicks, silence.
+  void cycleStop() {
+    if (selection == null) return;
+    setStop(PartStop.values[(shownStop.index + 1) % PartStop.values.length]);
   }
 
   /// No stops anywhere in the selection.
