@@ -23,6 +23,8 @@ void main() {
     final z = ZaagService.instance..load();
     z.options = ZaagOptions();
     z.styleMix = [];
+    z.userStyles = [];
+    z.userStyle = '';
     z.result = null;
   });
 
@@ -66,4 +68,63 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
   }
+
+  testWidgets('save as my style, then it is the highlighted one', (t) async {
+    final z = ZaagService.instance
+      ..userStyles = []
+      ..userStyle = '';
+    z.options = ZaagOptions();
+    presetNamed('Terror')!.apply(z.options);
+    await pumpPage(t, 560);
+    Finder filled(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(FilledButton));
+    expect(filled('Terror'), findsOneWidget);
+
+    await t.tap(find.text('Save as my style…'));
+    await t.pumpAndSettle();
+    // A built-in name can't be used.
+    await t.enterText(find.byType(TextBox), 'Hard');
+    await t.pump();
+    expect(find.text('That name belongs to a built-in style.'), findsOneWidget);
+    await t.enterText(find.byType(TextBox), 'Night drive');
+    await t.pump();
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    expect(z.userStyles.single.name, 'Night drive');
+    expect(filled('Night drive'), findsOneWidget);
+    // The built-in style it came from is no longer the picked one.
+    expect(filled('Terror'), findsNothing);
+    expect(find.text('Style: Night drive'), findsOneWidget);
+
+    // A change: outlined, with a Reset back to it.
+    z.update((o) => o.fills = Fills.off);
+    await t.pump();
+    expect(filled('Night drive'), findsNothing);
+    await t.tap(find.text('Reset to Night drive'));
+    await t.pump();
+    expect(filled('Night drive'), findsOneWidget);
+    expect(z.options.fills, Fills.some);
+
+    // A built-in style picked: the saved one is no longer picked.
+    await t.tap(find.text('Hard').first);
+    await t.pump();
+    expect(z.userStyle, '');
+    expect(filled('Hard'), findsOneWidget);
+    expect(filled('Night drive'), findsNothing);
+
+    // Delete, after a confirmation: only the saved style goes.
+    await t.tap(find.byIcon(FluentIcons.more));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Delete…'));
+    await t.pumpAndSettle();
+    expect(find.text('Delete "Night drive"?'), findsOneWidget);
+    await t.tap(find.text('Delete'));
+    await t.pumpAndSettle();
+    expect(z.userStyles, isEmpty);
+    expect(find.text('Night drive'), findsNothing);
+    expect(z.options.style, 'Hard');
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
 }

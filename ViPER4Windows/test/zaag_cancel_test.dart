@@ -1,7 +1,6 @@
 // Cancelling a job and the error messages: plain words for what went
 // wrong, the result crossing from the background job intact, and a cancel
 // that leaves nothing behind.
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;

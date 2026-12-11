@@ -208,14 +208,18 @@ List<String> explainTempo(ZaagResult r) {
     );
   } else if (st.abs() >= 0.05 && !stretched) {
     lines.add(
-      'Sped up ${_times(r.speed)} like nightcore: the pitch rises $semis '
-      'with the speed, so there is no time-stretch.',
+      st > 0
+          ? 'Sped up ${_times(r.speed)} like nightcore: the pitch rises '
+                '$semis with the speed, so there is no time-stretch.'
+          : 'Slowed down ${_times(r.speed)}: the pitch drops $semis with the '
+                'speed, so there is no time-stretch.',
     );
   } else if (st.abs() >= 0.05) {
     lines.add(
-      'The song is sped up ${_times(r.speed)}: $semis higher by resampling, '
-      'and a ${_times(r.atempo)} time-stretch for the rest (less damage '
-      'than stretching all of it).',
+      'The song is ${r.speed > 1 ? 'sped up' : 'slowed down'} '
+      '${_times(r.speed)}: $semis ${st > 0 ? 'higher' : 'lower'} by '
+      'resampling, and a ${_times(r.atempo)} time-stretch for the rest '
+      '(less damage than stretching all of it).',
     );
   } else {
     lines.add(
@@ -1155,6 +1159,14 @@ class ZaagService extends ChangeNotifier {
               e.key as String: (e.value as num).toDouble(),
         };
         _trimHints();
+        userStyles = [
+          for (final u in (j['userStyles'] as List? ?? const []))
+            ?UserStyle.fromJson(u),
+        ].take(maxUserStyles).toList();
+        final picked = j['userStyle'];
+        userStyle = userStyles.any((u) => u.name == picked)
+            ? picked as String
+            : '';
       }
     } catch (e) {
       _log.error('load zaag.json failed: $e');
@@ -1172,6 +1184,8 @@ class ZaagService extends ChangeNotifier {
           'useBuiltIn': useBuiltIn,
           'styleMix': styleMix,
           'bpmHints': bpmHints,
+          'userStyles': [for (final u in userStyles) u.toJson()],
+          'userStyle': userStyle,
         }),
       );
     } catch (e) {
@@ -1362,19 +1376,133 @@ class ZaagService extends ChangeNotifier {
 
   // ------------------------------------------------------------ styles
 
+  /// The user's own saved styles ("My styles"), at most [maxUserStyles].
+  List<UserStyle> userStyles = [];
+  static const maxUserStyles = 24;
+
+  /// The saved style picked last ('' = a built-in one or none); it stays
+  /// picked, shown as modified, when an option is changed afterwards.
+  String userStyle = '';
+
+  UserStyle? get activeUserStyle {
+    for (final u in userStyles) {
+      if (u.name == userStyle) return u;
+    }
+    return null;
+  }
+
   /// Which style the current settings are (see [styleStateOf]).
-  StyleState get styleState => styleStateOf(options, styleMix);
+  StyleState get styleState =>
+      styleStateOf(options, styleMix, user: activeUserStyle);
 
   /// What the settings changed from that style, readable.
-  List<String> get changesFromStyle => styleChanges(options, styleState);
+  List<String> get changesFromStyle =>
+      styleChanges(options, styleState, user: activeUserStyle);
 
-  /// Sets every option to [p]'s.
-  void applyPreset(ZaagPreset p) => update(p.apply);
+  /// Sets every option to [p]'s (and leaves the saved style picked before).
+  void applyPreset(ZaagPreset p) {
+    userStyle = '';
+    update(p.apply);
+  }
 
-  /// Back to the style the settings come from, as it comes (the mix stays).
+  /// Back to the style the settings come from, as it was saved or comes
+  /// (a built-in style's mix stays).
   void resetStyle() {
+    final u = activeUserStyle;
+    if (u != null) return applyUserStyle(u);
     final p = presetNamed(styleState.base);
     if (p != null) applyPreset(p);
+  }
+
+  UserStyle? _userNamed(String name) {
+    final n = name.trim().toLowerCase();
+    for (final u in userStyles) {
+      if (u.name.toLowerCase() == n) return u;
+    }
+    return null;
+  }
+
+  /// Why [name] can't be a saved style's name, or null when it can.
+  /// [renaming]: the style being renamed (its own name is fine).
+  String? userStyleNameError(String name, {String? renaming}) {
+    final n = name.trim();
+    if (n.isEmpty) return 'Type a name.';
+    if (n.length > 40) return 'At most 40 characters.';
+    // 'Custom' is what the file name says for settings of no style.
+    if (zaagPresets.any((p) => p.name.toLowerCase() == n.toLowerCase()) ||
+        n.toLowerCase() == 'custom') {
+      return 'That name belongs to a built-in style.';
+    }
+    final same = _userNamed(n);
+    if (renaming != null) {
+      if (same != null && same.name != renaming) {
+        return 'You already have a style of that name.';
+      }
+    } else if (same == null && userStyles.length >= maxUserStyles) {
+      return 'You have $maxUserStyles styles: delete one first.';
+    }
+    return null;
+  }
+
+  /// Saves the current settings and mix as the user's style [name] (one of
+  /// that name is replaced) and picks it. The options keep the built-in
+  /// style they come from, so the mix aims for its sound. Returns why it
+  /// could not be saved, or null.
+  String? saveUserStyle(String name) {
+    final error = userStyleNameError(name);
+    if (error != null) return error;
+    final n = name.trim();
+    final opts = options.toJson();
+    // Settings from before the style's name was kept: the style they match.
+    if (presetNamed(options.style) == null) {
+      opts['style'] = styleStateOf(options, const []).base;
+    }
+    final mix = _presetsOnly(styleMix);
+    final old = _userNamed(n);
+    if (old != null) {
+      old
+        ..name = n
+        ..options = opts
+        ..styleMix = mix;
+    } else {
+      userStyles.add(UserStyle(n, opts, mix));
+    }
+    userStyle = n;
+    save();
+    notifyListeners();
+    return null;
+  }
+
+  /// Sets every option and the mix to [u]'s and picks it. Mixed-in styles
+  /// that are no longer built in are left out.
+  void applyUserStyle(UserStyle u) {
+    u.styleMix = _presetsOnly(u.styleMix);
+    options = u.zaagOptions;
+    styleMix = [...u.styleMix];
+    userStyle = u.name;
+    save();
+    notifyListeners();
+  }
+
+  /// Renames a saved style; returns why it could not, or null.
+  String? renameUserStyle(String from, String to) {
+    final u = _userNamed(from);
+    if (u == null) return 'That style is gone.';
+    final error = userStyleNameError(to, renaming: u.name);
+    if (error != null) return error;
+    if (userStyle == u.name) userStyle = to.trim();
+    u.name = to.trim();
+    save();
+    notifyListeners();
+    return null;
+  }
+
+  /// Removes a saved style (only from the list: the settings stay).
+  void deleteUserStyle(String name) {
+    userStyles.removeWhere((u) => u.name == name);
+    if (userStyle == name) userStyle = '';
+    save();
+    notifyListeners();
   }
 
   /// Options for each kick part after the first (the current style): a

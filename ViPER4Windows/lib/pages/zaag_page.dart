@@ -347,6 +347,103 @@ class _ZaagPageState extends State<ZaagPage> {
     );
   }
 
+  /// The user's saved styles, each with Rename / Delete, and a button to
+  /// save the current settings as one.
+  Widget _myStyles(StyleState s) {
+    final busy = _z.busy;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        const Text(
+          'My styles',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        for (final u in _z.userStyles)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _styleButton(
+                u.name,
+                active: s.user && s.base == u.name,
+                modified: s.modified,
+                onPressed: busy ? null : () => _z.applyUserStyle(u),
+              ),
+              const SizedBox(width: 2),
+              DropDownButton(
+                title: const Icon(FluentIcons.more, size: 12),
+                trailing: null,
+                disabled: busy,
+                items: [
+                  MenuFlyoutItem(
+                    text: const Text('Rename…'),
+                    onPressed: () => _nameStyle(renaming: u.name),
+                  ),
+                  MenuFlyoutItem(
+                    text: const Text('Delete…'),
+                    onPressed: () => _confirmDeleteStyle(u.name),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        Tooltip(
+          message:
+              'Saves every setting and the style mix under a name, to pick '
+              'again with one click',
+          child: Button(
+            onPressed: busy ? null : () => _nameStyle(),
+            child: const Text('Save as my style…'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Asks for a name and saves the settings as a style ([renaming]: a
+  /// saved style to rename instead).
+  Future<void> _nameStyle({String? renaming}) async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _StyleNameDialog(
+        service: _z,
+        renaming: renaming,
+        initial: renaming ?? (_z.styleState.user ? _z.userStyle : ''),
+      ),
+    );
+    if (name == null || !mounted) return;
+    if (renaming != null) {
+      _z.renameUserStyle(renaming, name);
+    } else {
+      _z.saveUserStyle(name);
+    }
+  }
+
+  Future<void> _confirmDeleteStyle(String name) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: Text('Delete "$name"?'),
+        content: const Text(
+          'This only removes the saved style from My styles. Your current '
+          'settings and your edits stay as they are.',
+        ),
+        actions: [
+          Button(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) _z.deleteUserStyle(name);
+  }
+
   Widget _styleCard(ZaagOptions o) {
     final busy = _z.busy;
     final s = _z.styleState;
@@ -371,6 +468,8 @@ class _ZaagPageState extends State<ZaagPage> {
             ),
         ],
       ),
+      const SizedBox(height: 10),
+      _myStyles(s),
       const SizedBox(height: 8),
       _styleStatus(s),
       const SizedBox(height: 12),
@@ -1286,4 +1385,83 @@ class _ZaagPageState extends State<ZaagPage> {
       children: children,
     ),
   );
+}
+
+/// Asks for a saved style's name (new, or [renaming] one); pops with the
+/// name, or nothing on Cancel. The name is checked as it is typed.
+class _StyleNameDialog extends StatefulWidget {
+  final ZaagService service;
+  final String? renaming;
+  final String initial;
+  const _StyleNameDialog({
+    required this.service,
+    required this.renaming,
+    required this.initial,
+  });
+
+  @override
+  State<_StyleNameDialog> createState() => _StyleNameDialogState();
+}
+
+class _StyleNameDialogState extends State<_StyleNameDialog> {
+  // Owned here, so it lives as long as the dialog (its closing animation
+  // included).
+  late final _text = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final z = widget.service;
+    final renaming = widget.renaming;
+    final name = _text.text.trim();
+    final error = z.userStyleNameError(name, renaming: renaming);
+    final replaces =
+        renaming == null &&
+        error == null &&
+        z.userStyles.any((u) => u.name.toLowerCase() == name.toLowerCase());
+    void done() {
+      if (error == null) Navigator.pop(context, name);
+    }
+
+    return ContentDialog(
+      title: Text(renaming == null ? 'Save as my style' : 'Rename'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextBox(
+            controller: _text,
+            autofocus: true,
+            maxLength: 40,
+            placeholder: 'Name (1 to 40 characters)',
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => done(),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            name.isEmpty
+                ? ' '
+                : error ??
+                      (replaces ? 'Replaces your style of that name.' : ' '),
+            style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+        ],
+      ),
+      actions: [
+        Button(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: error == null ? done : null,
+          child: Text(renaming == null ? 'Save' : 'Rename'),
+        ),
+      ],
+    );
+  }
 }

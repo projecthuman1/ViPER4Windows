@@ -108,6 +108,124 @@ void main() {
     expect(z.options.fills, Fills.some);
   });
 
+  group('my styles', () {
+    late ZaagService z;
+    setUp(() {
+      z = ZaagService.instance..load();
+      z.userStyles = [];
+      z.userStyle = '';
+      z.options = _preset('Terror')..fills = Fills.lots;
+      z.styleMix = ['Zaagahton'];
+    });
+
+    test('save, pick, change, and a built-in pick clears it', () {
+      expect(z.saveUserStyle('Night drive'), isNull);
+      var s = z.styleState;
+      expect(
+        (s.base, s.user, s.modified, s.mix),
+        ('Night drive', true, false, const <String>[]),
+      );
+      expect(styleDisplay(s), 'Night drive');
+      expect(styleTag(s), 'Night drive');
+      // Its options keep the built-in style they come from.
+      expect(z.activeUserStyle!.options['style'], 'Terror');
+
+      z.update((o) => o.kickDb = 3);
+      s = z.styleState;
+      expect(s.modified, isTrue);
+      expect(styleTag(s), 'Custom Night drive');
+      expect(z.changesFromStyle, ['Kick level +3 dB']);
+      z.resetStyle();
+      expect(z.styleState.modified, isFalse);
+      expect(z.options.kickDb, 1);
+
+      // Another mix changes it too.
+      z.toggleMix('Hard');
+      expect(z.styleState.modified, isTrue);
+      expect(z.styleState.mix, ['Zaagahton', 'Hard']);
+
+      z.applyPreset(presetNamed('Hard')!);
+      expect(z.userStyle, '');
+      expect(z.styleState.base, 'Hard');
+      expect(z.styleState.user, isFalse);
+
+      z.applyUserStyle(z.userStyles.single);
+      expect(z.options.fills, Fills.lots);
+      expect(z.styleMix, ['Zaagahton']);
+      expect(z.styleState.modified, isFalse);
+    });
+
+    test('saved, loaded, renamed and deleted', () {
+      z.saveUserStyle('Night drive');
+      z.options = _preset('Hard');
+      z.styleMix = [];
+      z.saveUserStyle('Second');
+      final saved = [for (final u in z.userStyles) u.toJson()];
+      z.userStyles = [];
+      z.userStyle = '';
+      z.load(force: true);
+      expect([for (final u in z.userStyles) u.toJson()], saved);
+      expect(z.userStyle, 'Second');
+
+      // Same name: replaced, not added.
+      z.saveUserStyle('second');
+      expect(z.userStyles.length, 2);
+      expect(z.renameUserStyle('Night drive', 'Second'), isNotNull);
+      expect(z.renameUserStyle('Night drive', 'Late drive'), isNull);
+      expect(z.userStyles.first.name, 'Late drive');
+      z.deleteUserStyle('second');
+      expect(z.userStyles.map((u) => u.name), ['Late drive']);
+      expect(z.userStyle, '');
+      // The settings stay as they were.
+      expect(z.options.style, 'Hard');
+    });
+
+    test('names: 1 to 40 characters, never a built-in style, at most 24', () {
+      expect(z.userStyleNameError(''), isNotNull);
+      expect(z.userStyleNameError('   '), isNotNull);
+      expect(z.userStyleNameError('x' * 41), isNotNull);
+      expect(z.userStyleNameError('x' * 40), isNull);
+      expect(z.userStyleNameError('terror'), isNotNull);
+      expect(z.userStyleNameError('Custom'), isNotNull);
+      for (var i = 0; i < ZaagService.maxUserStyles; i++) {
+        expect(z.saveUserStyle('Style $i'), isNull);
+      }
+      expect(z.saveUserStyle('One more'), isNotNull);
+      // Replacing one is still fine.
+      expect(z.saveUserStyle('Style 3'), isNull);
+      expect(z.userStyles.length, ZaagService.maxUserStyles);
+    });
+
+    test('a style based on Terror keeps Terror\'s mix reference', () {
+      z.saveUserStyle('Mine');
+      z.applyPreset(presetNamed('Uptempo')!);
+      z.applyUserStyle(z.userStyles.single);
+      expect(
+        identical(mixRefFor(z.options), mixRefFor(_preset('Terror'))),
+        isTrue,
+      );
+    });
+
+    test('a built-in style that is gone is dropped from a saved mix', () {
+      final u = UserStyle.fromJson({
+        'name': 'Old',
+        'options': _preset('Terror').toJson(),
+        'styleMix': ['Zaagahton', 'Gone style', 'Hard'],
+      })!;
+      expect(u.styleMix, ['Zaagahton', 'Hard']);
+      final kept = UserStyle('Kept', _preset('Terror').toJson(), [
+        'Gone style',
+        'Hard',
+      ]);
+      z.userStyles = [kept];
+      z.applyUserStyle(kept);
+      expect(z.styleMix, ['Hard']);
+      expect(z.styleState.modified, isFalse);
+      expect(UserStyle.fromJson({'name': '', 'options': {}}), isNull);
+      expect(UserStyle.fromJson('nonsense'), isNull);
+    });
+  });
+
   group('page', () {
     setUp(() {
       // Loaded first, so the page doesn't load the saved settings over
@@ -115,6 +233,8 @@ void main() {
       final z = ZaagService.instance..load();
       z.options = ZaagOptions();
       z.styleMix = [];
+      z.userStyles = [];
+      z.userStyle = '';
       z.result = null;
     });
 
