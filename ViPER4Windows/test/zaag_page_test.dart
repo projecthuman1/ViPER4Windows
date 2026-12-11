@@ -461,6 +461,60 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
 
+    testWidgets('remake: a note when saved as a new file, cancel', (t) async {
+      t.view.physicalSize = const Size(560, 2400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      z.remakeNote =
+          'Style changed: saved as Song (Hard Zaag Edit).mp3. '
+          'The earlier file is kept.';
+      addTearDown(() => z.remakeNote = null);
+      final player = _FakePlayer();
+      // The page rebuilds the editor when the service changes.
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ListenableBuilder(
+            listenable: z,
+            builder: (_, _) => ScaffoldPage.scrollable(
+              children: [ZaagEditor(service: z, player: player)],
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.text('Saved as a new file'), findsOneWidget);
+      expect(find.textContaining('The earlier file is kept.'), findsOneWidget);
+      final close = find.descendant(
+        of: find.byType(InfoBar),
+        matching: find.byType(IconButton),
+      );
+      await t.tap(close.first);
+      await t.pump();
+      expect(find.text('Saved as a new file'), findsNothing);
+      expect(z.remakeNote, isNull);
+
+      // While remaking: a Cancel button, usable only when the job can stop.
+      z.busy = true;
+      z.remaking = true;
+      addTearDown(() {
+        z.busy = false;
+        z.remaking = false;
+      });
+      z.notifyListeners();
+      await t.pump();
+      final cancel = t.widget<Button>(
+        find.ancestor(of: find.text('Cancel'), matching: find.byType(Button)),
+      );
+      expect(cancel.onPressed == null, !z.canCancel);
+      expect(t.takeException(), isNull);
+      z.busy = false;
+      z.remaking = false;
+      z.notifyListeners();
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
     testWidgets('a drop\'s panel fits at 560 px', (t) async {
       t.view.physicalSize = const Size(560, 2400);
       t.view.devicePixelRatio = 1;

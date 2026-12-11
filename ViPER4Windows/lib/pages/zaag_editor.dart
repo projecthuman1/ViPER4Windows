@@ -611,6 +611,15 @@ class _ZaagEditorState extends State<ZaagEditor>
                     severity: InfoBarSeverity.warning,
                   ),
                 ),
+              if (z.remakeNote != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: InfoBar(
+                    title: const Text('Saved as a new file'),
+                    content: Text(z.remakeNote!),
+                    onClose: () => setState(() => z.remakeNote = null),
+                  ),
+                ),
               if (z.editsNote != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -671,9 +680,20 @@ class _ZaagEditorState extends State<ZaagEditor>
     children: [
       Expanded(child: ProgressBar(value: z.progress * 100)),
       const SizedBox(width: 10),
-      Text(
-        'Remaking: ${z.step}…',
-        style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      Flexible(
+        child: Text(
+          'Remaking: ${z.step}…',
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+        ),
+      ),
+      const SizedBox(width: 10),
+      Tooltip(
+        message: 'Stop the remake; the file stays as it was',
+        child: Button(
+          onPressed: z.canCancel ? () => z.cancel() : null,
+          child: const Text('Cancel'),
+        ),
       ),
     ],
   );
@@ -1676,8 +1696,9 @@ class _ZaagEditorState extends State<ZaagEditor>
         ),
         Tooltip(
           message:
-              'Render the edit again with your changes and the Style '
-              'settings (replaces this file) · Ctrl+R',
+              'Render again with your changes (overwrites this file, or '
+              'saves a new one if the style changed) · '
+              '${_Keys.remake.keys}',
           child: FilledButton(
             onPressed: z.busy ? null : _remake,
             child: Row(
