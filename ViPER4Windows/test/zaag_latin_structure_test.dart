@@ -239,6 +239,52 @@ void main() {
     ).where((f) => (_beat(a, f.start) - last - 0.25).abs() < 1e-6).toList();
     expect(cut.length, 1);
     expect(_beat(a, cut.first.end), closeTo(last + 2.75, 1e-6));
+    // Then the song with its own bass from the bar's 12th 16th on, on
+    // past the end of the part's high-pass ramp (into the break).
+    expect(p.ownBass.length, 1);
+    final own = p.ownBass.single;
+    expect(_beat(a, own.start), closeTo(last + 2.75, 1e-6));
+    expect(own.end, greaterThan(end + 0.5 * p.kickBeat));
+    expect(own.end, lessThan(p.kickSections[1].start - kb));
+  });
+
+  test('a stop the user set at the drop\'s end replaces the bass-cut end', () {
+    final o = latinChopsStyle();
+    const script = TakeScript(parts: [PartScript(end: DropEnd.bassCut)]);
+    final base = planKicks(a, 1, o, script: script);
+    final end = base.kickSections[0].end;
+    // The last block of the first kick part.
+    final block = partsOf(base.blockOn).firstWhere((x) => x.kicks).to - 1;
+    for (final stop in [PartStop.none, PartStop.kicks, PartStop.silence]) {
+      final p = planKicks(
+        a,
+        1,
+        o,
+        script: script,
+        edits: ZaagEdits(
+          input: 'song',
+          blocks: base.blockOn.length,
+          parts: {block: BlockEdit(stop: stop)},
+        ),
+      );
+      final why = stop.name;
+      expect(p.ownBass, isEmpty, reason: why);
+      expect(
+        _steps(
+          p,
+          kBassCutHz,
+        ).where((f) => f.start < end && f.end > end - 4 * kb),
+        isEmpty,
+        reason: why,
+      );
+      final pz = p.pauses.where((q) => (q.end - end).abs() < 1e-6).toList();
+      if (stop == PartStop.none) {
+        expect(pz, isEmpty, reason: why);
+      } else {
+        expect(pz.length, 1, reason: why);
+        expect(pz.single.cutMusic, stop == PartStop.silence, reason: why);
+      }
+    }
   });
 
   group('intro', () {
@@ -317,6 +363,12 @@ void main() {
     );
     expect(cut.length, 1);
     expect(p.filters.where((f) => f.lowPass && f.start > 30), isEmpty);
+    // The staccato bars play over the whole song, its own bass too (the
+    // roll bar and the cut bar without it).
+    final own = p.ownBass.where((s) => s.start > p.kickSections[si].start);
+    expect(own.length, 1);
+    expect(_beat(a, own.single.start), closeTo(b0 + 4 * bd, 1e-6));
+    expect(_beat(a, own.single.end), closeTo(b0 + 4 * bd + 8, 1e-6));
     expect(bar(bd + 4).length, greaterThanOrEqualTo(4), reason: 'drop on');
     expect(p.breakdowns.length, 1);
     expect(
@@ -394,7 +446,7 @@ void main() {
       return x;
     }
 
-    ZaagPlan plan({required bool through}) => ZaagPlan(
+    ZaagPlan plan({required bool through, bool own = false}) => ZaagPlan(
       [for (var t = 3.0; t < 6; t += 0.5) KickHit(t, 1, 0.4, 0.5)],
       [const Section(3, 6)],
       const [3.0],
@@ -403,6 +455,7 @@ void main() {
         FilterRamp(1.5, 3, lowPass: false, fromHz: 200, toHz: 200),
       ],
       throughDrops: through ? const [3.0] : const [],
+      ownBass: own ? const [Section(4, 5)] : const [],
     );
     // Level of [f] Hz over [t0, t1) in the left channel, dB.
     double tone(Float32List x, double f, double t0, double t1) {
@@ -433,8 +486,53 @@ void main() {
       closeTo(0, 0.1),
     );
     // Under the cut the bass is out, against the line playing on.
-    double bassOverLine(double t0, double t1) =>
-        tone(through, 60, t0, t1) - tone(through, 1000, t0, t1);
-    expect(bassOverLine(0.5, 1.4) - bassOverLine(1.7, 2.9), greaterThan(18));
+    double bassOverLine(Float32List x, double t0, double t1) =>
+        tone(x, 60, t0, t1) - tone(x, 1000, t0, t1);
+    expect(
+      bassOverLine(through, 0.5, 1.4) - bassOverLine(through, 1.7, 2.9),
+      greaterThan(18),
+    );
+    // Where the song keeps its own bass inside the kick part, the
+    // high-pass under the kicks lets it through; elsewhere nothing moves.
+    final own = song();
+    renderZaag(own, sr, plan(through: true, own: true), (_) => silent, o);
+    expect(
+      bassOverLine(own, 4.05, 4.95) - bassOverLine(through, 4.05, 4.95),
+      greaterThan(10),
+    );
+    for (final (t0, t1) in [(3.2, 3.9), (5.1, 5.9)]) {
+      expect(
+        bassOverLine(own, t0, t1) - bassOverLine(through, t0, t1),
+        closeTo(0, 0.5),
+        reason: '$t0-$t1',
+      );
+    }
+  });
+
+  test('a short roll on the Latin chops program keeps its kicks 50 ms '
+      'apart at 3:2 (no 32nds)', () {
+    final o = latinChopsStyle();
+    final base = planKicks(a, 1.5, o);
+    final p = planKicks(a, 1.5, o, edits: buildEdit(base, 1, BuildStyle.short));
+    final hits = hitsIn(p, buildInto(p, 1)!);
+    expect(hits.length, greaterThan(8));
+    for (var i = 1; i < hits.length; i++) {
+      expect(hits[i].t - hits[i - 1].t, greaterThanOrEqualTo(0.05 - 1e-9));
+    }
+    // Other styles keep their 32nds there.
+    final other = preset('Zaagahton')..setKickTempo(110);
+    final ob = planKicks(a, 1.5, other);
+    final op = planKicks(
+      a,
+      1.5,
+      other,
+      edits: buildEdit(ob, 1, BuildStyle.short),
+    );
+    final oh = hitsIn(op, buildInto(op, 1)!);
+    var closest = double.infinity;
+    for (var i = 1; i < oh.length; i++) {
+      closest = math.min(closest, oh[i].t - oh[i - 1].t);
+    }
+    expect(closest, lessThan(0.05));
   });
 }

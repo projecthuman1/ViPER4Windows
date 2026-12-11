@@ -171,6 +171,13 @@ String planKey(ZaagPlan p) {
     ..write('\nend ${p.endTime == null ? '-' : r(p.endTime!, 1e-4)}')
     ..write(' fake ${p.fakeEnd == null ? '-' : r(p.fakeEnd!, 1e-4)}')
     ..write(' banks ${p.banks}');
+  // Newer fields, only when set (older keys stay as they were).
+  if (p.throughDrops.isNotEmpty) {
+    b.write('\nthrough ${p.throughDrops.map((t) => r(t, 1e-4)).join(' ')}');
+  }
+  if (p.ownBass.isNotEmpty) {
+    b.write('\nownBass ${p.ownBass.map(sec).join(' ')}');
+  }
   return b.toString();
 }
 
