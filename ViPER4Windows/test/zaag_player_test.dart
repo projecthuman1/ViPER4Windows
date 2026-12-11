@@ -145,6 +145,19 @@ void main() {
     p.dispose();
   });
 
+  test('playing from the end stops instead of playing on', () async {
+    final p = ZaagPlayer();
+    p.debugSetPcm('a.mp3', constant(3, 0.25));
+    await p.load('ffmpeg', 'a.mp3');
+    await p.play(from: 1);
+    expect(p.playing, isTrue);
+    await p.play(from: 3);
+    expect(p.playing, isFalse);
+    expect(calls.last.method, 'stopClips');
+    expect(p.position, closeTo(3, 1e-9));
+    p.dispose();
+  });
+
   test('A/B while stopped only moves which render plays next', () async {
     final p = ZaagPlayer();
     p.debugSetPcm('a.mp3', constant(5, 0.5));

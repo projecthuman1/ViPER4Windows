@@ -40,6 +40,8 @@ class ZaagPlayer extends ChangeNotifier {
   final _clock = Stopwatch();
   Timer? _poll;
   Timer? _resend;
+  int _gen = 0; // bumped for every clip sent (see [_start])
+  int _sending = 0; // clips being sent right now
 
   (double, double)? _loop; // seconds, [from, to)
   Float32List? _loopPcm; // the loop's clip (whole repeats)
@@ -122,9 +124,21 @@ class ZaagPlayer extends ChangeNotifier {
     if (!ready) return;
     final start = from.clamp(0, duration).toDouble();
     final frame = (start * sr).round();
-    if (frame >= _frames) return;
-    await _send('stopClips');
-    await _send('playClip', _clip(_floats(frame, _frames)));
+    _sending++;
+    try {
+      if (frame >= _frames) {
+        // Nothing left to play: stop rather than leave the last clip on.
+        final was = _playing;
+        _from = duration;
+        _halt();
+        if (was) await _send('stopClips');
+        return;
+      }
+      await _send('stopClips');
+      await _send('playClip', _clip(_floats(frame, _frames)));
+    } finally {
+      _sending--;
+    }
     _from = start;
     _start();
   }
@@ -187,15 +201,20 @@ class ZaagPlayer extends ChangeNotifier {
       _floats((l.$1 * sr).round(), (l.$2 * sr).round()),
     );
     final off = 2 * (offset * sr).round();
-    await _send('stopClips');
-    await _send(
-      'playClip',
-      _clip(
-        off <= 0 || off >= clip.length
-            ? clip
-            : Float32List.sublistView(clip, off),
-      ),
-    );
+    _sending++;
+    try {
+      await _send('stopClips');
+      await _send(
+        'playClip',
+        _clip(
+          off <= 0 || off >= clip.length
+              ? clip
+              : Float32List.sublistView(clip, off),
+        ),
+      );
+    } finally {
+      _sending--;
+    }
     _loopOffset = off <= 0 || off >= clip.length ? 0 : offset;
     _start();
   }
@@ -272,8 +291,12 @@ class ZaagPlayer extends ChangeNotifier {
     _poll?.cancel();
     _resend?.cancel();
     _resend = null;
+    final gen = ++_gen;
     _poll = Timer.periodic(const Duration(milliseconds: 250), (_) async {
+      if (_sending > 0) return;
       final left = await _send<double>('clipRemaining') ?? 0;
+      // A clip sent meanwhile (or being sent) is not the one measured.
+      if (gen != _gen || _sending > 0) return;
       if (!_playing || _clock.elapsedMilliseconds <= 500) return;
       if (_loop != null) {
         // The loop's clip runs out: send it again right when it ends (a

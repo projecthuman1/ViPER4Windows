@@ -392,7 +392,11 @@ class _ZaagEditorState extends State<ZaagEditor>
     await player.playLoop(from, to);
   }
 
-  bool get _canCompare => player.hasPrevious || _remadeSinceDecode;
+  // The player's render before belongs to this result, or will once the
+  // remake is decoded.
+  bool get _canCompare =>
+      (identical(_decoded, c.result) && player.hasPrevious) ||
+      _remadeSinceDecode;
 
   /// Hears the render before the last remake at the same spot, or back.
   Future<void> _toggleAB() async {
