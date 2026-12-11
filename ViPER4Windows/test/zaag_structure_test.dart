@@ -305,6 +305,64 @@ void main() {
       expect(endOf(last).cutMusic, isFalse);
     });
 
+    test('a drop never ends in a full cut when the song plays on into a loud '
+        'break', () {
+      // The Rechnung 1:23 "weird pause": a drawn cut silenced the song
+      // for half a second, then it came back at drop level, muffled.
+      final a = rechnungSong();
+      var cuts = 0, checked = 0;
+      for (final style in [
+        'Slowtempo',
+        'Uptempo',
+        'Hardstyle',
+        'Hardtekk',
+        'Downtempo',
+      ]) {
+        for (final rnd in [Randomize.some, Randomize.lots]) {
+          final o = preset(style, randomize: rnd);
+          for (var take = 1; take <= 40; take++) {
+            final p = planFor(a, o, take: take);
+            for (final lb in p.loudBreaks) {
+              checked++;
+              if (p.pauses.any(
+                (q) =>
+                    q.cutKicks && q.cutMusic && (q.end - lb.start).abs() < 0.03,
+              )) {
+                cuts++;
+              }
+            }
+          }
+        }
+      }
+      expect(checked, greaterThan(0));
+      expect(cuts, 0, reason: '$cuts of $checked loud breaks cut into');
+    });
+
+    test('the drawn cut still plays where the break is quiet', () {
+      // Golden G: breaks at -20 dB against drops at -10 dB, none loud.
+      final song = goldenSongs['G']!;
+      var found = 0;
+      for (final style in ['Uptempo', 'Hardstyle']) {
+        for (final rnd in [Randomize.some, Randomize.lots]) {
+          final o = preset(style, randomize: rnd);
+          expect(o.pauses, isNot(Pauses.chops));
+          for (var take = 1; take <= 40; take++) {
+            final p = planFor(song, o, take: take);
+            expect(p.loudBreaks, isEmpty);
+            final secs = p.kickSections;
+            for (final s in secs.take(secs.length - 1)) {
+              if (p.pauses.any(
+                (q) => q.cutKicks && q.cutMusic && (q.end - s.end).abs() < 1e-6,
+              )) {
+                found++;
+              }
+            }
+          }
+        }
+      }
+      expect(found, greaterThan(0));
+    });
+
     test('Rechnung plans stay in key and never rub, every style', () {
       for (final pr in zaagPresets) {
         final o = preset(pr.name);
