@@ -965,6 +965,36 @@ int? detectKickKey(Float32List stereo, int sr) {
   return ((12 * math.log(f / 440) / math.ln2).round() + 69) % 12;
 }
 
+/// A kick's sub balance: the 40-120 Hz RMS (4th-order band) minus the full
+/// RMS, in dB, over 0.3 s from its loudest sample in the first 50 ms (the
+/// centre channel). Kicks of one pool should sit close together here, or
+/// one of them sounds thin (or boomy) next to the others.
+double kickSubRatioDb(Float32List stereo, int sr) {
+  final frames = stereo.length ~/ 2;
+  if (frames == 0) return 0;
+  var at = 0;
+  var peak = -1.0;
+  for (var i = 0; i < math.min(frames, (0.05 * sr).round()); i++) {
+    final v = math.max(stereo[2 * i].abs(), stereo[2 * i + 1].abs());
+    if (v > peak) {
+      peak = v;
+      at = i;
+    }
+  }
+  final span = [(at, math.min(frames, at + (0.3 * sr).round()))];
+  // The band's filters start at the kick's first sample, so they have
+  // settled on what came before the peak.
+  final sub = _spansDb(
+    stereo,
+    span,
+    () => _band(40, 120, sr),
+    mid: true,
+    pre: at,
+  );
+  final full = _spansDb(stereo, span, () => <_Biquad>[], mid: true);
+  return sub - full;
+}
+
 /// Semitones to move a kick in [kickPc] to the song root, in -6..+5.
 int tuneSemitones(int kickPc, int songRoot) =>
     ((songRoot - kickPc + 6) % 12 + 12) % 12 - 6;
@@ -4185,6 +4215,23 @@ class _Biquad {
   }
 }
 
+/// [s] without the parts of it that [cuts] cover (in order).
+List<Section> _cutOut(Section s, List<Section> cuts) {
+  var out = [s];
+  for (final c in cuts) {
+    out = [
+      for (final p in out)
+        if (c.end <= p.start || c.start >= p.end)
+          p
+        else ...[
+          if (c.start > p.start) Section(p.start, c.start),
+          if (c.end < p.end) Section(c.end, p.end),
+        ],
+    ];
+  }
+  return out;
+}
+
 double _rmsDb(Float32List x, Iterable<Section> where, int sr) {
   var ss = 0.0;
   var n = 0;
@@ -4800,6 +4847,67 @@ RenderStats renderZaag(
       .toDouble()
       .clamp(0.1, 8.0);
 
+  // The breaks: the parts without kicks between two kick sections (over
+  // 0.5 s). The intro and the outro are not breaks.
+  final secOrder = [...plan.kickSections]
+    ..sort((x, y) => x.start.compareTo(y.start));
+  final breaks = <Section>[
+    for (var k = 0; k + 1 < secOrder.length; k++)
+      if (secOrder[k + 1].start - secOrder[k].end > 0.5)
+        Section(secOrder[k].end, secOrder[k + 1].start),
+  ];
+  // A break at least half covered by the plan's loud breaks (as loud as
+  // the drops around it: the build needs the room) is never lifted, and
+  // its level correction can only cut it (step 4).
+  final breakLoud = [
+    for (final b in breaks)
+      plan.loudBreaks.fold(
+            0.0,
+            (s, l) =>
+                s +
+                math.max(
+                  0.0,
+                  math.min(b.end, l.end) - math.max(b.start, l.start),
+                ),
+          ) >=
+          0.5 * (b.end - b.start),
+  ];
+  // The lift of each break over the music (the part of +3 dB that sits
+  // over 1.0): +3 dB (today's 1.41) for a break 4 dB or more under the
+  // drops, less the closer it comes to them, none within 1 dB. The kicks
+  // add a lot of level to the drops; a quiet breakdown would fall away
+  // after mastering, a loud one already holds up.
+  const lift3 = 0.41;
+  final breakLift = [
+    for (var k = 0; k < breaks.length; k++)
+      breakLoud[k]
+          ? 0.0
+          : () {
+              final db =
+                  3 *
+                  ((musicDb - _rmsDb(music, [breaks[k]], sr) - 1) / 3).clamp(
+                    0.0,
+                    1.0,
+                  );
+              return lift3 *
+                  (math.pow(10, db / 20) - 1) /
+                  (math.pow(10, 3 / 20) - 1);
+            }(),
+  ];
+  // Drop openings, mid-drop breakdowns and kick teases play the kicks (or
+  // the song) differently on purpose: they stay out of the level
+  // measurements, as the kick stops do.
+  final unusual = <Section>[
+    for (final op in plan.openers) Section(op.start, op.end),
+    ...plan.breakdowns,
+    ...plan.teases,
+  ];
+  bool isUnusual(double a, double b) =>
+      unusual.any((s) => b > s.start && a < s.end);
+  // The kick sections without them (all of them if nothing is left).
+  final cut = [for (final s in sections) ..._cutOut(s, unusual)];
+  final measured = unusual.isEmpty || cut.isEmpty ? sections : cut;
+
   // 2. High-pass under the kicks (ramped in over a kick beat), sidechain
   //    ducking after every hit, short stop before each drop.
   //    The corner follows the song's bass: songs whose bass sits higher
@@ -4965,9 +5073,18 @@ RenderStats renderZaag(
     return null;
   }
 
+  // A high-pass followed (within 5 ms) by the next one hands its filter on:
+  // no fade back to the unfiltered song at its end, and the next one keeps
+  // the filter's state, so the bass does not come back in between.
+  bool joins(FilterRamp a, FilterRamp b) => (b.start - a.end).abs() <= 0.005;
+  final handsOn = {
+    for (final f in hpRamps)
+      if (hpRamps.any((g) => !identical(g, f) && joins(f, g))) f,
+  };
+
   final hpX = [0.0, 0.0, 0.0, 0.0], hpY = [0.0, 0.0, 0.0, 0.0];
   final lpY = [0.0, 0.0, 0.0, 0.0];
-  FilterRamp? lastHp, lastLp;
+  FilterRamp? lastHp, lastLp, prevHp;
 
   final swX = [0.0, 0.0, 0.0, 0.0], swY = [0.0, 0.0, 0.0, 0.0];
   double sweep(int c, double x, double fc) {
@@ -5002,6 +5119,7 @@ RenderStats renderZaag(
   // left out where the plan makes the music quiet on purpose (the intro
   // ramps): the breakdown level rule (step 4) works only on these.
   final rest = plan.kickSections.isNotEmpty ? Float32List(frames) : null;
+  var bi = 0; // the break [t] is in or before
   for (var i = 0; i < frames; i++) {
     final t = i / sr;
     final w = weight(t);
@@ -5012,10 +5130,18 @@ RenderStats renderZaag(
       rest[i] = (1 - w) * ((lv - 0.7) / 0.3).clamp(0.0, 1.0);
     }
     // Parts without kicks get +3 dB so breakdowns don't fall away after
-    // mastering (the kicks add a lot of level to the drops).
+    // mastering (the kicks add a lot of level to the drops); a break gets
+    // its own lift (see [breakLift]). A frame in a section's ramp zone
+    // belongs to the break next to it.
+    while (bi < breaks.length && t >= breaks[bi].end) {
+      bi++;
+    }
+    final lift = bi < breaks.length && t >= breaks[bi].start
+        ? breakLift[bi]
+        : lift3;
     final base =
         musicGain *
-        (1.41 - 0.41 * w) *
+        (1 + lift * (1 - w)) *
         stop(t) *
         cutAt(t) *
         mute(t) *
@@ -5030,8 +5156,11 @@ RenderStats renderZaag(
     if (hpR != null) {
       final rc = 1 / (2 * math.pi * math.min(hpR.hzAt(t), 0.45 * sr));
       hpA = rc / (rc + 1 / sr);
-      // The last 30 ms fade back to the unfiltered song (no click).
-      hpMix = ((t - (hpR.end - 0.03)) / 0.03).clamp(0.0, 1.0);
+      // The last 30 ms fade back to the unfiltered song (no click), unless
+      // the next high-pass takes over.
+      hpMix = handsOn.contains(hpR)
+          ? 0
+          : ((t - (hpR.end - 0.03)) / 0.03).clamp(0.0, 1.0);
     }
     if (lpR != null) {
       final fcl = math.min(lpR.hzAt(t), 0.45 * sr);
@@ -5045,7 +5174,8 @@ RenderStats renderZaag(
       final lo = split.run(c, s);
       var v = lo * gLow + (s - lo) * gHigh;
       if (hpR != null) {
-        if (!identical(hpR, lastHp)) {
+        if (!identical(hpR, lastHp) &&
+            !(prevHp != null && joins(prevHp, hpR))) {
           for (var st = 0; st < 2; st++) {
             hpX[st * 2 + c] = v;
             hpY[st * 2 + c] = v;
@@ -5073,17 +5203,81 @@ RenderStats renderZaag(
       if (fc > 0) v = sweep(c, v, fc);
       out[c] = v;
     }
-    if (w >= 1) {
+    if (w >= 1 && (unusual.isEmpty || !isUnusual(t, t))) {
       refSum += out[0] * out[0] + out[1] * out[1];
       refN += 2;
     }
     final band = vLp.run(0, vHp.run(0, (out[0] + out[1]) * 0.5));
-    final lift = band * vocalLift * w;
-    music[2 * i] = out[0] + lift;
-    music[2 * i + 1] = out[1] + lift;
+    final voice = band * vocalLift * w;
+    music[2 * i] = out[0] + voice;
+    music[2 * i + 1] = out[1] + voice;
     lastHp = hpR;
+    if (hpR != null) prevHp = hpR;
     lastLp = lpR;
   }
+
+  // The kicks the balance is measured on: the ducking ones (on the beat)
+  // whose first 60 ms lie inside a kick part, outside the kick stops and
+  // outside the drop openings, breakdowns and teases. Too few of them (a
+  // short edit) and the rules leave the mix alone.
+  final probeHits = [
+    for (final h in hits)
+      if (h.duck > 0 &&
+          sections.any((s) => h.t >= s.start && h.t + 0.06 <= s.end) &&
+          !pz.any(
+            (p) => p.cutKicks && h.t + 0.06 > p.start - 0.006 && h.t < p.end,
+          ) &&
+          !isUnusual(h.t, h.t + 0.06))
+        h,
+  ];
+  final probes = [for (final h in probeHits) h.t];
+
+  // Kick banks: a pool's kicks can differ in how much sub they carry (one
+  // sounds thin next to the others). Each bank's 40-120 Hz over its first
+  // 0.15 s against the bank that plays most of the measured kicks: half the
+  // difference, at most 2 dB, when it is over 2 dB. In both mix modes.
+  final bankCount = hits.isEmpty
+      ? 0
+      : hits.map((h) => h.bank).reduce(math.max) + 1;
+  final bankTrimDb = List<double>.filled(bankCount, 0);
+  {
+    final count = List<int>.filled(bankCount, 0);
+    final first = List<KickHit?>.filled(bankCount, null);
+    for (final h in probeHits) {
+      if (h.bank < 0) continue;
+      count[h.bank]++;
+      first[h.bank] ??= h;
+    }
+    double sub(KickHit h) {
+      final k = kickFor(h);
+      final skip = math.min((h.skip * sr).round(), k.length ~/ 2);
+      return _spansDb(
+        k,
+        [(skip, math.min(k.length ~/ 2, skip + (0.15 * sr).round()))],
+        () => _band(40, 120, sr),
+        mid: true,
+        pre: skip,
+      );
+    }
+
+    var refBank = -1;
+    for (var b = 0; b < bankCount; b++) {
+      if (count[b] > 0 && (refBank < 0 || count[b] > count[refBank])) {
+        refBank = b;
+      }
+    }
+    if (refBank >= 0) {
+      final refSub = sub(first[refBank]!);
+      for (var b = 0; b < bankCount; b++) {
+        if (b == refBank || first[b] == null) continue;
+        final d = refSub - sub(first[b]!);
+        if (d.abs() > 2) bankTrimDb[b] = (0.5 * d).clamp(-2.0, 2.0);
+      }
+    }
+  }
+  final bankGain = [
+    for (final d in bankTrimDb) math.pow(10, d / 20).toDouble(),
+  ];
 
   // 3. Kicks on their own track first (each choked at the next hit with a
   //    4 ms fade), then mixed in at [ZaagOptions.kickDb] against the song:
@@ -5092,6 +5286,7 @@ RenderStats renderZaag(
   final fade = (0.004 * sr).round();
   for (final h in hits) {
     final kick = kickFor(h);
+    final trim = h.bank >= 0 ? bankGain[h.bank] : 1.0;
     final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
     final kFrames = kick.length ~/ 2 - skip;
     final s0 = (h.t * sr).round();
@@ -5110,7 +5305,7 @@ RenderStats renderZaag(
     for (var n = 0; n < len; n++) {
       final i = s0 + n;
       if (i >= frames) break;
-      var g = h.gain;
+      var g = h.gain * trim;
       if (n > len - fade) g *= (len - n) / fade;
       if (n < fadeIn) g *= n / fadeIn;
       for (var c = 0; c < 2; c++) {
@@ -5160,30 +5355,21 @@ RenderStats renderZaag(
     }
   }
   final songDb = refN == 0
-      ? _rmsDb(music, sections, sr)
+      ? _rmsDb(music, measured, sr)
       : 10 * math.log(refSum / refN + 1e-12) / math.ln10;
-  final kickDb = _rmsDb(kickTrack, sections, sr);
+  final kickDb = _rmsDb(kickTrack, measured, sr);
   final kickGain0 = kickDb < -90
       ? 0.0
       : math.pow(10, (songDb + _kickRef + o.kickDb - kickDb) / 20).toDouble();
 
-  // The kicks the balance is measured on: the ducking ones (on the beat)
-  // whose first 60 ms lie inside a kick part and outside the kick stops.
-  // Too few of them (a short edit) and the rules leave the mix alone.
-  final probes = [
-    for (final h in hits)
-      if (h.duck > 0 &&
-          sections.any((s) => h.t >= s.start && h.t + 0.06 <= s.end) &&
-          !pz.any(
-            (p) => p.cutKicks && h.t + 0.06 > p.start - 0.006 && h.t < p.end,
-          ))
-        h.t,
-  ];
   List<(int, int)> onHits(double len) => [
     for (final t in probes) ((t * sr).round(), ((t + len) * sr).round()),
   ];
   final secSpans = [
     for (final s in sections) ((s.start * sr).round(), (s.end * sr).round()),
+  ];
+  final measuredSpans = [
+    for (final s in measured) ((s.start * sr).round(), (s.end * sr).round()),
   ];
   final enough = probes.length >= 16 && kickGain0 > 0;
   final settle = (0.08 * sr).round();
@@ -5210,8 +5396,10 @@ RenderStats renderZaag(
   final musicVoice = enough
       ? _spansDb(music, voiceOn, voiceBand, mid: true, pre: settle)
       : 0.0;
-  final musicK = enough ? _spansDb(music, secSpans, kWeight, mid: false) : 0.0;
-  final musicBand = _bandDb(music, sections, sr);
+  final musicK = enough
+      ? _spansDb(music, measuredSpans, kWeight, mid: false)
+      : 0.0;
+  final musicBand = _bandDb(music, measured, sr);
   double kickVoice() =>
       _spansDb(
         kickTrack,
@@ -5236,7 +5424,7 @@ RenderStats renderZaag(
   final rawHitK = enough ? kickK() : 0.0;
   var voiceNow = rawVoice;
   var hitKNow = rawHitK;
-  var kickBand = _bandDb(kickTrack, sections, sr);
+  var kickBand = _bandDb(kickTrack, measured, sr);
   var carveDb = 0.0;
   var kickCorr = 0.0;
   if (ref != null && enough) {
@@ -5263,7 +5451,7 @@ RenderStats renderZaag(
       carveDb += depth;
       voiceNow = kickVoice();
       hitKNow = kickK();
-      kickBand = _bandDb(kickTrack, sections, sr);
+      kickBand = _bandDb(kickTrack, measured, sr);
       kickCorr = corrNow();
     }
   }
@@ -5341,7 +5529,9 @@ RenderStats renderZaag(
   final restEnd = switch (o.ending) {
     Ending.fade => math.max(
       0,
-      ((frames / sr - math.min(plan.barSec * 8, frames / sr * 0.3)) * sr)
+      ((frames / sr -
+                  math.min(plan.barSec * plan.fadeBars, frames / sr * 0.3)) *
+              sr)
           .round(),
     ),
     Ending.tapeStop || Ending.lastKick when endT0 != null => math.min(
@@ -5357,6 +5547,26 @@ RenderStats renderZaag(
       restFrames++;
     }
   }
+  // The breaks as frame ranges; a loud break's frames are 3, left out of
+  // the gap the global correction measures (they would pull every other
+  // part without kicks down with them).
+  final breakSpans = [
+    for (final b in breaks)
+      (
+        math.max(0, (b.start * sr).round()),
+        math.min(frames, (b.end * sr).round()),
+      ),
+  ];
+  for (var k = 0; k < breaks.length; k++) {
+    if (!breakLoud[k]) continue;
+    final (a, b) = breakSpans[k];
+    for (var i = a; i < b; i++) {
+      if (part[i] == 2) {
+        part[i] = 3;
+        restFrames--;
+      }
+    }
+  }
   double gapLu(Float32List p) =>
       _gatedDb(p, sr, (i) => part[i] == 2) -
       _gatedDb(p, sr, (i) => part[i] == 1);
@@ -5367,29 +5577,87 @@ RenderStats renderZaag(
   // gap to the reference's (with at least 8 s of such parts), before the
   // final limiter so raised peaks are caught. A second look catches what
   // the limiter takes back from a loud breakdown.
+  // The intro, the outro and short breaks get that global correction.
+  // Each break with at least 4 s of such parts is measured on its own and
+  // gets what brings it to the reference's gap, but never more than the
+  // global correction, and a loud break never more than 0 dB. The second
+  // look adds its change to every part.
   var rawGap = 0.0;
   var restCorr = 0.0;
+  final breakCorr = List<double>.filled(breaks.length, 0);
+  final beatSec = plan.barSec / 4;
   if (ref != null && rest != null && restFrames >= 8 * sr) {
     for (var round = 0; round < 2; round++) {
       if (round > 0 || trial == null || trialMaster != master) {
         trial = Float32List.fromList(music);
         _limit(trial, sr, master, ceiling);
       }
-      final gap = gapLu(_kPower(trial, sr));
+      final kp = _kPower(trial, sr);
+      final gap = gapLu(kp);
       if (round == 0) rawGap = gap;
       final c = (ref.restGapLu - gap).clamp(-3.0 - restCorr, 4.0 - restCorr);
       if (round > 0 && c.abs() < 0.2) break;
       restCorr += c;
-      // The music only: the kicks already in it (build rolls and pickups
-      // sit outside the kick sections) keep their level.
-      final g = math.pow(10, c / 20).toDouble() - 1;
-      for (var i = 0; i < frames; i++) {
-        final m = 1 + g * rest[i];
-        if (m == 1) continue;
-        final k = kickGain * (m - 1);
-        music[2 * i] = music[2 * i] * m - kickTrack[2 * i] * k;
-        music[2 * i + 1] = music[2 * i + 1] * m - kickTrack[2 * i + 1] * k;
+      final target = <double>[];
+      final kicksLu = round == 0 ? _gatedDb(kp, sr, (i) => part[i] == 1) : 0.0;
+      for (var k = 0; k < breaks.length; k++) {
+        double t;
+        if (round == 0) {
+          final (a, b) = breakSpans[k];
+          var n = 0;
+          for (var i = a; i < b; i++) {
+            if (part[i] >= 2) n++;
+          }
+          if (n >= 4 * sr) {
+            final own =
+                _gatedDb(
+                  Float32List.sublistView(kp, a, b),
+                  sr,
+                  (i) => part[a + i] >= 2,
+                ) -
+                kicksLu;
+            t = (ref.restGapLu - own).clamp(-6.0, restCorr);
+          } else {
+            t = restCorr;
+          }
+        } else {
+          t = (breakCorr[k] + c).clamp(-6.0, 4.0);
+        }
+        target.add(breakLoud[k] ? math.min(0.0, t) : t);
       }
+      // The music only: the kicks already in it (build rolls and pickups
+      // sit outside the kick sections) keep their level. Inside a break the
+      // change ramps in and out over a beat at its edges.
+      final g = math.pow(10, c / 20).toDouble() - 1;
+      final gb = [
+        for (var k = 0; k < breaks.length; k++)
+          math.pow(10, (target[k] - breakCorr[k]) / 20).toDouble() - 1,
+      ];
+      var bk = 0;
+      for (var i = 0; i < frames; i++) {
+        final r = rest[i];
+        if (r == 0) continue;
+        final t = i / sr;
+        while (bk < breaks.length && t >= breaks[bk].end) {
+          bk++;
+        }
+        double m;
+        if (bk < breaks.length && t >= breaks[bk].start) {
+          final b = breaks[bk];
+          final edge = math.min(
+            1.0,
+            math.min(t - b.start, b.end - t) / beatSec,
+          );
+          m = 1 + gb[bk] * r * edge;
+        } else {
+          m = 1 + g * r;
+        }
+        if (m == 1) continue;
+        final kg = kickGain * (m - 1);
+        music[2 * i] = music[2 * i] * m - kickTrack[2 * i] * kg;
+        music[2 * i + 1] = music[2 * i + 1] * m - kickTrack[2 * i + 1] * kg;
+      }
+      breakCorr.setAll(0, target);
     }
   }
   trial = null;
@@ -5426,7 +5694,7 @@ RenderStats renderZaag(
   var keep = frames;
   final endT = plan.endTime;
   if (o.ending == Ending.fade) {
-    final len = math.min(plan.barSec * 8, frames / sr * 0.3);
+    final len = math.min(plan.barSec * plan.fadeBars, frames / sr * 0.3);
     final a = ((frames / sr - len) * sr).round();
     for (var i = math.max(0, a); i < frames; i++) {
       final x = 1 - (i - a) / (frames - a);
@@ -5499,6 +5767,8 @@ RenderStats renderZaag(
     rawResidueDb: residue?[0] ?? 0,
     rawRestGapLu: ref == null ? restGap : rawGap,
     kickTrackDb: kickDb,
+    restSpanCorrDb: breakCorr,
+    bankTrimDb: bankTrimDb,
   );
 }
 
