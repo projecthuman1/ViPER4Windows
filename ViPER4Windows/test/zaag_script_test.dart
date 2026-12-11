@@ -702,11 +702,7 @@ void main() {
     for (final n in ['Euphoric hardstyle', 'Zaagphoric']) {
       expect(euphoricStyle(s[n]!, s[n]!), isTrue, reason: n);
     }
-    for (final n in [
-      'Happy hardcore',
-      'Euphoric hardstyle',
-      'Zaagphoric',
-    ]) {
+    for (final n in ['Happy hardcore', 'Euphoric hardstyle', 'Zaagphoric']) {
       expect(brightStyle(s[n]!), isTrue, reason: n);
     }
     for (final n in ['Frenchcore', 'Rawstyle', 'Tekk bounce', 'Zaag bounce']) {
@@ -882,6 +878,42 @@ void main() {
       final s = _take(StructureDice.off, o, _drops(o, [32, 32, 48]));
       expect(s.part(1).stops, {7: StopKind.beat, 15: StopKind.twoBeats});
     });
+  });
+
+  // planKicks drops every pause inside a fade-out ending, so the take
+  // never places one there (a 16-bar fade at Lots reached into last drops).
+  test('no stop inside a fade-out', () {
+    final o = preset('Uptempo')..ending = Ending.fade;
+    final barSec = _barSec(o);
+    final parts = _drops(
+      o,
+      [32, 32, 48],
+      edits: {2: const BlockEdit(stopCount: 4)},
+    );
+    final last = parts.last;
+    // The song ends 36 bars into the last drop: the 8-bar fade starts at
+    // its bar 28, so the stop after bar 31 would fall inside it.
+    final songSec = last.startSec + 36 * barSec;
+    final fade = fadeFrom(o, songSec, barSec, 8);
+    expect(fade, closeTo(last.startSec + 28 * barSec, 1e-9));
+    expect(stopBeforeFade(last, 23, fade), isTrue);
+    expect(stopBeforeFade(last, 31, fade), isFalse);
+    TakeScript take(double songSec) => scriptTake(
+      StructureDice.off,
+      o,
+      parts,
+      introForced: true,
+      barSec: barSec,
+      beatSec: barSec / 4,
+      songSec: songSec,
+    );
+    expect(take(double.infinity).part(2).stops!.keys, [7, 15, 23, 31]);
+    expect(take(songSec).part(2).stops!.keys, [7, 15, 23]);
+    // Other endings keep every candidate.
+    expect(
+      fadeFrom(o..ending = Ending.natural, songSec, barSec, 8),
+      double.infinity,
+    );
   });
 
   group('the editor wins', () {

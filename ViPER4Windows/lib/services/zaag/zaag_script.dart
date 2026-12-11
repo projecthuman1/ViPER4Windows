@@ -373,6 +373,23 @@ List<int> stopCandidates(
   return out;
 }
 
+/// Where a fade-out ending starts in a song of [songSec] seconds with
+/// [fadeBars] bars of fade (planKicks keeps no pause after it); infinity
+/// for the other endings.
+double fadeFrom(
+  ZaagOptions main,
+  double songSec,
+  double barSec,
+  int fadeBars,
+) => main.ending == Ending.fade && songSec.isFinite
+    ? songSec - math.min(barSec * fadeBars, songSec * 0.3)
+    : double.infinity;
+
+/// Whether a stop at the end of bar [r] of [p] starts before [fadeStart]
+/// (even a one-beat stop at the bar's end, the latest one).
+bool stopBeforeFade(ScriptPart p, int r, double fadeStart) =>
+    p.startSec + (r + 1) * p.barSec - p.barSec / 4 < fadeStart - 1e-3;
+
 // ------------------------------------------------------------ the script
 
 /// The randomizer's style families (see [styleGroupOf]); each has its own
@@ -1047,10 +1064,8 @@ TakeScript scriptTake(
   // Stops and chops.
   if (main.pauses != Pauses.off) {
     // Where the fade-out starts (the planner keeps no pause after it).
-    final fadeFrom = main.ending == Ending.fade && songSec.isFinite
-        ? songSec - math.min(barSec * (fade ?? 8), songSec * 0.3)
-        : double.infinity;
-    _scriptStops(dice, main, parts, work, sub, fadeFrom);
+    final fadeStart = fadeFrom(main, songSec, barSec, fade ?? 8);
+    _scriptStops(dice, main, parts, work, sub, fadeStart);
   }
 
   final out = TakeScript(
@@ -1083,7 +1098,7 @@ void _scriptStops(
   List<ScriptPart> parts,
   List<_Work> work,
   int Function(ScriptPart p, int s) sub,
-  double fadeFrom,
+  double fadeStart,
 ) {
   final n = parts.length;
   final lots = dice.lots;
@@ -1111,10 +1126,8 @@ void _scriptStops(
         breakdownAt: x.breakdownAt,
         extra: lots,
       ))
-        // The fade-out drops every pause inside it (even a one-beat
-        // stop at the bar's end would start too late).
-        if (p.startSec + (r + 1) * p.barSec - p.barSec / 4 < fadeFrom - 1e-3)
-          r,
+        // The fade-out drops every pause inside it.
+        if (stopBeforeFade(p, r, fadeStart)) r,
     ];
     cands.add(c);
     final grid = gridStopCount(p, main.pauses);

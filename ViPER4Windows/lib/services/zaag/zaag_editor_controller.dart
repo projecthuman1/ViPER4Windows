@@ -553,27 +553,32 @@ class ZaagEditorController extends ChangeNotifier {
   }
 
   /// The most stops / chops the selected drop has room for (at most 4):
-  /// the phrase ends after its opening (see [stopCandidates]).
+  /// the phrase ends after its opening (see [stopCandidates]), outside
+  /// the take's breakdown and before a fade-out (as the take places them).
   int get maxStopCount {
     final p = _dropRun;
     if (p == null) return 0;
     final t = blockStart(p.from);
-    ScriptPart? part;
-    for (final sp in plan.scriptParts) {
+    var si = -1;
+    for (var i = 0; i < plan.scriptParts.length; i++) {
+      final sp = plan.scriptParts[i];
       if (sp.firstBlock == p.from || (sp.startSec - t).abs() < _nearDrop) {
-        part = sp;
+        si = i;
         break;
       }
     }
-    if (part == null) return 0;
+    if (si < 0) return 0;
+    final part = plan.scriptParts[si];
     final o = previewOptions();
     final open = shownOpen != DropOpen.auto ? shownOpen : autoOpen;
+    final fadeStart = fadeFrom(o, a.duration, plan.barSec, plan.fadeBars);
     return stopCandidates(
       part,
       o.pauses,
       open: open,
+      breakdownAt: plan.script.part(si).breakdownAt,
       extra: o.randomize == Randomize.lots,
-    ).length.clamp(0, 4);
+    ).where((r) => stopBeforeFade(part, r, fadeStart)).length.clamp(0, 4);
   }
 
   /// The stops / chops inside the selected drop: 0..4, or null for the
