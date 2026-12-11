@@ -199,12 +199,48 @@ void main() {
       final b = 16 * bs;
       int ev(double sec, int pairs) =>
           2 * (sec / (2 * b)).round().clamp(1, pairs);
-      expect(of(DropLength.short, BreakLength.auto).maxDrop, ev(20, 4));
+      expect(
+        of(DropLength.short, BreakLength.auto).maxDrop,
+        math.max(ev(20, 4), 4),
+      );
       expect(of(DropLength.long, BreakLength.auto).maxDrop, ev(54, 4));
       expect(of(DropLength.auto, BreakLength.short).breakLen, ev(12, 2));
       expect(of(DropLength.auto, BreakLength.long).breakLen, ev(30, 3));
       // Tight with a long drop is long.
       expect(of(DropLength.long, BreakLength.auto, t: true).maxDrop, ev(54, 4));
+    }
+    // Short is about 16 bars (4 blocks) on the slow presets too (Downtempo
+    // 90, Zaag bounce 100, Slowtempo 115 BPM), where 20 s rounds to 8 bars,
+    // and at 128; Tight and Built, short or auto breaks.
+    for (final bpm in [90.0, 100.0, 115.0, 128.0, 165.0]) {
+      for (final t in Structure.values.where((x) => x != Structure.off)) {
+        for (final b in BreakLength.values) {
+          final s = StructureShape.of(
+            ZaagOptions(structure: t, dropLen: DropLength.short, breakLen: b),
+            60 / bpm,
+          );
+          expect(s.maxDrop, 4, reason: '$bpm $t $b');
+        }
+      }
+    }
+    // A flat 10-block run at those tempos: two 16-bar drops (before:
+    // 8-bar ones).
+    final flat = [
+      ...List.filled(2, -40.0),
+      ...List.filled(10, -20.0),
+      ...List.filled(2, -40.0),
+    ];
+    for (final bpm in [90.0, 100.0, 115.0]) {
+      final s = StructureShape.of(
+        ZaagOptions(dropLen: DropLength.short),
+        60 / bpm,
+      );
+      final on = arrangeBlocks(
+        chooseKickBlocks(flat, KickAmount.auto),
+        flat,
+        s,
+      ).on;
+      expect(pattern(on), '..####..####..', reason: '$bpm');
     }
   });
 
@@ -260,10 +296,14 @@ int _firstLen(List<bool> on) {
 }
 
 /// 4 quiet blocks, [loud] loud ones that wave by a few dB (so several
-/// places are about as good for a break), 2 quiet ones.
-List<double> _plateau(int loud) => [
+/// places are about as good for a break; [wave]: dB under the top, per
+/// block), 2 quiet ones.
+List<double> _plateau(
+  int loud, {
+  List<int> wave = const [0, 3, 1, 4, 2, 5, 0],
+}) => [
   ...List.filled(4, -40.0),
-  for (var k = 0; k < loud; k++) -20.0 - const [0, 3, 1, 4, 2, 5, 0][k % 7],
+  for (var k = 0; k < loud; k++) -20.0 - wave[k % wave.length],
   ...List.filled(2, -40.0),
 ];
 
@@ -365,7 +405,10 @@ void _diceTests() {
   });
 
   test('a long loud plateau gets several arrangements at Lots', () {
-    final score = _plateau(34);
+    // Two dips as deep in every wave: several quiet places for a break.
+    // (On the plain wave every other place is a loud break, which the
+    // dice don't choose.)
+    final score = _plateau(34, wave: const [0, 3, 1, 6, 2, 6, 0]);
     final s = shapes['built 0.3']!;
     final seen = <String>{
       for (var take = 1; take <= 40; take++)
@@ -418,6 +461,7 @@ void _diceTests() {
     ]) {
       final hi = hiScore(score);
       final input = inputOf(score);
+      final off = arrangeBlocks(input, score, s).on;
       for (final level in levels) {
         for (var take = 1; take <= 200; take++) {
           final on = arrangeBlocks(
@@ -426,6 +470,12 @@ void _diceTests() {
             s,
             dice: _dice(level, take),
           ).on;
+          // What the renderer treats as loud: only where Off is loud too.
+          expect(
+            _newLoudBreaks(on, off, score),
+            isEmpty,
+            reason: '${pattern(on)} vs Off ${pattern(off)}',
+          );
           for (final (:g0, :g1) in _breaks(on)) {
             // The song's own breaks are not chosen.
             if (!input.sublist(g0, g1).contains(true)) continue;
@@ -437,6 +487,54 @@ void _diceTests() {
             final why = '${pattern(on)} $level take $take';
             expect(mean, lessThan(hi - 1), reason: why);
             expect(mean, lessThan(next), reason: why);
+          }
+        }
+      }
+    }
+  });
+
+  test('the dice never make a loud break that Off does not have', () {
+    // loudBreakBlocks is what the renderer treats as loud: a break the
+    // dice choose may be loud only where Off's own break is loud too.
+    // More random songs, with steps of up to 4 units, find the rare split
+    // that passes the dice pool but sits as loud as the drops around it.
+    final r = math.Random(23);
+    final all = [
+      ...songs,
+      for (var t = 0; t < 120; t++)
+        () {
+          final n = 16 + r.nextInt(32);
+          var v = -20.0 - r.nextDouble() * 6;
+          return (
+            name: 'stepped $t',
+            score: [
+              for (var k = 0; k < n; k++)
+                v = (v + (r.nextDouble() * 2 - 1) * 4).clamp(-32.0, -18.0),
+            ],
+            locks: const <bool?>[],
+          );
+        }(),
+    ];
+    for (final song in all) {
+      for (final MapEntry(key: name, value: s) in shapes.entries) {
+        final input = inputOf(song.score);
+        final off = arrangeBlocks(input, song.score, s, locks: song.locks);
+        for (final level in levels) {
+          for (var take = 1; take <= 60; take++) {
+            final on = arrangeBlocks(
+              input,
+              song.score,
+              s,
+              locks: song.locks,
+              dice: _dice(level, take),
+            ).on;
+            expect(
+              _newLoudBreaks(on, off.on, song.score),
+              isEmpty,
+              reason:
+                  '${song.name} $name $level take $take: ${pattern(on)} '
+                  'vs Off ${pattern(off.on)}',
+            );
           }
         }
       }
@@ -546,6 +644,31 @@ List<({int g0, int g1})> _breaks(List<bool> on) {
     g = e;
   }
   return out;
+}
+
+/// The breaks of [on] that [loudBreakBlocks] finds loud where the Off
+/// arrangement [off] has no loud break: neither one overlapping it nor a
+/// loud one with the same number. All of them when [on] has more loud
+/// breaks than [off].
+List<({int g0, int g1})> _newLoudBreaks(
+  List<bool> on,
+  List<bool> off,
+  List<double> score,
+) {
+  final loud = loudBreakBlocks(on, score);
+  final offLoud = loudBreakBlocks(off, score);
+  if (loud.length > offLoud.length) return loud;
+  final breaks = _breaks(on), offBreaks = _breaks(off);
+  bool sameNumberLoud(({int g0, int g1}) b) {
+    final k = breaks.indexOf(b);
+    return k >= 0 && k < offBreaks.length && offLoud.contains(offBreaks[k]);
+  }
+
+  return [
+    for (final b in loud)
+      if (!offLoud.any((o) => o.g0 < b.g1 && b.g0 < o.g1) && !sameNumberLoud(b))
+        b,
+  ];
 }
 
 // The arrangement as it was before section changes counted, frozen for
