@@ -111,7 +111,7 @@ void main() {
       'dropLen': (o) => o.dropLen = DropLength.long,
       'breakLen': (o) => o.breakLen = BreakLength.short,
       'stopAmount': (o) => o.stopAmount = StopAmount.fewer,
-      'perc': (o) => o.perc = Percussion.dembow,
+      'perc': (o) => o.perc = Percussion.full,
       'percDb': (o) => o.percDb = -4,
     };
     expect(

@@ -441,7 +441,8 @@ void main() {
         for (final b in p.builds) {
           for (final h in _hitsIn(p, b.start, b.end)) {
             expect(h.gate, 0, reason: 'take $take build at ${h.t}');
-            expect(h.gateFade, kChokeFade);
+            // (The short Latin builds cap their kicks with a hard gate.)
+            expect(h.gateFade, anyOf(kChokeFade, kHardGateFade));
           }
         }
       }
@@ -627,23 +628,33 @@ void main() {
             final x = latinStyle(randomize: rnd)..pauses = pauses;
             final p = planFor(_song, x, take: t);
             final why = '${pauses.name} ${rnd.name} take $t';
-            for (final s in p.kickSections) {
+            for (var si = 0; si < p.kickSections.length; si++) {
+              final s = p.kickSections[si];
+              // The Latin group's bass-cut drop end: one short kick, then
+              // the kicks out to the end of the bar.
+              final bassCutEnd = p.script.part(si).end == DropEnd.bassCut;
               for (final q in p.pauses) {
                 if (q.start <= s.start + 1e-6 || q.start >= s.end - 1e-6) {
                   continue;
                 }
                 // Only the drop's end (the last beat or two of the part).
                 expect(q.end, closeTo(s.end, 1e-3), reason: why);
-                expect(s.end - q.start, lessThan(2.2 * _song.beatSec));
+                expect(
+                  s.end - q.start,
+                  lessThan((bassCutEnd ? 4 : 2.2) * _song.beatSec),
+                  reason: why,
+                );
                 dropEnds++;
               }
             }
-            // The gap before a drop, as in every style.
+            // The gap before a drop, as in every style, or the Latin group's
+            // short bass-cut build running straight into it.
             gaps += [
               for (final d in p.dropTimes)
                 for (final q in p.pauses)
                   if (q.end <= d + 1e-3 && q.end > d - 2 * _song.beatSec) q,
             ].length;
+            gaps += p.throughDrops.length;
             _expectGated(p, why);
           }
         }

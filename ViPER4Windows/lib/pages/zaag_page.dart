@@ -45,6 +45,7 @@ List<String> arrangementSummary(ZaagOptions o) {
     if (o.randomize == Randomize.lots) 'bold new structures each take',
     if (o.intro == IntroStyle.clean) 'clean intro',
     if (o.intro == IntroStyle.kicks) 'kick tease intro',
+    if (o.intro == IntroStyle.openEarly) 'early-opening intro',
     if (o.opener != DropOpen.auto)
       'first drop: ${switch (o.opener) {
         DropOpen.mutedBass => 'bass muted first',
@@ -61,6 +62,9 @@ List<String> arrangementSummary(ZaagOptions o) {
         BuildStyle.climb => 'climbing',
         BuildStyle.halfTime => 'half-time',
         BuildStyle.dive => 'dive',
+        BuildStyle.beatRoll => '1-beat roll',
+        BuildStyle.bassCut => 'bass-cut',
+        BuildStyle.rollCut => 'roll and bass-cut',
         _ => 'roll',
       }} builds',
     if (drops != null && drops == breaks)

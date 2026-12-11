@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -239,8 +240,10 @@ int _cap(List<int> c, int d) {
   return n;
 }
 
-/// The plan's per-group stop maximum per 32 bars.
+/// The plan's per-group stop maximum per 32 bars (none in the Latin
+/// group: its kick program chops by itself).
 int _perGroup(ZaagOptions main, ZaagOptions part) {
+  if (styleGroupOf(main, part) == StyleGroup.latin) return 0;
   if (main.pauses == Pauses.lots) return 5;
   return switch (styleGroupOf(main, part)) {
     StyleGroup.hard => 5,
@@ -272,6 +275,13 @@ void _expectRules(
   if (s.intro == IntroStyle.clean) {
     check(introForced, 'clean needs a forced intro');
   }
+  if (s.intro == IntroStyle.openEarly) {
+    check(introForced, 'opening early needs a forced intro');
+    check(
+      styleGroupOf(main, (first ?? parts.first).o) == StyleGroup.latin,
+      'only the Latin group opens early',
+    );
+  }
   if (s.intro != IntroStyle.auto) {
     check(
       introForced || parts.first.breakBars > 0,
@@ -288,8 +298,10 @@ void _expectRules(
       'kick tease never with a muted first drop',
     );
     check(
-      lots || styleGroupOf(main, first.o) != StyleGroup.slow,
-      'slow styles tease only at Lots',
+      lots ||
+          (styleGroupOf(main, first.o) != StyleGroup.slow &&
+              styleGroupOf(main, first.o) != StyleGroup.latin),
+      'slow and Latin styles tease only at Lots',
     );
   }
   if (s.fadeBars != null) {
@@ -310,13 +322,14 @@ void _expectRules(
     final ps = s.part(p.si);
     final at = 'part ${p.si}';
     final g = styleGroupOf(main, p.o);
+    final latin = g == StyleGroup.latin;
     final open = _openKind(p, ps);
     final build = _buildKind(p, ps);
 
-    // B8: the budget.
+    // B8: the budget (the Latin group's builds are its own palette).
     final big = [
       ps.open != DropOpen.auto,
-      ps.build != BuildStyle.auto,
+      ps.build != BuildStyle.auto && !latin,
       ps.breakdownAt != null,
       ps.switches != SwitchPlan.auto,
       ps.tease,
@@ -405,8 +418,37 @@ void _expectRules(
         check(ps.gap != GapLen.slam, '$at: solo slam');
       }
 
+      // The Latin group: drops open at full level, short builds, never
+      // the same build twice in a row, gaps and pickups the build's own.
+      if (latin) {
+        check(open == DropOpen.full, '$at: Latin opening $open');
+        check(
+          const [
+            BuildStyle.auto,
+            BuildStyle.short,
+            BuildStyle.beatRoll,
+            BuildStyle.bassCut,
+            BuildStyle.rollCut,
+          ].contains(ps.build),
+          '$at: Latin build ${ps.build}',
+        );
+        check(
+          build == BuildStyle.short || build.cutsBass,
+          '$at: Latin build $build',
+        );
+        if (prevDrop != null &&
+            styleGroupOf(main, prevDrop.o) == StyleGroup.latin) {
+          check(
+            build != _buildKind(prevDrop, prevPs!),
+            '$at: the same Latin build $build twice',
+          );
+        }
+        check(ps.gap == null && ps.pickup == null, '$at: Latin gap');
+        check(ps.phraseLen == null, '$at: Latin fill density');
+      }
+
       // B4: builds.
-      if (p.isFirstDrop) {
+      if (p.isFirstDrop && !latin) {
         check(
           build == BuildStyle.roll ||
               build == BuildStyle.long ||
@@ -429,14 +471,16 @@ void _expectRules(
         if (p.o.variation == Variation.subtle) {
           check(
             const [
-              BuildStyle.roll,
-              BuildStyle.long,
-              BuildStyle.short,
-              BuildStyle.climb,
-            ].contains(k),
+                  BuildStyle.roll,
+                  BuildStyle.long,
+                  BuildStyle.short,
+                  BuildStyle.climb,
+                ].contains(k) ||
+                k.cutsBass,
             '$at: subtle $k',
           );
         }
+        if (k.cutsBass) check(latin, '$at: $k outside the Latin group');
         if (k == BuildStyle.none) {
           check(p.gapBeats >= 1 && !p.loudBreak, '$at: no build');
         }
@@ -485,7 +529,17 @@ void _expectRules(
       }
 
       // B7: breakdown and tease.
-      if (ps.breakdownAt != null) {
+      if (ps.breakdownAt != null && latin) {
+        // The chop break: in a later drop of 20 bars or more, on a 4-bar
+        // line with 8 bars or more on both sides.
+        final bd = ps.breakdownAt!;
+        check(!p.isFirstDrop && p.bars >= 20, '$at: chop break');
+        check(bd == latinBreakdownAt(p.bars), '$at: chop break at $bd');
+        check(
+          bd % 4 == 0 && bd >= 8 && bd + 4 <= p.bars - 8,
+          '$at: chop break room',
+        );
+      } else if (ps.breakdownAt != null) {
         final bd = ps.breakdownAt!;
         check(
           !p.isFirstDrop &&
@@ -513,6 +567,13 @@ void _expectRules(
           '$at: drop end before the last drop',
         );
         check(ps.end != DropEnd.ring || lots, '$at: ring only at Lots');
+        if (ps.end == DropEnd.bassCut) {
+          check(
+            latin && !parts[p.si + 1].loudBreak,
+            '$at: a bass-cut end only in the Latin group, before a quiet '
+            'break',
+          );
+        }
         check(
           ps.end != (chops ? DropEnd.cut : DropEnd.stop),
           '$at: the drop end the planner plays anyway',
@@ -597,7 +658,10 @@ void _expectRules(
     final hi = chops
         ? (p.bars / 8).ceil() + (lots ? 1 : 0)
         : (p.bars * _perGroup(main, p.o) / 32).ceil();
-    final lo = math.min(chops ? 1 : (p.bars >= 16 ? 1 : 0), c.length);
+    final lo = latin
+        ? 0
+        : math.min(chops ? 1 : (p.bars >= 16 ? 1 : 0), c.length);
+    if (latin) check(n == 0, '$at: $n stops in the Latin group');
     check(n >= lo && n <= math.max(hi, lo), '$at: $n stops (lo $lo, hi $hi)');
     caps[p.si] = math.min(hi, chops ? c.length : _cap(c, lots ? 4 : 8));
     if (!chops) {
@@ -678,6 +742,7 @@ Map<String, ZaagOptions> _styles() => {
   for (final p in zaagPresets) p.name: preset(p.name),
   'Euphoric': preset('Hardstyle')..variation = Variation.subtle,
   'Voice up': preset('Uptempo')..vocalDb = 5,
+  'Latin chops': latinChopsStyle(),
 };
 
 void main() {
@@ -709,6 +774,7 @@ void main() {
       'Drops only': 'uptempo',
       'Euphoric': 'hardstyle',
       'Voice up': 'uptempo',
+      'Latin chops': 'latin',
     });
     final s = _styles();
     expect(euphoricStyle(s['Euphoric']!, s['Euphoric']!), isTrue);
@@ -1260,6 +1326,7 @@ void main() {
         for (final k in StopKind.values) 'stop ${k.name}',
         'intro clean',
         'intro kicks',
+        'intro openEarly',
         'fade',
       ]) {
         expect(lots, contains(k));
@@ -1818,6 +1885,173 @@ void main() {
       expect(notes.first, startsWith('Drop 1 (0:30): half-time build'));
       expect(notes.last, startsWith('Drop 8 (7:30)'));
       expect(notes.every((n) => n.length <= 80), isTrue, reason: '$notes');
+    });
+  });
+
+  group('the Latin group', () {
+    test('its weights play only its own kinds, and all of them', () {
+      final o = latinChopsStyle();
+      final seen = <String>{};
+      for (final level in [Randomize.some, Randomize.lots]) {
+        for (var t = 1; t <= 400; t++) {
+          for (final l in _layouts(o, baseSeed: t)) {
+            final s = _take(
+              _dice(level, t),
+              o,
+              l.parts,
+              introForced: l.introForced,
+            );
+            expect(
+              const [
+                IntroStyle.auto,
+                IntroStyle.clean,
+                IntroStyle.openEarly,
+              ].contains(s.intro),
+              isTrue,
+              // A subtle style never teases its first drop.
+              reason: '${l.name} $level $t: intro ${s.intro}',
+            );
+            seen.add('intro ${s.intro.name}');
+            for (final p in l.parts) {
+              final ps = s.part(p.si);
+              if (!p.isDrop) continue;
+              final b = _buildKind(p, ps);
+              expect(
+                b == BuildStyle.short || b.cutsBass,
+                isTrue,
+                reason: '${l.name} $level $t part ${p.si}: $b',
+              );
+              seen.add('build ${b.name}');
+              expect(ps.stops, isEmpty);
+              expect(
+                const [
+                  DropEnd.auto,
+                  DropEnd.bassCut,
+                  DropEnd.cut,
+                  DropEnd.ring,
+                ].contains(ps.end),
+                isTrue,
+              );
+              seen.add('end ${ps.end.name}');
+              if (ps.breakdownAt != null) seen.add('chop break');
+            }
+          }
+        }
+      }
+      expect(seen, {
+        'intro auto',
+        'intro clean',
+        'intro openEarly',
+        'build short',
+        'build beatRoll',
+        'build bassCut',
+        'build rollCut',
+        'end auto',
+        'end bassCut',
+        'end cut',
+        'end ring',
+        'chop break',
+      });
+    });
+
+    test('the first drop takes any short build; the planner\'s own is the '
+        '1-beat roll, then a bass-cut bar and a roll with one by turns', () {
+      final o = latinChopsStyle();
+      final parts = _drops(o, [32, 32, 32, 32]);
+      expect(parts.first.autoBuild, BuildStyle.beatRoll);
+      for (var i = 1; i < parts.length; i++) {
+        expect(parts[i].autoBuild.cutsBass, isTrue);
+        expect(parts[i].autoBuild, isNot(BuildStyle.beatRoll));
+        expect(parts[i].autoBuild, isNot(parts[i - 1].autoBuild));
+      }
+      final first = <BuildStyle>{};
+      for (var t = 1; t <= 300; t++) {
+        final s = _take(_dice(Randomize.some, t), o, parts);
+        first.add(_buildKind(parts.first, s.part(0)));
+      }
+      expect(first, {
+        BuildStyle.short,
+        BuildStyle.beatRoll,
+        BuildStyle.bassCut,
+        BuildStyle.rollCut,
+      });
+    });
+
+    test('the chop break takes the budget only after the build: at Some '
+        'about half of the long later drops get one', () {
+      final o = latinChopsStyle();
+      final parts = _drops(o, [16, 24, 16]);
+      var got = 0;
+      for (var t = 1; t <= 400; t++) {
+        final s = _take(_dice(Randomize.some, t), o, parts);
+        expect(s.part(0).breakdownAt, isNull, reason: 'the first drop');
+        expect(s.part(2).breakdownAt, isNull, reason: 'under 20 bars');
+        if (s.part(1).breakdownAt case final bd?) {
+          expect(bd, 8);
+          got++;
+        }
+      }
+      expect(got, inInclusiveRange(150, 250));
+      expect(latinBreakdownAt(16), isNull);
+      expect(latinBreakdownAt(20), 8);
+      expect(latinBreakdownAt(32), 12);
+    });
+
+    test('the percussion script: drawn only where the part plays '
+        'percussion, take 0 the planner\'s own, takes 1-3 vary', () {
+      for (final perc in Percussion.values) {
+        final o = latinChopsStyle()..perc = perc;
+        final parts = _drops(o, [32, 32, 32]);
+        expect(_take(StructureDice.off, o, parts).isNone, isTrue);
+        final keys = <String>{};
+        var extrasKept = true;
+        for (var t = 1; t <= 3; t++) {
+          final s = _take(_dice(Randomize.some, t), o, parts);
+          keys.add([for (final p in parts) s.part(p.si).perc.key].join(' '));
+          for (final p in parts) {
+            final ps = s.part(p.si).perc;
+            if (perc == Percussion.off) {
+              expect(ps.isStandard, isTrue);
+              expect(s.key, isNot(contains('perc=')));
+              continue;
+            }
+            expect(const [0, 4, 8].contains(ps.introBars), isTrue);
+            expect(const [0, 1, 2].contains(ps.breakTease), isTrue);
+            if (!p.isFirstDrop) expect(ps.introBars, 4);
+            if (p.isFirstDrop) expect(ps.breakTease, 0);
+            extrasKept &= ps.extras == PercScript.standard.extras;
+          }
+        }
+        if (perc == Percussion.off) continue;
+        expect(keys.length, greaterThan(1), reason: '${perc.name}: $keys');
+        // The dembow snare alone keeps the standard extras (they are only
+        // full percussion's).
+        if (perc == Percussion.dembow) expect(extrasKept, isTrue);
+      }
+      // Full percussion: the extras come and go.
+      final o = latinChopsStyle()..perc = Percussion.full;
+      final parts = _drops(o, [32, 32, 32]);
+      final extras = {
+        for (var t = 1; t <= 40; t++)
+          _take(_dice(Randomize.some, t), o, parts).part(1).perc.extras,
+      };
+      expect(extras, {true, false});
+    });
+
+    test('the percussion script is outside the budget and its own dice', () {
+      // The same style without percussion takes the same choices.
+      final on = latinChopsStyle();
+      final off = latinChopsStyle()..perc = Percussion.off;
+      for (var t = 1; t <= 200; t++) {
+        final a = _take(_dice(Randomize.lots, t), on, _drops(on, [32, 32, 32]));
+        final b = _take(
+          _dice(Randomize.lots, t),
+          off,
+          _drops(off, [32, 32, 32]),
+        );
+        String strip(String k) => k.replaceAll(RegExp(r'perc=\S+ '), '');
+        expect(strip(a.key), b.key, reason: 'take $t');
+      }
     });
   });
 }

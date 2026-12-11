@@ -134,11 +134,37 @@ enum BuildStyle {
   long('Long roll'),
   climb('Climbing notes'),
   halfTime('Half-time build'),
-  dive('Dive (falling kicks)');
+  dive('Dive (falling kicks)'),
+
+  /// Only the last kick beat: five rising 16ths straight into the drop
+  /// (no gap), the song's bass cut from beat 1.75 of the bar before.
+  beatRoll('1-beat roll'),
+
+  /// A short kick on the 1 of the bar before the drop, then the song with
+  /// its bass cut and a low swell over the last beat (no roll, no gap).
+  bassCut('Bass cut, no roll'),
+
+  /// A bar of quiet 16th kicks, then a bar with a kick on the 1 and
+  /// nothing under 300 Hz, then the drop (no gap).
+  rollCut('Roll, then a bass-cut bar');
 
   final String label;
   const BuildStyle(this.label);
+
+  /// The short builds that lead straight into the drop with the song's
+  /// bass cut (no silence gap of their own).
+  bool get cutsBass =>
+      this == BuildStyle.beatRoll ||
+      this == BuildStyle.bassCut ||
+      this == BuildStyle.rollCut;
 }
+
+/// The song's bass cut before a drop and at a drop's end: a high-pass
+/// step (not a ramp), Hz.
+const kBassCutHz = 200.0;
+
+/// The deeper cut of a bass-cut bar (nothing low left), Hz.
+const kCutBarHz = 300.0;
 
 /// Bars with bar clarity under this (in a song whose bassClarity is in
 /// (0, this)) play only root / fifth / octave passing notes.
@@ -230,7 +256,8 @@ enum IntroStyle {
   auto('Auto'),
   filtered('Filtered (quiet and muffled, opening up)'),
   clean('Clean (the song plays, a little quieter)'),
-  kicks('Kick tease (muffled kicks before the build)');
+  kicks('Kick tease (muffled kicks before the build)'),
+  openEarly('Opens early (muffled bars, a bass-cut bar, then the song)');
 
   final String label;
   const IntroStyle(this.label);
@@ -1496,6 +1523,16 @@ class ZaagPlan {
   /// render checks whether the song has its own dembow snare).
   final List<Section> percBars;
 
+  /// Drops the music runs straight into, with no short stop before them
+  /// (the short bass-cut builds, [BuildStyle.cutsBass], without a gap the
+  /// user set). Not in the golden plan key while empty.
+  final List<double> throughDrops;
+
+  /// Spans inside kick parts where the song keeps its own bass (no
+  /// high-pass under the kicks there): the chop break's staccato bars, and
+  /// the end of a bass-cut drop end, where the bass comes back before the
+  /// break. Not in the golden plan key while empty.
+  final List<Section> ownBass;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -1534,6 +1571,9 @@ class ZaagPlan {
     this.kickFree = const [],
     this.perc = const [],
     this.percBars = const [],
+
+    this.throughDrops = const [],
+    this.ownBass = const [],
   });
 }
 
@@ -2739,8 +2779,11 @@ bool fakeDropRule(
 /// (replaying its seed's first roll(2), exactly as planKicks draws it;
 /// never out of the first part); climbing notes or a half-time build by
 /// (dropIdx + baseSeed) % 2 on middle drops (not rolling, not subtle);
-/// else a roll. [first]: the part is the song's first kick part (si 0);
-/// [isLast]: the last of two or more drops.
+/// else a roll. A part on the Latin chops program ([Fills.phrase]) has
+/// short builds instead: a 1-beat roll into the first drop, then a
+/// bass-cut bar and a roll with a bass-cut bar taking turns by the same
+/// (dropIdx + baseSeed) % 2. [first]: the part is the song's first kick
+/// part (si 0); [isLast]: the last of two or more drops.
 BuildStyle autoBuildKind({
   required int baseSeed,
   required int firstBlock,
@@ -2752,6 +2795,11 @@ BuildStyle autoBuildKind({
   required bool chops,
 }) {
   if (!part.builds) return BuildStyle.none;
+  if (part.fills == Fills.phrase) {
+    if (dropIdx <= 0) return BuildStyle.beatRoll;
+    return const [BuildStyle.bassCut, BuildStyle.rollCut][(dropIdx + baseSeed) %
+        2];
+  }
   if (chops && !first) {
     final s = runSeed(baseSeed, firstBlock, reroll);
     final next = (s * 1103515245 + 12345) & 0x7fffffff;
@@ -3215,6 +3263,8 @@ ZaagPlan planKicks(
   double? fakeEnd;
   final buildKinds = <BuildStyle>[];
   final buildDrops = <double>[]; // the drop each buildKinds entry is for
+  final throughDrops = <double>[]; // no short music stop before them
+  final ownBass = <Section>[]; // the song keeps its bass under the kicks
   final partHits = <int>[]; // index of each part's first hit in [hits]
   final baseSeed = seed;
   final autoBuildKinds = <BuildStyle>[]; // parallel to buildKinds
@@ -3359,6 +3409,154 @@ ZaagPlan planKicks(
   // Bars the fade-out ending takes.
   final fadeBars = takeScript.fadeBars ?? 8;
 
+  // A kick of part style [po] at song beat [pos] (no kick before [from]):
+  // [gate] > 0 cuts it short there (seconds), as staccato and bass-cut
+  // kicks are, with the hard gate's fade ([kHardGateFade]: a sub cut in
+  // mid-swing clicks with the 4 ms choke); else it rings until the next
+  // kick or stop.
+  void addKick(
+    double pos,
+    double gain,
+    ZaagOptions po, {
+    required int bank,
+    required int step,
+    double from = double.negativeInfinity,
+    double duck = 0,
+    double gate = 0,
+    double hp = 0,
+    double? lp,
+    double skip = 0,
+  }) {
+    final t = beatTime(pos);
+    if (t < 0 || t < from + 1e-3 || t >= a.duration) return;
+    hits.add(
+      KickHit(
+        t,
+        gain,
+        gate,
+        duck,
+        bank: bank,
+        step: step,
+        hp: hp,
+        lp: lp ?? po.tone.lowPassHz,
+        skip: skip,
+        gateFade: gate > 0 ? kHardGateFade : kChokeFade,
+      ),
+    );
+  }
+
+  // The music high-passed at [hz] from song beat [from] to [to]: a step,
+  // not a ramp (the song's bass out, the rest of it playing on); none
+  // before [after] seconds (the part before keeps its own sound).
+  void cutBass(double from, double to, double hz, {double after = 0}) {
+    final t0 = math.max(after, beatTime(from)), t1 = beatTime(to);
+    if (t1 - t0 > 0.05) {
+      filters.add(FilterRamp(t0, t1, lowPass: false, fromHz: hz, toHz: hz));
+    }
+  }
+
+  double fromDb(double db) => math.pow(10, db / 20).toDouble();
+
+  // A short bass-cut build ([BuildStyle.cutsBass]) of [kind] into the drop
+  // at song beat [drop], ending at song beat [endPos] (the drop, or a gap
+  // the user set there). Its kicks are on the kick grid of [k] kick beats
+  // per song beat (one kick 16th = 1 / (4 k) song beats), in the drop's
+  // note unless that rubs against their bar ([buildStep]); none before
+  // [from] (the end of the part before). [soft]: out of the quiet intro or
+  // a very quiet break, so its kicks come in a little quieter.
+  //  - beatRoll: five 16ths on the last kick beat and the 16th before it,
+  //    -8 dB rising to 0 dB and thinning out like a roll, the song's bass
+  //    cut from beat 1.75 of the bar before the drop.
+  //  - bassCut: a short kick (200 ms) on the 1 of that bar, the song's
+  //    bass cut from beat 1.25, and a low swell over its last beat: the
+  //    kick's sub tone (no click, low-passed) rising -28 to -9 dB.
+  //  - rollCut: a bar of 16ths at -6 dB rising to -3 dB, then a bar with
+  //    a kick on the 1 cut after a 16th and nothing under 300 Hz.
+  void cutBuildInto({
+    required BuildStyle kind,
+    required double endPos,
+    required double drop,
+    required double from,
+    required bool soft,
+    required int bank,
+    required double level,
+    required ZaagOptions o,
+    required num k,
+  }) {
+    final target = chordStep(barOfBeat(drop));
+    final s16 = 1 / (4 * k);
+    int stepAt(double pos) => buildStep(target, pos, drop, 1 / k);
+    void kick(
+      double pos,
+      double db, {
+      double duck = 0,
+      double gate = 0,
+      double hp = 0,
+      double? lp,
+      double skip = 0,
+    }) => addKick(
+      pos,
+      fromDb(db) * level,
+      o,
+      bank: bank,
+      step: stepAt(pos),
+      from: from,
+      duck: duck,
+      gate: gate,
+      hp: hp,
+      lp: lp,
+      skip: skip,
+    );
+    // A kick on the 1, cut short: its tone without its tail.
+    final barOne = endPos - 4;
+    switch (kind) {
+      case BuildStyle.beatRoll:
+        for (var n = 0; n < 5; n++) {
+          kick(
+            endPos - (5 - n) * s16,
+            (soft ? -11.0 : -8.0) + (soft ? 2.75 : 2.0) * n,
+            duck: o.sidechain * 0.5,
+            hp: (soft ? 30 : 60) * math.pow(soft ? 10 : 5, n / 4).toDouble(),
+          );
+        }
+        cutBass(endPos - 3.25, endPos, kBassCutHz, after: from);
+      case BuildStyle.bassCut:
+        kick(
+          barOne,
+          soft ? -6 : 0,
+          duck: o.sidechain,
+          gate: math.max(
+            0.12,
+            math.min(0.2, beatTime(barOne + 1) - beatTime(barOne) - 0.03),
+          ),
+        );
+        cutBass(barOne + 0.25, endPos, kBassCutHz, after: from);
+        // The swell: song 16ths over the last beat, each from 60 ms into
+        // the kick (its settled tone), dark and not ducking.
+        for (var n = 0; n < 4; n++) {
+          kick(endPos - 1 + n * 0.25, -28 + 19 * n / 3, lp: 150, skip: 0.06);
+        }
+      case BuildStyle.rollCut:
+        final count = (4 / s16).round();
+        for (var n = 0; n < count; n++) {
+          kick(
+            barOne - 4 + n * s16,
+            (soft ? -12.0 : -6.0) + (soft ? 9.0 : 3.0) * n / (count - 1),
+            duck: n % 4 == 0 ? o.sidechain * 0.5 : 0,
+          );
+        }
+        kick(
+          barOne,
+          soft ? -3 : 0,
+          duck: o.sidechain,
+          gate: math.max(0.08, beatTime(barOne + 0.25) - beatTime(barOne)),
+        );
+        cutBass(barOne + 0.25, endPos, kCutBarHz, after: from);
+      default:
+        break;
+    }
+  }
+
   for (var si = 0; si < sections.length; si++) {
     partHits.add(hits.length);
     final run = runs[si];
@@ -3461,6 +3659,31 @@ ZaagPlan planKicks(
         }
       }
       final rollBeats = 4.0 * rollBars;
+      final isLast = drops.length >= 2 && sec.start == drops.last;
+      // Drops in the middle of the song take turns between climbing notes
+      // and a half-time build, so not every build is the same roll; the
+      // first and last drops roll. Rolling kicks keep their rolls (their
+      // builds already vary through dives).
+      final buildKind = !doBuild
+          ? BuildStyle.none
+          : switch (want) {
+              BuildStyle.auto => autoBuildKind(
+                baseSeed: baseSeed,
+                firstBlock: run.first,
+                reroll: r.reroll,
+                dropIdx: drops.indexOf(sec.start),
+                first: si == 0,
+                isLast: isLast,
+                part: o,
+                chops: chops,
+              ),
+              // Out of the quiet intro there is nothing to dive from.
+              BuildStyle.dive => si == 0 ? BuildStyle.roll : BuildStyle.dive,
+              _ => want,
+            };
+      // The short bass-cut builds run straight into the drop: no gap of
+      // their own and no slam (only a stop the user set makes a gap).
+      final cutBuild = buildKind.cutsBass;
       // The user's stop at the end of the block before the drop decides
       // the gap: none, kicks only, or full silence.
       final db = blockAt(starts, sec.start + 1e-3);
@@ -3470,15 +3693,15 @@ ZaagPlan planKicks(
       // stop there. A slam has no gap: two pickup kicks throw into the
       // drop instead.
       final userGap = us != PartStop.auto;
-      final slam = !userGap && ps.gap == GapLen.slam;
+      final slam = !userGap && ps.gap == GapLen.slam && !cutBuild;
       final gapOn =
           !slam &&
           switch (us) {
-            PartStop.auto => mainO.pauses != Pauses.off && mainO.dropStops,
+            PartStop.auto =>
+              !cutBuild && mainO.pauses != Pauses.off && mainO.dropStops,
             PartStop.none => false,
             _ => true,
           };
-      final isLast = drops.length >= 2 && sec.start == drops.last;
       var gap = !gapOn
           ? 0.5
           : fastKick
@@ -3508,7 +3731,22 @@ ZaagPlan planKicks(
       }
       final playBeats = span - gap; // kick beats the build plays
       final seg = rollLen / 8; // 16ths, then 32nds, each this long
-      final rollStart = math.max(0.0, beatTime(b0 - span / k));
+      // A short bass-cut build ends at the drop (or at a gap the user
+      // set) and takes the song bar before it, two with a roll bar; its
+      // bass cut starts at [cutFromPos] (song beats).
+      final cutEnd = gapOn ? b0 - gap / k : b0.toDouble();
+      final cutStartPos = switch (buildKind) {
+        BuildStyle.rollCut => cutEnd - 8,
+        BuildStyle.beatRoll => cutEnd - 3.25,
+        _ => cutEnd - 4,
+      };
+      final cutFromPos = buildKind == BuildStyle.beatRoll
+          ? cutEnd - 3.25
+          : cutEnd - 3.75;
+      final rollStart = math.max(
+        0.0,
+        beatTime(cutBuild ? cutStartPos : b0 - span / k),
+      );
       // Ramps end in the gap's silence, or on the drop kick without one.
       final rampEnd = gapOn ? gapStart : sec.start;
       // The first build comes out of the quiet intro: its kicks fade in
@@ -3531,8 +3769,14 @@ ZaagPlan planKicks(
       final loudMusic = !soft && (loudBreak || scriptParts[si].loudBuild);
       if (loudBreak) {
         // A loud break gets a filter-down: its low end is held out from
-        // its first beat up to the build (or the drop's gap).
-        final holdEnd = doBuild ? rollStart : rampEnd;
+        // its first beat up to the build (or the drop's gap). Under a
+        // short bass-cut build it holds on up to the build's own cut,
+        // which takes it over.
+        final holdEnd = cutBuild
+            ? math.max(prevEnd, beatTime(cutFromPos))
+            : doBuild
+            ? rollStart
+            : rampEnd;
         final e1 = math.min(prevEnd + a.beatSec, holdEnd);
         if (e1 > prevEnd + 1e-3) {
           filters.add(
@@ -3563,33 +3807,33 @@ ZaagPlan planKicks(
       // (Drawn whatever the editor picked, so a build change never
       // reshuffles the part's riffs and fills; [autoBuildKind] replays it.)
       if (o.builds && chops && !first) roll(2);
-      // Drops in the middle of the song take turns between climbing notes
-      // and a half-time build, so not every build is the same roll; the
-      // first and last drops roll. Rolling kicks keep their rolls (their
-      // builds already vary through dives).
-      final buildKind = !doBuild
-          ? BuildStyle.none
-          : switch (want) {
-              BuildStyle.auto => autoBuildKind(
-                baseSeed: baseSeed,
-                firstBlock: run.first,
-                reroll: r.reroll,
-                dropIdx: drops.indexOf(sec.start),
-                first: first,
-                isLast: isLast,
-                part: o,
-                chops: chops,
-              ),
-              // Out of the quiet intro there is nothing to dive from.
-              BuildStyle.dive => first ? BuildStyle.roll : BuildStyle.dive,
-              _ => want,
-            };
       buildKinds.add(buildKind);
       autoBuildKinds.add(scriptParts[si].autoBuild);
-      buildBars.add(doBuild ? rollBars : 0);
+      buildBars.add(
+        !doBuild
+            ? 0
+            : cutBuild
+            ? (buildKind == BuildStyle.rollCut ? 2 : 1)
+            : rollBars,
+      );
       buildDrops.add(sec.start);
-      if (doBuild) {
-        final allow32 = kb / 8 >= 0.045;
+      if (cutBuild && !gapOn) throughDrops.add(sec.start);
+      if (cutBuild) {
+        cutBuildInto(
+          kind: buildKind,
+          endPos: cutEnd,
+          drop: b0.toDouble(),
+          from: prevEnd,
+          soft: soft,
+          bank: mapBank(dropBank),
+          level: level,
+          o: o,
+          k: k,
+        );
+      } else if (doBuild) {
+        // (On the Latin chops program no two kicks come closer than
+        // 50 ms: a short 3:2 roll there ends in 16ths.)
+        final allow32 = kb / 8 >= (o.fills == Fills.phrase ? 0.05 : 0.045);
         final target = chordStep(barOfBeat(b0.toDouble()));
         final toneLp = o.tone.lowPassHz;
         final dive = buildKind == BuildStyle.dive;
@@ -3843,7 +4087,9 @@ ZaagPlan planKicks(
         }
       }
       // Where the build (or, without one, the gap) starts, in song beats.
-      final risePos = doBuild
+      final risePos = cutBuild
+          ? cutStartPos
+          : doBuild
           ? b0 - span / k
           : (gapOn ? b0 - gap / k : b0.toDouble());
       if (si == 0) {
@@ -3851,7 +4097,55 @@ ZaagPlan planKicks(
         // (the script's clean look: a little quieter, not muffled).
         final rise = doBuild ? rollStart : rampEnd;
         final look = takeScript.intro;
-        if (arr.introForced && look == IntroStyle.clean) {
+        // Opens early: the first bars low-passed at about 2 kHz, one bar
+        // opening up with the song's bass cut (back on its last 16th),
+        // then the clean song up to the build. Its bar lines: [openBar]
+        // opens, at most the first block's last bar, and at least one
+        // muffled bar before it and the opened bar's end before the
+        // build (else the intro is too short and plays the filtered look).
+        var openBar = -1;
+        if (arr.introForced && look == IntroStyle.openEarly) {
+          var lastBar = -1; // the last bar line at or before the build
+          for (
+            var b = 0;
+            b < a.bars && a.downbeatIndex(b) < a.beats.length;
+            b++
+          ) {
+            if (a.barStart(b) <= rise + 1e-3) lastBar = b;
+          }
+          openBar = math.min(3, lastBar - 1);
+        }
+        if (openBar >= 1) {
+          introLook = IntroStyle.openEarly;
+          final o0 = a.barStart(openBar), o1 = a.barStart(openBar + 1);
+          levels.add(GainRamp(0, rise, -6, doBuild ? -2 : 0));
+          if (doBuild) levels.add(GainRamp(rise, rampEnd, -2, 0));
+          // One low-pass over the muffled bars and the opening one, its
+          // corner held near 2 kHz (within 1.3x) until the opening bar
+          // and then opening fully (the render mixes the dry song back in
+          // over its last fifth).
+          final held = o0 / o1;
+          filters.add(
+            FilterRamp(
+              0,
+              o1,
+              lowPass: true,
+              fromHz: 2000,
+              toHz: 20000,
+              curve: (math.log(0.1) / math.log(held)).clamp(2.0, 12.0),
+            ),
+          );
+          // The opening bar without its bass, back on its last 16th.
+          filters.add(
+            FilterRamp(
+              o0,
+              beatTime(a.downbeatIndex(openBar + 1) - 0.25),
+              lowPass: false,
+              fromHz: kBassCutHz,
+              toHz: kBassCutHz,
+            ),
+          );
+        } else if (arr.introForced && look == IntroStyle.clean) {
           introLook = IntroStyle.clean;
           levels.add(GainRamp(0, rise, -6, doBuild ? -2 : 0));
           if (doBuild) levels.add(GainRamp(rise, rampEnd, -2, 0));
@@ -4158,18 +4452,86 @@ ZaagPlan planKicks(
     final bd = ps.breakdownAt ?? -1;
     final breakdown = !rolling && bd >= 0 && bd + 4 <= partBars;
     bool inBreakdown(int bar) => breakdown && bar >= bd && bar < bd + 4;
+    // On the Latin chops program the breakdown is a chop break instead:
+    // two bars of staccato kicks over the whole song (its own bass and
+    // groove between the short kicks), a bar of quiet 16ths, a bar with a
+    // kick on the 1 and nothing under 300 Hz (see [chopBar]).
+    final latin = o.fills == Fills.phrase;
+    final chopBreak = breakdown && latin;
     if (breakdown) {
-      // The song muffled under it.
       final s0 = beatTime(b0 + 4.0 * bd), s1 = beatTime(b0 + 4.0 * bd + 16);
-      filters.add(FilterRamp(s0, s1, lowPass: true, fromHz: 1200, toHz: 1200));
+      if (chopBreak) {
+        ownBass.add(Section(s0, beatTime(b0 + 4.0 * bd + 8)));
+        cutBass(b0 + 4.0 * bd + 12.25, b0 + 4.0 * bd + 16, kCutBarHz);
+      } else {
+        // The song muffled under it.
+        filters.add(
+          FilterRamp(s0, s1, lowPass: true, fromHz: 1200, toHz: 1200),
+        );
+      }
       breakdowns.add(Section(s0, s1));
     }
+    // The last bar before a last-kick ending, on the Latin chops program:
+    // staccato kicks, then the last kick (the program's own staccato chop,
+    // see [latinBarPlan]).
+    final endChop =
+        latin &&
+        si == sections.length - 1 &&
+        mainO.ending == Ending.lastKick &&
+        endTime != null &&
+        (sec.end - endTime).abs() < 0.05;
+    int barBank(int bar) => switch (o.variety) {
+      KickVariety.one => 0,
+      KickVariety.perDrop => dropBank,
+      KickVariety.perPhrase => (si + bar ~/ 8) % math.min<int>(banks, 3),
+    };
+    // The chop bars' kicks on the song bar [bar] (from song beat
+    // [barBeat]), in the bar's note: [j] 0-1 the chop break's staccato
+    // kicks, 2 its quiet 16ths, 3 its kick on the 1 before the cut.
+    void chopBar(int bar, int barBeat, int j) {
+      final chord = chordStep(barOfBeat(barBeat.toDouble()));
+      final bank = mapBank(barBank(bar));
+      void kick(double pos, double gain, double duck, double gate) => addKick(
+        pos,
+        gain * level,
+        o,
+        bank: bank,
+        step: chord,
+        duck: duck,
+        gate: gate,
+      );
+      final s16 = 1 / (4 * k); // a kick 16th, in song beats
+      switch (j) {
+        case 0 || 1:
+          // A kick on every kick beat, about 70 ms long.
+          final gate = math.min(0.07, 0.8 * kb / 4);
+          for (var q = 0; q < perBar; q++) {
+            kick(barBeat + q / k, 1, o.sidechain, gate);
+          }
+        case 2:
+          for (var n = 0; n < 4 * perBar; n++) {
+            kick(
+              barBeat + n * s16,
+              fromDb(-6),
+              n % 4 == 0 ? o.sidechain * 0.5 : 0,
+              0,
+            );
+          }
+        default:
+          kick(
+            barBeat.toDouble(),
+            1,
+            o.sidechain,
+            math.max(0.08, beatTime(barBeat + 0.25) - beatTime(barBeat + 0.0)),
+          );
+      }
+    }
+
     // Half-time opening bars.
     bool halfOpen(int bar) => openK == DropOpen.halfTime && bar < openBars;
-    // The Latin chops program (see [latinBarPlan]) chops every 4th bar
-    // itself: it replaces the fills and the stops inside the part (the
-    // gap before the drop and the drop's end stay).
-    final latin = o.fills == Fills.phrase;
+    // The Latin chops program (see [latinBarPlan], [latin] above) chops
+    // every 4th bar itself: it replaces the fills and the stops inside the
+    // part (the gap before the drop and the drop's end stay).
     // A bar ending in a stop plays its groove up to the stop, no fill.
     // (A chop hole only covers beats 2-3: the bar still gets its fill, and
     // the fill's kicks inside the hole drop out, so it comes in after the
@@ -4240,10 +4602,7 @@ ZaagPlan planKicks(
             partLen,
             latinSeed(baseSeed, run.first, r.reroll),
             skip: (bar) => halfOpen(bar) || inBreakdown(bar) || isStop(bar),
-            endChop:
-                endTime != null &&
-                mainO.ending == Ending.lastKick &&
-                si == sections.length - 1,
+            endChop: endChop,
           )
         : const <LatinBar>[];
     // The program's own kicks (they give way to the groove's where two
@@ -4254,6 +4613,14 @@ ZaagPlan planKicks(
     for (var bar = 0; inPart(bar); bar++) {
       final barBeat = b0 + bar * 4;
       final lastBar = isLastBar(bar);
+      if (chopBreak && inBreakdown(bar)) {
+        // A chop bar plays its own kicks. Its fill still takes its turn
+        // and its riff is drawn, so the later ones keep theirs.
+        if (fillBar(bar)) nextFill++;
+        if (!rolling) riffFor(bar);
+        chopBar(bar, barBeat, bar - bd);
+        continue;
+      }
       var base = grooveFor(bar);
       // Half-time bars (an opening or a breakdown): no riffs, no fills.
       final halfBar = halfOpen(bar) || inBreakdown(bar);
@@ -4448,11 +4815,7 @@ ZaagPlan planKicks(
         extraGain = {for (final e in extraGain.entries) snap(e.key): e.value};
         extraRise = {for (final e in extraRise.entries) snap(e.key): e.value};
       }
-      final int bank = switch (o.variety) {
-        KickVariety.one => 0,
-        KickVariety.perDrop => dropBank,
-        KickVariety.perPhrase => (si + bar ~/ 8) % math.min<int>(banks, 3),
-      };
+      final bank = barBank(bar);
       final chord = chordStep(barOfBeat(barBeat.toDouble()));
       // (Drawn in half-time bars too, so later riffs keep their notes.)
       final drawn = rolling ? null : riffFor(bar);
@@ -4693,7 +5056,36 @@ ZaagPlan planKicks(
           }
         }
       }
-      if (sec.end < a.duration - 0.5 && ps.end != DropEnd.ring) {
+      // A bass-cut end needs the part's whole last bar, and gives way to
+      // a stop the user set there (as the other ends do).
+      final endBar = beatIndex(sec.end) - 4;
+      final bassCutEnd =
+          ps.end == DropEnd.bassCut &&
+          beatTime(endBar.toDouble()) >= sec.start - 1e-3 &&
+          (e?.stopAt(blockAt(starts, sec.end - 0.05)) ?? PartStop.auto) ==
+              PartStop.auto;
+      if (sec.end < a.duration - 0.5 && bassCutEnd) {
+        // One short kick on the last bar's 1, then the kicks out and the
+        // song's bass cut for 2.5 beats, then the song with its own bass
+        // from the bar's 12th 16th on (as in the break after it).
+        final last = endBar;
+        final stop = Pause(beatTime(last + 0.25), sec.end, cutMusic: false);
+        if (!overlaps(stop)) {
+          addPause(stop);
+          cutBass(last + 0.25, last + 2.75, kBassCutHz);
+          // (Past the end of the part's high-pass ramp, so the bass never
+          // dips out again between the two; never into the next part's.)
+          final next = si + 1 < sections.length
+              ? sections[si + 1].start - a.beatSec
+              : double.infinity;
+          ownBass.add(
+            Section(
+              beatTime(last + 2.75),
+              math.min(sec.end + 0.5 * a.beatSec + 0.02, next),
+            ),
+          );
+        }
+      } else if (sec.end < a.duration - 0.5 && ps.end != DropEnd.ring) {
         // With chops the drop ends in a hard cut: everything stops. So
         // does a stop right before the song lifts (the music would only
         // get louder under a kicks-only stop). The script may ask for a
@@ -4829,10 +5221,13 @@ ZaagPlan planKicks(
       sp++;
     }
     if (sp < stopStarts.length) next = math.min(next, stopStarts[sp]);
-    final cap = h == hits.length - 1 && o.ending == Ending.lastKick
-        ? 4.0
-        : kMaxRing;
     final hit = hits[h];
+    // A kick made with a length cap (the short builds' and the chop
+    // break's staccato kicks) stops there at the latest.
+    final cap = math.min(
+      h == hits.length - 1 && o.ending == Ending.lastKick ? 4.0 : kMaxRing,
+      hit.maxLen > 0 ? hit.maxLen : double.infinity,
+    );
     if (hit.gate <= 0) {
       hits[h] = hit.withLen(math.min(next - hit.t, cap));
       continue;
@@ -4898,10 +5293,13 @@ ZaagPlan planKicks(
             first: si == 0,
             pattern: run.o.pattern.sixteenths,
             seed: runSeed(baseSeed ^ kPercSeed, run.first, run.edit.reroll),
-            // The take's intro / tease / extras: from its script once the
-            // script draws them; until then the part's own perc dice draw
-            // them on randomized takes (take 0: [PercScript.standard]).
-            script: null,
+            // The take's intro / tease / extras: the script's draw
+            // ([PartScript.perc], [DiceTag.perc]) on a randomized take with
+            // a structure; without a structure the part's own perc dice
+            // draw them (take 0 and Randomize off: [PercScript.standard]).
+            script: dice.on && o.structure != Structure.off
+                ? takeScript.part(si).perc
+                : null,
           );
         }(),
   ];
@@ -4958,6 +5356,9 @@ ZaagPlan planKicks(
     kickFree: kickFree,
     perc: percPlan?.hits ?? const [],
     percBars: percPlan?.bars ?? const [],
+
+    throughDrops: throughDrops,
+    ownBass: ownBass,
     // Each kick rings until the next one, so a part's sound lasts from its
     // first kick to the next part's.
     partKickDb: [
@@ -5916,6 +6317,18 @@ RenderStats renderZaag(
     return 0;
   }
 
+  // How much of the song keeps its own bass under the kicks
+  // ([ZaagPlan.ownBass], 10 ms edges): 0 everywhere else.
+  double ownBass(double t) {
+    for (final s in plan.ownBass) {
+      if (t < s.start - 0.01 || t >= s.end + 0.01) continue;
+      if (t < s.start) return (t - (s.start - 0.01)) / 0.01;
+      if (t >= s.end) return 1 - (t - s.end) / 0.01;
+      return 1;
+    }
+    return 0;
+  }
+
   final release = plan.kickBeat * 0.8;
   const pre = 0.003; // duck starts just before the kick
   var hi = 0;
@@ -5962,7 +6375,12 @@ RenderStats renderZaag(
     return t < cutT + 0.01 ? 1 - (t - cutT) / 0.01 : 0;
   }
 
-  final stops = [...plan.dropTimes, if (cutT != null && o.dropStops) cutT];
+  // (Not before a drop the music runs straight into.)
+  final stops = [
+    for (final d in plan.dropTimes)
+      if (!plan.throughDrops.any((x) => (x - d).abs() < 1e-6)) d,
+    if (cutT != null && o.dropStops) cutT,
+  ];
 
   double stop(double t) {
     for (final d in stops) {
@@ -6129,6 +6547,8 @@ RenderStats renderZaag(
           (1 - (1 - dk) * highDuck);
     }
     final fc = sweepHz(t);
+    // The high-pass under the kicks (not where the song keeps its bass).
+    final wb = plan.ownBass.isEmpty ? w : w * (1 - ownBass(t));
     final hpR = hpRamps.isEmpty ? null : active(hpRamps, t);
     final lpR = lpRamps.isEmpty ? null : active(lpRamps, t);
     double hpA = 0, hpMix = 0, lpA = 0, lpMix = 0;
@@ -6149,7 +6569,7 @@ RenderStats renderZaag(
     for (var c = 0; c < 2; c++) {
       final x = music[2 * i + c].toDouble();
       final y = hp.run(c, x);
-      final s = x * (1 - w) + y * w;
+      final s = x * (1 - wb) + y * wb;
       final lo = split.run(c, s);
       var v = lo * gLow + (s - lo) * gHigh;
       if (hpR != null) {

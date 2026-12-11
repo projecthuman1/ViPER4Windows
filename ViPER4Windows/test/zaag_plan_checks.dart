@@ -21,6 +21,25 @@ ZaagOptions preset(String name, {Randomize randomize = Randomize.off}) {
   return o..randomize = randomize;
 }
 
+/// A style on the Latin chops program, set as the spec's "Latin zaag"
+/// preset will be (110 BPM straight slow kicks, Latin chops, the dembow
+/// snare, subtle, a last-kick ending), at [randomize].
+ZaagOptions latinChopsStyle({Randomize randomize = Randomize.off}) =>
+    preset('Zaagahton', randomize: randomize)
+      ..setKickTempo(110)
+      ..minBpm = 100
+      ..maxBpm = 120
+      ..kicks = KickKind.slow
+      ..pattern = KickPattern.straight
+      ..fills = Fills.phrase
+      ..perc = Percussion.dembow
+      ..sidechain = 0.65
+      ..variety = KickVariety.perDrop
+      ..variation = Variation.subtle
+      ..pauses = Pauses.some
+      ..ending = Ending.lastKick
+      ..structure = Structure.built;
+
 /// The Rechnung regression song's block scores: 128.04 BPM, G major, 28
 /// blocks (one long loud stretch from block 8, the song's own dip at 18-22).
 const rechnungBlocks = <double>[
@@ -167,6 +186,13 @@ String planKey(ZaagPlan p) {
         '|${r(h.pitchHz, 0.1)}|${r(h.maxLen, 0.001)}',
       );
     }
+  }
+  // Newer fields, only when set (older keys stay as they were).
+  if (p.throughDrops.isNotEmpty) {
+    b.write('\nthrough ${p.throughDrops.map((t) => r(t, 1e-4)).join(' ')}');
+  }
+  if (p.ownBass.isNotEmpty) {
+    b.write('\nownBass ${p.ownBass.map(sec).join(' ')}');
   }
   return b.toString();
 }
