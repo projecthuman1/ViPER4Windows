@@ -487,6 +487,37 @@ void replaceWithPart(String output) {
   }
 }
 
+/// A kick pool of at most [size] whose kicks carry about the same share of
+/// sub ([ratios]: each candidate's [kickSubRatioDb], in pick order). The
+/// anchor is the lower median of all of them; first, in order, the ones
+/// within [tol] dB of it; if that is too few, the nearest others up to
+/// [wide] dB. Indices into [ratios], in pick order; at least one when there
+/// is a candidate.
+List<int> balancedPool(
+  List<double> ratios,
+  int size, {
+  double tol = 4,
+  double wide = 8,
+}) {
+  if (ratios.isEmpty) return const [];
+  final want = math.max(1, size);
+  final anchor = ([...ratios]..sort())[(ratios.length - 1) ~/ 2];
+  double diff(int i) => (ratios[i] - anchor).abs();
+  final out = [
+    for (var i = 0; i < ratios.length; i++)
+      if (diff(i) <= tol) i,
+  ].take(want).toList();
+  if (out.length < want) {
+    final more = [
+      for (var i = 0; i < ratios.length; i++)
+        if (!out.contains(i) && diff(i) <= wide) i,
+    ]..sort((x, y) => diff(x) != diff(y) ? diff(x).compareTo(diff(y)) : x - y);
+    out.addAll(more.take(want - out.length));
+  }
+  if (out.isEmpty) out.add(0);
+  return out..sort();
+}
+
 /// The whole job. [kicks] holds one kick, or several for "Auto" (the one
 /// that needs the least re-tuning for the song is used). The edit is saved
 /// to `[output].part.mp3` first; [replaceOutput] false leaves it there for
@@ -598,7 +629,10 @@ Future<ZaagResult> runZaagify({
     return h;
   }
 
-  List<(ZaagKick, int?)> pick(KickKind kind) {
+  // Of the first 6 in that order, a pool whose kicks carry about the same
+  // share of sub (see [balancedPool]): a kick with much less sub than the
+  // others sounds thin in its drop. Those 6 are decoded to measure it.
+  Future<List<(ZaagKick, int?)>> pick(KickKind kind) async {
     // No kicks of that kind: the nearest kind that has some, else any.
     var from = <(ZaagKick, int?)>[];
     for (final k in [kind, ..._kickFallback[kind]!]) {
@@ -610,22 +644,28 @@ Future<ZaagResult> runZaagify({
     }
     if (from.isEmpty) from = keyed;
     final best = from.map(dist).reduce(math.min);
-    return ([
-          for (final k in from)
-            if (dist(k) <= best + 2) k,
-        ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name))))
-        .take(poolSize)
-        .toList();
+    final candidates =
+        ([
+              for (final k in from)
+                if (dist(k) <= best + 2) k,
+            ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name))))
+            .take(6)
+            .toList();
+    final ratios = [
+      for (final k in candidates)
+        kickSubRatioDb(await raw(k.$1), zaagSampleRate),
+    ];
+    return [for (final i in balancedPool(ratios, poolSize)) candidates[i]];
   }
 
-  final mainPool = pick(o.kickKind);
+  final mainPool = await pick(o.kickKind);
   final otherPools = <KickKind, List<(ZaagKick, int?)>>{
     for (final m in mix)
-      if (m.kickKind != o.kickKind) m.kickKind: pick(m.kickKind),
+      if (m.kickKind != o.kickKind) m.kickKind: await pick(m.kickKind),
     // Sorted, so the pools come in the same order on every run.
     for (final name in editStyleNames(ed).toList()..sort())
       if (styleLib[name] case final s? when s.kickKind != o.kickKind)
-        s.kickKind: pick(s.kickKind),
+        s.kickKind: await pick(s.kickKind),
   };
   final chosen = <(ZaagKick, Float32List, int?)>[
     for (final k in [...mainPool, ...otherPools.values.expand((p) => p)])
