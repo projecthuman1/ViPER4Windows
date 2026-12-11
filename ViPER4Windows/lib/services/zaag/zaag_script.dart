@@ -1071,12 +1071,12 @@ TakeScript scriptTake(
         );
         // A full cut only fits where the song itself leaves the drop: into
         // a loud break (the song plays on at drop level) it is a dropout,
-        // so the draw keeps its slot (nothing reshuffles) but plays the
-        // kicks-only stop.
+        // so the draw keeps its slot (nothing reshuffles) but leaves the end
+        // to the planner (auto plays the same as stop for these styles).
         final playsOn = parts[si + 1].loudBreak;
         x.end = switch (k) {
           0 => DropEnd.auto,
-          1 => chops || playsOn ? DropEnd.stop : DropEnd.cut,
+          1 => chops ? DropEnd.stop : (playsOn ? DropEnd.auto : DropEnd.cut),
           _ => DropEnd.ring,
         };
       }
