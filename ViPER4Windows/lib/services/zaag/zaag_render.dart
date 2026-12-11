@@ -1963,18 +1963,41 @@ ZaagPlan planKicks(
       // The first build comes out of the quiet intro: its kicks fade in
       // from far away (quiet, low-passed, full-bodied), start with half
       // notes, and open up and thin out only towards the drop. Later
-      // builds come out of a playing song and start at roll level.
+      // builds come out of a playing song and start at roll level, unless
+      // the break before them is very quiet too (scores add two dB
+      // measures, so 12 is about 6 dB under both blocks before the drop):
+      // then they fade in the same way instead of jumping in.
       final first = si == 0;
+      final quietBreak =
+          !first &&
+          db >= 2 &&
+          blockDb[db] - math.max(blockDb[db - 1], blockDb[db - 2]) >= 12.0;
+      final soft = first || quietBreak;
       // With chops, a later build may be a dive instead: steady kicks,
       // then a bar of 8ths falling by semitones from the fifth down to
       // just under the drop's note, fading and darkening into the gap.
       // (Drawn whatever the editor picked, so a build change never
       // reshuffles the part's riffs and fills.)
       final rolledDive = o.builds && chops && !first && roll(2) == 0;
+      // Drops in the middle of the song take turns between climbing notes
+      // and a half-time build, so not every build is the same roll; the
+      // first and last drops roll. Rolling kicks keep their rolls (their
+      // builds already vary through dives).
+      final dropIdx = drops.indexOf(sec.start);
+      final middle = dropIdx > 0 && !isLast;
       final buildKind = !doBuild
           ? BuildStyle.none
           : switch (want) {
-              BuildStyle.auto => rolledDive ? BuildStyle.dive : BuildStyle.roll,
+              BuildStyle.auto when rolledDive => BuildStyle.dive,
+              BuildStyle.auto
+                  when middle &&
+                      o.pattern != KickPattern.roll &&
+                      o.variation != Variation.subtle =>
+                const [
+                  BuildStyle.climb,
+                  BuildStyle.halfTime,
+                ][(dropIdx + baseSeed) % 2],
+              BuildStyle.auto => BuildStyle.roll,
               // Out of the quiet intro there is nothing to dive from.
               BuildStyle.dive => first ? BuildStyle.roll : BuildStyle.dive,
               _ => want,
@@ -2054,14 +2077,27 @@ ZaagPlan planKicks(
             q += inDive ? 0.5 : 1;
           }
         }
+        // Climbing notes: one note per kick bar, from the drop's root up
+        // the key to its fourth (never higher: past it the tuning folds an
+        // octave down and breaks the line).
+        final climb = buildKind == BuildStyle.climb;
+        final climbNotes = climb
+            ? keyFall(target, 5, rollBars).reversed.toList()
+            : const <int>[];
         for (var q = 0.0; !dive && q < rollBeats - 1e-9;) {
           final f = q / rollBeats;
           final pos = b0 + (q - rollBeats - gap) / k;
           final t = beatTime(pos);
           if (t >= 0 && t >= prevEnd + 1e-3) {
             final u = (q / (rollBeats - 0.5)).clamp(0.0, 1.0);
+            final step = buildStep(target, pos, b0.toDouble(), 1 / k);
+            var rise = (-(rollBars >= 8 ? 7 : 5) * (1 - u)).round();
+            if (climb) {
+              rise = keyRise(step, climbNotes[(q ~/ 4).clamp(0, rollBars - 1)]);
+              if (looseBass(barOfBeat(pos))) rise = plainRise(step, rise);
+            }
             final double gain, hp, lp;
-            if (first) {
+            if (soft) {
               gain = 0.15 + 0.7 * math.pow(u, 1.4).toDouble();
               // Thins out gradually from a barely audible 30 Hz (no step).
               hp = u < 0.4
@@ -2087,22 +2123,34 @@ ZaagPlan planKicks(
                 0,
                 o.sidechain * 0.5,
                 bank: mapBank(dropBank),
-                step: buildStep(target, pos, b0.toDouble(), 1 / k),
-                rise: (-(rollBars >= 8 ? 7 : 5) * (1 - u)).round(),
+                step: step,
+                rise: rise,
                 hp: hp,
                 lp: lp,
               ),
             );
           }
-          q += first && f < 0.25
-              ? 2
-              : f < 0.5
-              ? 1
-              : f < 0.75
-              ? 0.5
-              : f < 0.875
-              ? 0.25
-              : (allow32 ? 0.125 : 0.25);
+          q += switch (buildKind) {
+            // Half-time: halves, then quarters, 8ths at the very end.
+            BuildStyle.halfTime =>
+              f < 0.5
+                  ? 2
+                  : f < 0.875
+                  ? 1
+                  : 0.5,
+            // Climbing notes: steady kicks, 8ths in the last bars.
+            BuildStyle.climb => f < 0.75 ? 1 : 0.5,
+            _ =>
+              soft && f < 0.25
+                  ? 2
+                  : f < 0.5
+                  ? 1
+                  : f < 0.75
+                  ? 0.5
+                  : f < 0.875
+                  ? 0.25
+                  : (allow32 ? 0.125 : 0.25),
+          };
         }
         filters.add(
           FilterRamp(

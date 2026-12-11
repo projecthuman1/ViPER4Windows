@@ -50,4 +50,46 @@ void main() {
     }
     expect(checked, greaterThan(100));
   });
+
+  // Four drops: the middle ones build with climbing notes or half-time.
+  test('middle-drop builds don\'t rub either', () {
+    const beat = 60 / 128;
+    final barDb = [
+      ...List.filled(8, -30.0),
+      for (var d = 0; d < 4; d++) ...[
+        ...List.filled(16, -10.0),
+        ...List.filled(8, -20.0),
+      ],
+    ];
+    final n = barDb.length;
+    final beats = [for (var i = 0; i < n * 4 + 1; i++) i * beat];
+    final a = Analysis(
+      bpm: 128,
+      beats: beats,
+      downbeat: 0,
+      key: const SongKey(7, false, 0.6),
+      barDb: barDb,
+      duration: beats.last,
+      barRoots: [for (var b = 0; b < n; b++) b % 4 == 0 ? 8 : 7],
+    );
+    final o = ZaagOptions();
+    zaagPresets.firstWhere((p) => p.name == 'Uptempo').apply(o);
+    final kinds = <BuildStyle>{};
+    var checked = 0;
+    for (var t = 1; t <= 6; t++) {
+      final plan = planKicks(a, 1, o, take: t);
+      kinds.addAll(plan.buildKinds);
+      for (final b in plan.builds) {
+        for (final h in plan.hits) {
+          if (h.t < b.start || h.t >= b.end - plan.kickBeat - 1e-6) continue;
+          final bar = ((h.t / beat) / 4).floor();
+          final d = ((h.step - (a.barRoots[bar] - 7)) % 12 + 12) % 12;
+          expect([1, 6, 11].contains(d), isFalse, reason: 'take $t at ${h.t}');
+          checked++;
+        }
+      }
+    }
+    expect(kinds, containsAll([BuildStyle.climb, BuildStyle.halfTime]));
+    expect(checked, greaterThan(100));
+  });
 }

@@ -695,7 +695,11 @@ void main() {
         ZaagOptions(structure: Structure.tight, amount: KickAmount.whole),
       ]) {
         final plan = planKicks(a, 1, o);
-        for (final d in plan.dropTimes) {
+        expect(plan.buildKinds.first, BuildStyle.roll);
+        expect(plan.buildKinds.last, BuildStyle.roll);
+        for (final (i, d) in plan.dropTimes.indexed) {
+          // (Middle drops may build with climbing notes or half-time.)
+          if (plan.buildKinds[i] != BuildStyle.roll) continue;
           final gap = plan.pauses.firstWhere(
             (p) => !p.cutKicks && (p.end - d).abs() < 1e-6,
           );
