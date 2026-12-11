@@ -692,7 +692,8 @@ class _Work {
 /// switches, tease, in that order); the song-wide rules after the budget
 /// (one muted start, no two openings or the same build kind in a row, the
 /// opening against the build and gap) only turn a choice back to auto,
-/// straight in or a roll.
+/// straight in or a roll. [songSec]: the song's length, so no stop is
+/// placed inside a fade-out ending (the planner would drop it).
 TakeScript scriptTake(
   StructureDice dice,
   ZaagOptions main,
@@ -700,6 +701,7 @@ TakeScript scriptTake(
   required bool introForced,
   required double barSec,
   required double beatSec,
+  double songSec = double.infinity,
 }) {
   if (parts.isEmpty) return TakeScript.none;
   final lots = dice.lots;
@@ -1044,7 +1046,11 @@ TakeScript scriptTake(
 
   // Stops and chops.
   if (main.pauses != Pauses.off) {
-    _scriptStops(dice, main, parts, work, sub);
+    // Where the fade-out starts (the planner keeps no pause after it).
+    final fadeFrom = main.ending == Ending.fade && songSec.isFinite
+        ? songSec - math.min(barSec * (fade ?? 8), songSec * 0.3)
+        : double.infinity;
+    _scriptStops(dice, main, parts, work, sub, fadeFrom);
   }
 
   final out = TakeScript(
@@ -1077,6 +1083,7 @@ void _scriptStops(
   List<ScriptPart> parts,
   List<_Work> work,
   int Function(ScriptPart p, int s) sub,
+  double fadeFrom,
 ) {
   final n = parts.length;
   final lots = dice.lots;
@@ -1096,13 +1103,19 @@ void _scriptStops(
   for (var si = 0; si < n; si++) {
     final p = parts[si];
     final x = work[si];
-    final c = stopCandidates(
-      p,
-      main.pauses,
-      open: x.openPre,
-      breakdownAt: x.breakdownAt,
-      extra: lots,
-    );
+    final c = [
+      for (final r in stopCandidates(
+        p,
+        main.pauses,
+        open: x.openPre,
+        breakdownAt: x.breakdownAt,
+        extra: lots,
+      ))
+        // The fade-out drops every pause inside it (even a one-beat
+        // stop at the bar's end would start too late).
+        if (p.startSec + (r + 1) * p.barSec - p.barSec / 4 < fadeFrom - 1e-3)
+          r,
+    ];
     cands.add(c);
     final grid = gridStopCount(p, main.pauses);
     final lo = chops ? 1 : (p.bars >= 16 ? 1 : 0);

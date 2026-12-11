@@ -2747,6 +2747,7 @@ ZaagPlan planKicks(
               introForced: arr.introForced,
               barSec: barSec,
               beatSec: a.beatSec,
+              songSec: a.duration,
             ));
   // Bars the fade-out ending takes.
   final fadeBars = takeScript.fadeBars ?? 8;
