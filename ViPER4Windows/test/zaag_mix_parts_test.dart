@@ -270,9 +270,9 @@ void main() {
   group('kick bank sub balance', () {
     int drop2(double t) => t >= _t(32) && t < _t(48) ? 1 : 0;
     for (final adapt in [true, false]) {
-      test('a bank with 10 dB less sub is trimmed up (adaptive mix '
+      test('a bank with 10 dB less sub gets its sub raised (adaptive mix '
           '$adapt)', () {
-        final (s, _) = _render(
+        final (s, out) = _render(
           _song(),
           _plan(bank: drop2),
           kick1: _kick(body: math.pow(10, -10 / 20).toDouble()),
@@ -280,9 +280,39 @@ void main() {
         );
         expect(s.bankTrimDb, hasLength(2));
         expect(s.bankTrimDb[0], 0);
-        expect(s.bankTrimDb[1], inInclusiveRange(1, 2));
+        expect(s.bankTrimDb[1], closeTo(kBankSubMaxDb, 0.01));
+        // Drop 2's low end ends up at most about 6 dB under drop 1's.
+        final low = _lowBand(out);
+        final gap =
+            _rmsMono(low, _t(12), _t(20)) - _rmsMono(low, _t(36), _t(44));
+        expect(gap, lessThan(6.5));
       });
     }
+
+    test('a bank 3 dB thinner gets about 3 dB of sub', () {
+      final (s, _) = _render(
+        _song(),
+        _plan(bank: drop2),
+        kick1: _kick(body: math.pow(10, -3 / 20).toDouble()),
+      );
+      expect(s.bankTrimDb[1], inInclusiveRange(2, 4));
+    });
+
+    test('subShelf raises the 40-120 Hz band by about the asked dB', () {
+      final k = Float32List(_sr);
+      for (var i = 0; i < k.length ~/ 2; i++) {
+        final v =
+            0.5 * math.sin(2 * math.pi * 60 * i / _sr) +
+            0.2 * math.sin(2 * math.pi * 2000 * i / _sr);
+        k[2 * i] = v;
+        k[2 * i + 1] = v;
+      }
+      final out = subShelf(k, _sr, 4);
+      expect(
+        _rmsMono(_lowBand(out), 0.02, 0.15) - _rmsMono(_lowBand(k), 0.02, 0.15),
+        closeTo(4, 0.6),
+      );
+    });
 
     test('banks that match are left alone', () {
       final (s, _) = _render(

@@ -489,10 +489,11 @@ void replaceWithPart(String output) {
 
 /// A kick pool of at most [size] whose kicks carry about the same share of
 /// sub ([ratios]: each candidate's [kickSubRatioDb], in pick order). The
-/// anchor is the lower median of all of them; first, in order, the ones
-/// within [tol] dB of it; if that is too few, the nearest others up to
-/// [wide] dB. Indices into [ratios], in pick order; at least one when there
-/// is a candidate.
+/// anchor leans to the full kicks: the second fullest of four or more, else
+/// the fullest (a thin kick falls flat in its drop; one odd sub-heavy kick
+/// does not set the bar). First, in order, the ones within [tol] dB of it;
+/// if that is too few, the nearest others up to [wide] dB. Indices into
+/// [ratios], in pick order; at least one when there is a candidate.
 List<int> balancedPool(
   List<double> ratios,
   int size, {
@@ -501,7 +502,8 @@ List<int> balancedPool(
 }) {
   if (ratios.isEmpty) return const [];
   final want = math.max(1, size);
-  final anchor = ([...ratios]..sort())[(ratios.length - 1) ~/ 2];
+  final full = [...ratios]..sort((x, y) => y.compareTo(x));
+  final anchor = full[full.length >= 4 ? 1 : 0];
   double diff(int i) => (ratios[i] - anchor).abs();
   final out = [
     for (var i = 0; i < ratios.length; i++)

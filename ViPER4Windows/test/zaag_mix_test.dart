@@ -374,7 +374,8 @@ void main() {
           '    hitK: ${f(s.rawHitK)},\n'
           '    voiceDb: ${f(s.rawVoiceDb)},\n'
           '    residueDb: ${f(math.max(-13.0, s.rawResidueDb + 0.1))},\n'
-          '    restGapLu: ${f(s.rawRestGapLu)},\n'
+          // A fixed target (see MixRef.restGapLu): kept, not measured.
+          '    restGapLu: ${f(mixRefs[p.name]?.restGapLu ?? -1.5)},\n'
           '    limitDb: ${f(s.limOnHitDb)},\n'
           '  ),',
         );
@@ -394,7 +395,8 @@ void main() {
         expect(on.kickCorrDb.abs(), lessThanOrEqualTo(0.1), reason: p.name);
         expect(on.carveDb, 0, reason: p.name);
         expect(on.hpHz, 150, reason: p.name);
-        expect(on.restCorrDb.abs(), lessThanOrEqualTo(0.1), reason: p.name);
+        // No rest check: the reference song's breaks are all loud, and the
+        // rest target is a fixed value (see MixRef.restGapLu).
         expect(on.masterTrimDb.abs(), lessThanOrEqualTo(0.1), reason: p.name);
       }
       // ignore: avoid_print

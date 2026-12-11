@@ -2269,6 +2269,46 @@ List<({int g0, int g1})> loudBreakBlocks(
   return out;
 }
 
+/// The most a thin kick bank's sub is raised, dB (see [subShelf]).
+const kBankSubMaxDb = 5.0;
+
+/// [stereo] (interleaved) with its sub raised by about [db] over
+/// 40-120 Hz: a low shelf at 180 Hz, its gain set so the band (measured on
+/// the first [window] seconds, as long as the kick plays) comes out [db]
+/// higher.
+Float32List subShelf(
+  Float32List stereo,
+  int sr,
+  double db, {
+  double window = 0.15,
+}) {
+  final frames = stereo.length ~/ 2;
+  final span = [(0, math.min(frames, (window * sr).round()))];
+  double band(Float32List x) =>
+      _spansDb(x, span, () => _band(40, 120, sr), mid: true);
+  Float32List shelf(double g) {
+    final f = _Biquad.lowShelf(180, 0.707, g, sr);
+    final out = Float32List(stereo.length);
+    for (var i = 0; i < frames; i++) {
+      for (var c = 0; c < 2; c++) {
+        out[2 * i + c] = f.run(c, stereo[2 * i + c]);
+      }
+    }
+    return out;
+  }
+
+  final before = band(stereo);
+  var g = db;
+  var out = shelf(g);
+  // One correction step: the shelf's slope leaves the band a bit short.
+  final got = band(out) - before;
+  if (got > 0.1 && (got - db).abs() > 0.3) {
+    g = (g * db / got).clamp(0.0, db * 2);
+    out = shelf(g);
+  }
+  return out;
+}
+
 /// High-pass corner on the music over a loud break, Hz.
 const kLoudBreakHz = 200.0;
 
@@ -4176,6 +4216,21 @@ class _Biquad {
     a2 = (1 - alpha) / a0;
   }
 
+  /// Low shelf (RBJ cookbook), [db] below [f].
+  _Biquad.lowShelf(double f, double q, double db, int sr) {
+    final amp = math.pow(10, db / 40).toDouble();
+    final w = 2 * math.pi * math.min(f, 0.45 * sr) / sr;
+    final alpha = math.sin(w) / (2 * q);
+    final c = math.cos(w);
+    final sq = 2 * math.sqrt(amp) * alpha;
+    final a0 = (amp + 1) + (amp - 1) * c + sq;
+    b0 = amp * ((amp + 1) - (amp - 1) * c + sq) / a0;
+    b1 = 2 * amp * ((amp - 1) - (amp + 1) * c) / a0;
+    b2 = amp * ((amp + 1) - (amp - 1) * c - sq) / a0;
+    a1 = -2 * ((amp - 1) + (amp + 1) * c) / a0;
+    a2 = ((amp + 1) + (amp - 1) * c - sq) / a0;
+  }
+
   /// High shelf (RBJ cookbook), [db] above [f].
   _Biquad.highShelf(double f, double q, double db, int sr) {
     final amp = math.pow(10, db / 40).toDouble();
@@ -4409,7 +4464,12 @@ class MixRef {
   /// leave, dB: the reference's at 150 Hz, and never under -13 dB.
   final double residueDb;
 
-  /// Parts without kicks minus the kick parts, LU.
+  /// Parts without kicks (all but loud breaks) minus the kick parts, LU.
+  /// A fixed target, not measured: the 2.14 references (taken when every
+  /// break counted and got +3 dB), which put ordinary breakdowns where
+  /// they sounded right. The reference song's breaks all count as loud
+  /// now, so it has nothing left to measure this on; the calibration
+  /// keeps these values.
   final double restGapLu;
 
   /// Mean limiting on the kick hits, dB.
@@ -4432,31 +4492,51 @@ const mixRefs = <String, MixRef>{
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 3.04,
-    voiceDb: 1.23,
+    hitK: 2.27,
+    voiceDb: -0.30,
     residueDb: -12.97,
     restGapLu: -1.69,
-    limitDb: 0.79,
+    limitDb: 0.72,
+  ),
+  'Zaagphoric': MixRef(
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 1.50,
+    voiceDb: -1.67,
+    residueDb: -12.97,
+    restGapLu: -1.69,
+    limitDb: 0.85,
   ),
   'Hard': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 2.0,
-    hitK: 5.51,
-    voiceDb: 4.64,
+    hitK: 4.80,
+    voiceDb: 3.28,
     residueDb: -13.00,
     restGapLu: -0.84,
-    limitDb: 0.47,
+    limitDb: 0.37,
   ),
   'Raw uptempo': MixRef(
     KickKind.zaag,
     KickPattern.gallop,
     kickDb: 1.0,
-    hitK: 4.62,
-    voiceDb: 3.47,
+    hitK: 3.91,
+    voiceDb: 2.18,
     residueDb: -12.93,
     restGapLu: -0.14,
-    limitDb: 0.61,
+    limitDb: 0.50,
+  ),
+  'Frenchcore': MixRef(
+    KickKind.oldschool,
+    KickPattern.gallop,
+    kickDb: 1.0,
+    hitK: 4.42,
+    voiceDb: 1.30,
+    residueDb: -12.97,
+    restGapLu: -2.01,
+    limitDb: 0.63,
   ),
   'Hardstyle': MixRef(
     KickKind.hardstyle,
@@ -4468,176 +4548,145 @@ const mixRefs = <String, MixRef>{
     restGapLu: -1.37,
     limitDb: 0.81,
   ),
+  'Rawstyle': MixRef(
+    KickKind.hardstyle,
+    KickPattern.straight,
+    kickDb: 2.0,
+    hitK: 5.18,
+    voiceDb: 7.27,
+    residueDb: -12.96,
+    restGapLu: -1.37,
+    limitDb: 0.69,
+  ),
+  'Euphoric hardstyle': MixRef(
+    KickKind.hardstyle,
+    KickPattern.straight,
+    kickDb: 1.0,
+    hitK: 2.23,
+    voiceDb: 2.79,
+    residueDb: -13.00,
+    restGapLu: -1.37,
+    limitDb: 1.06,
+  ),
   'Hardtekk': MixRef(
     KickKind.tekk,
     KickPattern.straight,
     kickDb: 1.0,
-    hitK: 5.95,
-    voiceDb: 6.58,
+    hitK: 5.13,
+    voiceDb: 5.25,
     residueDb: -13.00,
     restGapLu: -1.87,
-    limitDb: 0.50,
+    limitDb: 0.54,
+  ),
+  'Tekk bounce': MixRef(
+    KickKind.tekk,
+    KickPattern.straight,
+    kickDb: 1.0,
+    hitK: 5.22,
+    voiceDb: 5.42,
+    residueDb: -13.00,
+    restGapLu: -1.87,
+    limitDb: 0.48,
   ),
   'Oldschool hardcore': MixRef(
     KickKind.oldschool,
     KickPattern.straight,
     kickDb: 1.0,
-    hitK: 5.16,
-    voiceDb: 1.47,
+    hitK: 4.98,
+    voiceDb: 0.92,
     residueDb: -12.20,
     restGapLu: -2.01,
-    limitDb: 0.63,
+    limitDb: 0.61,
   ),
   'Terror': MixRef(
     KickKind.zaag,
     KickPattern.roll,
     kickDb: 1.0,
-    hitK: 6.33,
-    voiceDb: 2.78,
+    hitK: 5.98,
+    voiceDb: 2.18,
     residueDb: -13.00,
     restGapLu: -1.78,
-    limitDb: 1.07,
+    limitDb: 0.98,
   ),
   'Switch-up': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 1.0,
-    hitK: 4.58,
-    voiceDb: 1.39,
+    hitK: 4.02,
+    voiceDb: -0.01,
     residueDb: -13.00,
     restGapLu: -1.13,
-    limitDb: 0.84,
+    limitDb: 0.81,
   ),
   'Slowtempo': MixRef(
     KickKind.slow,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 4.90,
-    voiceDb: 4.85,
+    hitK: 4.42,
+    voiceDb: 4.15,
     residueDb: -13.00,
     restGapLu: -2.17,
-    limitDb: 0.91,
+    limitDb: 0.83,
   ),
   'Zaagahton': MixRef(
     KickKind.slow,
     KickPattern.dembow,
     kickDb: 0.0,
-    hitK: 4.73,
-    voiceDb: 5.26,
+    hitK: 4.22,
+    voiceDb: 4.63,
     residueDb: -13.00,
     restGapLu: -2.14,
-    limitDb: 0.89,
+    limitDb: 0.83,
+  ),
+  'Zaag bounce': MixRef(
+    KickKind.slow,
+    KickPattern.bounce,
+    kickDb: 0.0,
+    hitK: 4.82,
+    voiceDb: 5.84,
+    residueDb: -12.97,
+    restGapLu: -2.17,
+    limitDb: 0.58,
   ),
   'Downtempo': MixRef(
     KickKind.slow,
     KickPattern.halfTime,
     kickDb: -1.0,
-    hitK: 4.14,
-    voiceDb: 5.05,
+    hitK: 3.78,
+    voiceDb: 4.62,
     residueDb: -13.00,
     restGapLu: -1.18,
-    limitDb: 1.10,
+    limitDb: 1.08,
   ),
   'Sped up': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 3.01,
-    voiceDb: 1.62,
+    hitK: 2.38,
+    voiceDb: 0.69,
     residueDb: -11.66,
     restGapLu: -1.13,
-    limitDb: 0.99,
+    limitDb: 0.96,
+  ),
+  'Happy hardcore': MixRef(
+    KickKind.tekk,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 3.63,
+    voiceDb: 2.32,
+    residueDb: -11.66,
+    restGapLu: -1.87,
+    limitDb: 0.76,
   ),
   'Drops only': MixRef(
     KickKind.zaag,
     KickPattern.straight,
     kickDb: -2.0,
-    hitK: 0.87,
-    voiceDb: -0.90,
+    hitK: 0.05,
+    voiceDb: -2.12,
     residueDb: -13.00,
     restGapLu: -1.29,
-    limitDb: 1.11,
-  ),
-  // provisional: the merger replaces these with calibrated values. Each is
-  // a copy of the nearest style's reference with the new style's own kind,
-  // pattern and kick level (its kick targets moved by the level difference,
-  // as [mixRefFor]'s users move them for a changed level).
-  'Zaagphoric': MixRef(
-    // from Uptempo
-    KickKind.zaag,
-    KickPattern.straight,
-    kickDb: 0.0,
-    hitK: 3.04,
-    voiceDb: 1.23,
-    residueDb: -12.97,
-    restGapLu: -1.69,
-    limitDb: 0.79,
-  ),
-  'Frenchcore': MixRef(
-    // from Oldschool hardcore, with the gallop
-    KickKind.oldschool,
-    KickPattern.gallop,
-    kickDb: 1.0,
-    hitK: 5.16,
-    voiceDb: 1.47,
-    residueDb: -12.20,
-    restGapLu: -2.01,
-    limitDb: 0.63,
-  ),
-  'Rawstyle': MixRef(
-    // from Hardstyle, kick level +2 (was +1)
-    KickKind.hardstyle,
-    KickPattern.straight,
-    kickDb: 2.0,
-    hitK: 4.90,
-    voiceDb: 6.78,
-    residueDb: -13.00,
-    restGapLu: -1.37,
-    limitDb: 0.81,
-  ),
-  'Euphoric hardstyle': MixRef(
-    // from Hardstyle
-    KickKind.hardstyle,
-    KickPattern.straight,
-    kickDb: 1.0,
-    hitK: 3.90,
-    voiceDb: 5.78,
-    residueDb: -13.00,
-    restGapLu: -1.37,
-    limitDb: 0.81,
-  ),
-  'Tekk bounce': MixRef(
-    // from Hardtekk
-    KickKind.tekk,
-    KickPattern.straight,
-    kickDb: 1.0,
-    hitK: 5.95,
-    voiceDb: 6.58,
-    residueDb: -13.00,
-    restGapLu: -1.87,
-    limitDb: 0.50,
-  ),
-  'Zaag bounce': MixRef(
-    // from Slowtempo, with the bounce
-    KickKind.slow,
-    KickPattern.bounce,
-    kickDb: 0.0,
-    hitK: 4.90,
-    voiceDb: 4.85,
-    residueDb: -13.00,
-    restGapLu: -2.17,
-    limitDb: 0.91,
-  ),
-  'Happy hardcore': MixRef(
-    // from Hardtekk, kick level 0 (was +1)
-    KickKind.tekk,
-    KickPattern.straight,
-    kickDb: 0.0,
-    hitK: 4.95,
-    voiceDb: 5.58,
-    residueDb: -13.00,
-    restGapLu: -1.87,
-    limitDb: 0.50,
+    limitDb: 1.02,
   ),
 };
 
@@ -5315,13 +5364,16 @@ RenderStats renderZaag(
   final probes = [for (final h in probeHits) h.t];
 
   // Kick banks: a pool's kicks can differ in how much sub they carry (one
-  // sounds thin next to the others). Each bank's 40-120 Hz over its first
-  // 0.15 s against the bank that plays most of the measured kicks: half the
-  // difference, at most 2 dB, when it is over 2 dB. In both mix modes.
+  // sounds thin next to the others, and its drop falls flat). Each bank's
+  // 40-120 Hz over a kick's length against the bank with the most sub: a
+  // bank more than 1.5 dB under it gets its sub raised by the difference,
+  // at most [kBankSubMaxDb], with a low shelf (only the sub, so its click
+  // and body keep their level). Never cut. In both mix modes.
   final bankCount = hits.isEmpty
       ? 0
       : hits.map((h) => h.bank).reduce(math.max) + 1;
   final bankTrimDb = List<double>.filled(bankCount, 0);
+  var subWindow = 0.15;
   {
     final count = List<int>.filled(bankCount, 0);
     final first = List<KickHit?>.filled(bankCount, null);
@@ -5330,36 +5382,55 @@ RenderStats renderZaag(
       count[h.bank]++;
       first[h.bank] ??= h;
     }
+    // Over as long as a kick plays (the median length before the next hit
+    // chokes it): a kick whose sub swells late carries more of the drop's
+    // low end than its first 0.15 s show.
+    final lens = [for (final h in probeHits) h.maxLen]..sort();
+    subWindow = lens.isEmpty
+        ? 0.15
+        : lens[lens.length ~/ 2].clamp(0.1, 0.6).toDouble();
     double sub(KickHit h) {
       final k = kickFor(h);
       final skip = math.min((h.skip * sr).round(), k.length ~/ 2);
       return _spansDb(
         k,
-        [(skip, math.min(k.length ~/ 2, skip + (0.15 * sr).round()))],
+        [(skip, math.min(k.length ~/ 2, skip + (subWindow * sr).round()))],
         () => _band(40, 120, sr),
         mid: true,
         pre: skip,
       );
     }
 
-    var refBank = -1;
-    for (var b = 0; b < bankCount; b++) {
-      if (count[b] > 0 && (refBank < 0 || count[b] > count[refBank])) {
-        refBank = b;
-      }
-    }
-    if (refBank >= 0) {
-      final refSub = sub(first[refBank]!);
+    final subs = [
+      for (var b = 0; b < bankCount; b++)
+        first[b] == null ? double.negativeInfinity : sub(first[b]!),
+    ];
+    final refSub = subs.isEmpty
+        ? double.negativeInfinity
+        : subs.reduce(math.max);
+    if (refSub.isFinite) {
       for (var b = 0; b < bankCount; b++) {
-        if (b == refBank || first[b] == null) continue;
-        final d = refSub - sub(first[b]!);
-        if (d.abs() > 2) bankTrimDb[b] = (0.5 * d).clamp(-2.0, 2.0);
+        if (!subs[b].isFinite) continue;
+        final d = refSub - subs[b];
+        if (d > 1.5) bankTrimDb[b] = math.min(d, kBankSubMaxDb);
       }
     }
   }
-  final bankGain = [
-    for (final d in bankTrimDb) math.pow(10, d / 20).toDouble(),
-  ];
+  // The shelved copy of each kick a trimmed bank plays (by identity: the
+  // same buffer is shelved once).
+  final shelved = <int, Map<Float32List, Float32List>>{};
+  Float32List playedKick(KickHit h) {
+    final k = kickFor(h);
+    if (h.bank < 0 || h.bank >= bankCount || bankTrimDb[h.bank] <= 0) {
+      return k;
+    }
+    return shelved
+        .putIfAbsent(h.bank, () => Map.identity())
+        .putIfAbsent(
+          k,
+          () => subShelf(k, sr, bankTrimDb[h.bank], window: subWindow),
+        );
+  }
 
   // 3. Kicks on their own track first (each choked at the next hit with a
   //    4 ms fade), then mixed in at [ZaagOptions.kickDb] against the song:
@@ -5367,8 +5438,7 @@ RenderStats renderZaag(
   final kickTrack = Float32List(music.length);
   final fade = (0.004 * sr).round();
   for (final h in hits) {
-    final kick = kickFor(h);
-    final trim = h.bank >= 0 ? bankGain[h.bank] : 1.0;
+    final kick = playedKick(h);
     final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
     final kFrames = kick.length ~/ 2 - skip;
     final s0 = (h.t * sr).round();
@@ -5387,7 +5457,7 @@ RenderStats renderZaag(
     for (var n = 0; n < len; n++) {
       final i = s0 + n;
       if (i >= frames) break;
-      var g = h.gain * trim;
+      var g = h.gain;
       if (n > len - fade) g *= (len - n) / fade;
       if (n < fadeIn) g *= n / fadeIn;
       for (var c = 0; c < 2; c++) {

@@ -76,13 +76,23 @@ void main() {
     });
 
     test('too few within tol: the nearest others within wide', () {
-      // Anchor -9 (the lower median): -5 and -9 are within 4 dB; -16 (7 dB
-      // off) fills the pool, 0 (9 dB off) does not.
-      expect(balancedPool([0, -5, -9, -16], 3), [1, 2, 3]);
-      expect(balancedPool([0, -5, -9, -16], 3, wide: 6), [1, 2]);
-      // The nearest first: anchor -16, one place left, -10 (6 dB off)
-      // before -9 (7 dB off).
-      expect(balancedPool([-10, -9, -17, -16.5, -16], 4), [0, 2, 3, 4]);
+      // Anchor -5 (the second fullest): -5 and -9 are within 4 dB; 0 (5 dB
+      // off) fills the pool, -16 (11 dB off) never does.
+      expect(balancedPool([0, -5, -9, -16], 3), [0, 1, 2]);
+      expect(balancedPool([0, -5, -9, -16], 3, wide: 4.5), [1, 2]);
+      // The nearest first: anchor -10, two places left, -16 (6 dB off)
+      // and -16.5 before -17.
+      expect(balancedPool([-10, -9, -17, -16.5, -16], 4), [0, 1, 3, 4]);
+    });
+
+    test('leans to the full kicks: a thin one is left out first', () {
+      // Six candidates like a slow kick pool: anchor -4.6 (second fullest);
+      // -10.5 and -13.1 are out, -8.3 is in.
+      expect(balancedPool([-4.6, -10.5, -5.6, -13.1, -8.3, -4.3], 3), [
+        0,
+        2,
+        4,
+      ]);
     });
 
     test('one candidate, or none', () {
