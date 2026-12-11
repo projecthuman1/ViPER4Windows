@@ -288,10 +288,8 @@ void main() {
         (b) => (b.end - partStart(p, 1)).abs() < 1e-6,
       );
       final kb = p.kickBeat;
-      expect(
-        (b.end - b.start) / kb,
-        inInclusiveRange(8 + 2 - 1e-6, 8 + 4 + 1e-6),
-      );
+      // 8 kick beats on the bar grid, the gap (2 here) cut from its tail.
+      expect((b.end - b.start) / kb, closeTo(8, 1e-6));
       expect(p.buildKinds[1], BuildStyle.short);
     });
 
