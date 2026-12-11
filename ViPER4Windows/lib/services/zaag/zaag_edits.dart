@@ -59,6 +59,9 @@ class BlockEdit {
   /// Stops / chops inside this part, 0..4 (null = the take's own).
   final int? stopCount;
 
+  /// The percussion layer in this part (null = as the style plays it).
+  final Percussion? perc;
+
   const BlockEdit({
     this.kicks,
     this.pitch = 0,
@@ -72,6 +75,7 @@ class BlockEdit {
     this.reroll = 0,
     this.open = DropOpen.auto,
     this.stopCount,
+    this.perc,
   });
 
   bool get isEmpty =>
@@ -86,7 +90,8 @@ class BlockEdit {
       build == BuildStyle.auto &&
       reroll == 0 &&
       open == DropOpen.auto &&
-      stopCount == null;
+      stopCount == null &&
+      perc == null;
 
   BlockEdit copyWith({
     Object? kicks = _keep,
@@ -101,6 +106,7 @@ class BlockEdit {
     int? reroll,
     DropOpen? open,
     Object? stopCount = _keep,
+    Object? perc = _keep,
   }) => BlockEdit(
     kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
     pitch: pitch ?? this.pitch,
@@ -114,6 +120,7 @@ class BlockEdit {
     reroll: reroll ?? this.reroll,
     open: open ?? this.open,
     stopCount: identical(stopCount, _keep) ? this.stopCount : stopCount as int?,
+    perc: identical(perc, _keep) ? this.perc : perc as Percussion?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -129,6 +136,7 @@ class BlockEdit {
     if (reroll != 0) 'r': reroll,
     if (open != DropOpen.auto) 'op': open.name,
     if (stopCount != null) 'sc': stopCount,
+    if (perc != null) 'pc': perc!.name,
   };
 
   factory BlockEdit.fromJson(Map j) {
@@ -158,14 +166,15 @@ class BlockEdit {
       reroll: math.max(0, (j['r'] as num?)?.toInt() ?? 0),
       open: named(DropOpen.values, j['op']) ?? DropOpen.auto,
       stopCount: sc is int ? sc.clamp(0, 4) : null,
+      perc: named(Percussion.values, j['pc']),
     );
   }
 }
 
 /// Per field, the first non-default run-level value (style, pattern,
-/// fills, groove, kick level, build, reroll, opening, stop count) in
-/// blocks [from, to). The block-level fields (kicks, pitch, stop) are left
-/// at their defaults.
+/// fills, groove, kick level, build, reroll, opening, stop count,
+/// percussion) in blocks [from, to). The block-level fields (kicks, pitch,
+/// stop) are left at their defaults.
 BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   if (e == null) return const BlockEdit();
   String? style;
@@ -173,6 +182,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   Fills? fills;
   Groove? groove;
   int? stopCount;
+  Percussion? perc;
   var kickDb = 0, reroll = 0;
   var build = BuildStyle.auto;
   var open = DropOpen.auto;
@@ -184,6 +194,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     fills ??= b.fills;
     groove ??= b.groove;
     stopCount ??= b.stopCount;
+    perc ??= b.perc;
     if (kickDb == 0) kickDb = b.kickDb;
     if (build == BuildStyle.auto) build = b.build;
     if (reroll == 0) reroll = b.reroll;
@@ -199,6 +210,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     reroll: reroll,
     open: open,
     stopCount: stopCount,
+    perc: perc,
   );
 }
 

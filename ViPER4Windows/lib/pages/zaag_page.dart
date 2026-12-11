@@ -704,6 +704,38 @@ class _ZaagPageState extends State<ZaagPage> {
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
+            _comboRow<Percussion>(
+              'Percussion',
+              o.perc,
+              Percussion.values,
+              (p) => p.label,
+              busy ? null : (v) => _z.update((o) => o.perc = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'A latin layer between the kicks: a reggaeton snare on the '
+                '16ths around the beats, coming up where the kicks stop. '
+                'Quieter over a song that already has one.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
+            if (o.perc != Percussion.off)
+              _sliderRow(
+                'Perc level',
+                o.percDb == 0
+                    ? 'balanced'
+                    : '${o.percDb > 0 ? '+' : ''}${o.percDb.round()} dB',
+                Slider(
+                  min: -12,
+                  max: 6,
+                  divisions: 18,
+                  value: o.percDb.clamp(-12, 6),
+                  onChanged: busy
+                      ? null
+                      : (v) => _z.update((o) => o.percDb = v),
+                ),
+              ),
             _comboRow<KickTone>(
               'Kick tone',
               o.tone,
@@ -1021,6 +1053,10 @@ class _ZaagPageState extends State<ZaagPage> {
           Groove.broken => 'broken kicks',
           _ => '3-over-4 kicks',
         },
+      if (o.perc != Percussion.off)
+        o.perc == Percussion.full
+            ? 'latin percussion between the kicks'
+            : 'dembow snare between the kicks',
       if (o.ratio != TempoRatio.classic)
         o.ratio == TempoRatio.related
             ? 'kicks at 3:2 when it fits'

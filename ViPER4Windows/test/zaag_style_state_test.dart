@@ -46,34 +46,37 @@ void main() {
     }
   });
 
-  test('settings saved before 2.15 (no arrangement keys) match their style', () {
-    const newKeys = [
-      'randomize',
-      'intro',
-      'opener',
-      'buildStyle',
-      'dropLen',
-      'breakLen',
-      'stopAmount',
-    ];
-    final setsLengths = <String>[];
-    for (final p in zaagPresets) {
-      final j = _preset(p.name).toJson();
-      for (final k in newKeys) {
-        j.remove(k);
+  test(
+    'settings saved before 2.15 (no arrangement keys) match their style',
+    () {
+      const newKeys = [
+        'randomize',
+        'intro',
+        'opener',
+        'buildStyle',
+        'dropLen',
+        'breakLen',
+        'stopAmount',
+      ];
+      final setsLengths = <String>[];
+      for (final p in zaagPresets) {
+        final j = _preset(p.name).toJson();
+        for (final k in newKeys) {
+          j.remove(k);
+        }
+        final old = ZaagOptions.fromJson(jsonDecode(jsonEncode(j)) as Map);
+        // Two of the new styles set a drop or break length (they came after
+        // these keys, so no old file has them without the keys).
+        if (!presetMatches(p, old)) {
+          setsLengths.add(p.name);
+          continue;
+        }
+        final s = styleStateOf(old, const []);
+        expect((s.base, s.modified), (p.name, false), reason: p.name);
       }
-      final old = ZaagOptions.fromJson(jsonDecode(jsonEncode(j)) as Map);
-      // Two of the new styles set a drop or break length (they came after
-      // these keys, so no old file has them without the keys).
-      if (!presetMatches(p, old)) {
-        setsLengths.add(p.name);
-        continue;
-      }
-      final s = styleStateOf(old, const []);
-      expect((s.base, s.modified), (p.name, false), reason: p.name);
-    }
-    expect(setsLengths, ['Euphoric hardstyle', 'Tekk bounce']);
-  });
+      expect(setsLengths, ['Euphoric hardstyle', 'Tekk bounce']);
+    },
+  );
 
   test('every saved option reads as one change from its style', () {
     final base = _preset('Uptempo');
@@ -108,6 +111,8 @@ void main() {
       'dropLen': (o) => o.dropLen = DropLength.long,
       'breakLen': (o) => o.breakLen = BreakLength.short,
       'stopAmount': (o) => o.stopAmount = StopAmount.fewer,
+      'perc': (o) => o.perc = Percussion.dembow,
+      'percDb': (o) => o.percDb = -4,
     };
     expect(
       change.keys.toSet(),

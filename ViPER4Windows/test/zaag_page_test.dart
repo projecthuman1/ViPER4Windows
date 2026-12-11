@@ -54,6 +54,8 @@ void main() {
         dropLen: DropLength.long,
         breakLen: BreakLength.short,
         stopAmount: StopAmount.more,
+        perc: Percussion.full,
+        percDb: 5,
       );
       final b = ZaagOptions();
       p.apply(a);
