@@ -114,6 +114,23 @@ class ZaagResult {
   /// order (0 = the song's fixed choices). Remake keeps it, Redo rolls a
   /// new one.
   final int take;
+
+  /// Kick beats per song bar (see [TempoPlan.perBar]); 0 = 4 x
+  /// [kicksPerBeat] (results made before 3:2 existed).
+  final int perBar;
+
+  /// The style as the app shows it (for example 'Terror (modified)'), and
+  /// the style's tag in the file name ('' = none).
+  final String style;
+  final String tag;
+
+  /// The song's own key, before any pitch shift ([key] is the one the
+  /// kicks play in).
+  final String songKey;
+
+  /// The tempo the user said the song has (a fix for a wrong reading), or
+  /// null.
+  final double? bpmHint;
   const ZaagResult({
     required this.output,
     required this.songBpm,
@@ -147,7 +164,20 @@ class ZaagResult {
     this.editsJson,
     this.editsIgnored = false,
     this.take = 0,
+    this.perBar = 0,
+    this.style = '',
+    this.tag = '',
+    this.songKey = '',
+    this.bpmHint,
   });
+
+  int get _perBar => perBar == 0 ? 4 * kicksPerBeat : perBar;
+
+  /// Kick beats per song beat (1, 2 or 1.5).
+  double get kickRatio => _perBar / 4;
+
+  /// x1, x2 or 3:2.
+  String get ratioLabel => kickRatioLabel(_perBar);
 }
 
 // ---------------------------------------------------------------- ffmpeg
@@ -316,6 +346,9 @@ Future<ZaagResult> runZaagify({
   ZaagEdits? edits,
   int take = 0,
   bool adaptiveMix = true,
+  double? bpmHint,
+  String styleLabel = '',
+  String tag = '',
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -327,7 +360,7 @@ Future<ZaagResult> runZaagify({
     throw StateError('The song is too short (needs at least 10 seconds).');
   }
   step('Finding the beat, key and drops', 0.12);
-  final a0 = analyze(mono, 22050);
+  final a0 = analyze(mono, 22050, bpmHint: bpmHint);
   final tp = tempoPlanFor(a0.bpm, o);
   // The song's pitch shift: whole semitones when a pitch-kept style takes
   // part of a speed-up as resampling, fractional in "sped up" mode. The
@@ -360,6 +393,11 @@ Future<ZaagResult> runZaagify({
     a = a.shifted(d);
     shiftMs = d * 1000;
   }
+  // The editor's changes, if they were made for this song as analysed.
+  // Read before the kick pools: a part switched to another style needs a
+  // pool of that style's kicks.
+  final ed = edits != null && edits.fits(input, a.bars ~/ 4) ? edits : null;
+  final styleLib = presetLibrary();
 
   step('Tuning the kicks', 0.6);
   // Kick pools: the kicks needing the least re-tuning for this song (within
@@ -412,6 +450,10 @@ Future<ZaagResult> runZaagify({
   final otherPools = <KickKind, List<(ZaagKick, int?)>>{
     for (final m in mix)
       if (m.kickKind != o.kickKind) m.kickKind: pick(m.kickKind),
+    // Sorted, so the pools come in the same order on every run.
+    for (final name in editStyleNames(ed).toList()..sort())
+      if (styleLib[name] case final s? when s.kickKind != o.kickKind)
+        s.kickKind: pick(s.kickKind),
   };
   final chosen = <(ZaagKick, Float32List, int?)>[
     for (final k in [...mainPool, ...otherPools.values.expand((p) => p)])
@@ -439,17 +481,16 @@ Future<ZaagResult> runZaagify({
   }
 
   step('Placing the kicks', 0.65);
-  // The editor's changes, if they were made for this song as analysed.
-  final ed = edits != null && edits.fits(input, a.bars ~/ 4) ? edits : null;
   final plan = planKicks(
     a,
-    tp.kicksPerBeat,
+    tp.kickRatio,
     o,
     banks: mainPool.length,
     otherBanks: {for (final e in otherPools.entries) e.key: e.value.length},
     mix: mix,
     edits: ed,
     take: take,
+    styleLib: styleLib,
   );
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(
@@ -481,7 +522,7 @@ Future<ZaagResult> runZaagify({
     Float32List.sublistView(music, 0, stats.frames * 2),
     zaagSampleRate,
     tmp,
-    title: '$base (Zaag Edit)',
+    title: tag.isEmpty ? '$base (Zaag Edit)' : '$base ($tag Zaag Edit)',
     metadataFrom: input,
   );
   await save();
@@ -556,6 +597,11 @@ Future<ZaagResult> runZaagify({
     editsJson: ed?.toJson(),
     editsIgnored: edits != null && ed == null,
     take: take,
+    perBar: tp.perBar,
+    style: styleLabel,
+    tag: tag,
+    songKey: a0.key.toString(),
+    bpmHint: bpmHint,
   );
 }
 
@@ -574,6 +620,9 @@ Future<ZaagResult> runZaagifyInBackground({
   required SendPort progress,
   Map<String, dynamic>? edits,
   int take = 0,
+  double? bpmHint,
+  String styleLabel = '',
+  String tag = '',
 }) {
   final kickData = [
     for (final k in kicks) [k.path, k.name, k.keyPc],
@@ -594,6 +643,9 @@ Future<ZaagResult> runZaagifyInBackground({
       progress: (s, f) => progress.send([s, f]),
       edits: _editsFrom(edits),
       take: take,
+      bpmHint: bpmHint,
+      styleLabel: styleLabel,
+      tag: tag,
     ),
   );
 }
@@ -907,6 +959,14 @@ class ZaagService extends ChangeNotifier {
   /// A one-off note for the editor (e.g. changes were reset).
   String? editsNote;
 
+  /// A one-off note after a remake (e.g. it was saved as a new file).
+  String? remakeNote;
+
+  /// Stops the running job. Not possible yet: it does nothing, and
+  /// [canCancel] is false.
+  Future<void> cancel() async {}
+  bool get canCancel => false;
+
   /// Called before a job starts (the editor stops playback and lets go of
   /// the file it may overwrite).
   Future<void> Function()? beforeJob;
@@ -1001,7 +1061,7 @@ class ZaagService extends ChangeNotifier {
         'kicks ${r.kickBpm.toStringAsFixed(1)} BPM (speed '
         '${r.speed.toStringAsFixed(3)} = atempo '
         '${r.atempo.toStringAsFixed(3)} + ${r.songSemitones.toStringAsFixed(1)} st, '
-        'x${r.kicksPerBeat}), key ${r.key}, '
+        '${r.ratioLabel}), key ${r.key}, '
         'kick ${r.kickName} ${r.kickSemitones >= 0 ? '+' : ''}${r.kickSemitones.toStringAsFixed(1)} st, '
         '${r.sections} kick sections, ${r.drops} drops, ${r.pauses} pauses, '
         'limiter ${r.stats.maxReductionDb.toStringAsFixed(1)} dB, '
@@ -1115,6 +1175,8 @@ void Function(ZaagOptions) _style({
   Pauses pauses = Pauses.some,
   KickTone tone = KickTone.open,
   bool switchUp = false,
+  Groove groove = Groove.onBeat,
+  TempoRatio ratio = TempoRatio.classic,
 }) =>
     (o) => o
       ..setKickTempo(bpm)
@@ -1138,7 +1200,22 @@ void Function(ZaagOptions) _style({
       ..structure = structure
       ..pauses = pauses
       ..tone = tone
-      ..switchUp = switchUp;
+      ..switchUp = switchUp
+      ..groove = groove
+      ..ratio = ratio;
+
+/// The styles one kick part can be switched to in the editor, by name:
+/// every preset but Switch-up (a mix of styles, not one part's sound).
+Map<String, ZaagOptions> presetLibrary() {
+  final lib = <String, ZaagOptions>{};
+  for (final p in zaagPresets) {
+    if (p.name == 'Switch-up') continue;
+    final o = ZaagOptions();
+    p.apply(o);
+    lib[p.name] = o;
+  }
+  return lib;
+}
 
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(

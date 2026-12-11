@@ -74,7 +74,7 @@ class ControlDispatch {
           'song ${r.songBpm.toStringAsFixed(2)} BPM, key ${r.key}, '
               '${r.steadyTempo ? 'steady' : 'drifting'} tempo',
           'kicks ${r.kickBpm.toStringAsFixed(1)} BPM, speed '
-              '${r.speed.toStringAsFixed(3)}, x${r.kicksPerBeat}, '
+              '${r.speed.toStringAsFixed(3)}, ${r.ratioLabel}, '
               '${r.kickTimes.length} hits, ${r.sections} sections, '
               '${r.drops} drops',
           'kick ${r.kickName} ${r.kickSemitones.toStringAsFixed(1)} st, '

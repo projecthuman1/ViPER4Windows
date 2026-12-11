@@ -67,13 +67,14 @@ class ZaagEditorController extends ChangeNotifier {
     _renderedEdits = _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n);
     rendered = planKicks(
       a,
-      r.kicksPerBeat,
+      r.kickRatio,
       r.options == null ? previewOptions() : ZaagOptions.fromJson(r.options!),
       banks: r.banks,
       mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
       otherBanks: _otherBanks(r),
       edits: _renderedEdits,
       take: r.take,
+      styleLib: presetLibrary(),
     );
     final sel = selection;
     if (sel != null && sel.$2 > n) selection = null;
@@ -110,13 +111,15 @@ class ZaagEditorController extends ChangeNotifier {
           r.minBpm != o.minBpm ||
           r.maxBpm != o.maxBpm ||
           r.feel != o.feel ||
-          r.pitchWithSpeed != o.pitchWithSpeed;
+          r.pitchWithSpeed != o.pitchWithSpeed ||
+          r.ratio != o.ratio;
       o
         ..targetBpm = r.targetBpm
         ..minBpm = r.minBpm
         ..maxBpm = r.maxBpm
         ..feel = r.feel
-        ..pitchWithSpeed = r.pitchWithSpeed;
+        ..pitchWithSpeed = r.pitchWithSpeed
+        ..ratio = r.ratio;
     }
     return o;
   }
@@ -143,13 +146,14 @@ class ZaagEditorController extends ChangeNotifier {
     }
     plan = planKicks(
       a,
-      r.kicksPerBeat,
+      r.kickRatio,
       o,
       banks: r.banks,
       mix: service.sectionStyles,
       otherBanks: _otherBanks(r),
       edits: edits,
       take: r.take,
+      styleLib: presetLibrary(),
     );
     parts = partsOf(plan.blockOn, endTime: plan.endTime, starts: starts);
     revision++;

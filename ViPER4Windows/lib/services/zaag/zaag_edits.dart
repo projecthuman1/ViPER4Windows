@@ -1,6 +1,7 @@
 // The user's changes from the Zaagify editor: which 4-bar blocks have
-// kicks (pinned), kick pitch (whole song and per block) and stops. Plain
-// values, so they cross into the render isolate as JSON.
+// kicks (pinned), kick pitch (whole song and per block), stops, and the
+// sound of each kick part (style, pattern, fills, groove, level, build,
+// new dice). Plain values, so they cross into the render isolate as JSON.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -31,32 +32,158 @@ class BlockEdit {
 
   /// Stop at the end of this block.
   final PartStop stop;
-  const BlockEdit({this.kicks, this.pitch = 0, this.stop = PartStop.auto});
 
-  bool get isEmpty => kicks == null && pitch == 0 && stop == PartStop.auto;
+  // Run-level fields (a whole kick part): the editor writes them to every
+  // block of the part; the planner uses, per field, the FIRST non-default
+  // value among the part's blocks (see [runEdit]). null / default = as the
+  // style plays it.
 
-  BlockEdit copyWith({Object? kicks = _keep, int? pitch, PartStop? stop}) =>
-      BlockEdit(
-        kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
-        pitch: pitch ?? this.pitch,
-        stop: stop ?? this.stop,
-      );
+  /// The style this part plays (a preset name, never 'Switch-up').
+  final String? style;
+  final KickPattern? pattern;
+  final Fills? fills;
+  final Groove? groove;
+
+  /// Kick level on top of the style's, dB (-9..6).
+  final int kickDb;
+
+  /// The build INTO this part.
+  final BuildStyle build;
+
+  /// New dice for this part's riffs and fills (0 = the take's own idea).
+  final int reroll;
+
+  const BlockEdit({
+    this.kicks,
+    this.pitch = 0,
+    this.stop = PartStop.auto,
+    this.style,
+    this.pattern,
+    this.fills,
+    this.groove,
+    this.kickDb = 0,
+    this.build = BuildStyle.auto,
+    this.reroll = 0,
+  });
+
+  bool get isEmpty =>
+      kicks == null &&
+      pitch == 0 &&
+      stop == PartStop.auto &&
+      style == null &&
+      pattern == null &&
+      fills == null &&
+      groove == null &&
+      kickDb == 0 &&
+      build == BuildStyle.auto &&
+      reroll == 0;
+
+  BlockEdit copyWith({
+    Object? kicks = _keep,
+    int? pitch,
+    PartStop? stop,
+    Object? style = _keep,
+    Object? pattern = _keep,
+    Object? fills = _keep,
+    Object? groove = _keep,
+    int? kickDb,
+    BuildStyle? build,
+    int? reroll,
+  }) => BlockEdit(
+    kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
+    pitch: pitch ?? this.pitch,
+    stop: stop ?? this.stop,
+    style: identical(style, _keep) ? this.style : style as String?,
+    pattern: identical(pattern, _keep)
+        ? this.pattern
+        : pattern as KickPattern?,
+    fills: identical(fills, _keep) ? this.fills : fills as Fills?,
+    groove: identical(groove, _keep) ? this.groove : groove as Groove?,
+    kickDb: kickDb ?? this.kickDb,
+    build: build ?? this.build,
+    reroll: reroll ?? this.reroll,
+  );
 
   Map<String, dynamic> toJson() => {
     if (kicks != null) 'k': kicks,
     if (pitch != 0) 'p': pitch,
     if (stop != PartStop.auto) 's': stop.name,
+    if (style != null) 'st': style,
+    if (pattern != null) 'pt': pattern!.name,
+    if (fills != null) 'f': fills!.name,
+    if (groove != null) 'g': groove!.name,
+    if (kickDb != 0) 'db': kickDb,
+    if (build != BuildStyle.auto) 'b': build.name,
+    if (reroll != 0) 'r': reroll,
   };
 
-  factory BlockEdit.fromJson(Map j) => BlockEdit(
-    kicks: j['k'] as bool?,
-    pitch: ((j['p'] as num?)?.toInt() ?? 0).clamp(-12, 12),
-    stop: PartStop.values.firstWhere(
-      (s) => s.name == j['s'],
-      orElse: () => PartStop.auto,
-    ),
+  factory BlockEdit.fromJson(Map j) {
+    // Names this version doesn't know (an edit from a newer one) read as
+    // "as the style plays it".
+    T? named<T extends Enum>(List<T> values, Object? name) {
+      for (final v in values) {
+        if (v.name == name) return v;
+      }
+      return null;
+    }
+
+    final style = j['st'];
+    return BlockEdit(
+      kicks: j['k'] as bool?,
+      pitch: ((j['p'] as num?)?.toInt() ?? 0).clamp(-12, 12),
+      stop: named(PartStop.values, j['s']) ?? PartStop.auto,
+      style: style is String && style.isNotEmpty && style != 'Switch-up'
+          ? style
+          : null,
+      pattern: named(KickPattern.values, j['pt']),
+      fills: named(Fills.values, j['f']),
+      groove: named(Groove.values, j['g']),
+      kickDb: ((j['db'] as num?)?.toInt() ?? 0).clamp(-9, 6),
+      build: named(BuildStyle.values, j['b']) ?? BuildStyle.auto,
+      reroll: math.max(0, (j['r'] as num?)?.toInt() ?? 0),
+    );
+  }
+}
+
+/// Per field, the first non-default run-level value (style, pattern,
+/// fills, groove, kick level, build, reroll) in blocks [from, to). The
+/// block-level fields (kicks, pitch, stop) are left at their defaults.
+BlockEdit runEdit(ZaagEdits? e, int from, int to) {
+  if (e == null) return const BlockEdit();
+  String? style;
+  KickPattern? pattern;
+  Fills? fills;
+  Groove? groove;
+  var kickDb = 0, reroll = 0;
+  var build = BuildStyle.auto;
+  for (var i = from; i < to; i++) {
+    final b = e.parts[i];
+    if (b == null) continue;
+    style ??= b.style;
+    pattern ??= b.pattern;
+    fills ??= b.fills;
+    groove ??= b.groove;
+    if (kickDb == 0) kickDb = b.kickDb;
+    if (build == BuildStyle.auto) build = b.build;
+    if (reroll == 0) reroll = b.reroll;
+  }
+  return BlockEdit(
+    style: style,
+    pattern: pattern,
+    fills: fills,
+    groove: groove,
+    kickDb: kickDb,
+    build: build,
+    reroll: reroll,
   );
 }
+
+/// Every style name used by the edits.
+Set<String> editStyleNames(ZaagEdits? e) => {
+  if (e != null)
+    for (final b in e.parts.values)
+      if (b.style != null) b.style!,
+};
 
 /// The kicks on/off of every block as the editor shows it, frozen so a
 /// change to one part doesn't move the others. [basis] says which style

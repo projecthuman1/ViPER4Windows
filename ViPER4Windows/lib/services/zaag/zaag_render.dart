@@ -96,6 +96,47 @@ enum KickPattern {
   const KickPattern(this.label, this.sixteenths);
 }
 
+/// How strictly the kicks follow the beat. Every groove plays the first bar
+/// of each phrase, phrase ends (fills) and a part's last bar plain.
+enum Groove {
+  onBeat('On the beat (1 to 1)'),
+  syncopated('Syncopated (off-beat kicks, back on the 1 every bar)'),
+  broken('Broken (a new rhythm each phrase, like a breakbeat)'),
+  threeOverFour('3 over 4 (kicks in threes across 2 bars, then home)');
+
+  final String label;
+  const Groove(this.label);
+}
+
+/// Kick beats against song beats.
+enum TempoRatio {
+  classic('One or two kicks per song beat'),
+  related('Also 3 kicks per 2 song beats when the song can keep its speed'),
+  triplet('Always 3 kicks per 2 song beats');
+
+  final String label;
+  const TempoRatio(this.label);
+}
+
+/// The build into one drop (editor, per part). auto = the planner decides.
+enum BuildStyle {
+  auto('Auto'),
+  none('No build'),
+  short('Short roll (2 bars)'),
+  roll('Roll'),
+  long('Long roll'),
+  climb('Climbing notes'),
+  halfTime('Half-time build'),
+  dive('Dive (falling kicks)');
+
+  final String label;
+  const BuildStyle(this.label);
+}
+
+/// Bars with bar clarity under this (in a song whose bassClarity is in
+/// (0, this)) play only root / fifth / octave passing notes.
+const looseBassThreshold = 0.35;
+
 /// The kick's colour: a low-pass on every kick of the kick line.
 enum KickTone {
   open('Open (as the kick sounds)', 0),
@@ -213,6 +254,12 @@ class ZaagOptions {
   /// Colour of the kick line (a low-pass on its kicks).
   KickTone tone;
 
+  /// How strictly the kicks follow the beat (see [Groove]).
+  Groove groove;
+
+  /// Kick beats against song beats (see [TempoRatio]).
+  TempoRatio ratio;
+
   /// Each kick part plays a different kick style (see [switchUpStyles]),
   /// in an order that changes with each take.
   bool switchUp;
@@ -248,6 +295,8 @@ class ZaagOptions {
     this.structure = Structure.built,
     this.pauses = Pauses.some,
     this.tone = KickTone.open,
+    this.groove = Groove.onBeat,
+    this.ratio = TempoRatio.classic,
     this.switchUp = false,
     this.style = '',
   }) : minBpm = minBpm ?? targetBpm * 0.94,
@@ -283,6 +332,8 @@ class ZaagOptions {
     'structure': structure.name,
     'pauses': pauses.name,
     'tone': tone.name,
+    'groove': groove.name,
+    'ratio': ratio.name,
     'switchUp': switchUp,
     'style': style,
   };
@@ -340,6 +391,14 @@ class ZaagOptions {
       (v) => v.name == j['tone'],
       orElse: () => KickTone.open,
     ),
+    groove: Groove.values.firstWhere(
+      (v) => v.name == j['groove'],
+      orElse: () => Groove.onBeat,
+    ),
+    ratio: TempoRatio.values.firstWhere(
+      (v) => v.name == j['ratio'],
+      orElse: () => TempoRatio.classic,
+    ),
     switchUp: j['switchUp'] as bool? ?? false,
     style: j['style'] as String? ?? '',
   ).._readRange(j);
@@ -366,15 +425,28 @@ class ZaagOptions {
 
 class TempoPlan {
   final double speed; // playback speed factor for the song
-  final int kicksPerBeat; // kicks per song beat (1 or 2)
+  final int kicksPerBeat; // kicks per song beat (1 or 2; 1 for 3:2)
+
+  /// Kick beats per song bar: 4 (x1), 8 (x2) or 6 (3:2, three kicks on
+  /// every two song beats).
+  final int perBar;
 
   /// How far the song's pitch moves, in semitones (0 = it keeps its pitch).
   /// Pitch-kept styles may take a big speed-up partly as whole semitones of
   /// resampling, which does less damage than time-stretching all of it;
   /// "sped up" mode resamples the whole speed change (a fractional shift).
   final double semitones;
-  const TempoPlan(this.speed, this.kicksPerBeat, [this.semitones = 0]);
-  double kickBpm(double songBpm) => songBpm * speed * kicksPerBeat;
+  const TempoPlan(
+    this.speed,
+    this.kicksPerBeat, [
+    this.semitones = 0,
+    int? perBar,
+  ]) : perBar = perBar ?? 4 * kicksPerBeat;
+
+  /// Kick beats per song beat (1, 2 or 1.5).
+  double get kickRatio => perBar / 4;
+  double kickBpm(double songBpm) => songBpm * speed * kickRatio;
+  String get ratioLabel => kickRatioLabel(perBar);
 
   /// The time-stretched part of [speed] (1 = no time-stretch at all).
   double get atempo => speed / math.pow(2, semitones / 12);
@@ -385,9 +457,17 @@ class TempoPlan {
 
   @override
   String toString() =>
-      'TempoPlan(speed ${speed.toStringAsFixed(4)}, x$kicksPerBeat, '
+      'TempoPlan(speed ${speed.toStringAsFixed(4)}, $ratioLabel, '
       '${semitones.toStringAsFixed(2)} st, atempo ${atempo.toStringAsFixed(4)})';
 }
+
+/// How a kick ratio reads in the app: x1, x2, 3:2.
+String kickRatioLabel(int perBar) => switch (perBar) {
+  4 => 'x1',
+  8 => 'x2',
+  6 => '3:2',
+  _ => '$perBar/4',
+};
 
 /// Whether a time-stretch by [ratio] is worth running. Resampling rates are
 /// whole numbers, so a pure resample can be off by up to 1 / 88200 from the
@@ -475,6 +555,7 @@ TempoPlan tempoPlanFor(double songBpm, ZaagOptions o) => chooseTempo(
   minBpm: o.minBpm,
   maxBpm: o.maxBpm,
   pitchWithSpeed: o.pitchWithSpeed,
+  ratio: o.ratio,
 );
 
 /// How a song at [songBpm] reaches a kick tempo near [target], anywhere in
@@ -487,7 +568,9 @@ TempoPlan tempoPlanFor(double songBpm, ZaagOptions o) => chooseTempo(
 /// is in range plays at exactly its own speed. Full speed always plays one
 /// kick per beat, half-time two, keep never changes the speed.
 /// [pitchWithSpeed]: "sped up" mode, the pitch moves with the speed (at
-/// most [maxPitchUp] semitones up).
+/// most [maxPitchUp] semitones up). [ratio]: whether three kicks per two
+/// song beats may be used (not yet: every plan is one or two kicks per
+/// song beat for now).
 TempoPlan chooseTempo(
   double songBpm,
   double target, {
@@ -495,6 +578,7 @@ TempoPlan chooseTempo(
   double? minBpm,
   double? maxBpm,
   bool pitchWithSpeed = false,
+  TempoRatio ratio = TempoRatio.classic,
 }) {
   // A broken analysis must still give a playable plan.
   if (!(songBpm.isFinite && songBpm > 0 && target.isFinite && target > 0)) {
@@ -998,6 +1082,10 @@ class ZaagPlan {
   final List<Section> builds; // roll start to drop, per build
   final bool introForced;
   final double? fakeEnd;
+
+  /// The build into each drop that has one, in order: the kind it got
+  /// (see [BuildStyle]; [BuildStyle.none] where a drop has no build).
+  final List<BuildStyle> buildKinds;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -1016,6 +1104,7 @@ class ZaagPlan {
     this.builds = const [],
     this.introForced = false,
     this.fakeEnd,
+    this.buildKinds = const [],
   });
 }
 
@@ -1350,17 +1439,23 @@ List<double> blockScores(Analysis a) {
   ];
 }
 
+/// [kicksPerBeat]: kick beats per song beat ([TempoPlan.kickRatio]; only
+/// whole numbers for now). [styleLib]: the styles a part may be switched
+/// to in the editor, by name (see [presetLibrary]); not used yet.
 ZaagPlan planKicks(
   Analysis a,
-  int kicksPerBeat,
+  num kicksPerBeat,
   ZaagOptions o, {
   int banks = 1,
   List<ZaagOptions> mix = const [],
   Map<KickKind, int> otherBanks = const {},
   ZaagEdits? edits,
   int take = 0,
+  Map<String, ZaagOptions> styleLib = const {},
 }) {
-  final kb = a.beatSec / kicksPerBeat;
+  final kpb = kicksPerBeat.round();
+  assert(kpb == kicksPerBeat, 'only whole kicks per beat for now');
+  final kb = a.beatSec / kpb;
   // Blocks of 4 bars from the first downbeat (see [blockScores]).
   final blockDb = blockScores(a);
   final n = blockDb.length;
@@ -1518,9 +1613,10 @@ ZaagPlan planKicks(
   // with a clear bass keeps every note.
   bool looseBass(int bar) =>
       a.bassClarity > 0 &&
-      a.bassClarity < 0.35 &&
+      a.bassClarity < looseBassThreshold &&
       a.barBassClarity.isNotEmpty &&
-      a.barBassClarity[bar.clamp(0, a.barBassClarity.length - 1)] < 0.35;
+      a.barBassClarity[bar.clamp(0, a.barBassClarity.length - 1)] <
+          looseBassThreshold;
   int plainRise(int chord, int rise) {
     final r = (rise % 12 + 12) % 12;
     final to = switch (r) {
@@ -1587,7 +1683,7 @@ ZaagPlan planKicks(
   }
 
   int kOf(int si) => styleOf(si) == o
-      ? kicksPerBeat
+      ? kpb
       : (styleOf(si).targetBpm / a.bpm >= 1.5 ? 2 : 1);
   double levelOf(int si) =>
       math.pow(10, (styleOf(si).kickDb - o.kickDb) / 20).toDouble();

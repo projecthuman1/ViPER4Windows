@@ -42,6 +42,8 @@ void main() {
         sidechain: 0,
         builds: false,
         dropStops: false,
+        groove: Groove.broken,
+        ratio: TempoRatio.triplet,
       );
       final b = ZaagOptions();
       p.apply(a);
