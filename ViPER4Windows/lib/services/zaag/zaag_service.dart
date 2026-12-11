@@ -180,7 +180,111 @@ class ZaagResult {
   String get ratioLabel => kickRatioLabel(_perBar);
 }
 
+// ------------------------------------------------------- what it heard
+
+String _bpm(double v) => (v - v.roundToDouble()).abs() < 0.05
+    ? '${v.round()}'
+    : v.toStringAsFixed(1);
+String _times(double v) => '${v.toStringAsFixed(2)}×';
+
+/// Why the song plays at the speed it does and the kicks at their tempo,
+/// in plain words, from the result's own numbers.
+List<String> explainTempo(ZaagResult r) {
+  final o = r.options == null ? null : ZaagOptions.fromJson(r.options!);
+  final song = r.songBpm, kick = r.kickBpm;
+  final st = r.songSemitones;
+  final stretched = needsAtempo(r.atempo);
+  final semis =
+      '${st.abs().toStringAsFixed(st == st.roundToDouble() ? 0 : 1)} '
+      'semitone${st.abs() == 1 ? '' : 's'}';
+  final lines = <String>[];
+  if (!needsAtempo(r.speed) && st.abs() < 0.05) {
+    lines.add(
+      r.kickRatio == 1.5
+          ? 'Three kicks on every two song beats let the song keep its own '
+                'speed: ${_bpm(song)} BPM, kicks at ${_bpm(kick)} BPM.'
+          : 'The song keeps its own speed: ${_bpm(song)} BPM, kicks at '
+                '${_bpm(kick)} BPM (${r.ratioLabel}), no time-stretch.',
+    );
+  } else if (st.abs() >= 0.05 && !stretched) {
+    lines.add(
+      st > 0
+          ? 'Sped up ${_times(r.speed)} like nightcore: the pitch rises '
+                '$semis with the speed, so there is no time-stretch.'
+          : 'Slowed down ${_times(r.speed)}: the pitch drops $semis with the '
+                'speed, so there is no time-stretch.',
+    );
+  } else if (st.abs() >= 0.05) {
+    lines.add(
+      'The song is ${r.speed > 1 ? 'sped up' : 'slowed down'} '
+      '${_times(r.speed)}: $semis ${st > 0 ? 'higher' : 'lower'} by '
+      'resampling, and a ${_times(r.atempo)} time-stretch for the rest '
+      '(less damage than stretching all of it).',
+    );
+  } else {
+    lines.add(
+      'The song is time-stretched ${_times(r.speed)} '
+      '(${r.speed > 1 ? 'faster' : 'slower'}), from ${_bpm(song)} to '
+      '${_bpm(song * r.speed)} BPM, so the kicks play at ${_bpm(kick)} BPM '
+      '(${r.ratioLabel}).',
+    );
+  }
+  if (o != null && (kick - o.targetBpm).abs() >= 0.5) {
+    final target = o.targetBpm;
+    final off =
+        'The kicks play at ${_bpm(kick)} BPM instead of the style\'s '
+        '${_bpm(target)}';
+    if (o.feel == TempoFeel.keep) {
+      lines.add('$off: the song keeps its speed (Song tempo).');
+    } else if (o.pitchWithSpeed) {
+      lines.add(
+        '$off: the pitch may rise at most ${maxPitchUp.round()} '
+        'semitones.',
+      );
+    } else {
+      // The stretch the style's own tempo would have needed (same kick
+      // ratio and pitch shift), against the one used.
+      final atTarget =
+          target / (song * r.kickRatio) / math.pow(2, st / 12).toDouble();
+      final saved =
+          stretchDamageDb(atTarget) -
+          (stretched ? stretchDamageDb(r.atempo) : 0);
+      lines.add(
+        saved >= 0.1
+            ? '$off: that spares the song ${saved.toStringAsFixed(1)} dB of '
+                  'time-stretch damage.'
+            : '$off, inside the style\'s range of ${_bpm(o.minBpm)}-'
+                  '${_bpm(o.maxBpm)} BPM.',
+      );
+    }
+  }
+  return lines;
+}
+
+/// What may have gone wrong in the analysis, worded with "may" (it is a
+/// guess); empty when it all looked clear.
+List<String> analysisWarnings(ZaagResult r) {
+  final a = r.analysis == null ? null : Analysis.fromJson(r.analysis!);
+  return [
+    if (r.beatLock > 0 && r.beatLock < 0.6)
+      'The beat was hard to find: the kicks may not line up with the song '
+          'everywhere. If they sound off, try "Wrong tempo?" below.',
+    if (a != null && a.key.confidence < 0.5)
+      'The key was hard to tell: the kicks may sound out of tune in places.',
+    if (!r.steadyTempo)
+      'The tempo drifts (a live recording?): the kicks follow it, but may '
+          'wander off the beat in places.',
+    if (a != null && a.bassClarity > 0 && a.bassClarity < looseBassThreshold)
+      'The bass is muddy or busy: the kicks may not match its notes (fills '
+          'keep to the root and fifth there).',
+  ];
+}
+
 // ---------------------------------------------------------------- ffmpeg
+
+/// Called with an ffmpeg process's id when it starts ([running] true) and
+/// once it has ended (false), so a cancelled job can stop it.
+typedef PidReport = void Function(int pid, bool running);
 
 /// Decodes [path] to f32 PCM ([channels] interleaved) at [sr].
 Future<Float32List> decodeFile(
@@ -189,6 +293,7 @@ Future<Float32List> decodeFile(
   required int sr,
   required int channels,
   String? filter,
+  PidReport? onPid,
 }) async {
   final p = await Process.start(ffmpeg, [
     '-hide_banner',
@@ -207,6 +312,7 @@ Future<Float32List> decodeFile(
     '$sr',
     'pipe:1',
   ]);
+  onPid?.call(p.pid, true);
   final out = BytesBuilder(copy: false);
   final err = StringBuffer();
   await Future.wait([
@@ -214,8 +320,12 @@ Future<Float32List> decodeFile(
     p.stderr.transform(utf8.decoder).forEach(err.write),
   ]);
   final code = await p.exitCode;
+  onPid?.call(p.pid, false);
   if (code != 0) {
-    throw StateError('Could not read the file: ${err.toString().trim()}');
+    final name = path.split(RegExp(r'[\\/]')).last;
+    throw StateError(
+      'Could not read the file "$name": ${err.toString().trim()}',
+    );
   }
   // Copy so the float view is 4-byte aligned.
   final bytes = Uint8List.fromList(out.takeBytes());
@@ -229,6 +339,7 @@ Future<void> encodeFile(
   String output, {
   String? title,
   String? metadataFrom,
+  PidReport? onPid,
 }) async {
   final ext = output.toLowerCase().split('.').last;
   final codec = switch (ext) {
@@ -257,6 +368,7 @@ Future<void> encodeFile(
     if (title != null) ...['-metadata', 'title=$title'],
     output,
   ]);
+  onPid?.call(p.pid, true);
   final err = StringBuffer();
   final errDone = p.stderr.transform(utf8.decoder).forEach(err.write);
   final outDone = p.stdout.drain<void>();
@@ -274,14 +386,19 @@ Future<void> encodeFile(
   await p.stdin.close();
   await Future.wait([errDone, outDone]);
   final code = await p.exitCode;
+  onPid?.call(p.pid, false);
   if (code != 0) {
     throw StateError('Could not save the file: ${err.toString().trim()}');
   }
 }
 
 /// True peak of an audio file in dBFS (ffmpeg's EBU R128 meter), or null.
-Future<double?> measureTruePeak(String ffmpeg, String path) async {
-  final r = await Process.run(ffmpeg, [
+Future<double?> measureTruePeak(
+  String ffmpeg,
+  String path, {
+  PidReport? onPid,
+}) async {
+  final p = await Process.start(ffmpeg, [
     '-hide_banner',
     '-nostats',
     '-i',
@@ -292,9 +409,17 @@ Future<double?> measureTruePeak(String ffmpeg, String path) async {
     'null',
     '-',
   ]);
+  onPid?.call(p.pid, true);
+  final err = StringBuffer();
+  await Future.wait([
+    p.stdout.drain<void>(),
+    p.stderr.transform(utf8.decoder).forEach(err.write),
+  ]);
+  await p.exitCode;
+  onPid?.call(p.pid, false);
   final m = RegExp(
     r'Peak:\s+(-?[\d.]+|-inf) dBFS',
-  ).allMatches('${r.stderr}').lastOrNull;
+  ).allMatches('$err').lastOrNull;
   return m == null ? null : double.tryParse(m.group(1)!);
 }
 
@@ -349,13 +474,20 @@ Future<ZaagResult> runZaagify({
   double? bpmHint,
   String styleLabel = '',
   String tag = '',
+  PidReport? onPid,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
   if (kicks.isEmpty) throw StateError('Choose a kick first.');
 
   step('Reading the song', 0.02);
-  final mono = await decodeFile(ffmpeg, input, sr: 22050, channels: 1);
+  final mono = await decodeFile(
+    ffmpeg,
+    input,
+    sr: 22050,
+    channels: 1,
+    onPid: onPid,
+  );
   if (mono.length < 22050 * 10) {
     throw StateError('The song is too short (needs at least 10 seconds).');
   }
@@ -382,6 +514,7 @@ Future<ZaagResult> runZaagify({
     sr: zaagSampleRate,
     channels: 2,
     filter: speedFilter(tp.speed, tp.semitones),
+    onPid: onPid,
   );
 
   // atempo moves hits by ~20 ms; find and undo that shift (resampling alone
@@ -409,8 +542,14 @@ Future<ZaagResult> runZaagify({
   final poolSize = o.variety == KickVariety.one ? 1 : 3;
   final keyed = <(ZaagKick, int?)>[];
   final decoded = <String, Float32List>{};
-  Future<Float32List> raw(ZaagKick k) async => decoded[k.path] ??=
-      await decodeFile(ffmpeg, k.path, sr: zaagSampleRate, channels: 2);
+  Future<Float32List> raw(ZaagKick k) async =>
+      decoded[k.path] ??= await decodeFile(
+        ffmpeg,
+        k.path,
+        sr: zaagSampleRate,
+        channels: 2,
+        onPid: onPid,
+      );
   for (final k in kicks.take(400)) {
     keyed.add((k, k.keyPc ?? detectKickKey(await raw(k), zaagSampleRate)));
   }
@@ -524,11 +663,12 @@ Future<ZaagResult> runZaagify({
     tmp,
     title: tag.isEmpty ? '$base (Zaag Edit)' : '$base ($tag Zaag Edit)',
     metadataFrom: input,
+    onPid: onPid,
   );
   await save();
   // MP3 encoding can push loud, dense mixes over 0 dBFS between samples.
   // Measure the saved file and, if needed, turn it down and save again.
-  final peak = await measureTruePeak(ffmpeg, tmp);
+  final peak = await measureTruePeak(ffmpeg, tmp, onPid: onPid);
   if (peak != null && peak > -0.5) {
     step('Saving (level fix)', 0.95);
     final g = math.pow(10, (-0.8 - peak) / 20).toDouble();
@@ -608,8 +748,11 @@ Future<ZaagResult> runZaagify({
 /// Runs [runZaagify] on a background isolate. Top-level on purpose: a
 /// closure made inside a ZaagService method would carry the service (and,
 /// through its listeners, the whole widget tree) into the isolate message,
-/// which can't be sent. Only plain values cross over; progress comes back
-/// as [step, fraction] lists on [progress].
+/// which can't be sent. Only plain values cross over, both ways: progress
+/// comes back as [step, fraction] lists on [progress], the result as a
+/// plain map (see [zaagResultToMap]). [onStart] gets the isolate (to kill
+/// it on cancel), [onPid] the ffmpeg processes it runs. A failure comes
+/// back as a [ZaagJobError].
 Future<ZaagResult> runZaagifyInBackground({
   required String ffmpeg,
   required String input,
@@ -623,30 +766,318 @@ Future<ZaagResult> runZaagifyInBackground({
   double? bpmHint,
   String styleLabel = '',
   String tag = '',
-}) {
-  final kickData = [
-    for (final k in kicks) [k.path, k.name, k.keyPc],
-  ];
-  final opts = options.toJson();
-  final mixJson = [for (final m in mix) m.toJson()];
-  return Isolate.run(
-    () => runZaagify(
-      ffmpeg: ffmpeg,
-      input: input,
-      output: output,
+  void Function(Isolate job)? onStart,
+  PidReport? onPid,
+}) async {
+  final args = <String, Object?>{
+    'ffmpeg': ffmpeg,
+    'input': input,
+    'output': output,
+    'kicks': [
+      for (final k in kicks) [k.path, k.name, k.keyPc],
+    ],
+    'options': options.toJson(),
+    'mix': [for (final m in mix) m.toJson()],
+    'edits': edits,
+    'take': take,
+    'bpmHint': bpmHint,
+    'styleLabel': styleLabel,
+    'tag': tag,
+  };
+  final port = ReceivePort();
+  final done = Completer<ZaagResult>();
+  // One port for everything, so the isolate's exit (null, always its last
+  // message) comes after anything it sent before.
+  port.listen((m) {
+    if (done.isCompleted) return;
+    if (m == null) {
+      done.completeError(
+        const ZaagJobError(
+          'The job stopped before it was done.',
+          'the isolate exited',
+        ),
+      );
+    } else if (m is List && m.isNotEmpty) {
+      switch (m[0]) {
+        case 'step':
+          progress.send([m[1], m[2]]);
+        case 'pid':
+          onPid?.call(m[1] as int, m[2] as bool);
+        case 'done':
+          done.complete(zaagResultFromMap(m[1] as Map));
+        case 'error':
+          done.completeError(ZaagJobError(m[1] as String, m[2] as String));
+        default:
+          // An uncaught error: [error, stack trace] (onError).
+          done.completeError(
+            ZaagJobError(
+              friendlyError('${m[0]}'),
+              '${m[0]}\n${m.length > 1 ? m[1] : ''}',
+            ),
+          );
+      }
+    }
+  });
+  try {
+    final job = await Isolate.spawn(
+      _zaagJob,
+      [port.sendPort, args],
+      onExit: port.sendPort,
+      onError: port.sendPort,
+    );
+    onStart?.call(job);
+    return await done.future;
+  } finally {
+    port.close();
+  }
+}
+
+/// The background job (see [runZaagifyInBackground]).
+Future<void> _zaagJob(List<Object?> message) async {
+  final send = message[0] as SendPort;
+  final a = message[1] as Map;
+  final ZaagResult r;
+  try {
+    r = await runZaagify(
+      ffmpeg: a['ffmpeg'] as String,
+      input: a['input'] as String,
+      output: a['output'] as String,
       kicks: [
-        for (final k in kickData)
+        for (final k in a['kicks'] as List)
           ZaagKick(k[0] as String, k[1] as String, k[2] as int?),
       ],
-      o: ZaagOptions.fromJson(opts),
-      mix: [for (final m in mixJson) ZaagOptions.fromJson(m)],
-      progress: (s, f) => progress.send([s, f]),
-      edits: _editsFrom(edits),
-      take: take,
-      bpmHint: bpmHint,
-      styleLabel: styleLabel,
-      tag: tag,
+      o: ZaagOptions.fromJson(a['options'] as Map),
+      mix: [for (final m in a['mix'] as List) ZaagOptions.fromJson(m as Map)],
+      progress: (s, f) => send.send(['step', s, f]),
+      edits: _editsFrom((a['edits'] as Map?)?.cast<String, dynamic>()),
+      take: a['take'] as int,
+      bpmHint: a['bpmHint'] as double?,
+      styleLabel: a['styleLabel'] as String,
+      tag: a['tag'] as String,
+      onPid: (pid, running) => send.send(['pid', pid, running]),
+    );
+  } catch (e) {
+    send.send(['error', friendlyError(e), '$e']);
+    return;
+  }
+  Isolate.exit(send, ['done', zaagResultToMap(r)]);
+}
+
+/// A failed job: [message] for the user, [details] for the log.
+class ZaagJobError implements Exception {
+  final String message;
+  final String details;
+  const ZaagJobError(this.message, [this.details = '']);
+
+  @override
+  String toString() => details.isEmpty ? message : details;
+}
+
+/// What went wrong, in words the user can act on.
+String friendlyError(Object e) {
+  if (e is ZaagJobError) return e.message;
+  final msg = switch (e) {
+    StateError(:final message) => message,
+    FileSystemException(:final message, :final osError) =>
+      osError == null ? message : '$message: ${osError.message}',
+    ProcessException(:final message) => message,
+    _ => '$e',
+  }.trim();
+  final code = switch (e) {
+    FileSystemException(:final osError) => osError?.errorCode,
+    ProcessException(:final errorCode) => errorCode,
+    OSError(:final errorCode) => errorCode,
+    _ => null,
+  };
+  final low = msg.toLowerCase();
+  // Already in plain words.
+  if (low.contains('too short') || low.startsWith('add kicks first')) {
+    return msg;
+  }
+  // Windows error 2: the file isn't there (here: ffmpeg itself).
+  if (low.contains('ffmpeg is missing') ||
+      (e is ProcessException && (code == 2 || code == 3))) {
+    return 'ffmpeg is missing (reinstall ViPER4Windows).';
+  }
+  // Windows error 112: the disk is full.
+  if (code == 112 ||
+      low.contains('no space left') ||
+      low.contains('not enough space') ||
+      low.contains('disk is full')) {
+    return 'The disk is full. Free some space and try again.';
+  }
+  // Windows error 32: another program has the file open.
+  if (code == 32 ||
+      low.contains('used by another process') ||
+      low.contains('could not replace the edit')) {
+    return 'The file is in use by another program (a music player?). Close '
+        'it there and try again.';
+  }
+  final read = RegExp(r'^Could not read the file "(.*?)"').firstMatch(msg);
+  if (read != null) {
+    return 'Could not read "${read[1]}": it may be damaged, or not a sound '
+        'file.';
+  }
+  if (low.startsWith('could not read the file') ||
+      (e is FileSystemException && code == 2)) {
+    return 'Could not read the file: it may be missing, damaged, or not a '
+        'sound file.';
+  }
+  final short = msg.endsWith('.') ? msg.substring(0, msg.length - 1) : msg;
+  return 'Something went wrong: $short. Details are in the log.';
+}
+
+/// [r] as plain values, to cross from the background job (and maybe, one
+/// day, to be saved).
+Map<String, dynamic> zaagResultToMap(ZaagResult r) {
+  final s = r.stats;
+  return {
+    'output': r.output,
+    'songBpm': r.songBpm,
+    'kickBpm': r.kickBpm,
+    'speed': r.speed,
+    'atempo': r.atempo,
+    'songSemitones': r.songSemitones,
+    'kicksPerBeat': r.kicksPerBeat,
+    'key': r.key,
+    'kickName': r.kickName,
+    'kickSemitones': r.kickSemitones,
+    'kickNotes': r.kickNotes,
+    'sections': r.sections,
+    'drops': r.drops,
+    'pauses': r.pauses,
+    'seconds': r.seconds,
+    'stats': {
+      'musicGainDb': s.musicGainDb,
+      'masterGainDb': s.masterGainDb,
+      'maxReductionDb': s.maxReductionDb,
+      'outRmsDb': s.outRmsDb,
+      'outPeak': s.outPeak,
+      'oldKickVsSongDb': s.oldKickVsSongDb,
+      'vocalVsKickDb': s.vocalVsKickDb,
+      'frames': s.frames,
+      'hits': s.hits,
+      'kickHitVsMusicK': s.kickHitVsMusicK,
+      'onHitVoiceDb': s.onHitVoiceDb,
+      'onHitBassDb': s.onHitBassDb,
+      'limOnHitDb': s.limOnHitDb,
+      'punchDb': s.punchDb,
+      'restGapLu': s.restGapLu,
+      'hpHz': s.hpHz,
+      'bassResidueDb': s.bassResidueDb,
+      'bodyLossDb': s.bodyLossDb,
+      'carveDb': s.carveDb,
+      'kickCorrDb': s.kickCorrDb,
+      'masterTrimDb': s.masterTrimDb,
+      'restCorrDb': s.restCorrDb,
+      'rawHitK': s.rawHitK,
+      'rawVoiceDb': s.rawVoiceDb,
+      'rawResidueDb': s.rawResidueDb,
+      'rawRestGapLu': s.rawRestGapLu,
+      'kickTrackDb': s.kickTrackDb,
+    },
+    'kickTimes': r.kickTimes,
+    'steadyTempo': r.steadyTempo,
+    'alignShiftMs': r.alignShiftMs,
+    'beatLock': r.beatLock,
+    'lockOnHalf': r.lockOnHalf,
+    'input': r.input,
+    'analysis': r.analysis,
+    'options': r.options,
+    'mix': r.mix,
+    'banks': r.banks,
+    'otherBanks': r.otherBanks,
+    'bankNames': r.bankNames,
+    'envelope': r.envelope,
+    'editsJson': r.editsJson,
+    'editsIgnored': r.editsIgnored,
+    'take': r.take,
+    'perBar': r.perBar,
+    'style': r.style,
+    'tag': r.tag,
+    'songKey': r.songKey,
+    'bpmHint': r.bpmHint,
+  };
+}
+
+/// The result [zaagResultToMap] made [m] from.
+ZaagResult zaagResultFromMap(Map m) {
+  double d(Map j, String k) => (j[k] as num).toDouble();
+  List<double> ds(Object? v) => [
+    for (final x in v as List? ?? const []) (x as num).toDouble(),
+  ];
+  Map<String, dynamic>? map(Object? v) =>
+      v == null ? null : Map<String, dynamic>.from(v as Map);
+  final s = m['stats'] as Map;
+  return ZaagResult(
+    output: m['output'] as String,
+    songBpm: d(m, 'songBpm'),
+    kickBpm: d(m, 'kickBpm'),
+    speed: d(m, 'speed'),
+    atempo: d(m, 'atempo'),
+    songSemitones: d(m, 'songSemitones'),
+    kicksPerBeat: m['kicksPerBeat'] as int,
+    key: m['key'] as String,
+    kickName: m['kickName'] as String,
+    kickSemitones: d(m, 'kickSemitones'),
+    kickNotes: m['kickNotes'] as int,
+    sections: m['sections'] as int,
+    drops: m['drops'] as int,
+    pauses: m['pauses'] as int,
+    seconds: d(m, 'seconds'),
+    stats: RenderStats(
+      d(s, 'musicGainDb'),
+      d(s, 'masterGainDb'),
+      d(s, 'maxReductionDb'),
+      d(s, 'outRmsDb'),
+      d(s, 'outPeak'),
+      oldKickVsSongDb: d(s, 'oldKickVsSongDb'),
+      vocalVsKickDb: d(s, 'vocalVsKickDb'),
+      frames: s['frames'] as int,
+      hits: s['hits'] as int,
+      kickHitVsMusicK: d(s, 'kickHitVsMusicK'),
+      onHitVoiceDb: d(s, 'onHitVoiceDb'),
+      onHitBassDb: d(s, 'onHitBassDb'),
+      limOnHitDb: d(s, 'limOnHitDb'),
+      punchDb: d(s, 'punchDb'),
+      restGapLu: d(s, 'restGapLu'),
+      hpHz: d(s, 'hpHz'),
+      bassResidueDb: d(s, 'bassResidueDb'),
+      bodyLossDb: d(s, 'bodyLossDb'),
+      carveDb: d(s, 'carveDb'),
+      kickCorrDb: d(s, 'kickCorrDb'),
+      masterTrimDb: d(s, 'masterTrimDb'),
+      restCorrDb: d(s, 'restCorrDb'),
+      rawHitK: d(s, 'rawHitK'),
+      rawVoiceDb: d(s, 'rawVoiceDb'),
+      rawResidueDb: d(s, 'rawResidueDb'),
+      rawRestGapLu: d(s, 'rawRestGapLu'),
+      kickTrackDb: d(s, 'kickTrackDb'),
     ),
+    kickTimes: ds(m['kickTimes']),
+    steadyTempo: m['steadyTempo'] as bool,
+    alignShiftMs: d(m, 'alignShiftMs'),
+    beatLock: d(m, 'beatLock'),
+    lockOnHalf: d(m, 'lockOnHalf'),
+    input: m['input'] as String,
+    analysis: map(m['analysis']),
+    options: map(m['options']),
+    mix: [for (final x in m['mix'] as List? ?? const []) map(x)!],
+    banks: m['banks'] as int,
+    otherBanks: {
+      for (final e in (m['otherBanks'] as Map? ?? const {}).entries)
+        e.key as String: e.value as int,
+    },
+    bankNames: [for (final x in m['bankNames'] as List? ?? const []) '$x'],
+    envelope: ds(m['envelope']),
+    editsJson: map(m['editsJson']),
+    editsIgnored: m['editsIgnored'] as bool,
+    take: m['take'] as int,
+    perBar: m['perBar'] as int,
+    style: m['style'] as String,
+    tag: m['tag'] as String,
+    songKey: m['songKey'] as String,
+    bpmHint: (m['bpmHint'] as num?)?.toDouble(),
   );
 }
 
@@ -685,6 +1116,11 @@ class ZaagService extends ChangeNotifier {
   /// (preset names; empty = one style for the whole song).
   List<String> styleMix = [];
 
+  /// Tempos the user gave for songs whose beat was read wrong (song path
+  /// -> BPM), the oldest first; at most [maxBpmHints].
+  Map<String, double> bpmHints = {};
+  static const maxBpmHints = 200;
+
   bool busy = false;
   String step = '';
   double progress = 0;
@@ -702,8 +1138,9 @@ class ZaagService extends ChangeNotifier {
       '${Platform.environment['APPDATA']}\\ViPER4Windows\\zaag.json';
   File get _file => File(settingsPath);
 
-  void load() {
-    if (_loaded) return;
+  /// Reads the settings once ([force]: again, for tests).
+  void load({bool force = false}) {
+    if (_loaded && !force) return;
     _loaded = true;
     try {
       if (_file.existsSync()) {
@@ -716,6 +1153,20 @@ class ZaagService extends ChangeNotifier {
           for (final s in (j['styleMix'] as List? ?? const []))
             if (zaagPresets.any((p) => p.name == s)) s as String,
         ];
+        bpmHints = {
+          for (final e in (j['bpmHints'] as Map? ?? const {}).entries)
+            if (e.key is String && e.value is num && (e.value as num) > 0)
+              e.key as String: (e.value as num).toDouble(),
+        };
+        _trimHints();
+        userStyles = [
+          for (final u in (j['userStyles'] as List? ?? const []))
+            ?UserStyle.fromJson(u),
+        ].take(maxUserStyles).toList();
+        final picked = j['userStyle'];
+        userStyle = userStyles.any((u) => u.name == picked)
+            ? picked as String
+            : '';
       }
     } catch (e) {
       _log.error('load zaag.json failed: $e');
@@ -732,11 +1183,40 @@ class ZaagService extends ChangeNotifier {
           'kick': kickChoice,
           'useBuiltIn': useBuiltIn,
           'styleMix': styleMix,
+          'bpmHints': bpmHints,
+          'userStyles': [for (final u in userStyles) u.toJson()],
+          'userStyle': userStyle,
         }),
       );
     } catch (e) {
       _log.error('save zaag.json failed: $e');
     }
+  }
+
+  /// Keeps the newest [maxBpmHints] tempo fixes.
+  void _trimHints() {
+    while (bpmHints.length > maxBpmHints) {
+      bpmHints.remove(bpmHints.keys.first);
+    }
+  }
+
+  /// Remembers that [song] is at [bpm] (null: forget it); the beat is read
+  /// near that tempo from the next zaagify on.
+  void setBpmHint(String song, double? bpm) {
+    bpmHints.remove(song);
+    if (bpm != null && bpm > 0) bpmHints[song] = bpm;
+    _trimHints();
+    save();
+    notifyListeners();
+  }
+
+  /// Fixes [song]'s tempo (null: back to the beat finder's own) and makes
+  /// the edit again. The editor's changes are reset: they were made on the
+  /// old beat grid.
+  Future<void> retempo(String song, double? bpm) async {
+    if (busy) return;
+    setBpmHint(song, bpm);
+    await zaagify(song);
   }
 
   void update(void Function(ZaagOptions o) fn) {
@@ -894,6 +1374,137 @@ class ZaagService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ------------------------------------------------------------ styles
+
+  /// The user's own saved styles ("My styles"), at most [maxUserStyles].
+  List<UserStyle> userStyles = [];
+  static const maxUserStyles = 24;
+
+  /// The saved style picked last ('' = a built-in one or none); it stays
+  /// picked, shown as modified, when an option is changed afterwards.
+  String userStyle = '';
+
+  UserStyle? get activeUserStyle {
+    for (final u in userStyles) {
+      if (u.name == userStyle) return u;
+    }
+    return null;
+  }
+
+  /// Which style the current settings are (see [styleStateOf]).
+  StyleState get styleState =>
+      styleStateOf(options, styleMix, user: activeUserStyle);
+
+  /// What the settings changed from that style, readable.
+  List<String> get changesFromStyle =>
+      styleChanges(options, styleState, user: activeUserStyle);
+
+  /// Sets every option to [p]'s (and leaves the saved style picked before).
+  void applyPreset(ZaagPreset p) {
+    userStyle = '';
+    update(p.apply);
+  }
+
+  /// Back to the style the settings come from, as it was saved or comes
+  /// (a built-in style's mix stays).
+  void resetStyle() {
+    final u = activeUserStyle;
+    if (u != null) return applyUserStyle(u);
+    final p = presetNamed(styleState.base);
+    if (p != null) applyPreset(p);
+  }
+
+  UserStyle? _userNamed(String name) {
+    final n = name.trim().toLowerCase();
+    for (final u in userStyles) {
+      if (u.name.toLowerCase() == n) return u;
+    }
+    return null;
+  }
+
+  /// Why [name] can't be a saved style's name, or null when it can.
+  /// [renaming]: the style being renamed (its own name is fine).
+  String? userStyleNameError(String name, {String? renaming}) {
+    final n = name.trim();
+    if (n.isEmpty) return 'Type a name.';
+    if (n.length > 40) return 'At most 40 characters.';
+    // 'Custom' is what the file name says for settings of no style.
+    if (zaagPresets.any((p) => p.name.toLowerCase() == n.toLowerCase()) ||
+        n.toLowerCase() == 'custom') {
+      return 'That name belongs to a built-in style.';
+    }
+    final same = _userNamed(n);
+    if (renaming != null) {
+      if (same != null && same.name != renaming) {
+        return 'You already have a style of that name.';
+      }
+    } else if (same == null && userStyles.length >= maxUserStyles) {
+      return 'You have $maxUserStyles styles: delete one first.';
+    }
+    return null;
+  }
+
+  /// Saves the current settings and mix as the user's style [name] (one of
+  /// that name is replaced) and picks it. The options keep the built-in
+  /// style they come from, so the mix aims for its sound. Returns why it
+  /// could not be saved, or null.
+  String? saveUserStyle(String name) {
+    final error = userStyleNameError(name);
+    if (error != null) return error;
+    final n = name.trim();
+    final opts = options.toJson();
+    // Settings from before the style's name was kept: the style they match.
+    if (presetNamed(options.style) == null) {
+      opts['style'] = styleStateOf(options, const []).base;
+    }
+    final mix = _presetsOnly(styleMix);
+    final old = _userNamed(n);
+    if (old != null) {
+      old
+        ..name = n
+        ..options = opts
+        ..styleMix = mix;
+    } else {
+      userStyles.add(UserStyle(n, opts, mix));
+    }
+    userStyle = n;
+    save();
+    notifyListeners();
+    return null;
+  }
+
+  /// Sets every option and the mix to [u]'s and picks it. Mixed-in styles
+  /// that are no longer built in are left out.
+  void applyUserStyle(UserStyle u) {
+    u.styleMix = _presetsOnly(u.styleMix);
+    options = u.zaagOptions;
+    styleMix = [...u.styleMix];
+    userStyle = u.name;
+    save();
+    notifyListeners();
+  }
+
+  /// Renames a saved style; returns why it could not, or null.
+  String? renameUserStyle(String from, String to) {
+    final u = _userNamed(from);
+    if (u == null) return 'That style is gone.';
+    final error = userStyleNameError(to, renaming: u.name);
+    if (error != null) return error;
+    if (userStyle == u.name) userStyle = to.trim();
+    u.name = to.trim();
+    save();
+    notifyListeners();
+    return null;
+  }
+
+  /// Removes a saved style (only from the list: the settings stay).
+  void deleteUserStyle(String name) {
+    userStyles.removeWhere((u) => u.name == name);
+    if (userStyle == name) userStyle = '';
+    save();
+    notifyListeners();
+  }
+
   /// Options for each kick part after the first (the current style): a
   /// switch-up style's own parts in the order of [take], else the mixed-in
   /// styles in turn.
@@ -910,26 +1521,40 @@ class ZaagService extends ChangeNotifier {
                 })(),
         ];
 
-  /// "Song (Zaag Edit).mp3" next to the song, numbered so an earlier edit
-  /// is never overwritten. Falls back to the Music folder when the song's
-  /// folder can't be written (a read-only drive, Program Files…).
-  static String outputFor(String input) {
-    final slash = input.lastIndexOf(r'\');
+  /// "Song (Terror Zaag Edit).mp3" next to the song ([tag]: the style, see
+  /// [styleTag]; empty gives "Song (Zaag Edit).mp3"), numbered so an
+  /// earlier edit is never overwritten. Falls back to the Music folder
+  /// when the song's folder can't be written (a read-only drive, Program
+  /// Files…). The "Zaag Edit" stays in every name, so a search finds them.
+  static String outputFor(String input, {String tag = ''}) {
+    final slash = input.lastIndexOf(RegExp(r'[\\/]'));
     final name = input.substring(slash + 1);
     final dot = name.lastIndexOf('.');
-    final base = dot > 0 ? name.substring(0, dot) : name;
+    var base = dot > 0 ? name.substring(0, dot) : name;
     var dir = slash >= 0 ? input.substring(0, slash) : '.';
     if (!_writable(dir)) {
       dir = '${Platform.environment['USERPROFILE']}${r'\'}Music';
       Directory(dir).createSync(recursive: true);
     }
-    final sep = r'\';
-    var out = '$dir$sep$base (Zaag Edit).mp3';
+    const sep = r'\';
+    String end(int n) =>
+        ' (${tag.isEmpty ? '' : '$tag '}Zaag Edit${n > 1 ? ' $n' : ''}).mp3';
+    // Long paths break in many programs: past [_maxPath] (with room for a
+    // number), the tag goes first, then the song's name gets shorter.
+    int over() => '$dir$sep$base${end(1)}'.length + 4 - _maxPath;
+    if (over() > 0) tag = '';
+    if (over() > 0) {
+      base = base.substring(0, math.max(1, base.length - over())).trimRight();
+    }
+    var out = '$dir$sep$base${end(1)}';
     for (var n = 2; File(out).existsSync(); n++) {
-      out = '$dir$sep$base (Zaag Edit $n).mp3';
+      out = '$dir$sep$base${end(n)}';
     }
     return out;
   }
+
+  /// The longest output path [outputFor] makes.
+  static const _maxPath = 240;
 
   static bool _writable(String dir) {
     try {
@@ -962,10 +1587,52 @@ class ZaagService extends ChangeNotifier {
   /// A one-off note after a remake (e.g. it was saved as a new file).
   String? remakeNote;
 
-  /// Stops the running job. Not possible yet: it does nothing, and
-  /// [canCancel] is false.
-  Future<void> cancel() async {}
-  bool get canCancel => false;
+  // The running job, so it can be cancelled: its isolate, the ffmpeg
+  // processes it has running, and when it is over.
+  Isolate? _job;
+  final _pids = <int>{};
+  bool _cancelled = false;
+  Completer<void>? _jobDone;
+
+  /// Stops the running job: the background work and its ffmpeg processes
+  /// end, the half-saved file is deleted, and nothing else changes (a
+  /// remake leaves the earlier file as it was: it is only replaced once
+  /// the new one is complete). Returns when the job is over.
+  Future<void> cancel() async {
+    if (!busy) return;
+    if (!_cancelled) {
+      _cancelled = true;
+      step = 'Cancelling';
+      notifyListeners();
+      _job?.kill(priority: Isolate.immediate);
+      // Only processes this job started and that are still running (an
+      // ended one's id may already belong to another program).
+      for (final pid in _pids) {
+        try {
+          Process.killPid(pid);
+        } catch (_) {
+          // already gone
+        }
+      }
+      _pids.clear();
+    }
+    await _jobDone?.future;
+  }
+
+  bool get canCancel => busy && !_cancelled;
+
+  /// Deletes what a cancelled job left of [output] (ffmpeg may hold it a
+  /// moment longer after it was stopped).
+  static Future<void> _removePart(String output) async {
+    final part = File('$output.part.mp3');
+    for (var i = 0; i < 30 && part.existsSync(); i++) {
+      try {
+        part.deleteSync();
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+  }
 
   /// Called before a job starts (the editor stops playback and lets go of
   /// the file it may overwrite).
@@ -980,11 +1647,19 @@ class ZaagService extends ChangeNotifier {
   }
 
   /// Renders the current edit again with the editor's changes and the
-  /// current settings, over the same file.
+  /// current settings: over the same file, or into a new one when the
+  /// style changed (its name is in the file name; the earlier file stays).
   Future<void> remake() async {
     final r = result;
-    if (r == null) return;
-    await zaagify(r.input, output: r.output, keepEdits: true);
+    if (r == null || busy) return;
+    final out = remakeOutput(r, styleTag(styleState));
+    await zaagify(r.input, output: out, keepEdits: true);
+    if (out != r.output && error == null && result?.output == out) {
+      remakeNote =
+          'Style changed: saved as ${out.split(RegExp(r'[\\/]')).last}. '
+          'The earlier file is kept.';
+      notifyListeners();
+    }
   }
 
   /// Makes a zaag edit of [song]. [output]: a file to (over)write instead of
@@ -997,16 +1672,23 @@ class ZaagService extends ChangeNotifier {
   }) async {
     final input = song;
     if (busy) return;
+    // What a cancelled job puts back, as if it never started.
+    final before = (result: result, edits: edits, input: this.input);
     if (!keepEdits || edits?.input != song) edits = null;
     this.input = song;
     final kicks = _kicksForJob;
     if (kicks.isEmpty) {
-      error = 'Choose a folder with your kicks first.';
+      error = 'Add kicks first (Add sounds…) or turn on the built-in kicks.';
       notifyListeners();
       return;
     }
+    _cancelled = false;
+    _job = null;
+    _pids.clear();
+    final jobDone = _jobDone = Completer<void>();
     busy = true;
     error = null;
+    remakeNote = null;
     remaking = output != null && result != null;
     if (!remaking) {
       result = null;
@@ -1018,7 +1700,8 @@ class ZaagService extends ChangeNotifier {
 
     final port = ReceivePort();
     final sub = port.listen((m) {
-      if (m is List && m.length == 2) {
+      // Steps still on their way after a cancel are old news.
+      if (m is List && m.length == 2 && !_cancelled) {
         step = m[0] as String;
         progress = (m[1] as num).toDouble();
         notifyListeners();
@@ -1032,10 +1715,15 @@ class ZaagService extends ChangeNotifier {
     final take = remaking && result != null
         ? result!.take
         : math.Random().nextInt(0x3ffffffe) + 1;
-    final out = output ?? outputFor(input);
+    // The style as it is now names the file and the title, even if the
+    // settings change while the job runs.
+    final style = styleState;
+    final tag = styleTag(style);
+    final out = output ?? outputFor(input, tag: tag);
     final editsJson = edits?.toJson();
     try {
       await beforeJob?.call();
+      if (_cancelled) throw const ZaagJobError('Cancelled');
       if (!File(ffmpeg).existsSync()) {
         throw StateError('ffmpeg is missing (reinstall ViPER4Windows).');
       }
@@ -1049,6 +1737,15 @@ class ZaagService extends ChangeNotifier {
         progress: send,
         edits: editsJson,
         take: take,
+        styleLabel: styleDisplay(style),
+        tag: tag,
+        bpmHint: bpmHints[input],
+        onStart: (job) {
+          _job = job;
+          // Cancelled while it was starting.
+          if (_cancelled) job.kill(priority: Isolate.immediate);
+        },
+        onPid: (pid, running) => running ? _pids.add(pid) : _pids.remove(pid),
       );
       final r = result!;
       if (r.editsIgnored) {
@@ -1068,14 +1765,30 @@ class ZaagService extends ChangeNotifier {
         '${r.seconds.toStringAsFixed(1)} s',
       );
     } catch (e) {
-      error = e is StateError ? e.message : '$e';
-      _log.error('zaagify failed: $e');
+      if (_cancelled) {
+        _log.info('zaagify cancelled: "$input"');
+        step = 'Cancelled';
+        error = null;
+        if (!remaking) {
+          result = before.result;
+          edits = before.edits;
+          this.input = before.input;
+        }
+      } else {
+        error = friendlyError(e);
+        _log.error('zaagify failed: $e');
+      }
     } finally {
       await sub.cancel();
       port.close();
+      if (_cancelled) await _removePart(out);
       busy = false;
       remaking = false;
+      _job = null;
+      _pids.clear();
+      _cancelled = false;
       notifyListeners();
+      jobDone.complete();
     }
   }
 }
@@ -1387,3 +2100,229 @@ final zaagPresets = <ZaagPreset>[
     ),
   ),
 ];
+
+// ------------------------------------------------------------ style state
+
+/// One of the user's own styles: every option and the styles mixed in,
+/// saved under a name ("My styles"). The options keep the built-in style
+/// they started from in [ZaagOptions.style], so the mix still aims for
+/// that style's sound (see [mixRefFor]).
+class UserStyle {
+  String name;
+  Map<String, dynamic> options;
+  List<String> styleMix;
+  UserStyle(this.name, this.options, [this.styleMix = const []]);
+
+  /// The options as the app reads them (missing or old values filled in).
+  ZaagOptions get zaagOptions => ZaagOptions.fromJson(options);
+
+  /// Whether [o] still has exactly this style's options.
+  bool matches(ZaagOptions o) => _sameOptions(zaagOptions.toJson(), o.toJson());
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'options': options,
+    'styleMix': styleMix,
+  };
+
+  /// null when [j] is not a saved style. Mixed-in styles that are no
+  /// longer built in are dropped.
+  static UserStyle? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final name = j['name'];
+    final options = j['options'];
+    if (name is! String || name.trim().isEmpty || options is! Map) {
+      return null;
+    }
+    return UserStyle(
+      name,
+      ZaagOptions.fromJson(options).toJson(),
+      _presetsOnly(j['styleMix']),
+    );
+  }
+}
+
+/// The names in [mix] that are built-in styles.
+List<String> _presetsOnly(Object? mix) => [
+  for (final s in (mix is List ? mix : const []))
+    if (s is String && presetNamed(s) != null) s,
+];
+
+/// Which style the options are and how they got there: [base] is the
+/// built-in (or, with [user], saved) style they come from ('' = none),
+/// [modified] whether an option was changed since, [mix] the styles that
+/// take turns with it.
+typedef StyleState = ({
+  String base,
+  bool modified,
+  List<String> mix,
+  bool user,
+});
+
+/// The built-in style called [name], or null.
+ZaagPreset? presetNamed(String name) {
+  for (final p in zaagPresets) {
+    if (p.name == name) return p;
+  }
+  return null;
+}
+
+ZaagOptions _presetOptions(ZaagPreset p) {
+  final o = ZaagOptions();
+  p.apply(o);
+  return o;
+}
+
+/// Saved options against each other, leaving out the style's name; numbers
+/// may differ by rounding (a save and load).
+bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
+  for (final k in {...a.keys, ...b.keys}) {
+    if (k == 'style') continue;
+    final x = a[k], y = b[k];
+    if (x is num && y is num) {
+      if ((x - y).abs() > 1e-6) return false;
+    } else if (x != y) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Whether [o] has every option of [p] (its name aside).
+bool presetMatches(ZaagPreset p, ZaagOptions o) =>
+    _sameOptions(_presetOptions(p).toJson(), o.toJson());
+
+String _onOff(bool v) => v ? 'on' : 'off';
+String _signedDb(double v) {
+  final n = v == v.roundToDouble()
+      ? v.round().toString()
+      : v.toStringAsFixed(1);
+  return '${v > 0 ? '+' : ''}$n dB';
+}
+
+/// How each option reads in a list of changes, in the order of Fine-tune.
+/// The kick tempo and its range are one entry (see [presetDiff]).
+final _optionText = <String, String Function(ZaagOptions o)>{
+  'feel': (o) => 'Song tempo: ${o.feel.label}',
+  'pitchWithSpeed': (o) => 'Sped up (pitch rises): ${_onOff(o.pitchWithSpeed)}',
+  'ratio': (o) => 'Kick ratio: ${o.ratio.label}',
+  'amount': (o) => 'Kicks in: ${o.amount.label}',
+  'structure': (o) => 'Structure: ${o.structure.label}',
+  'kicks': (o) => 'Kick type: ${o.kicks.label}',
+  'pattern': (o) => 'Kick pattern: ${o.pattern.label}',
+  'groove': (o) => 'Groove: ${o.groove.label}',
+  'tone': (o) => 'Kick tone: ${o.tone.label}',
+  'ending': (o) => 'Ending: ${o.ending.label}',
+  'variety': (o) => 'Kick variety: ${o.variety.label}',
+  'variation': (o) => 'Variation: ${o.variation.label}',
+  'fills': (o) => 'Fills: ${o.fills.label}',
+  'pauses': (o) => 'Pauses: ${o.pauses.label}',
+  'followChords': (o) => 'Kick follows the chords: ${_onOff(o.followChords)}',
+  'vocalDb': (o) =>
+      o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
+  'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',
+  'sidechain': (o) => 'Ducking ${(o.sidechain * 100).round()}%',
+  'builds': (o) => 'Kick roll before each drop: ${_onOff(o.builds)}',
+  'dropStops': (o) => 'Stop before each drop: ${_onOff(o.dropStops)}',
+  'switchUp': (o) => 'Switch up: ${_onOff(o.switchUp)}',
+};
+
+/// What [o] changed from [p], readable ('Fills: Off (straight kicks)',
+/// 'Kick tempo 170 BPM'); empty when it is [p] as it comes.
+List<String> presetDiff(ZaagOptions o, ZaagPreset p) =>
+    _diff(o, _presetOptions(p));
+
+List<String> _diff(ZaagOptions o, ZaagOptions from) {
+  final a = o.toJson(), b = from.toJson();
+  bool differs(String k) => !_sameOptions({k: a[k]}, {k: b[k]});
+  return [
+    if (differs('targetBpm'))
+      'Kick tempo ${o.targetBpm.round()} BPM'
+    else if (differs('minBpm') || differs('maxBpm'))
+      'Kick tempo range ${o.minBpm.round()}-${o.maxBpm.round()} BPM',
+    for (final e in _optionText.entries)
+      if (differs(e.key)) e.value(o),
+  ];
+}
+
+/// Which style [o] (with [mix] taking turns) is. A saved style of the
+/// user's ([user], the one picked last) comes first; else the style named
+/// in the options, else the first built-in style they match exactly
+/// (settings saved before the name was kept). The mix is empty while
+/// switch-up is on (its own parts take turns then).
+StyleState styleStateOf(ZaagOptions o, List<String> mix, {UserStyle? user}) {
+  final m = o.switchUp ? const <String>[] : List<String>.unmodifiable(mix);
+  if (user != null) {
+    // The saved mix is part of the saved style; another mix changes it.
+    final sameMix = o.switchUp || listEquals(m, _presetsOnly(user.styleMix));
+    return (
+      base: user.name,
+      modified: !user.matches(o) || !sameMix,
+      mix: sameMix ? const <String>[] : m,
+      user: true,
+    );
+  }
+  var p = presetNamed(o.style);
+  if (p == null) {
+    for (final q in zaagPresets) {
+      if (presetMatches(q, o)) {
+        p = q;
+        break;
+      }
+    }
+  }
+  if (p == null) return (base: '', modified: false, mix: m, user: false);
+  return (base: p.name, modified: !presetMatches(p, o), mix: m, user: false);
+}
+
+/// The style as the app shows it: 'Terror', 'Terror (modified)', 'Custom',
+/// 'Terror → Zaagahton'.
+String styleDisplay(StyleState s) {
+  final name = s.base.isEmpty
+      ? 'Custom'
+      : s.modified
+      ? '${s.base} (modified)'
+      : s.base;
+  return [name, ...s.mix].join(' → ');
+}
+
+/// The style's tag in the file name and the title: 'Terror', 'Custom
+/// Terror' (changed), 'Custom' (no style), 'Terror x Zaagahton', 'Terror x
+/// Hard +1' (two mixed in), or a saved style's name. Safe in a file name,
+/// at most 48 characters.
+String styleTag(StyleState s) {
+  final name = s.base.isEmpty
+      ? 'Custom'
+      : s.modified
+      ? 'Custom ${s.base}'
+      : s.base;
+  final mix = s.mix.isEmpty
+      ? ''
+      : ' x ${s.mix.first}${s.mix.length > 1 ? ' +${s.mix.length - 1}' : ''}';
+  return _fileSafe('$name$mix');
+}
+
+/// [s] without the characters Windows doesn't allow in a file name or
+/// control characters, single-spaced, at most 48 characters.
+String _fileSafe(String s) {
+  var t = s
+      .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f\x7f]'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (t.length > 48) t = t.substring(0, 48).trimRight();
+  return t;
+}
+
+/// Where a remake of [r] with the style tag [tag] goes: over [r] when the
+/// style is the same, else a new file (the earlier one is kept).
+String remakeOutput(ZaagResult r, String tag) =>
+    tag == r.tag ? r.output : ZaagService.outputFor(r.input, tag: tag);
+
+/// What [o] changed from the style [s] stands for (empty when nothing did,
+/// or there is no style). [user]: the saved style when [s] is one.
+List<String> styleChanges(ZaagOptions o, StyleState s, {UserStyle? user}) {
+  if (!s.modified) return const [];
+  if (s.user && user != null) return _diff(o, user.zaagOptions);
+  final p = presetNamed(s.base);
+  return p == null ? const [] : presetDiff(o, p);
+}

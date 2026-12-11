@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -58,7 +59,12 @@ class _ZaagPageState extends State<ZaagPage> {
   void _changed() {
     if (!mounted) return;
     // A fresh edit is done: bring its editor into view.
-    final done = _wasBusy && !_z.busy && !_z.remaking && _z.result != null;
+    final done =
+        _wasBusy &&
+        !_z.busy &&
+        !_z.remaking &&
+        _z.result != null &&
+        _z.step != 'Cancelled';
     _wasBusy = _z.busy;
     setState(() {});
     if (done) {
@@ -276,8 +282,174 @@ class _ZaagPageState extends State<ZaagPage> {
 
   // ---------------------------------------------------------------- style
 
+  /// A style's button: filled with a check while the settings are that
+  /// style, outlined in the accent colour once they were changed from it.
+  Widget _styleButton(
+    String name, {
+    required bool active,
+    required bool modified,
+    VoidCallback? onPressed,
+  }) {
+    if (active && !modified) {
+      return FilledButton(
+        onPressed: onPressed,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(FluentIcons.check_mark, size: 12),
+            const SizedBox(width: 6),
+            Text(name),
+          ],
+        ),
+      );
+    }
+    return Button(
+      onPressed: onPressed,
+      style: active
+          ? ButtonStyle(
+              shape: WidgetStatePropertyAll(
+                RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(4),
+                  side: BorderSide(color: AppColors.accent, width: 2),
+                ),
+              ),
+            )
+          : null,
+      child: Text(name),
+    );
+  }
+
+  /// "Style: Terror (modified): Fills off, …  Reset to Terror".
+  Widget _styleStatus(StyleState s) {
+    final changes = _z.changesFromStyle;
+    final shown = changes.take(3).join(', ');
+    final more = changes.length > 3 ? ' +${changes.length - 3} more' : '';
+    final name = styleDisplay((
+      base: s.base,
+      modified: s.modified,
+      mix: const [],
+      user: s.user,
+    ));
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      children: [
+        Text(
+          'Style: $name${changes.isEmpty ? '' : ': $shown$more'}',
+          style: const TextStyle(fontSize: 12),
+        ),
+        if (s.modified)
+          HyperlinkButton(
+            onPressed: _z.busy ? null : _z.resetStyle,
+            child: Text('Reset to ${s.base}'),
+          ),
+      ],
+    );
+  }
+
+  /// The user's saved styles, each with Rename / Delete, and a button to
+  /// save the current settings as one.
+  Widget _myStyles(StyleState s) {
+    final busy = _z.busy;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        const Text(
+          'My styles',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        for (final u in _z.userStyles)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _styleButton(
+                u.name,
+                active: s.user && s.base == u.name,
+                modified: s.modified,
+                onPressed: busy ? null : () => _z.applyUserStyle(u),
+              ),
+              const SizedBox(width: 2),
+              DropDownButton(
+                title: const Icon(FluentIcons.more, size: 12),
+                trailing: null,
+                disabled: busy,
+                items: [
+                  MenuFlyoutItem(
+                    text: const Text('Rename…'),
+                    onPressed: () => _nameStyle(renaming: u.name),
+                  ),
+                  MenuFlyoutItem(
+                    text: const Text('Delete…'),
+                    onPressed: () => _confirmDeleteStyle(u.name),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        Tooltip(
+          message:
+              'Saves every setting and the style mix under a name, to pick '
+              'again with one click',
+          child: Button(
+            onPressed: busy ? null : () => _nameStyle(),
+            child: const Text('Save as my style…'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Asks for a name and saves the settings as a style ([renaming]: a
+  /// saved style to rename instead).
+  Future<void> _nameStyle({String? renaming}) async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _StyleNameDialog(
+        service: _z,
+        renaming: renaming,
+        initial: renaming ?? (_z.styleState.user ? _z.userStyle : ''),
+      ),
+    );
+    if (name == null || !mounted) return;
+    if (renaming != null) {
+      _z.renameUserStyle(renaming, name);
+    } else {
+      _z.saveUserStyle(name);
+    }
+  }
+
+  Future<void> _confirmDeleteStyle(String name) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: Text('Delete "$name"?'),
+        content: const Text(
+          'This only removes the saved style from My styles. Your current '
+          'settings and your edits stay as they are.',
+        ),
+        actions: [
+          Button(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) _z.deleteUserStyle(name);
+  }
+
   Widget _styleCard(ZaagOptions o) {
     final busy = _z.busy;
+    final s = _z.styleState;
+    // The style the settings come from takes part 1; mixing it in again
+    // would only repeat it.
+    final main = presetNamed(o.style)?.name ?? (s.user ? '' : s.base);
     return _card([
       _label('2. Style'),
       Wrap(
@@ -287,13 +459,19 @@ class _ZaagPageState extends State<ZaagPage> {
           for (final p in zaagPresets)
             Tooltip(
               message: p.help,
-              child: Button(
-                onPressed: busy ? null : () => _z.update(p.apply),
-                child: Text(p.name),
+              child: _styleButton(
+                p.name,
+                active: !s.user && s.base == p.name,
+                modified: s.modified,
+                onPressed: busy ? null : () => _z.applyPreset(p),
               ),
             ),
         ],
       ),
+      const SizedBox(height: 10),
+      _myStyles(s),
+      const SizedBox(height: 8),
+      _styleStatus(s),
       const SizedBox(height: 12),
       const Text(
         'Style mixer: mix in other styles',
@@ -306,10 +484,15 @@ class _ZaagPageState extends State<ZaagPage> {
         children: [
           for (final p in zaagPresets)
             Tooltip(
-              message: p.help,
+              message: p.name == main && !_z.styleMix.contains(p.name)
+                  ? 'Already your main style'
+                  : p.help,
               child: ToggleButton(
                 checked: _z.styleMix.contains(p.name),
-                onChanged: busy ? null : (_) => _z.toggleMix(p.name),
+                onChanged:
+                    busy || (p.name == main && !_z.styleMix.contains(p.name))
+                    ? null
+                    : (_) => _z.toggleMix(p.name),
                 child: Text(
                   _z.styleMix.contains(p.name)
                       ? '${_z.styleMix.indexOf(p.name) + 2}. ${p.name}'
@@ -378,6 +561,22 @@ class _ZaagPageState extends State<ZaagPage> {
                 ),
               ),
             ),
+            _comboRow<TempoRatio>(
+              'Kick ratio',
+              o.ratio,
+              TempoRatio.values,
+              (r) => r.label,
+              busy ? null : (v) => _z.update((o) => o.ratio = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                '3:2 plays three kicks on every two song beats: it can spare '
+                'the song a time-stretch and gives a triplet feel. Best on '
+                'songs with light drums or a swing.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: _check(
@@ -428,6 +627,24 @@ class _ZaagPageState extends State<ZaagPage> {
               KickPattern.values,
               (p) => p.label,
               busy ? null : (v) => _z.update((o) => o.pattern = v),
+            ),
+            _comboRow<Groove>(
+              'Groove',
+              o.groove,
+              Groove.values,
+              (g) => g.label,
+              busy ? null : (v) => _z.update((o) => o.groove = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'How strictly the kicks follow the beat. Every groove keeps '
+                'the 1 of each phrase, plays phrase ends and a drop\'s last '
+                'bar plain, so drops, stops and builds still line up. '
+                'Off-beat grooves work on Straight, Double kick and Rolling '
+                'patterns.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
             ),
             _comboRow<KickTone>(
               'Kick tone',
@@ -640,6 +857,16 @@ class _ZaagPageState extends State<ZaagPage> {
           KickPattern.roll => 'rolling 16th kicks',
           _ => 'bouncing kicks',
         },
+      if (o.groove != Groove.onBeat)
+        switch (o.groove) {
+          Groove.syncopated => 'syncopated kicks',
+          Groove.broken => 'broken kicks',
+          _ => '3-over-4 kicks',
+        },
+      if (o.ratio != TempoRatio.classic)
+        o.ratio == TempoRatio.related
+            ? 'kicks at 3:2 when it fits'
+            : 'kicks at 3:2',
       if (o.followChords) 'kick follows the chords',
       if (o.variety != KickVariety.one) 'kick switching',
       if (o.fills != Fills.off) 'fills',
@@ -652,7 +879,8 @@ class _ZaagPageState extends State<ZaagPage> {
           _ => 'tape-stop ending',
         },
     ];
-    return '${o.targetBpm.round()} BPM, $speed, $amount'
+    return '${styleDisplay(_z.styleState)}: '
+        '${o.targetBpm.round()} BPM, $speed, $amount'
         '${extras.isEmpty ? '' : ', ${extras.join(', ')}'}.';
   }
 
@@ -702,7 +930,7 @@ class _ZaagPageState extends State<ZaagPage> {
         const Padding(
           padding: EdgeInsets.only(top: 8),
           child: Text(
-            'Choose your kick folder first.',
+            'Add kicks first (Add sounds…) or turn on the built-in kicks.',
             style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
           ),
         ),
@@ -712,16 +940,37 @@ class _ZaagPageState extends State<ZaagPage> {
           children: [
             Expanded(child: ProgressBar(value: _z.progress * 100)),
             const SizedBox(width: 10),
-            Text(
-              '${_z.step}…',
-              style: const TextStyle(
-                fontSize: 12,
-                color: AppColors.subtitleText,
+            Flexible(
+              child: Text(
+                '${_z.step}…',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Tooltip(
+              message:
+                  'Stops making this edit; nothing is saved (a remake keeps '
+                  'the earlier file as it was)',
+              child: Button(
+                onPressed: _z.canCancel ? _z.cancel : null,
+                child: const Text('Cancel'),
               ),
             ),
           ],
         ),
       ],
+      if (!busy && _z.step == 'Cancelled' && _z.error == null)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text(
+            'Cancelled: nothing was saved.',
+            style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+        ),
       if (_z.error != null) ...[
         const SizedBox(height: 12),
         InfoBar(
@@ -735,7 +984,7 @@ class _ZaagPageState extends State<ZaagPage> {
   }
 
   Widget _result(ZaagResult r) {
-    final name = r.output.split(r'\').last;
+    final name = r.output.split(RegExp(r'[\\/]')).last;
     final speed = r.speed == 1
         ? 'kept its speed'
         : '${r.speed.toStringAsFixed(2)}× ${r.speed > 1 ? 'faster' : 'slower'}';
@@ -751,16 +1000,22 @@ class _ZaagPageState extends State<ZaagPage> {
         : 'tuned ${r.kickSemitones > 0 ? '+' : ''}'
               '${r.kickSemitones.toStringAsFixed(r.kickSemitones == r.kickSemitones.roundToDouble() ? 0 : 1)} semitones';
     final lines = [
+      if (r.style.isNotEmpty) 'Style: ${r.style}',
       'Song: ${r.songBpm.toStringAsFixed(1)} BPM in ${r.key}'
           '${r.steadyTempo ? '' : ' (live tempo, kicks follow it)'}, $speed$pitch.',
       'Kicks: ${r.kickBpm.round()} BPM'
-          '${r.kicksPerBeat == 2 ? ' (two per song beat, half-time feel)' : ''}, '
+          '${r.perBar == 6
+              ? ' (three kicks per two song beats)'
+              : r.kicksPerBeat == 2
+              ? ' (two per song beat, half-time feel)'
+              : ''}, '
           '${r.kickTimes.length} hits in ${r.sections} '
           'part${r.sections == 1 ? '' : 's'}'
           '${r.drops > 0 ? ', ${r.drops} drop${r.drops == 1 ? '' : 's'} with a roll' : ''}.',
       'Kick${r.kickName.contains(' / ') ? 's' : ''}: ${r.kickName}, $st'
           '${r.kickNotes > 1 ? ', playing ${r.kickNotes} notes with the chords' : ''}.',
     ];
+    final warnings = analysisWarnings(r);
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -833,9 +1088,186 @@ class _ZaagPageState extends State<ZaagPage> {
                 ),
             ],
           ),
+          // The likeliest problem in plain sight; all of them in the panel.
+          if (warnings.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _warning(warnings.first),
+          ],
+          const SizedBox(height: 10),
+          _heard(r, warnings),
         ],
       ),
     );
+  }
+
+  Widget _warning(String text) => InfoBar(
+    title: const Text('Check this'),
+    content: Text(text),
+    severity: InfoBarSeverity.warning,
+    isLong: true,
+  );
+
+  /// "What Zaagify heard": the tempo, key, bass, speed and kicks it found
+  /// and chose, why, what may be off, and a fix for a wrong tempo.
+  Widget _heard(ZaagResult r, List<String> warnings) {
+    final a = r.analysis == null ? null : Analysis.fromJson(r.analysis!);
+    final hint = _z.bpmHints[r.input];
+    final lock = r.beatLock > 0
+        ? ', the beat sits on the song\'s hits ${(r.beatLock * 100).round()}% '
+              'of the time'
+        : '';
+    final keyText = r.songKey.isEmpty || r.songKey == r.key
+        ? r.key
+        : '${r.songKey} (the song) → ${r.key} (played)';
+    final bass = a == null || a.bassHz <= 0
+        ? 'no clear bass found'
+        : '${a.bassHz.round()} Hz, '
+              '${a.bassClarity >= looseBassThreshold ? 'a clear bassline' : 'muddy or busy'}';
+    final rows = [
+      (
+        'Tempo',
+        '${r.songBpm.toStringAsFixed(1)} BPM'
+            '${hint != null ? ' (your tempo fix)' : ''}'
+            '${r.steadyTempo ? '' : ', drifting (live)'}$lock',
+      ),
+      (
+        'Key',
+        '$keyText${a != null && a.key.confidence < 0.5 ? ' (unsure)' : ''}',
+      ),
+      ('Bass', bass),
+      (
+        'Speed',
+        '${r.speed.toStringAsFixed(2)}×'
+            '${needsAtempo(r.atempo) ? ', time-stretch ${r.atempo.toStringAsFixed(2)}×' : ''}'
+            '${r.songSemitones.abs() >= 0.05 ? ', ${r.songSemitones > 0 ? '+' : ''}${r.songSemitones.toStringAsFixed(1)} semitones' : ''}',
+      ),
+      ('Kicks', '${r.kickBpm.round()} BPM, ${r.ratioLabel}'),
+    ];
+    const small = TextStyle(fontSize: 12, color: AppColors.subtitleText);
+    const fixTip =
+        'Finds the beat again near this tempo and makes the edit again '
+        '(your changes in the editor are reset)';
+    final busy = _z.busy;
+    final half = r.songBpm / 2, twice = r.songBpm * 2;
+    return Expander(
+      header: const Text('What Zaagify heard'),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (label, value) in rows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 60,
+                    child: Text(label, style: const TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(value, style: small)),
+                ],
+              ),
+            ),
+          const SizedBox(height: 6),
+          for (final l in explainTempo(r))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(l, style: small),
+            ),
+          for (final w in warnings)
+            Padding(padding: const EdgeInsets.only(top: 6), child: _warning(w)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text('Wrong tempo?', style: TextStyle(fontSize: 12)),
+              if (half >= 40)
+                Tooltip(
+                  message: fixTip,
+                  child: Button(
+                    onPressed: busy ? null : () => _z.retempo(r.input, half),
+                    child: Text('Half (${half.round()})'),
+                  ),
+                ),
+              if (twice <= 300)
+                Tooltip(
+                  message: fixTip,
+                  child: Button(
+                    onPressed: busy ? null : () => _z.retempo(r.input, twice),
+                    child: Text('Double (${twice.round()})'),
+                  ),
+                ),
+              Tooltip(
+                message: fixTip,
+                child: Button(
+                  onPressed: busy ? null : () => _setTempo(r),
+                  child: const Text('Set…'),
+                ),
+              ),
+              if (hint != null)
+                Tooltip(
+                  message:
+                      'Lets the beat finder choose the tempo again and makes '
+                      'the edit again (your changes in the editor are reset)',
+                  child: HyperlinkButton(
+                    onPressed: busy ? null : () => _z.retempo(r.input, null),
+                    child: const Text('Clear tempo fix'),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Asks for the song's real tempo (60-220 BPM) and makes it again.
+  Future<void> _setTempo(ZaagResult r) async {
+    var bpm = r.songBpm.round().clamp(60, 220);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: const Text('The song\'s tempo'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Beats per minute, 60 to 220. The beat is found again near this '
+              'tempo and the edit is made again; your changes in the editor '
+              'are reset.',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            NumberBox<int>(
+              value: bpm,
+              min: 60,
+              max: 220,
+              mode: SpinButtonPlacementMode.inline,
+              onChanged: (v) {
+                if (v != null) bpm = v;
+              },
+            ),
+          ],
+        ),
+        actions: [
+          Button(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Make it again'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await _z.retempo(r.input, bpm.clamp(60, 220).toDouble());
+    }
   }
 
   // ---------------------------------------------------------------- bits
@@ -953,4 +1385,83 @@ class _ZaagPageState extends State<ZaagPage> {
       children: children,
     ),
   );
+}
+
+/// Asks for a saved style's name (new, or [renaming] one); pops with the
+/// name, or nothing on Cancel. The name is checked as it is typed.
+class _StyleNameDialog extends StatefulWidget {
+  final ZaagService service;
+  final String? renaming;
+  final String initial;
+  const _StyleNameDialog({
+    required this.service,
+    required this.renaming,
+    required this.initial,
+  });
+
+  @override
+  State<_StyleNameDialog> createState() => _StyleNameDialogState();
+}
+
+class _StyleNameDialogState extends State<_StyleNameDialog> {
+  // Owned here, so it lives as long as the dialog (its closing animation
+  // included).
+  late final _text = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final z = widget.service;
+    final renaming = widget.renaming;
+    final name = _text.text.trim();
+    final error = z.userStyleNameError(name, renaming: renaming);
+    final replaces =
+        renaming == null &&
+        error == null &&
+        z.userStyles.any((u) => u.name.toLowerCase() == name.toLowerCase());
+    void done() {
+      if (error == null) Navigator.pop(context, name);
+    }
+
+    return ContentDialog(
+      title: Text(renaming == null ? 'Save as my style' : 'Rename'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextBox(
+            controller: _text,
+            autofocus: true,
+            maxLength: 40,
+            placeholder: 'Name (1 to 40 characters)',
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => done(),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            name.isEmpty
+                ? ' '
+                : error ??
+                      (replaces ? 'Replaces your style of that name.' : ' '),
+            style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+        ],
+      ),
+      actions: [
+        Button(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: error == null ? done : null,
+          child: Text(renaming == null ? 'Save' : 'Rename'),
+        ),
+      ],
+    );
+  }
 }
