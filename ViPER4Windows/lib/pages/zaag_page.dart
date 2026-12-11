@@ -456,6 +456,22 @@ class _ZaagPageState extends State<ZaagPage> {
                 ),
               ),
             ),
+            _comboRow<TempoRatio>(
+              'Kick ratio',
+              o.ratio,
+              TempoRatio.values,
+              (r) => r.label,
+              busy ? null : (v) => _z.update((o) => o.ratio = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                '3:2 plays three kicks on every two song beats: it can spare '
+                'the song a time-stretch and gives a triplet feel. Best on '
+                'songs with light drums or a swing.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: _check(
@@ -506,6 +522,24 @@ class _ZaagPageState extends State<ZaagPage> {
               KickPattern.values,
               (p) => p.label,
               busy ? null : (v) => _z.update((o) => o.pattern = v),
+            ),
+            _comboRow<Groove>(
+              'Groove',
+              o.groove,
+              Groove.values,
+              (g) => g.label,
+              busy ? null : (v) => _z.update((o) => o.groove = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'How strictly the kicks follow the beat. Every groove keeps '
+                'the 1 of each phrase, plays phrase ends and a drop\'s last '
+                'bar plain, so drops, stops and builds still line up. '
+                'Off-beat grooves work on Straight, Double kick and Rolling '
+                'patterns.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
             ),
             _comboRow<KickTone>(
               'Kick tone',
@@ -718,6 +752,16 @@ class _ZaagPageState extends State<ZaagPage> {
           KickPattern.roll => 'rolling 16th kicks',
           _ => 'bouncing kicks',
         },
+      if (o.groove != Groove.onBeat)
+        switch (o.groove) {
+          Groove.syncopated => 'syncopated kicks',
+          Groove.broken => 'broken kicks',
+          _ => '3-over-4 kicks',
+        },
+      if (o.ratio != TempoRatio.classic)
+        o.ratio == TempoRatio.related
+            ? 'kicks at 3:2 when it fits'
+            : 'kicks at 3:2',
       if (o.followChords) 'kick follows the chords',
       if (o.variety != KickVariety.one) 'kick switching',
       if (o.fills != Fills.off) 'fills',
@@ -834,7 +878,11 @@ class _ZaagPageState extends State<ZaagPage> {
       'Song: ${r.songBpm.toStringAsFixed(1)} BPM in ${r.key}'
           '${r.steadyTempo ? '' : ' (live tempo, kicks follow it)'}, $speed$pitch.',
       'Kicks: ${r.kickBpm.round()} BPM'
-          '${r.kicksPerBeat == 2 ? ' (two per song beat, half-time feel)' : ''}, '
+          '${r.perBar == 6
+              ? ' (three kicks per two song beats)'
+              : r.kicksPerBeat == 2
+              ? ' (two per song beat, half-time feel)'
+              : ''}, '
           '${r.kickTimes.length} hits in ${r.sections} '
           'part${r.sections == 1 ? '' : 's'}'
           '${r.drops > 0 ? ', ${r.drops} drop${r.drops == 1 ? '' : 's'} with a roll' : ''}.',
