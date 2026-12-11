@@ -710,7 +710,7 @@ TempoPlan chooseTempo(
   return null;
 }
 
-// "Sped up" mode: the pitch moves with the speed, so there is no
+/// "Sped up" mode: the pitch moves with the speed, so there is no
 /// time-stretch to weigh; the plan goes straight to the target, but never
 /// more than [maxPitchUp] semitones up. Past that, the kick tempo comes
 /// down (within the range, if it can) or, in auto, the kicks go two per
@@ -1326,7 +1326,20 @@ class StructureShape {
   }
 
   // 4. Long kick runs get breaks: as evenly as possible, on the quietest
-  //    blocks near the even split.
+  //    blocks near the even split, and where the song itself changes: a
+  //    break that starts where the song falls back, or ends where it
+  //    lifts (the drop comes in with it), is worth a little. Only clear
+  //    steps (2 score units and up) count, so flat songs arrange as
+  //    before.
+  double lift(int k) =>
+      0 < k && k < n ? (score[k] - score[k - 1]).clamp(0.0, 6.0) : 0.0;
+  double fall(int k) =>
+      0 < k && k < n ? (score[k - 1] - score[k]).clamp(0.0, 6.0) : 0.0;
+  double changeBonus(int c, int bl) {
+    final up = lift(c + bl), down = fall(c);
+    return (up >= 2 ? 0.25 * up : 0.0) + (down >= 2 ? 0.15 * down : 0.0);
+  }
+
   var i = 0;
   while (i < n) {
     if (!on[i]) {
@@ -1371,7 +1384,9 @@ class StructureShape {
             sum += score[k];
           }
           final cost =
-              (sum / bl * 2).round() / 2 + 1.5 * (c - (start + d)).abs() / 2;
+              (sum / bl * 2).round() / 2 +
+              1.5 * (c - (start + d)).abs() / 2 -
+              changeBonus(c, bl);
           if (bestCost == null || cost <= bestCost) {
             bestCost = cost;
             best = c;
