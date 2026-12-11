@@ -601,6 +601,35 @@ void main() {
       c.dispose();
     });
 
+    test('a new idea for a drop', () {
+      final c = ZaagEditorController(z);
+      final d1 = c.parts.firstWhere((p) => p.kicks);
+      c.selectPartAt(d1.from);
+      final flashes = c.flashId;
+      c.rerollSelection();
+      final r1 = c.shownRun.reroll;
+      expect(r1, greaterThan(0));
+      for (var i = d1.from; i < d1.to; i++) {
+        expect(c.edits.parts[i]!.reroll, r1, reason: 'block $i');
+      }
+      expect(c.edits.parts.keys.every((i) => i >= d1.from && i < d1.to), isTrue);
+      expect(c.flashId, flashes + 1);
+      expect(c.flash, {for (var i = d1.from; i < d1.to; i++) i});
+      expect(c.status, 'Drop 1: new riffs and fills. Remake to hear them.');
+      expect(c.unheard, d1.to - d1.from);
+      c.rerollSelection();
+      expect(c.shownRun.reroll, greaterThan(r1));
+      c.undo();
+      expect(c.shownRun.reroll, r1);
+      c.resetReroll();
+      expect(c.edits.isEmpty, isTrue);
+      // Breaks have no riffs.
+      c.selectPartAt(0);
+      c.rerollSelection();
+      expect(c.edits.isEmpty, isTrue);
+      c.dispose();
+    });
+
     test('a drop that grows or splits keeps its sound', () {
       final c = ZaagEditorController(z);
       final d1 = c.parts.firstWhere((p) => p.kicks);

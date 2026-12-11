@@ -295,6 +295,22 @@ void main() {
       await t.tap(find.text(BuildStyle.long.label).last);
       await t.pumpAndSettle();
       expect(runEdit(z.edits, drop, p.to).build, BuildStyle.long);
+
+      // R: a new idea for the drop; Ctrl+R remakes instead.
+      expect(find.text('Back to the first idea'), findsNothing);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await t.pump();
+      final r1 = runEdit(z.edits, drop, p.to).reroll;
+      expect(r1, greaterThan(0));
+      expect(find.text('Back to the first idea'), findsOneWidget);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pump();
+      expect(runEdit(z.edits, drop, p.to).reroll, r1);
+      await t.tap(find.text('New idea for this part'));
+      await t.pump();
+      expect(runEdit(z.edits, drop, p.to).reroll, greaterThan(r1));
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));

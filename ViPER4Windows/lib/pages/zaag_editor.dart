@@ -314,6 +314,8 @@ class _ZaagEditorState extends State<ZaagEditor>
       run(() => c.setKicks(true));
     } else if (k == LogicalKeyboardKey.keyN) {
       run(() => c.setKicks(false));
+    } else if (k == LogicalKeyboardKey.keyR) {
+      c.rerollSelection();
     } else if (k == LogicalKeyboardKey.equal ||
         k == LogicalKeyboardKey.add ||
         k == LogicalKeyboardKey.numpadAdd) {
@@ -1070,6 +1072,41 @@ class _ZaagEditorState extends State<ZaagEditor>
                 : c.resetPartSound,
             child: const Text('Reset sound', style: TextStyle(fontSize: 11)),
           ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Tooltip(
+            message: 'Other riffs and fills for this drop, same style (R)',
+            child: Button(
+              onPressed: c.rerollSelection,
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(FluentIcons.sync, size: 12),
+                  SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'New idea for this part',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (run.reroll != 0)
+            HyperlinkButton(
+              onPressed: c.resetReroll,
+              child: const Text(
+                'Back to the first idea',
+                style: TextStyle(fontSize: 11),
+              ),
+            ),
         ],
       ),
     ];

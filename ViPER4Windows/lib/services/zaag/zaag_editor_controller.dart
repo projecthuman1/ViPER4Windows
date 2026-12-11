@@ -388,6 +388,35 @@ class ZaagEditorController extends ChangeNotifier {
     ),
   );
 
+  // -------------------------------------------------------------- new idea
+
+  final _random = math.Random();
+
+  /// New dice for the riffs and fills of the selected drops (the rest of
+  /// the song keeps its own). Each drop gets a new number, never one it
+  /// had just before.
+  void rerollSelection() {
+    final runs = _selRuns;
+    if (runs.isEmpty) return;
+    _perRunOf(
+      runs,
+      (b, r) => b.copyWith(reroll: r.reroll + 1 + _random.nextInt(9998)),
+    );
+    flash = {
+      for (final p in runs)
+        for (var i = p.from; i < p.to; i++) i,
+    };
+    flashId++;
+    _say(
+      '${runs.map((p) => p.label).join(', ')}: new riffs and fills. '
+      'Remake to hear them.',
+    );
+    notifyListeners();
+  }
+
+  /// The selected drops play the take's own riffs and fills again.
+  void resetReroll() => _perRun((b, _) => b.copyWith(reroll: 0));
+
   // ---------------------------------------------------------------- builds
 
   /// The kick part the selection starts in, when something comes before it
