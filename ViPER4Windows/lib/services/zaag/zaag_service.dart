@@ -120,9 +120,11 @@ class ZaagResult {
   final int perBar;
 
   /// The style as the app shows it (for example 'Terror (modified)'), and
-  /// the style's tag in the file name ('' = none).
-  final String style;
-  final String tag;
+  /// the style's tag in the file name ('' = none). Renaming the saved
+  /// style it was made with renames them too (see
+  /// [ZaagService.renameUserStyle]).
+  String style;
+  String tag;
 
   /// The song's own key, before any pitch shift ([key] is the one the
   /// kicks play in).
@@ -131,7 +133,7 @@ class ZaagResult {
   /// The tempo the user said the song has (a fix for a wrong reading), or
   /// null.
   final double? bpmHint;
-  const ZaagResult({
+  ZaagResult({
     required this.output,
     required this.songBpm,
     required this.kickBpm,
@@ -458,8 +460,32 @@ String speedFilter(double speed, [double semitones = 0]) {
   return parts.isEmpty ? 'anull' : parts.join(',');
 }
 
+/// Puts the finished `[output].part.mp3` in [output]'s place in one step: a
+/// rename replaces an existing file, so there is never a moment with
+/// neither the earlier edit nor the new one. A file that a music player
+/// holds can't be replaced: the part is deleted and the earlier file stays.
+void replaceWithPart(String output) {
+  final tmp = File('$output.part.mp3');
+  try {
+    tmp.renameSync(output);
+  } on FileSystemException {
+    try {
+      tmp.deleteSync();
+    } on FileSystemException {
+      // left behind; harmless
+    }
+    throw StateError(
+      'Could not replace the edit: close it in your music player and try '
+      'again.',
+    );
+  }
+}
+
 /// The whole job. [kicks] holds one kick, or several for "Auto" (the one
-/// that needs the least re-tuning for the song is used).
+/// that needs the least re-tuning for the song is used). The edit is saved
+/// to `[output].part.mp3` first; [replaceOutput] false leaves it there for
+/// the caller to put in place with [replaceWithPart] (so a cancel can't land
+/// after the file changed).
 Future<ZaagResult> runZaagify({
   required String ffmpeg,
   required String input,
@@ -475,6 +501,7 @@ Future<ZaagResult> runZaagify({
   String styleLabel = '',
   String tag = '',
   PidReport? onPid,
+  bool replaceOutput = true,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -677,21 +704,7 @@ Future<ZaagResult> runZaagify({
     }
     await save();
   }
-  try {
-    final out = File(output);
-    if (out.existsSync()) out.deleteSync();
-    File(tmp).renameSync(output);
-  } on FileSystemException {
-    try {
-      File(tmp).deleteSync();
-    } on FileSystemException {
-      // left behind; harmless
-    }
-    throw StateError(
-      'Could not replace the edit: close it in your music player and try '
-      'again.',
-    );
-  }
+  if (replaceOutput) replaceWithPart(output);
   // Output loudness for the editor's waveform.
   final envelope = loudnessDb(
     music,
@@ -751,8 +764,11 @@ Future<ZaagResult> runZaagify({
 /// which can't be sent. Only plain values cross over, both ways: progress
 /// comes back as [step, fraction] lists on [progress], the result as a
 /// plain map (see [zaagResultToMap]). [onStart] gets the isolate (to kill
-/// it on cancel), [onPid] the ffmpeg processes it runs. A failure comes
-/// back as a [ZaagJobError].
+/// it if it does not stop), [onControl] a port to send 'cancel' to (the job
+/// then stops its ffmpeg processes, also one still starting, and ends),
+/// [onPid] the ffmpeg processes it runs. The edit is left at
+/// `[output].part.mp3`: the caller puts it in place ([replaceWithPart]). A
+/// failure comes back as a [ZaagJobError].
 Future<ZaagResult> runZaagifyInBackground({
   required String ffmpeg,
   required String input,
@@ -767,6 +783,7 @@ Future<ZaagResult> runZaagifyInBackground({
   String styleLabel = '',
   String tag = '',
   void Function(Isolate job)? onStart,
+  void Function(SendPort control)? onControl,
   PidReport? onPid,
 }) async {
   final args = <String, Object?>{
@@ -803,6 +820,8 @@ Future<ZaagResult> runZaagifyInBackground({
           progress.send([m[1], m[2]]);
         case 'pid':
           onPid?.call(m[1] as int, m[2] as bool);
+        case 'control':
+          onControl?.call(m[1] as SendPort);
         case 'done':
           done.complete(zaagResultFromMap(m[1] as Map));
         case 'error':
@@ -836,6 +855,26 @@ Future<ZaagResult> runZaagifyInBackground({
 Future<void> _zaagJob(List<Object?> message) async {
   final send = message[0] as SendPort;
   final a = message[1] as Map;
+  // A cancel stops the ffmpeg processes running now, and one that is still
+  // starting as soon as it has started; the job then fails and ends. (A
+  // process is only known once Process.start is back, so killing the
+  // isolate outright could miss one.)
+  var stop = false;
+  final live = <int>{};
+  void kill(int pid) {
+    try {
+      Process.killPid(pid);
+    } catch (_) {
+      // already gone
+    }
+  }
+
+  final control = ReceivePort();
+  control.listen((_) {
+    stop = true;
+    live.forEach(kill);
+  });
+  send.send(['control', control.sendPort]);
   final ZaagResult r;
   try {
     r = await runZaagify(
@@ -854,12 +893,28 @@ Future<void> _zaagJob(List<Object?> message) async {
       bpmHint: a['bpmHint'] as double?,
       styleLabel: a['styleLabel'] as String,
       tag: a['tag'] as String,
-      onPid: (pid, running) => send.send(['pid', pid, running]),
+      onPid: (pid, running) {
+        if (running) {
+          live.add(pid);
+        } else {
+          live.remove(pid);
+        }
+        if (stop) {
+          // Started after the cancel came, or stopped by it.
+          if (running) kill(pid);
+          live.remove(pid);
+          throw const ZaagJobError('Cancelled');
+        }
+        send.send(['pid', pid, running]);
+      },
+      replaceOutput: false,
     );
   } catch (e) {
-    send.send(['error', friendlyError(e), '$e']);
-    return;
+    control.close();
+    // Ends at once: a stopped process's pipes can't keep it running.
+    Isolate.exit(send, ['error', friendlyError(e), '$e']);
   }
+  control.close();
   Isolate.exit(send, ['done', zaagResultToMap(r)]);
 }
 
@@ -1212,11 +1267,20 @@ class ZaagService extends ChangeNotifier {
 
   /// Fixes [song]'s tempo (null: back to the beat finder's own) and makes
   /// the edit again. The editor's changes are reset: they were made on the
-  /// old beat grid.
+  /// old beat grid. The fix is kept only when that edit is made: a
+  /// cancelled or failed job leaves the tempo fixes as they were.
   Future<void> retempo(String song, double? bpm) async {
     if (busy) return;
+    final hints = Map.of(bpmHints);
+    final before = result;
     setBpmHint(song, bpm);
     await zaagify(song);
+    final r = result;
+    if (r == null || identical(r, before) || error != null) {
+      bpmHints = hints;
+      save();
+      notifyListeners();
+    }
   }
 
   void update(void Function(ZaagOptions o) fn) {
@@ -1490,8 +1554,19 @@ class ZaagService extends ChangeNotifier {
     if (u == null) return 'That style is gone.';
     final error = userStyleNameError(to, renaming: u.name);
     if (error != null) return error;
+    final oldTag = styleTag(styleState);
     if (userStyle == u.name) userStyle = to.trim();
     u.name = to.trim();
+    // The edit made with this style keeps it under its new name, so a
+    // remake still goes over the same file (only a changed style makes a
+    // new one). Changed in place: the editor keeps its state.
+    final r = result;
+    if (r != null && u.name == userStyle && r.tag == oldTag) {
+      final s = styleState;
+      r
+        ..tag = styleTag(s)
+        ..style = styleDisplay(s);
+    }
     save();
     notifyListeners();
     return null;
@@ -1587,39 +1662,75 @@ class ZaagService extends ChangeNotifier {
   /// A one-off note after a remake (e.g. it was saved as a new file).
   String? remakeNote;
 
-  // The running job, so it can be cancelled: its isolate, the ffmpeg
-  // processes it has running, and when it is over.
+  // The running job, so it can be cancelled: its isolate, the port that
+  // asks it to stop, the ffmpeg processes it has running, and when it is
+  // over. [_saved]: the edit is in place, too late to cancel.
   Isolate? _job;
+  SendPort? _control;
+  Timer? _stopTimer;
+  bool _stopNow = false;
   final _pids = <int>{};
   bool _cancelled = false;
+  bool _saved = false;
   Completer<void>? _jobDone;
+
+  /// How long a cancelled job may take to stop by itself (it sees the
+  /// cancel when it next waits for ffmpeg) before it is stopped outright.
+  static const _stopAfter = Duration(seconds: 1);
+
+  static void _killPid(int pid) {
+    try {
+      Process.killPid(pid);
+    } catch (_) {
+      // already gone
+    }
+  }
 
   /// Stops the running job: the background work and its ffmpeg processes
   /// end, the half-saved file is deleted, and nothing else changes (a
   /// remake leaves the earlier file as it was: it is only replaced once
-  /// the new one is complete). Returns when the job is over.
+  /// the new one is complete, and then the job can't be cancelled any
+  /// more). Returns when the job is over.
   Future<void> cancel() async {
     if (!busy) return;
-    if (!_cancelled) {
+    if (!_cancelled && !_saved) {
       _cancelled = true;
       step = 'Cancelling';
       notifyListeners();
-      _job?.kill(priority: Isolate.immediate);
+      // The job stops its own processes (also one still starting) and
+      // ends; one busy working out the mix is stopped outright after a
+      // moment.
+      _control?.send('cancel');
+      _stopTimer = Timer(_stopAfter, () {
+        _stopNow = true;
+        _job?.kill(priority: Isolate.immediate);
+      });
       // Only processes this job started and that are still running (an
       // ended one's id may already belong to another program).
-      for (final pid in _pids) {
-        try {
-          Process.killPid(pid);
-        } catch (_) {
-          // already gone
-        }
-      }
+      _pids.forEach(_killPid);
       _pids.clear();
     }
     await _jobDone?.future;
   }
 
-  bool get canCancel => busy && !_cancelled;
+  bool get canCancel => busy && !_cancelled && !_saved;
+
+  /// An ffmpeg process of the job started ([running]) or ended. One whose
+  /// start is reported after a cancel (the message was on its way) is
+  /// stopped too.
+  void _onJobPid(int pid, bool running) {
+    if (!running) {
+      _pids.remove(pid);
+    } else if (_cancelled) {
+      _killPid(pid);
+    } else {
+      _pids.add(pid);
+    }
+  }
+
+  /// [_onJobPid], for tests: a process report from the running job.
+  @visibleForTesting
+  void reportJobPid(int pid, bool running) => _onJobPid(pid, running);
 
   /// Deletes what a cancelled job left of [output] (ffmpeg may hold it a
   /// moment longer after it was stopped).
@@ -1683,7 +1794,10 @@ class ZaagService extends ChangeNotifier {
       return;
     }
     _cancelled = false;
+    _saved = false;
+    _stopNow = false;
     _job = null;
+    _control = null;
     _pids.clear();
     final jobDone = _jobDone = Completer<void>();
     busy = true;
@@ -1727,7 +1841,7 @@ class ZaagService extends ChangeNotifier {
       if (!File(ffmpeg).existsSync()) {
         throw StateError('ffmpeg is missing (reinstall ViPER4Windows).');
       }
-      result = await runZaagifyInBackground(
+      final made = await runZaagifyInBackground(
         ffmpeg: ffmpeg,
         input: input,
         output: out,
@@ -1742,12 +1856,23 @@ class ZaagService extends ChangeNotifier {
         bpmHint: bpmHints[input],
         onStart: (job) {
           _job = job;
-          // Cancelled while it was starting.
-          if (_cancelled) job.kill(priority: Isolate.immediate);
+          // Cancelled while it was starting, and it did not stop in time.
+          if (_stopNow) job.kill(priority: Isolate.immediate);
         },
-        onPid: (pid, running) => running ? _pids.add(pid) : _pids.remove(pid),
+        onControl: (control) {
+          _control = control;
+          // Cancelled while it was starting.
+          if (_cancelled) control.send('cancel');
+        },
+        onPid: _onJobPid,
       );
-      final r = result!;
+      // The last moment a cancel counts: nothing awaits from here until
+      // the edit is in place (a cancel that came first leaves the file as
+      // it was; one that comes after is too late).
+      if (_cancelled) throw const ZaagJobError('Cancelled');
+      replaceWithPart(out);
+      _saved = true;
+      final r = result = made;
       if (r.editsIgnored) {
         edits = null;
         editsNote =
@@ -1784,9 +1909,13 @@ class ZaagService extends ChangeNotifier {
       if (_cancelled) await _removePart(out);
       busy = false;
       remaking = false;
+      _stopTimer?.cancel();
+      _stopTimer = null;
       _job = null;
+      _control = null;
       _pids.clear();
       _cancelled = false;
+      _saved = false;
       notifyListeners();
       jobDone.complete();
     }
