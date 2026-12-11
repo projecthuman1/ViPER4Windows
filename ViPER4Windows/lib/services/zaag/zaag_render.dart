@@ -995,6 +995,62 @@ double kickSubRatioDb(Float32List stereo, int sr) {
   return sub - full;
 }
 
+/// A kick's tonal top: the strongest partial from 150 Hz to 4 kHz over its
+/// first 0.3 s (the mid channel), as semitones above the tail note [kickPc]
+/// (mod 12) and its level against the kick's strongest bin from 25 Hz, dB.
+({double interval, double db}) kickTop(Float32List stereo, int sr, int kickPc) {
+  const n = 16384;
+  final re = Float64List(n), im = Float64List(n);
+  final frames = stereo.length ~/ 2;
+  final len = math.min(n, (0.3 * sr).round());
+  for (var i = 0; i < len && i < frames; i++) {
+    final v = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
+    re[i] = v * (0.5 - 0.5 * math.cos(2 * math.pi * i / len));
+  }
+  Fft(n).run(re, im);
+  final m = Float64List(n ~/ 2);
+  for (var k = 0; k < n ~/ 2; k++) {
+    m[k] = math.sqrt(re[k] * re[k] + im[k] * im[k]);
+  }
+  final bin = sr / n;
+  final hi = math.min(n ~/ 2 - 2, (4000 / bin).ceil());
+  var mx = 0.0;
+  for (var k = (25 / bin).floor(); k < hi; k++) {
+    mx = math.max(mx, m[k]);
+  }
+  final lo = (150 / bin).floor() + 1;
+  var bk = lo;
+  for (var k = lo; k < hi; k++) {
+    if (m[k] > m[bk]) bk = k;
+  }
+  if (mx <= 0 || m[bk] <= 0) return (interval: 0, db: -120);
+  // Parabolic interpolation on the log magnitudes: the bins are 2.7 Hz
+  // apart, a third of a semitone near 150 Hz.
+  final a = math.log(m[bk - 1] + 1e-12),
+      c = math.log(m[bk] + 1e-12),
+      d = math.log(m[bk + 1] + 1e-12);
+  final den = a - 2 * c + d;
+  final delta = den < 0 ? 0.5 * (a - d) / den : 0.0;
+  final midi = 12 * math.log((bk + delta) * bin / 440) / math.ln2 + 69;
+  return (
+    interval: ((midi - kickPc) % 12 + 12) % 12,
+    db: 20 * math.log(m[bk] / mx) / math.ln10,
+  );
+}
+
+/// Whether a kick's tonal top rubs against the note it plays, on every
+/// chord: within 12 dB of its body and a semitone, tritone or major 7th
+/// above the tail (the intervals [planKicks] keeps build kicks off).
+/// Re-tuning moves top and tail together, so no note fixes it. 12 dB, not
+/// less: a tritone top about 11 dB down (Slow Kick 07 and 08) still sounds
+/// as a second note against every chord.
+bool kickTopRubs(Float32List stereo, int sr, int? kickPc) {
+  if (kickPc == null || stereo.length < 2 * (0.05 * sr).round()) return false;
+  final t = kickTop(stereo, sr, kickPc);
+  final r = t.interval.round() % 12;
+  return t.db >= -12 && (r == 1 || r == 6 || r == 11);
+}
+
 /// Semitones to move a kick in [kickPc] to the song root, in -6..+5.
 int tuneSemitones(int kickPc, int songRoot) =>
     ((songRoot - kickPc + 6) % 12 + 12) % 12 - 6;
