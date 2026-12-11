@@ -467,11 +467,15 @@ void main() {
         closeTo(a.barStart(8), 1e-9),
         closeTo(a.barStart(32), 1e-9),
       ]);
-      // Straight kicks on every beat inside the drops.
+      // Straight kicks on every beat inside the drops (bar 15, the end of
+      // the first phrase, may play a fill).
       final inDrop = plan.hits.where(
-        (h) => h.t >= a.barStart(8) && h.t < a.barStart(24),
+        (h) =>
+            h.t >= a.barStart(8) &&
+            h.t < a.barStart(24) &&
+            (h.t < a.barStart(15) || h.t >= a.barStart(16)),
       );
-      expect(inDrop.length, 64);
+      expect(inDrop.length, 60);
       // No kicks in the quiet parts apart from the rolls (last 2 bars).
       final breakHits = plan.hits.where(
         (h) => h.t >= a.barStart(24) && h.t < a.barStart(32),

@@ -1558,10 +1558,22 @@ List<int>? grooveCell(
   }
 }
 
+/// The dice of the kick part that starts at block [block]: the take's
+/// [base] seed mixed with the block and the editor's [reroll] ("new idea")
+/// count, so a part's riffs and fills never move when another part
+/// changes, and each new idea is a fresh roll of the same rules.
+int runSeed(int base, int block, int reroll) {
+  var x = (base ^ (block * 0x9E3779B1) ^ (reroll * 0x85EBCA6B)) & 0x7fffffff;
+  x = ((x ^ (x >> 16)) * 0x45d9f3b) & 0x7fffffff;
+  x = ((x ^ (x >> 16)) * 0x45d9f3b) & 0x7fffffff;
+  return (x ^ (x >> 16)) & 0x7fffffff;
+}
+
 /// [kicksPerBeat]: kick beats per song beat ([TempoPlan.kickRatio]: 1, 2
 /// or 1.5; kept to whole kick beats per song bar). [styleLib]: the styles
-/// a part may be switched to in the editor, by name (see [presetLibrary]);
-/// not used yet.
+/// a part may be switched to in the editor, by name (see [presetLibrary]).
+/// [edits]: the editor's changes, including each kick part's own style,
+/// pattern, fills, groove, kick level, build and new dice (see [runEdit]).
 ZaagPlan planKicks(
   Analysis a,
   num kicksPerBeat,
@@ -1801,13 +1813,48 @@ ZaagPlan planKicks(
     return n == 0 ? o : mix[n - 1];
   }
 
-  double kOf(int si) =>
-      styleOf(si) == o ? kpb : (styleOf(si).targetBpm / a.bpm >= 1.5 ? 2 : 1);
+  // Each kick part's sound: its style (the mix's turn, or the one picked
+  // for it in the editor, with the editor's pattern, fills and groove on
+  // top), its kick ratio and level, and the editor's run-level changes.
+  // The arrangement, pauses, ending and fake drop stay the main style's.
+  final runs = [
+    for (var si = 0; si < sections.length; si++)
+      () {
+        final sec = sections[si];
+        final first = blockAt(starts, sec.start + 1e-3);
+        final last = blockAt(starts, sec.end - 1e-3);
+        final r = runEdit(e, first, math.max(first, last) + 1);
+        var so = styleOf(si);
+        if (r.style case final name?) {
+          if (name == o.style) {
+            so = o;
+          } else if (styleLib[name] case final lib?) {
+            so = ZaagOptions.fromJson(lib.toJson());
+          }
+        }
+        final own = identical(so, o);
+        if (r.pattern != null || r.fills != null || r.groove != null) {
+          so = ZaagOptions.fromJson(so.toJson())
+            ..pattern = r.pattern ?? so.pattern
+            ..fills = r.fills ?? so.fills
+            ..groove = r.groove ?? so.groove;
+        }
+        return (
+          o: so,
+          // The main style's ratio; another style one or two kicks per beat
+          // by its own kick tempo.
+          k: own ? kpb : (so.targetBpm / a.bpm >= 1.5 ? 2.0 : 1.0),
+          level: math
+              .pow(10, (so.kickDb - o.kickDb + r.kickDb) / 20)
+              .toDouble(),
+          edit: r,
+          first: first,
+        );
+      }(),
+  ];
   // Stops and holes end on the beat but start on a kick beat: at 3:2 a
   // song beat is a kick beat and a half, so they start a little earlier.
   double kickBeats(double songBeats, double k) => (songBeats * k).ceil() / k;
-  double levelOf(int si) =>
-      math.pow(10, (styleOf(si).kickDb - o.kickDb) / 20).toDouble();
 
   // Banks: the main style's kicks first, then one pool per other kick kind
   // the mix uses, in [otherBanks] order.
@@ -1840,11 +1887,19 @@ ZaagPlan planKicks(
       : (barSec >= 1.9 ? 8 : 16);
   final fakeBars = blockSec <= 7 ? 4 : 2;
   double? fakeEnd; // end of the fake drop (its kicks play without low end)
+  final buildKinds = <BuildStyle>[];
+  final baseSeed = seed;
   for (var si = 0; si < sections.length; si++) {
-    final level = levelOf(si);
-    final k = kOf(si);
+    final run = runs[si];
+    final level = run.level;
+    final k = run.k;
     final kb = a.beatSec / k;
-    final o = styleOf(si); // this part's style (shadows the main one)
+    final o = run.o; // this part's style (shadows the main one)
+    final r = run.edit;
+    // Each part rolls its own dice, from its first block (an edit to an
+    // earlier part never moves this one's riffs) and the editor's "new
+    // idea" count.
+    seed = runSeed(baseSeed, run.first, r.reroll);
     // A part whose style plays another kind of kick plays from that pool.
     final pool = poolStart[o.kickKind];
     int mapBank(int b) => pool == null
@@ -1867,6 +1922,19 @@ ZaagPlan planKicks(
         if (l <= lMax && 4 * l * kb <= 0.5 * avail + 1e-6) {
           rollBars = l;
           break;
+        }
+      }
+      // The build picked in the editor: none, a short or long roll, or a
+      // kind (auto: the planner's own, below).
+      final want = r.build;
+      final doBuild = o.builds && want != BuildStyle.none;
+      if (want == BuildStyle.short) rollBars = 2;
+      if (want == BuildStyle.long) {
+        for (final l in const [8, 4]) {
+          if (4 * l * kb <= 0.5 * avail + 1e-6) {
+            rollBars = l;
+            break;
+          }
         }
       }
       final rollBeats = 4.0 * rollBars;
@@ -1892,19 +1960,31 @@ ZaagPlan planKicks(
       final rollStart = math.max(0.0, beatTime(b0 - (rollBeats + gap) / k));
       // Ramps end in the gap's silence, or on the drop kick without one.
       final rampEnd = gapOn ? gapStart : sec.start;
-      if (o.builds) {
+      // The first build comes out of the quiet intro: its kicks fade in
+      // from far away (quiet, low-passed, full-bodied), start with half
+      // notes, and open up and thin out only towards the drop. Later
+      // builds come out of a playing song and start at roll level.
+      final first = si == 0;
+      // With chops, a later build may be a dive instead: steady kicks,
+      // then a bar of 8ths falling by semitones from the fifth down to
+      // just under the drop's note, fading and darkening into the gap.
+      // (Drawn whatever the editor picked, so a build change never
+      // reshuffles the part's riffs and fills.)
+      final rolledDive = o.builds && chops && !first && roll(2) == 0;
+      final buildKind = !doBuild
+          ? BuildStyle.none
+          : switch (want) {
+              BuildStyle.auto => rolledDive ? BuildStyle.dive : BuildStyle.roll,
+              // Out of the quiet intro there is nothing to dive from.
+              BuildStyle.dive => first ? BuildStyle.roll : BuildStyle.dive,
+              _ => want,
+            };
+      buildKinds.add(buildKind);
+      if (doBuild) {
         final allow32 = kb / 8 >= 0.045;
         final target = chordStep(barOfBeat(b0.toDouble()));
-        // The first build comes out of the quiet intro: its kicks fade in
-        // from far away (quiet, low-passed, full-bodied), start with half
-        // notes, and open up and thin out only towards the drop. Later
-        // builds come out of a playing song and start at roll level.
-        final first = si == 0;
         final toneLp = o.tone.lowPassHz;
-        // With chops, a later build may be a dive instead: steady kicks,
-        // then a bar of 8ths falling by semitones from the fifth down to
-        // just under the drop's note, fading and darkening into the gap.
-        final dive = chops && !first && roll(2) == 0;
+        final dive = buildKind == BuildStyle.dive;
         if (dive) {
           // Walks down the song's key from the fourth to just under the
           // drop's note (higher would fold an octave down on some notes,
@@ -2035,7 +2115,7 @@ ZaagPlan planKicks(
           ),
         );
       }
-      if (o.builds) builds.add(Section(rollStart, sec.start));
+      if (doBuild) builds.add(Section(rollStart, sec.start));
       // With chops, two pickup kicks (16ths on the last 8th of the gap)
       // throw into the drop; the gap ends under them.
       final pickup = chops && gapOn && gap >= 1;
@@ -2068,11 +2148,11 @@ ZaagPlan planKicks(
       }
       if (si == 0) {
         // Intro: quiet and muffled, opening up and rising into the roll.
-        final rise = o.builds ? rollStart : rampEnd;
+        final rise = doBuild ? rollStart : rampEnd;
         if (arr.introForced) {
           final subtle = o.variation == Variation.subtle;
-          levels.add(GainRamp(0, rise, subtle ? -6 : -9, o.builds ? -3 : 0));
-          if (o.builds) levels.add(GainRamp(rise, rampEnd, -3, 0));
+          levels.add(GainRamp(0, rise, subtle ? -6 : -9, doBuild ? -3 : 0));
+          if (doBuild) levels.add(GainRamp(rise, rampEnd, -3, 0));
           filters.add(
             FilterRamp(
               0,
@@ -2113,10 +2193,15 @@ ZaagPlan planKicks(
           );
         }
       }
-    } else if (drops.contains(sec.start) && o.builds) {
+    } else if (drops.contains(sec.start) &&
+        (!o.builds || r.build == BuildStyle.none)) {
+      buildKinds.add(BuildStyle.none);
+    } else if (drops.contains(sec.start)) {
       // Roll over the 8 kicks before the drop: 4 straight, then 8ths,
       // 16ths, and a short stop (the drop stop) right before the drop.
-      // The roll climbs up to the drop's note.
+      // The roll climbs up to the drop's note. (Only the editor's "No
+      // build" changes it.)
+      buildKinds.add(BuildStyle.roll);
       const pattern = <double>[
         0, 1, 2, 3, //
         4, 4.5, 5, 5.5, //
@@ -2518,7 +2603,7 @@ ZaagPlan planKicks(
     final every = stopEvery;
     for (var si = 0; si < sections.length; si++) {
       final sec = sections[si];
-      final kS = kOf(si);
+      final kS = runs[si].k;
       final kbS = a.beatSec / kS;
       final b0 = beatIndex(sec.start);
       for (var r = 0; ; r++) {
@@ -2576,7 +2661,7 @@ ZaagPlan planKicks(
       var kS = kpb;
       for (var si = 0; si < sections.length; si++) {
         final s = sections[si];
-        if (end - 1e-3 >= s.start && end - 1e-3 < s.end) kS = kOf(si);
+        if (end - 1e-3 >= s.start && end - 1e-3 < s.end) kS = runs[si].k;
       }
       addPause(
         Pause(
@@ -2684,6 +2769,7 @@ ZaagPlan planKicks(
     builds: structured ? builds : sweeps,
     introForced: arr.introForced,
     fakeEnd: fakeEnd,
+    buildKinds: buildKinds,
   );
 }
 

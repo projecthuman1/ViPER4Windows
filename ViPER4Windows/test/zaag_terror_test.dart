@@ -290,7 +290,9 @@ void main() {
       ..fills = Fills.lots
       ..variation = Variation.lively;
     final seen = <String>{};
-    for (var t = 1; t <= 12; t++) {
+    // (The minor-third pickups end on the next riff note: they show up in
+    // about one take in four.)
+    for (var t = 1; t <= 24; t++) {
       final s = [
         for (final h in planKicks(a, 1, o, take: t).hits) h.rise,
       ].join(',');
