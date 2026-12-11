@@ -11,10 +11,13 @@ import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
+import 'zaag_plan_checks.dart' show zaagTempDir;
+
 void main() {
-  // Never read or write the real settings or the user's library.
+  // Never read or write the real settings or the user's library; the
+  // folder goes when the tests are done.
   setUpAll(() {
-    final d = Directory.systemTemp.createTempSync('zaag_page_');
+    final d = zaagTempDir('zaag_page_');
     ZaagService.instance
       ..settingsPath = '${d.path}/zaag.json'
       ..libraryDir = '${d.path}/library'
@@ -122,6 +125,138 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
   }
+
+  testWidgets('Fine-tune: the arrangement rows', (t) async {
+    final z = ZaagService.instance;
+    final before = z.options;
+    addTearDown(() => z.options = before);
+    z.options = ZaagOptions(randomize: Randomize.some);
+    t.view.physicalSize = const Size(560, 3600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      FluentApp(theme: FluentThemeData.dark(), home: const ZaagPage()),
+    );
+    await t.pump();
+    await t.tap(find.text('Fine-tune'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(find.text('Arrangement'), findsOneWidget);
+    for (final row in [
+      'Randomize',
+      'Intro',
+      'First drop',
+      'Build kind',
+      'Drop length',
+      'Break length',
+      'Stops and chops',
+    ]) {
+      expect(find.text(row), findsOneWidget, reason: row);
+    }
+    // Some: Auto varies (intro, first drop, build kind, stops and chops).
+    expect(find.text('Auto (varies each take)'), findsNWidgets(4));
+    expect(find.textContaining('a new structure each take'), findsOneWidget);
+    // Other rows' own Auto (the song tempo's).
+    final plainAuto = find.text('Auto').evaluate().length;
+
+    // Randomize Off: Auto is one fixed choice again.
+    await t.tap(find.byType(ComboBox<Randomize>));
+    await t.pumpAndSettle();
+    await t.tap(find.text(Randomize.off.label).last);
+    await t.pumpAndSettle();
+    expect(z.options.randomize, Randomize.off);
+    expect(find.text('Auto (varies each take)'), findsNothing);
+    expect(find.text('Auto'), findsNWidgets(plainAuto + 4));
+    expect(find.textContaining('a new structure each take'), findsNothing);
+
+    // Build kind follows the Kick roll switch; Stops and chops the Pauses.
+    ComboBox<T> combo<T>() => t.widget<ComboBox<T>>(find.byType(ComboBox<T>));
+    expect(combo<BuildStyle>().onChanged, isNotNull);
+    expect(combo<StopAmount>().onChanged, isNotNull);
+    expect([
+      for (final i in combo<BuildStyle>().items!) i.value,
+    ], isNot(contains(BuildStyle.none)));
+    z.update((o) => o.builds = false);
+    await t.pump();
+    expect(combo<BuildStyle>().onChanged, isNull);
+    z.update((o) => o.pauses = Pauses.off);
+    await t.pump();
+    expect(combo<StopAmount>().onChanged, isNull);
+
+    // Picking a value sets it, and the summary says it.
+    z.update((o) => o.builds = true);
+    await t.pump();
+    await t.tap(find.byType(ComboBox<BuildStyle>));
+    await t.pumpAndSettle();
+    await t.tap(find.text(BuildStyle.long.label).last);
+    await t.pumpAndSettle();
+    expect(z.options.buildStyle, BuildStyle.long);
+    expect(find.textContaining('long roll builds'), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('the result card says what this take did', (t) async {
+    final z = ZaagService.instance;
+    final before = (z.options, z.result);
+    addTearDown(() {
+      z.options = before.$1;
+      z.result = before.$2;
+    });
+    z.options = ZaagOptions();
+    final r = _fakeResult(
+      z.options,
+      notes: const [
+        'Intro: kick tease',
+        'Drop 2 (1:32): climbing build, 3 stops',
+      ],
+    );
+    z.result = r;
+    t.view.physicalSize = const Size(560, 4200);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      FluentApp(theme: FluentThemeData.dark(), home: const ZaagPage()),
+    );
+    await t.pump();
+    expect(
+      find.text(
+        'This take: Intro: kick tease · Drop 2 (1:32): climbing build, '
+        '3 stops',
+      ),
+      findsOneWidget,
+    );
+    expect(t.takeException(), isNull);
+    // No notes (Randomize off, nothing changed): no line.
+    z.result = _fakeResult(z.options);
+    z.notifyListeners();
+    await t.pump();
+    expect(find.textContaining('This take:'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  test('the summary names the arrangement choices', () {
+    // Each option's words, by the Fine-tune summary's rules.
+    final cases = <String, void Function(ZaagOptions)>{
+      'bold new structures each take': (o) => o.randomize = Randomize.lots,
+      'clean intro': (o) => o.intro = IntroStyle.clean,
+      'kick tease intro': (o) => o.intro = IntroStyle.kicks,
+      'first drop: kicks alone first': (o) => o.opener = DropOpen.kickSolo,
+      'climbing notes builds': (o) => o.buildStyle = BuildStyle.climb,
+      'short drops': (o) => o.dropLen = DropLength.short,
+      'long breaks': (o) => o.breakLen = BreakLength.long,
+      'fewer stops': (o) => o.stopAmount = StopAmount.fewer,
+      'more stops': (o) => o.stopAmount = StopAmount.more,
+    };
+    for (final c in cases.entries) {
+      final o = ZaagOptions();
+      c.value(o);
+      expect(arrangementSummary(o), contains(c.key), reason: c.key);
+      expect(arrangementSummary(ZaagOptions()), isNot(contains(c.key)));
+    }
+  });
 
   group('editor', () {
     late ZaagService z;
@@ -604,7 +739,11 @@ const _partsY = (TimelineLanes.partsTop + TimelineLanes.partsBottom) / 2;
 const _waveY = (TimelineLanes.waveTop + TimelineLanes.waveBottom) / 2;
 const _kicksY = (TimelineLanes.kicksTop + TimelineLanes.kicksBottom) / 2;
 
-ZaagResult _fakeResult(ZaagOptions o, {double beatLock = 0}) {
+ZaagResult _fakeResult(
+  ZaagOptions o, {
+  double beatLock = 0,
+  List<String> notes = const [],
+}) {
   const bpm = 150.0;
   final barDb = [
     ...List.filled(16, -30.0),
@@ -640,6 +779,7 @@ ZaagResult _fakeResult(ZaagOptions o, {double beatLock = 0}) {
     analysis: a.toJson(),
     options: o.toJson(),
     beatLock: beatLock,
+    notes: notes,
     envelope: [
       for (var i = 0; i < a.duration / 0.05; i++) -30 + 20 * ((i ~/ 40) % 2),
     ],

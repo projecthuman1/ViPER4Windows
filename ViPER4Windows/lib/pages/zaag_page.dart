@@ -18,6 +18,32 @@ class ZaagPage extends StatefulWidget {
   State<ZaagPage> createState() => _ZaagPageState();
 }
 
+/// The style summary's words for the arrangement options ('a new structure
+/// each take', 'kick tease intro', 'long roll builds', 'short drops', …);
+/// nothing for the defaults of Randomize off and auto.
+List<String> arrangementSummary(ZaagOptions o) => [
+  if (o.randomize == Randomize.some) 'a new structure each take',
+  if (o.randomize == Randomize.lots) 'bold new structures each take',
+  if (o.intro == IntroStyle.clean) 'clean intro',
+  if (o.intro == IntroStyle.kicks) 'kick tease intro',
+  if (o.opener != DropOpen.auto)
+    'first drop: ${switch (o.opener) {
+      DropOpen.mutedBass => 'bass muted first',
+      DropOpen.filtered => 'filtered start',
+      DropOpen.kickSolo => 'kicks alone first',
+      DropOpen.halfTime => 'half-time start',
+      _ => 'straight in',
+    }}',
+  if (o.buildStyle != BuildStyle.auto)
+    '${o.buildStyle.label.toLowerCase()} builds',
+  if (o.dropLen == DropLength.short) 'short drops',
+  if (o.dropLen == DropLength.long) 'long drops',
+  if (o.breakLen == BreakLength.short) 'short breaks',
+  if (o.breakLen == BreakLength.long) 'long breaks',
+  if (o.stopAmount == StopAmount.fewer) 'fewer stops',
+  if (o.stopAmount == StopAmount.more) 'more stops',
+];
+
 const _songExtensions = [
   'mp3',
   'wav',
@@ -614,6 +640,7 @@ class _ZaagPageState extends State<ZaagPage> {
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
+            ..._arrangementRows(o, busy),
             _comboRow<KickKind>(
               'Kick type',
               o.kicks,
@@ -820,6 +847,99 @@ class _ZaagPageState extends State<ZaagPage> {
     ]);
   }
 
+  /// Fine-tune's "Arrangement" group: how much each take changes and the
+  /// structure choices a style leaves to the take.
+  List<Widget> _arrangementRows(ZaagOptions o, bool busy) {
+    // With Randomize on, Auto is not one fixed choice: say so.
+    final auto = o.randomize == Randomize.off
+        ? 'Auto'
+        : 'Auto (varies each take)';
+    Widget help(String s) => Padding(
+      padding: const EdgeInsets.only(left: 112, bottom: 8),
+      child: Text(
+        s,
+        style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+      ),
+    );
+    return [
+      const Padding(
+        padding: EdgeInsets.only(top: 4, bottom: 8),
+        child: Text(
+          'Arrangement',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+      ),
+      _comboRow<Randomize>(
+        'Randomize',
+        o.randomize,
+        Randomize.values,
+        (r) => r.label,
+        busy ? null : (v) => _z.update((o) => o.randomize = v),
+      ),
+      help(
+        'How much each take changes the structure: how the intro and each '
+        'drop start, the builds, where and how often the kicks stop or '
+        'chop, fills and switches. Off keeps the same structure every take '
+        '(Redo still brings new riffs, fills and kicks).',
+      ),
+      _comboRow<IntroStyle>(
+        'Intro',
+        o.intro,
+        IntroStyle.values,
+        (i) => i == IntroStyle.auto ? auto : i.label,
+        busy ? null : (v) => _z.update((o) => o.intro = v),
+      ),
+      _comboRow<DropOpen>(
+        'First drop',
+        o.opener,
+        DropOpen.values,
+        (d) => d == DropOpen.auto ? auto : d.label,
+        busy ? null : (v) => _z.update((o) => o.opener = v),
+      ),
+      _comboRow<BuildStyle>(
+        'Build kind',
+        o.buildStyle,
+        // "No build" is the Kick roll switch's.
+        [
+          for (final b in BuildStyle.values)
+            if (b != BuildStyle.none) b,
+        ],
+        (b) => b == BuildStyle.auto ? auto : b.label,
+        busy || !o.builds ? null : (v) => _z.update((o) => o.buildStyle = v),
+      ),
+      help(
+        'The build into every drop. The editor can still pick one per drop.',
+      ),
+      _comboRow<DropLength>(
+        'Drop length',
+        o.dropLen,
+        DropLength.values,
+        (d) => d.label,
+        busy ? null : (v) => _z.update((o) => o.dropLen = v),
+      ),
+      _comboRow<BreakLength>(
+        'Break length',
+        o.breakLen,
+        BreakLength.values,
+        (b) => b.label,
+        busy ? null : (v) => _z.update((o) => o.breakLen = v),
+      ),
+      _comboRow<StopAmount>(
+        'Stops and chops',
+        o.stopAmount,
+        StopAmount.values,
+        (s) => s == StopAmount.auto ? auto : s.label,
+        busy || o.pauses == Pauses.off
+            ? null
+            : (v) => _z.update((o) => o.stopAmount = v),
+      ),
+      help(
+        'How often the kicks stop or chop inside a drop. Auto lets each '
+        'take decide.',
+      ),
+    ];
+  }
+
   String _summary(ZaagOptions o) {
     final amount = switch (o.amount) {
       KickAmount.drops => 'kicks in the drops',
@@ -840,6 +960,7 @@ class _ZaagPageState extends State<ZaagPage> {
         o.structure == Structure.tight
             ? 'short drops and breaks'
             : 'quiet intro and breaks',
+      ...arrangementSummary(o),
       if (o.switchUp) 'a new kick style each drop',
       if (o.pauses != Pauses.off)
         switch (o.pauses) {
@@ -914,9 +1035,8 @@ class _ZaagPageState extends State<ZaagPage> {
           if (_z.input != null && !busy)
             Tooltip(
               message:
-                  'Makes a new take of ${_z.input!.split(RegExp(r'[\\/]')).last} with '
-                  'these settings (and your editor changes): new riffs, '
-                  'fills and kick choices each time, in a new file',
+                  'A new take: new riffs, fills and kicks; with Randomize '
+                  'on, also a new structure.',
               child: Button(
                 onPressed: canStart
                     ? () => _z.zaagify(_z.input!, keepEdits: true)
@@ -1001,6 +1121,8 @@ class _ZaagPageState extends State<ZaagPage> {
               '${r.kickSemitones.toStringAsFixed(r.kickSemitones == r.kickSemitones.roundToDouble() ? 0 : 1)} semitones';
     final lines = [
       if (r.style.isNotEmpty) 'Style: ${r.style}',
+      // What this take did with the structure (read from its plan).
+      if (r.notes.isNotEmpty) 'This take: ${r.notes.join(' \u00b7 ')}',
       'Song: ${r.songBpm.toStringAsFixed(1)} BPM in ${r.key}'
           '${r.steadyTempo ? '' : ' (live tempo, kicks follow it)'}, $speed$pitch.',
       'Kicks: ${r.kickBpm.round()} BPM'
