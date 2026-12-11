@@ -192,6 +192,26 @@ void main() {
     await t.pumpAndSettle();
     expect(z.options.buildStyle, BuildStyle.long);
     expect(find.textContaining('long roll builds'), findsOneWidget);
+
+    // Follow the song has no structure to arrange: every row is off, a
+    // line says why and the summary leaves them out.
+    const why = 'These need a Structure other than Follow the song.';
+    expect(find.text(why), findsNothing);
+    z.update((o) => o.randomize = Randomize.some);
+    z.update((o) => o.structure = Structure.off);
+    await t.pump();
+    expect(find.text(why), findsOneWidget);
+    expect(combo<Randomize>().onChanged, isNull);
+    expect(combo<IntroStyle>().onChanged, isNull);
+    expect(combo<DropOpen>().onChanged, isNull);
+    expect(combo<BuildStyle>().onChanged, isNull);
+    expect(combo<DropLength>().onChanged, isNull);
+    expect(combo<BreakLength>().onChanged, isNull);
+    expect(combo<StopAmount>().onChanged, isNull);
+    expect(combo<Structure>().onChanged, isNotNull);
+    expect(find.text('Auto (varies each take)'), findsNothing);
+    expect(find.textContaining('long roll builds'), findsNothing);
+    expect(find.textContaining('a new structure each take'), findsNothing);
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));
@@ -244,7 +264,9 @@ void main() {
       'clean intro': (o) => o.intro = IntroStyle.clean,
       'kick tease intro': (o) => o.intro = IntroStyle.kicks,
       'first drop: kicks alone first': (o) => o.opener = DropOpen.kickSolo,
-      'climbing notes builds': (o) => o.buildStyle = BuildStyle.climb,
+      'climbing builds': (o) => o.buildStyle = BuildStyle.climb,
+      'half-time builds': (o) => o.buildStyle = BuildStyle.halfTime,
+      'short roll builds': (o) => o.buildStyle = BuildStyle.short,
       'short drops': (o) => o.dropLen = DropLength.short,
       'long breaks': (o) => o.breakLen = BreakLength.long,
       'fewer stops': (o) => o.stopAmount = StopAmount.fewer,
@@ -256,6 +278,62 @@ void main() {
       expect(arrangementSummary(o), contains(c.key), reason: c.key);
       expect(arrangementSummary(ZaagOptions()), isNot(contains(c.key)));
     }
+  });
+
+  test('the summary says only what the take will do, each thing once', () {
+    // Never a label with "build" or "(2 bars)" in front of "builds".
+    for (final b in BuildStyle.values) {
+      final words = arrangementSummary(ZaagOptions(buildStyle: b));
+      expect(words.where((w) => w.contains('build build')), isEmpty);
+      expect(words.where((w) => w.contains('(')), isEmpty);
+    }
+    // Rows that are off say nothing: no builds, no pauses, no structure.
+    expect(
+      arrangementSummary(
+        ZaagOptions(builds: false, buildStyle: BuildStyle.dive),
+      ),
+      isNot(contains('dive builds')),
+    );
+    expect(
+      arrangementSummary(
+        ZaagOptions(pauses: Pauses.off, stopAmount: StopAmount.more),
+      ),
+      isNot(contains('more stops')),
+    );
+    expect(
+      arrangementSummary(
+        ZaagOptions(
+          structure: Structure.off,
+          randomize: Randomize.lots,
+          intro: IntroStyle.kicks,
+          dropLen: DropLength.short,
+          stopAmount: StopAmount.more,
+        ),
+      ),
+      isEmpty,
+    );
+    // Tight is short drops and breaks: said once, also with short drops
+    // picked (Tekk bounce); a longer pick is said instead.
+    for (final d in [DropLength.auto, DropLength.short]) {
+      final words = arrangementSummary(
+        ZaagOptions(structure: Structure.tight, dropLen: d),
+      );
+      expect(words.where((w) => w.contains('short')), [
+        'short drops and breaks',
+      ]);
+    }
+    expect(
+      arrangementSummary(
+        ZaagOptions(structure: Structure.tight, dropLen: DropLength.long),
+      ),
+      containsAllInOrder(['long drops', 'short breaks']),
+    );
+    final tekk = ZaagOptions();
+    presetNamed('Tekk bounce')!.apply(tekk);
+    expect(
+      arrangementSummary(tekk).where((w) => w.contains('short drops')),
+      hasLength(1),
+    );
   });
 
   group('editor', () {

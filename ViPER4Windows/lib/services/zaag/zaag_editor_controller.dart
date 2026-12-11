@@ -147,20 +147,45 @@ class ZaagEditorController extends ChangeNotifier {
       _say('Style changed: parts were filled in again around your changes.');
       o = previewOptions();
     }
-    plan = planKicks(
+    plan = _planWith(edits, o);
+    _autoPlans.clear();
+    parts = partsOf(plan.blockOn, endTime: plan.endTime, starts: starts);
+    revision++;
+    notifyListeners();
+  }
+
+  /// The plan of the loaded result with edits [e] and settings [o].
+  ZaagPlan _planWith(ZaagEdits e, ZaagOptions o) {
+    final r = result!;
+    return planKicks(
       a,
       r.kickRatio,
       o,
       banks: r.banks,
       mix: service.sectionStyles,
       otherBanks: _otherBanks(r),
-      edits: edits,
+      edits: e,
       take: r.take,
       styleLib: presetLibrary(),
     );
-    parts = partsOf(plan.blockOn, endTime: plan.endTime, starts: starts);
-    revision++;
-    notifyListeners();
+  }
+
+  /// Plans with one drop's start or stops left to the take (see
+  /// [_autoPlan]), until the next replan.
+  final _autoPlans = <String, ZaagPlan>{};
+
+  /// The plan as it would be with drop [p]'s own pick undone by [clear]:
+  /// [plan] holds the user's pick, so it can't say what Auto would do.
+  /// [plan] itself when there is no pick to undo.
+  ZaagPlan _autoPlan(Part p, String what, BlockEdit Function(BlockEdit) clear) {
+    final run = runEdit(edits, p.from, p.to);
+    if (jsonEncode(clear(run).toJson()) == jsonEncode(run.toJson())) {
+      return plan;
+    }
+    return _autoPlans['$what ${p.from}'] ??= _planWith(
+      edits.updateBlocks([for (var i = p.from; i < p.to; i++) i], clear),
+      previewOptions(),
+    );
   }
 
   void _serviceChanged() {
@@ -509,13 +534,15 @@ class ZaagEditorController extends ChangeNotifier {
     return p == null ? DropOpen.auto : runEdit(edits, p.from, p.to).open;
   }
 
-  /// How the selected drop starts in the plan: its opening (see
-  /// [ZaagPlan.openers]), else straight in.
+  /// How the selected drop starts when left to the take: its opening (see
+  /// [ZaagPlan.openers]) in the plan without the user's start, else
+  /// straight in.
   DropOpen get autoOpen {
     final p = _dropRun;
     if (p == null) return DropOpen.full;
     final t = blockStart(p.from);
-    for (final op in plan.openers) {
+    final auto = _autoPlan(p, 'open', (b) => b.copyWith(open: DropOpen.auto));
+    for (final op in auto.openers) {
       if ((op.start - t).abs() < _nearDrop) return op.kind;
     }
     return DropOpen.full;
@@ -528,12 +555,12 @@ class ZaagEditorController extends ChangeNotifier {
     _perRunOf([p], (x, _) => x.copyWith(open: o));
   }
 
-  /// The selected drop's kick part in the plan, or null.
-  Section? get _dropSection {
+  /// The selected drop's kick part in [pl] (default [plan]), or null.
+  Section? _dropSection([ZaagPlan? pl]) {
     final p = _dropRun;
     if (p == null) return null;
     final t = blockStart(p.from);
-    for (final s in plan.kickSections) {
+    for (final s in (pl ?? plan).kickSections) {
       if ((s.start - t).abs() < _nearDrop) return s;
     }
     return null;
@@ -546,10 +573,14 @@ class ZaagEditorController extends ChangeNotifier {
     return p == null ? null : runEdit(edits, p.from, p.to).stopCount;
   }
 
-  /// The stops / chops inside the selected drop in the plan.
+  /// The stops / chops inside the selected drop when left to the take: in
+  /// the plan without the user's count.
   int get autoStopCount {
-    final s = _dropSection;
-    return s == null ? 0 : stopBarsIn(plan, a, s).length;
+    final p = _dropRun;
+    if (p == null) return 0;
+    final auto = _autoPlan(p, 'stops', (b) => b.copyWith(stopCount: null));
+    final s = _dropSection(auto);
+    return s == null ? 0 : stopBarsIn(auto, a, s).length;
   }
 
   /// The most stops / chops the selected drop has room for (at most 4):

@@ -1570,8 +1570,22 @@ class _ZaagEditorState extends State<ZaagEditor>
   }
 
   /// How the selected drop starts and how often its kicks stop or chop
-  /// (Auto says what this take does).
+  /// (Auto says what this take does). Follow the song has no structure
+  /// for the take to place them in: the rows would do nothing, so a line
+  /// says why instead.
   List<Widget> _dropStartRows() {
+    const small = TextStyle(fontSize: 11, color: AppColors.subtitleText);
+    final o = c.previewOptions();
+    if (o.structure == Structure.off) {
+      return [
+        _section('HOW THIS DROP STARTS'),
+        const Text(
+          'Start and stops need a Structure other than Follow the song '
+          '(Fine-tune).',
+          style: small,
+        ),
+      ];
+    }
     final max = c.maxStopCount;
     return [
       _section('HOW THIS DROP STARTS'),
@@ -1591,13 +1605,19 @@ class _ZaagEditorState extends State<ZaagEditor>
         ],
         (n) => c.setStopCount(n < 0 ? null : n),
         off: {for (var n = max + 1; n <= 4; n++) n},
-        offTip: 'This drop is too short for more',
+        // Pauses off leaves no room at all, whatever the drop's length.
+        offTip: o.pauses == Pauses.off
+            ? 'Stops are off (Pauses is Off in Fine-tune)'
+            : 'This drop is too short for more',
         key: const ValueKey('zaag-drop-stops'),
       ),
-      const Text(
-        'A new idea for this part also rolls a new start and new stops.',
-        style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-      ),
+      // Randomize off places them the same every take: a new idea keeps
+      // them.
+      if (o.randomize != Randomize.off)
+        const Text(
+          'A new idea for this part also rolls a new start and new stops.',
+          style: small,
+        ),
     ];
   }
 

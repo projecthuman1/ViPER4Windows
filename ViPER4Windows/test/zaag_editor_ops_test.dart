@@ -447,9 +447,7 @@ void main() {
     expect(op, hasLength(1));
     expect(op.single.kind, DropOpen.mutedBass);
     expect(c.autoOpen, DropOpen.mutedBass);
-    final sec = c.plan.kickSections.firstWhere(
-      (s) => (s.start - t).abs() < 1,
-    );
+    final sec = c.plan.kickSections.firstWhere((s) => (s.start - t).abs() < 1);
     expect(c.autoStopCount, stopBarsIn(c.plan, a, sec).length);
     // Room: the phrase ends after bar 8 of the first drop.
     final sp = c.plan.scriptParts.firstWhere((s) => s.firstBlock == d1.from);
@@ -467,6 +465,32 @@ void main() {
     z.options.pauses = Pauses.off;
     z.notifyListeners();
     expect(c.maxStopCount, 0);
+    c.dispose();
+  });
+
+  test('auto still says what the take does once the user picked', () {
+    final c = ZaagEditorController(z);
+    final d1 = c.parts.firstWhere((p) => p.kicks);
+    c.selectPartAt(d1.from);
+    final open = c.autoOpen;
+    final stops = c.autoStopCount;
+    expect(open, DropOpen.mutedBass);
+    // The user's picks are in the plan, but Auto is what the take does
+    // without them.
+    c.setOpen(DropOpen.kickSolo);
+    c.setStopCount(stops == 0 ? 2 : 0);
+    final t = c.blockStart(d1.from);
+    expect(
+      c.plan.openers.where((o) => (o.start - t).abs() < 1).single.kind,
+      DropOpen.kickSolo,
+    );
+    expect(c.autoOpen, open);
+    expect(c.autoStopCount, stops);
+    // Back to Auto: the plan does what Auto said.
+    c.setOpen(DropOpen.auto);
+    c.setStopCount(null);
+    expect(c.autoOpen, open);
+    expect(c.autoStopCount, stops);
     c.dispose();
   });
 
@@ -566,9 +590,7 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
 
-    testWidgets('with a style mix, automatic says the mix\'s style', (
-      t,
-    ) async {
+    testWidgets('with a style mix, automatic says the mix\'s style', (t) async {
       z.styleMix = ['Hard'];
       addTearDown(() => z.styleMix = []);
       z.options.style = 'Uptempo';
@@ -591,9 +613,7 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
 
-    testWidgets('a drop\'s start and stops: auto says what it does', (
-      t,
-    ) async {
+    testWidgets('a drop\'s start and stops: auto says what it does', (t) async {
       final c0 = ZaagEditorController(z);
       final d1 = c0.parts.firstWhere((p) => p.kicks);
       c0.selectPartAt(d1.from);
@@ -618,12 +638,16 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Auto (now: $auto)'), findsOneWidget);
-      expect(
-        find.text(
-          'A new idea for this part also rolls a new start and new stops.',
-        ),
-        findsOneWidget,
-      );
+      // Randomize Off: a new idea keeps the start and stops.
+      const idea =
+          'A new idea for this part also rolls a new start and new stops.';
+      expect(z.options.randomize, Randomize.off);
+      expect(find.text(idea), findsNothing);
+      z.update((o) => o.randomize = Randomize.some);
+      await t.pump();
+      expect(find.text(idea), findsOneWidget);
+      z.update((o) => o.randomize = Randomize.off);
+      await t.pump();
 
       // Counts above the room are disabled.
       await t.tap(
@@ -644,16 +668,62 @@ void main() {
         );
         expect(item.enabled, n <= max, reason: '$n stops');
       }
+      expect(find.byTooltip('This drop is too short for more'), findsWidgets);
+      expect(
+        find.byTooltip('Stops are off (Pauses is Off in Fine-tune)'),
+        findsNothing,
+      );
       await t.tap(find.text('None').last);
       await t.pumpAndSettle();
       expect(runEdit(z.edits, d1.from, d1.to).stopCount, 0);
 
-      // Pick a start.
+      // Pick a start: Auto still says the take's own.
       await t.tap(find.byType(ComboBox<DropOpen>));
       await t.pumpAndSettle();
       await t.tap(find.text(DropOpen.kickSolo.label).last);
       await t.pumpAndSettle();
       expect(runEdit(z.edits, d1.from, d1.to).open, DropOpen.kickSolo);
+      // The list shows the Auto item.
+      await t.tap(find.byType(ComboBox<DropOpen>));
+      await t.pumpAndSettle();
+      expect(find.text('Auto (now: ${DropOpen.kickSolo.label})'), findsNothing);
+      expect(
+        find.text('Auto (now: Bass muted first, then the full drop)'),
+        findsOneWidget,
+      );
+      await t.tap(find.text(DropOpen.kickSolo.label).last);
+      await t.pumpAndSettle();
+
+      // Pauses Off: no stops at all, and the disabled counts say so.
+      z.update((o) => o.pauses = Pauses.off);
+      await t.pump();
+      await t.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('zaag-drop-stops')),
+          matching: find.byType(ComboBox<int>),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(
+        find.byTooltip('Stops are off (Pauses is Off in Fine-tune)'),
+        findsNWidgets(4),
+      );
+      expect(find.byTooltip('This drop is too short for more'), findsNothing);
+      await t.tap(find.text('None').last);
+      await t.pumpAndSettle();
+
+      // Follow the song: no start or stops to pick, a line says why.
+      z.update((o) => o.structure = Structure.off);
+      await t.pump();
+      expect(find.byType(ComboBox<DropOpen>), findsNothing);
+      expect(find.byKey(const ValueKey('zaag-drop-stops')), findsNothing);
+      expect(
+        find.text(
+          'Start and stops need a Structure other than Follow the song '
+          '(Fine-tune).',
+        ),
+        findsOneWidget,
+      );
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
