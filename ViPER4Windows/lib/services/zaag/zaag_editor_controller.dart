@@ -554,7 +554,8 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// The most stops / chops the selected drop has room for (at most 4):
   /// the phrase ends after its opening (see [stopCandidates]), outside
-  /// the take's breakdown and before a fade-out (as the take places them).
+  /// the take's breakdown and before a fade-out or a tape stop's
+  /// slow-down (as the take places them, see [stopBeforeEnd]).
   int get maxStopCount {
     final p = _dropRun;
     if (p == null) return 0;
@@ -573,12 +574,23 @@ class ZaagEditorController extends ChangeNotifier {
     final open = shownOpen != DropOpen.auto ? shownOpen : autoOpen;
     final fadeStart = fadeFrom(o, a.duration, plan.barSec, plan.fadeBars);
     return stopCandidates(
-      part,
-      o.pauses,
-      open: open,
-      breakdownAt: plan.script.part(si).breakdownAt,
-      extra: o.randomize == Randomize.lots,
-    ).where((r) => stopBeforeFade(part, r, fadeStart)).length.clamp(0, 4);
+          part,
+          o.pauses,
+          open: open,
+          breakdownAt: plan.script.part(si).breakdownAt,
+          extra: o.randomize == Randomize.lots,
+        )
+        .where(
+          (r) => stopBeforeEnd(
+            part,
+            r,
+            o,
+            fadeStart,
+            last: si == plan.scriptParts.length - 1,
+          ),
+        )
+        .length
+        .clamp(0, 4);
   }
 
   /// The stops / chops inside the selected drop: 0..4, or null for the
@@ -609,11 +621,7 @@ class ZaagEditorController extends ChangeNotifier {
           .firstOrNull;
       final r = first == null
           ? runEdit(e, p.from, p.to)
-          : runEdit(
-              e,
-              math.max(first.from, p.from),
-              math.min(first.to, p.to),
-            );
+          : runEdit(e, math.max(first.from, p.from), math.min(first.to, p.to));
       final idx = [for (var i = p.from; i < p.to && i < blocks; i++) i];
       for (final i in idx) {
         inRun[i] = true;

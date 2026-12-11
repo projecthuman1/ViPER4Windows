@@ -321,7 +321,11 @@ void _expectRules(
       ps.switches != SwitchPlan.auto,
       ps.tease,
     ].where((x) => x).length;
-    check(big <= budget, '$at: $big big changes');
+    // Straight in on the planner's muted start is a song rule's (a
+    // kick-tease intro, a bright style) or where an opening the budget
+    // dropped falls back to (never the muted start): it may come on top.
+    final straight = p.autoMuted && ps.open == DropOpen.full ? 1 : 0;
+    check(big - straight <= budget, '$at: $big big changes');
 
     if (!p.isDrop) {
       check(
@@ -543,9 +547,13 @@ void _expectRules(
             ps.switches == SwitchPlan.lastPhrase,
         '$at: ${ps.switches} at Some',
       );
+      // Only plans that sound other than the planner's own: one phrase
+      // never switches; over two, the second half and the last phrase
+      // are its own phrase 1.
+      check(p.bars > 8, '$at: a switch in one phrase');
       if (ps.switches == SwitchPlan.secondHalf ||
           ps.switches == SwitchPlan.lastPhrase) {
-        check(p.bars > 8, '$at: a switch in one phrase');
+        check(p.bars > 16, '$at: ${ps.switches} in two phrases');
       }
     }
     if (ps.rotation != null) {
@@ -563,13 +571,24 @@ void _expectRules(
       continue;
     }
     check(ps.stops != null, '$at: the dice place the stops');
-    final c = stopCandidates(
-      p,
-      main.pauses,
-      open: ps.open,
-      breakdownAt: ps.breakdownAt,
-      extra: lots,
-    );
+    final c = [
+      for (final r in stopCandidates(
+        p,
+        main.pauses,
+        open: ps.open,
+        breakdownAt: ps.breakdownAt,
+        extra: lots,
+      ))
+        // The ending keeps them (a tape stop: not in the last two bars).
+        if (stopBeforeEnd(
+          p,
+          r,
+          main,
+          double.infinity,
+          last: p.si == parts.length - 1,
+        ))
+          r,
+    ];
     final bars = ps.stops!.keys.toList()..sort();
     final n = bars.length;
     counts[p.si] = n;
@@ -827,37 +846,44 @@ void main() {
       }
     });
 
-    test('Stops and chops: one more or one fewer, evenly spread', () {
-      for (final name in ['Uptempo', 'Hard', 'Terror', 'Slowtempo']) {
+    test('Stops and chops: More keeps Auto\'s and adds, Fewer leaves out', () {
+      for (final name in [
+        'Uptempo',
+        'Hard',
+        'Terror',
+        'Rawstyle',
+        'Slowtempo',
+        'Hardstyle',
+      ]) {
+        final o = preset(name);
+        final chops = o.pauses == Pauses.chops;
+        final parts = _drops(o, [32, 32, 48]);
+        var changed = 0;
         for (final amount in [StopAmount.more, StopAmount.fewer]) {
-          final o = preset(name)..stopAmount = amount;
-          final parts = _drops(o, [32, 32, 48]);
+          o.stopAmount = amount;
           final s = _take(StructureDice.off, o, parts);
           for (final p in parts) {
-            final c = stopCandidates(p, o.pauses);
-            final chops = o.pauses == Pauses.chops;
+            // What Auto plays: the planner's own grid.
+            final own = gridStopBars(p, o.pauses);
+            final bars = s.part(p.si).stops!.keys.toList()..sort();
+            final why = '$name $amount part ${p.si}: $bars, Auto $own';
             final hi = chops
                 ? (p.bars / 8).ceil()
                 : (p.bars * _perGroup(o, o) / 32).ceil();
-            final want = math.min(
-              (gridStopCount(p, o.pauses) +
-                      (amount == StopAmount.more ? 1 : -1))
-                  .clamp(1, hi),
-              c.length,
-            );
-            final bars = s.part(p.si).stops!.keys.toList()..sort();
-            final why = '$name $amount part ${p.si}';
-            expect(bars.length, want, reason: why);
-            // Candidate index round((i + 1) * |C| / (n + 1)) - 1.
-            final even = [
-              for (var i = 0; i < want; i++)
-                c[((i + 1) * c.length / (want + 1)).round() - 1],
-            ];
-            expect(
-              bars,
-              even.toSet().length == want ? even : bars,
-              reason: why,
-            );
+            if (amount == StopAmount.more) {
+              expect(bars.toSet().containsAll(own), isTrue, reason: why);
+              expect(bars.length, lessThanOrEqualTo(math.max(hi, own.length)));
+            } else {
+              expect(own.toSet().containsAll(bars), isTrue, reason: why);
+              // One fewer, never below the drop's minimum (one in 16+
+              // bars); the last drop may keep more (as busy as the first).
+              final want = math.min(
+                own.length,
+                (own.length - 1).clamp(1, math.max(1, hi)),
+              );
+              if (!p.isLastDrop) expect(bars.length, want, reason: why);
+            }
+            if (bars.length != own.length) changed++;
             for (final r in bars) {
               expect(
                 s.part(p.si).stops![r],
@@ -871,12 +897,66 @@ void main() {
             }
           }
         }
+        // Where there is room, the option changes something.
+        expect(changed, greaterThan(0), reason: name);
       }
       // Uptempo's later 32-bar drop: the grid stops once (bar 15), one
-      // more is two of [7, 15, 23].
+      // more adds the first of the other phrase ends.
       final o = preset('Uptempo')..stopAmount = StopAmount.more;
-      final s = _take(StructureDice.off, o, _drops(o, [32, 32, 48]));
+      var s = _take(StructureDice.off, o, _drops(o, [32, 32, 48]));
       expect(s.part(1).stops, {7: StopKind.beat, 15: StopKind.twoBeats});
+      // Chops on a 32-bar first drop: Auto chops after bars 7, 15 and 23.
+      // More keeps them and adds a 4-bar end in the last 8 bars (27); Fewer
+      // first leaves out bar 7 (the take never chops the first drop's
+      // first 8 bars). Before, both gave [15, 23]: More one fewer than Auto.
+      final raw = preset('Rawstyle')..stopAmount = StopAmount.more;
+      final parts = _drops(raw, [32, 32, 48]);
+      expect(gridStopBars(parts[0], raw.pauses), [7, 15, 23]);
+      s = _take(StructureDice.off, raw, parts);
+      expect(s.part(0).stops!.keys.toList()..sort(), [7, 15, 23, 27]);
+      raw.stopAmount = StopAmount.fewer;
+      s = _take(StructureDice.off, raw, parts);
+      expect(s.part(0).stops!.keys.toList()..sort(), [15, 23]);
+    });
+
+    // As played (stopBarsIn): per drop, More never has fewer stops than
+    // Auto and Fewer never more, and each moves the total.
+    test('Stops and chops as played: More >= Auto >= Fewer in every drop', () {
+      var up = 0, down = 0;
+      for (final s in goldenSongs.entries) {
+        for (final p in zaagPresets) {
+          List<int> played(StopAmount amount) {
+            final o = preset(p.name)..stopAmount = amount;
+            final plan = planKicks(
+              s.value,
+              tempoPlanFor(s.value.bpm, o).kickRatio,
+              o,
+              mix: o.switchUp ? switchUpStyles(o, 0) : const [],
+            );
+            return [
+              for (final sec in plan.kickSections)
+                stopBarsIn(plan, s.value, sec).length,
+            ];
+          }
+
+          final auto = played(StopAmount.auto);
+          final more = played(StopAmount.more);
+          final fewer = played(StopAmount.fewer);
+          final why =
+              '${s.key}|${p.name}: more $more, auto $auto, '
+              'fewer $fewer';
+          expect(more.length, auto.length, reason: why);
+          expect(fewer.length, auto.length, reason: why);
+          for (var i = 0; i < auto.length; i++) {
+            expect(more[i], greaterThanOrEqualTo(auto[i]), reason: why);
+            expect(fewer[i], lessThanOrEqualTo(auto[i]), reason: why);
+            up += more[i] - auto[i];
+            down += auto[i] - fewer[i];
+          }
+        }
+      }
+      expect(up, greaterThan(0));
+      expect(down, greaterThan(0));
     });
   });
 
@@ -914,6 +994,84 @@ void main() {
       fadeFrom(o..ending = Ending.natural, songSec, barSec, 8),
       double.infinity,
     );
+  });
+
+  // planKicks keeps no pause in a tape stop's slow-down (up to 2 s before
+  // the cut, where the last kick part ends): a last part of 8m+1 bars had
+  // a candidate in its second-to-last bar that the ending then dropped.
+  test('no stop in the last two bars before a tape stop', () {
+    final o = preset('Uptempo')..ending = Ending.tapeStop;
+    final parts = _drops(
+      o,
+      [32, 33],
+      edits: {1: const BlockEdit(stopCount: 4)},
+    );
+    final last = parts.last;
+    expect(stopCandidates(last, o.pauses), contains(31));
+    expect(stopBeforeEnd(last, 23, o, double.infinity, last: true), isTrue);
+    expect(stopBeforeEnd(last, 31, o, double.infinity, last: true), isFalse);
+    // Only the song's last part, only with a tape stop.
+    expect(stopBeforeEnd(last, 31, o, double.infinity, last: false), isTrue);
+    final natural = copyOf(o)..ending = Ending.natural;
+    expect(
+      stopBeforeEnd(last, 31, natural, double.infinity, last: true),
+      isTrue,
+    );
+    expect(_take(StructureDice.off, o, parts).part(1).stops!.keys, [7, 15, 23]);
+    expect(_take(StructureDice.off, natural, parts).part(1).stops!.keys, [
+      7,
+      15,
+      23,
+      31,
+    ]);
+    // The dice and More never place one there either.
+    final more = copyOf(o)..stopAmount = StopAmount.more;
+    final open = _drops(more, [32, 33]);
+    for (var t = 0; t <= 300; t++) {
+      for (final level in [Randomize.some, Randomize.lots]) {
+        final dice = t == 0 ? StructureDice.off : _dice(level, t);
+        final st = _take(dice, more, open).part(1).stops!;
+        expect(st.keys.every((r) => r < 31), isTrue, reason: '$level $t $st');
+      }
+    }
+  });
+
+  // As played: a tape-stop song whose last drop runs to the end with 8m+1
+  // bars keeps every stop the take placed in it.
+  test('a tape-stop ending keeps every stop the take placed', () {
+    // 16 quiet, 32 loud, 16 quiet, 34 loud bars to the song's end: the
+    // cut falls on the last downbeat, 33 bars into the last drop.
+    final a = steadySong(150, [
+      ...List.filled(16, -30.0),
+      ...List.filled(32, -12.0),
+      ...List.filled(16, -26.0),
+      ...List.filled(34, -12.0),
+    ]);
+    var checked = 0;
+    for (final name in ['Uptempo', 'Rawstyle', 'Hardstyle']) {
+      for (final level in [Randomize.some, Randomize.lots]) {
+        for (var t = 1; t <= 12; t++) {
+          final o = preset(name, randomize: level)..ending = Ending.tapeStop;
+          final plan = planKicks(
+            a,
+            tempoPlanFor(a.bpm, o).kickRatio,
+            o,
+            take: t,
+          );
+          final si = plan.kickSections.length - 1;
+          final st = plan.script.part(si).stops;
+          if (st == null) continue;
+          final sec = plan.kickSections[si];
+          expect(
+            stopBarsIn(plan, a, sec).length,
+            st.length,
+            reason: '$name $level $t: ${plan.scriptParts[si].bars} bars, $st',
+          );
+          checked++;
+        }
+      }
+    }
+    expect(checked, greaterThan(0));
   });
 
   group('the editor wins', () {
@@ -1142,8 +1300,12 @@ void main() {
     });
 
     test('the muted-bass start: 40 % at Some, 30 % at Lots, never bright', () {
-      double share(ZaagOptions o, Randomize level) {
-        final parts = _drops(o, [32, 32, 48]);
+      double share(
+        ZaagOptions o,
+        Randomize level, {
+        Map<int, BlockEdit> edits = const {},
+      }) {
+        final parts = _drops(o, [32, 32, 48], edits: edits);
         var muted = 0;
         for (var t = 1; t <= 2000; t++) {
           final s = _take(_dice(level, t), o, parts);
@@ -1160,6 +1322,132 @@ void main() {
       expect(share(preset('Sped up'), Randomize.lots), 0);
       // Hardstyle kicks never play the planner's muted start.
       expect(share(preset('Hardstyle'), Randomize.some), 0);
+      // A build that fills drop 1's budget (the Build kind option, or the
+      // editor's) never brings the muted start back: an opening the
+      // budget drops comes in straight (before: muted on every take).
+      for (final b in [BuildStyle.long, BuildStyle.climb]) {
+        final o = copyOf(up)..buildStyle = b;
+        expect(share(o, Randomize.some), closeTo(0.40, 0.06), reason: b.name);
+        expect(share(o, Randomize.lots), closeTo(0.30, 0.06), reason: b.name);
+      }
+      expect(
+        share(
+          up,
+          Randomize.some,
+          edits: {0: const BlockEdit(build: BuildStyle.climb)},
+        ),
+        closeTo(0.40, 0.06),
+      );
+      // A kick-tease intro and a bright style: never, whatever the build.
+      for (final b in [BuildStyle.auto, BuildStyle.long, BuildStyle.climb]) {
+        final kicks = copyOf(up)
+          ..intro = IntroStyle.kicks
+          ..buildStyle = b;
+        final bright = preset('Sped up')..buildStyle = b;
+        for (final level in [Randomize.some, Randomize.lots]) {
+          expect(share(kicks, level), 0, reason: '${b.name} $level');
+          expect(share(bright, level), 0, reason: '${b.name} $level');
+          expect(
+            share(
+              kicks,
+              level,
+              edits: {0: const BlockEdit(build: BuildStyle.climb)},
+            ),
+            0,
+            reason: '${b.name} $level',
+          );
+        }
+      }
+    });
+
+    test('straight in by a song rule takes nothing from the budget', () {
+      for (final e in {
+        'kick tease': preset('Uptempo')..intro = IntroStyle.kicks,
+        'bright': preset('Sped up'),
+      }.entries) {
+        final parts = _drops(e.value, [32, 32, 48]);
+        expect(parts.first.autoMuted, isTrue, reason: e.key);
+        var built = 0;
+        for (var t = 1; t <= 400; t++) {
+          final s = _take(_dice(Randomize.some, t), e.value, parts);
+          final ps = s.part(0);
+          expect(_openKind(parts[0], ps), isNot(DropOpen.mutedBass));
+          // Drop 1's build still has the budget (before: never).
+          if (ps.open == DropOpen.full && ps.build != BuildStyle.auto) built++;
+        }
+        expect(built, greaterThan(0), reason: e.key);
+      }
+    });
+
+    test('a long roll with no room to be longer is the planner\'s roll', () {
+      // Drop 1's long roll could only be as long as the planner's roll.
+      ScriptPart drop1(ZaagOptions o, {BlockEdit edit = const BlockEdit()}) =>
+          _part(
+            o,
+            si: 0,
+            firstBlock: 4,
+            bars: 32,
+            dropIdx: 0,
+            drops: 2,
+            breakBars: 16,
+            autoRoll: 4,
+            longRoll: 4,
+            edit: edit,
+          );
+      final o = preset('Hardstyle')..buildStyle = BuildStyle.long;
+      final room = _part(
+        o,
+        si: 1,
+        firstBlock: 16,
+        bars: 32,
+        dropIdx: 1,
+        drops: 2,
+        breakBars: 16,
+      );
+      // At Off: no change on drop 1, a long roll into drop 2.
+      final off = _take(StructureDice.off, o, [drop1(o), room]);
+      expect(off.part(0).build, BuildStyle.auto);
+      expect(off.part(1).build, BuildStyle.long);
+      // At Some it uses no budget (the option's and the editor's): the
+      // dice's opening on drop 1 still plays.
+      for (final parts in [
+        [drop1(o), room],
+        [
+          drop1(
+            preset('Hardstyle'),
+            edit: const BlockEdit(build: BuildStyle.long),
+          ),
+          room,
+        ],
+      ]) {
+        var opened = 0;
+        for (var t = 1; t <= 400; t++) {
+          final s = _take(_dice(Randomize.some, t), o, parts);
+          expect(s.part(0).build, BuildStyle.auto);
+          if (s.part(0).open != DropOpen.auto) opened++;
+        }
+        expect(opened, greaterThan(0));
+      }
+    });
+
+    test('a switch that sounds like the planner\'s own is its own', () {
+      // Lively straight kicks: one phrase never switches; over two, the
+      // second half and the last phrase are the planner's phrase 1.
+      final o = preset('Uptempo', randomize: Randomize.lots);
+      expect(o.variation, Variation.lively);
+      for (final bars in [8, 16, 24]) {
+        final seen = <SwitchPlan>{};
+        for (var t = 1; t <= 300; t++) {
+          final parts = _drops(o, [bars, 32]);
+          seen.add(_take(_dice(Randomize.lots, t), o, parts).part(0).switches);
+        }
+        final want = switch (bars) {
+          8 => {SwitchPlan.auto},
+          16 => {SwitchPlan.auto, SwitchPlan.none, SwitchPlan.pushes},
+          _ => SwitchPlan.values.toSet()..remove(SwitchPlan.oddPhrases),
+        };
+        expect(seen, want, reason: '$bars bars');
+      }
     });
 
     test('variety: Uptempo\'s 3 drops get many different scripts', () {
@@ -1363,6 +1651,35 @@ void main() {
       ]);
       // Without the fade ending, no fade note.
       expect(planNotes(plan, a, preset('Uptempo')).last, startsWith('Drop 3'));
+    });
+
+    test('a long roll no longer than the planner\'s roll is no news', () {
+      final a = steadySong(120, List.filled(96, -12.0));
+      final o = preset('Uptempo');
+      ScriptPart sp(int si, double start, int longRoll) => ScriptPart(
+        si: si,
+        firstBlock: si * 8,
+        bars: 16,
+        startSec: start,
+        barSec: 2,
+        isDrop: true,
+        autoBuild: BuildStyle.roll,
+        autoRollBars: 4,
+        longRollBars: longRoll,
+        o: o,
+      );
+      final plan = ZaagPlan(
+        const [],
+        const [Section(10, 42), Section(70, 102)],
+        const [10, 70],
+        0.3,
+        buildDrops: const [10, 70],
+        buildKinds: const [BuildStyle.long, BuildStyle.long],
+        autoBuildKinds: const [BuildStyle.roll, BuildStyle.roll],
+        buildBars: const [4, 8],
+        scriptParts: [sp(0, 10, 4), sp(1, 70, 8)],
+      );
+      expect(planNotes(plan, a, o), ['Drop 2 (1:10): long roll']);
     });
 
     test('openers, teases, chops and the clock', () {
