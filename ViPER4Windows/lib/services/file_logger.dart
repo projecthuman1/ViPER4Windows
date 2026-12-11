@@ -4,6 +4,10 @@ class FileLogger {
   static final FileLogger shared = FileLogger._();
 
   static const int _maxFileSize = 2 * 1024 * 1024;
+
+  /// Off under `flutter test` (it sets FLUTTER_TEST): tests must not write
+  /// into the user's own viper.log.
+  static bool enabled = !Platform.environment.containsKey('FLUTTER_TEST');
   late final String _logPath;
   late final String _oldLogPath;
 
@@ -33,6 +37,7 @@ class FileLogger {
   static String _pad3(int n) => n.toString().padLeft(3, '0');
 
   void log(String level, String category, String message) {
+    if (!enabled) return;
     final now = DateTime.now();
     final timestamp =
         '${now.year}-${_pad2(now.month)}-${_pad2(now.day)} '
@@ -43,7 +48,7 @@ class FileLogger {
   }
 
   void logBatch(String level, String category, List<String> messages) {
-    if (messages.isEmpty) return;
+    if (messages.isEmpty || !enabled) return;
     final now = DateTime.now();
     final timestamp =
         '${now.year}-${_pad2(now.month)}-${_pad2(now.day)} '
