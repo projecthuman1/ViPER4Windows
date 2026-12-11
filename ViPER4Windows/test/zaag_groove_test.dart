@@ -171,15 +171,18 @@ void main() {
     }
   }
 
-  test('rolling: every 16th still sounds; the cell picks the whole kicks',
-      () {
+  test('rolling: every 16th still sounds; the cell picks the whole kicks', () {
     final a = goldenSongs['E']!;
     for (final k in [1, 2]) {
       for (final g in Groove.values) {
         final o = styleFor(KickPattern.roll, g, fills: Fills.off);
         final plan = planKicks(a, k, o, take: 2);
-        final plain = planKicks(a, k, copyOf(o)..groove = Groove.onBeat,
-            take: 2);
+        final plain = planKicks(
+          a,
+          k,
+          copyOf(o)..groove = Groove.onBeat,
+          take: 2,
+        );
         expect(
           [for (final h in plan.hits) h.t.toStringAsFixed(6)],
           [for (final h in plain.hits) h.t.toStringAsFixed(6)],

@@ -104,6 +104,8 @@ void main() {
           expect(p.semitones.isFinite, isTrue, reason: why);
           expect(p.atempo.isFinite, isTrue, reason: why);
           expect(p.kicksPerBeat, anyOf(1, 2), reason: why);
+          // Styles are classic: no 3:2 unless asked for.
+          expect(p.perBar, 4 * p.kicksPerBeat, reason: why);
           if (o.pitchWithSpeed) {
             expect(p.stretches, isFalse, reason: why);
             expect(p.semitones, lessThanOrEqualTo(maxPitchUp + 1e-9));
@@ -167,7 +169,10 @@ void main() {
               chooseTempo(bpm, 160, feel: f, pitchWithSpeed: pitch);
           expect(plan(TempoFeel.full).kicksPerBeat, 1);
           expect(plan(TempoFeel.half).kicksPerBeat, 2);
+          expect(plan(TempoFeel.full).perBar, 4);
+          expect(plan(TempoFeel.half).perBar, 8);
           final keep = plan(TempoFeel.keep);
+          expect(keep.perBar, anyOf(4, 8));
           expect(keep.speed, 1);
           expect(keep.semitones, 0);
         }

@@ -49,7 +49,8 @@ void expectInKey(ZaagPlan plan, Analysis a, String why) {
   for (final h in plan.hits) {
     // The speeding-up roll builds climb in semitones on purpose.
     if (inBuild(plan, h.t) && h.rise < 0) continue;
-    final at = '$why at ${h.t.toStringAsFixed(3)}: step ${h.step} '
+    final at =
+        '$why at ${h.t.toStringAsFixed(3)}: step ${h.step} '
         'rise ${h.rise}';
     var tail = ((root + h.step) % 12 + 12) % 12;
     if (tail < 2) tail += 12;

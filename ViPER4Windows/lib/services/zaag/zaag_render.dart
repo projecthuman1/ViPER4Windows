@@ -558,6 +558,12 @@ TempoPlan tempoPlanFor(double songBpm, ZaagOptions o) => chooseTempo(
   ratio: o.ratio,
 );
 
+/// The extra cost of three kicks per two song beats over one or two: a
+/// triplet feel changes the song more than a time-stretch of the same
+/// cost. High enough that Claim it on Terror (x1 at 1.25, about 6.2) stays
+/// classic: 3:2 at its own speed costs 18 ln(192/160) + 4 = 7.3.
+const ratioCost = 4.0;
+
 /// How a song at [songBpm] reaches a kick tempo near [target], anywhere in
 /// [minBpm]..[maxBpm] (default +-6 %): one kick per song beat or two, the
 /// song sped up or slowed down, and for pitch-kept styles possibly raised
@@ -568,9 +574,10 @@ TempoPlan tempoPlanFor(double songBpm, ZaagOptions o) => chooseTempo(
 /// is in range plays at exactly its own speed. Full speed always plays one
 /// kick per beat, half-time two, keep never changes the speed.
 /// [pitchWithSpeed]: "sped up" mode, the pitch moves with the speed (at
-/// most [maxPitchUp] semitones up). [ratio]: whether three kicks per two
-/// song beats may be used (not yet: every plan is one or two kicks per
-/// song beat for now).
+/// most [maxPitchUp] semitones up). [ratio]: [TempoRatio.related] also
+/// plays three kicks per two song beats when that lets the song keep its
+/// speed for less (plus [ratioCost]); [TempoRatio.triplet] always does.
+/// "Sped up" mode always plays one or two kicks per beat.
 TempoPlan chooseTempo(
   double songBpm,
   double target, {
@@ -589,8 +596,17 @@ TempoPlan chooseTempo(
     lo = target * 0.94;
     hi = target * 1.06;
   }
+  if (pitchWithSpeed) ratio = TempoRatio.classic;
+  const triplets = TempoPlan(1, 1, 0, 6);
   if (feel == TempoFeel.keep) {
     final k = (songBpm * 2 - target).abs() < (songBpm - target).abs() ? 2 : 1;
+    if (ratio == TempoRatio.triplet) return triplets;
+    // Related: 3:2 when it lands closer to the target than one or two.
+    if (ratio == TempoRatio.related &&
+        math.log(songBpm * 1.5 / target).abs() <
+            math.log(songBpm * k / target).abs()) {
+      return triplets;
+    }
     return TempoPlan(1, k);
   }
   final ks = switch (feel) {
@@ -602,27 +618,41 @@ TempoPlan chooseTempo(
   // Without the limits, auto keeps the speed change in the range it always
   // allowed; an explicit full / half-time may go as far as 0.5..2.
   final auto = feel == TempoFeel.auto;
-  return _searchTempo(
-        songBpm,
-        target,
-        ks,
-        lo,
-        hi,
-        auto ? 0.75 : 0.5,
-        auto ? 1.7 : 2.0,
-      ) ??
-      _plainTempo(songBpm, target, feel);
+  final sMin = auto ? 0.75 : 0.5, sMax = auto ? 1.7 : 2.0;
+  if (ratio == TempoRatio.triplet) {
+    return _searchTempo(songBpm, target, const [1.5], lo, hi, sMin, sMax)?.$1 ??
+        TempoPlan((target / (songBpm * 1.5)).clamp(0.5, 2.0), 1, 0, 6);
+  }
+  final found = _searchTempo(
+    songBpm,
+    target,
+    [for (final k in ks) k.toDouble()],
+    lo,
+    hi,
+    sMin,
+    sMax,
+  );
+  if (ratio == TempoRatio.related) {
+    // 3:2 only at the song's own speed: no stretch, no pitch change.
+    final own = songBpm * 1.5;
+    if (own >= lo - 1e-9 && own <= hi + 1e-9) {
+      final cost = kickFlexCost * math.log(own / target).abs() + ratioCost;
+      if (found == null || cost < found.$2 - 1e-9) return triplets;
+    }
+  }
+  return found?.$1 ?? _plainTempo(songBpm, target, feel);
 }
 
 /// Searches kick tempos in [lo]..[hi] (0.5 BPM steps, plus the ends, the
-/// target and the song's own tempo) for each kicks-per-beat in [ks] and
-/// each semitone split. First only plans whose time-stretch stays within
-/// [minAtempo]..[maxAtempo]; if there are none, any speed in
-/// [sMin]..[sMax]. null when nothing fits even then.
-TempoPlan? _searchTempo(
+/// target and the song's own tempo) for each kick ratio in [ks] (kick
+/// beats per song beat: 1, 2 or 1.5) and each semitone split. First only
+/// plans whose time-stretch stays within [minAtempo]..[maxAtempo]; if
+/// there are none, any speed in [sMin]..[sMax]. The best plan and its
+/// cost, or null when nothing fits even then.
+(TempoPlan, double)? _searchTempo(
   double songBpm,
   double target,
-  List<int> ks,
+  List<double> ks,
   double lo,
   double hi,
   double sMin,
@@ -631,7 +661,7 @@ TempoPlan? _searchTempo(
   TempoPlan? best;
   var bestCost = double.infinity;
   for (final limited in [true, false]) {
-    void consider(double kick, int k, double s) {
+    void consider(double kick, double k, double s) {
       if (!limited && (s < sMin || s > sMax)) return;
       final flex = kickFlexCost * math.log(kick / target).abs();
       final slow = s < 1 ? slowDownCost * math.log(s).abs() : 0.0;
@@ -647,7 +677,14 @@ TempoPlan? _searchTempo(
         final cost = stretchDamageDb(r) + semitoneCost * n + flex + slow;
         if (cost < bestCost - 1e-9) {
           bestCost = cost;
-          best = TempoPlan(s, k, n.toDouble());
+          // 3:2 counts as one kick per beat, with six kick beats a bar.
+          final perBar = (4 * k).round();
+          best = TempoPlan(
+            s,
+            perBar % 4 == 0 ? perBar ~/ 4 : 1,
+            n.toDouble(),
+            perBar,
+          );
         }
       }
     }
@@ -667,12 +704,13 @@ TempoPlan? _searchTempo(
         consider(kick, k, kick / own);
       }
     }
-    if (best != null) return best;
+    final found = best;
+    if (found != null) return (found, bestCost);
   }
   return null;
 }
 
-/// "Sped up" mode: the pitch moves with the speed, so there is no
+// "Sped up" mode: the pitch moves with the speed, so there is no
 /// time-stretch to weigh; the plan goes straight to the target, but never
 /// more than [maxPitchUp] semitones up. Past that, the kick tempo comes
 /// down (within the range, if it can) or, in auto, the kicks go two per
@@ -1442,12 +1480,18 @@ List<double> blockScores(Analysis a) {
 /// Where [p]'s kicks fall in song bar [bar], as fractions of the bar, with
 /// [perBar] kick beats per song bar (4: x1, 8: x2, 6: 3:2). The pattern
 /// runs on in kick bars of 4 kick beats; at 3:2 a kick bar spans one and a
-/// half song bars, so odd bars start half way through one.
-List<double> kickPositions(KickPattern p, int bar, int perBar) => [
-  for (var x = 0; x < perBar; x++)
-    for (final s in p.sixteenths)
-      if (s ~/ 4 == (bar * perBar + x) % 4) (x + (s % 4) / 4) / perBar,
-];
+/// half song bars, so odd bars start half way through one. Every song bar
+/// opens on a kick: where the kick bar has none there (bounce at 3:2), the
+/// bar gets one on the 1.
+List<double> kickPositions(KickPattern p, int bar, int perBar) {
+  final pos = [
+    for (var x = 0; x < perBar; x++)
+      for (final s in p.sixteenths)
+        if (s ~/ 4 == (bar * perBar + x) % 4) (x + (s % 4) / 4) / perBar,
+  ];
+  if (pos.isEmpty || pos.first != 0) pos.insert(0, 0.0);
+  return pos;
+}
 
 // Groove cells, in 16ths of one kick bar (0-15), or of two (0-31). Each
 // starts on the 1 and leaves at least an 8th between kicks.
@@ -1497,7 +1541,9 @@ List<int>? grooveCell(
       return null;
     case Groove.syncopated:
       // Every other bar, so the groove comes home on the 1 in between.
-      return bar.isOdd ? _syncCells[(start + phrase) % _syncCells.length] : null;
+      return bar.isOdd
+          ? _syncCells[(start + phrase) % _syncCells.length]
+          : null;
     case Groove.broken:
       // A 2-bar cell, a new one each phrase (never the same twice in a row).
       return half(
@@ -1512,9 +1558,10 @@ List<int>? grooveCell(
   }
 }
 
-/// [kicksPerBeat]: kick beats per song beat ([TempoPlan.kickRatio]; only
-/// whole numbers for now). [styleLib]: the styles a part may be switched
-/// to in the editor, by name (see [presetLibrary]); not used yet.
+/// [kicksPerBeat]: kick beats per song beat ([TempoPlan.kickRatio]: 1, 2
+/// or 1.5; kept to whole kick beats per song bar). [styleLib]: the styles
+/// a part may be switched to in the editor, by name (see [presetLibrary]);
+/// not used yet.
 ZaagPlan planKicks(
   Analysis a,
   num kicksPerBeat,
@@ -1526,8 +1573,7 @@ ZaagPlan planKicks(
   int take = 0,
   Map<String, ZaagOptions> styleLib = const {},
 }) {
-  final kpb = kicksPerBeat.round();
-  assert(kpb == kicksPerBeat, 'only whole kicks per beat for now');
+  final kpb = math.max(1, (4 * kicksPerBeat).round()) / 4;
   final kb = a.beatSec / kpb;
   // Blocks of 4 bars from the first downbeat (see [blockScores]).
   final blockDb = blockScores(a);
@@ -1755,9 +1801,11 @@ ZaagPlan planKicks(
     return n == 0 ? o : mix[n - 1];
   }
 
-  int kOf(int si) => styleOf(si) == o
-      ? kpb
-      : (styleOf(si).targetBpm / a.bpm >= 1.5 ? 2 : 1);
+  double kOf(int si) =>
+      styleOf(si) == o ? kpb : (styleOf(si).targetBpm / a.bpm >= 1.5 ? 2 : 1);
+  // Stops and holes end on the beat but start on a kick beat: at 3:2 a
+  // song beat is a kick beat and a half, so they start a little earlier.
+  double kickBeats(double songBeats, double k) => (songBeats * k).ceil() / k;
   double levelOf(int si) =>
       math.pow(10, (styleOf(si).kickDb - o.kickDb) / 20).toDouble();
 
@@ -2048,7 +2096,9 @@ ZaagPlan planKicks(
           fakeEnd = fe;
           var holdEnd = fe;
           if (mainO.pauses != Pauses.off) {
-            final ps = beatTime(b0 + 4.0 * fakeBars - stopBeats);
+            final ps = beatTime(
+              b0 + 4.0 * fakeBars - kickBeats(stopBeats.toDouble(), k),
+            );
             pauses.add(Pause(ps, fe, cutMusic: false));
             holdEnd = (ps + fe) / 2;
           }
@@ -2301,7 +2351,9 @@ ZaagPlan planKicks(
                 if (p < 0.75) p else p + step / 2,
             ];
           case 4: // stutter: 16ths over the last beat, fading
-            final st = [for (var n = 0; n < 4; n++) 0.75 + n * 0.0625];
+            // (At 3:2, the kick's own 16ths: the song's are off its grid.)
+            final sixteenth = perBar % 4 == 0 ? 0.0625 : 1 / (4 * perBar);
+            final st = [for (var n = 0; n < 4; n++) 0.75 + n * sixteenth];
             pos = [
               for (final p in base)
                 if (p < 0.75) p,
@@ -2356,6 +2408,18 @@ ZaagPlan planKicks(
               Section(beatTime(barBeat + 3.0), beatTime(barBeat + 4.0)),
             );
         }
+      }
+      // At 3:2 the fills are laid out in song-bar fractions: each kick
+      // lands on the nearest kick 16th (one kick per 16th).
+      if (perBar % 4 != 0) {
+        double snap(double p) => (p * perBar * 4).round() / (perBar * 4);
+        final seen = <double>{};
+        pos = [
+          for (final p in pos)
+            if (seen.add(snap(p))) snap(p),
+        ];
+        extraGain = {for (final e in extraGain.entries) snap(e.key): e.value};
+        extraRise = {for (final e in extraRise.entries) snap(e.key): e.value};
       }
       final int bank = switch (o.variety) {
         KickVariety.one => 0,
@@ -2454,7 +2518,8 @@ ZaagPlan planKicks(
     final every = stopEvery;
     for (var si = 0; si < sections.length; si++) {
       final sec = sections[si];
-      final kbS = a.beatSec / kOf(si);
+      final kS = kOf(si);
+      final kbS = a.beatSec / kS;
       final b0 = beatIndex(sec.start);
       for (var r = 0; ; r++) {
         final barBeat = b0 + r * 4;
@@ -2463,11 +2528,11 @@ ZaagPlan planKicks(
         if ((r + 1) % every != 0) continue;
         if (chops) {
           // A hole: the kicks leave on beat 2 and come back on beat 4
-          // while the song plays on.
+          // while the song plays on (on the kick beats nearest inside).
           addPause(
             Pause(
-              beatTime(barBeat + 1.0),
-              beatTime(barBeat + 3.0),
+              beatTime(barBeat + kS.ceil() / kS),
+              beatTime(barBeat + (3 * kS).floor() / kS),
               cutMusic: false,
             ),
           );
@@ -2476,7 +2541,7 @@ ZaagPlan planKicks(
         final len = (r + 1) % 16 == 0 ? stopBeats : 1;
         addPause(
           Pause(
-            beatTime(barBeat + 4.0 - len),
+            beatTime(barBeat + 4.0 - kickBeats(len.toDouble(), kS)),
             beatTime(barBeat + 4.0),
             cutMusic: false,
           ),
@@ -2486,7 +2551,7 @@ ZaagPlan planKicks(
         // With chops the drop ends in a hard cut: everything stops.
         addPause(
           Pause(
-            beatTime((beatIndex(sec.end) - stopBeats).toDouble()),
+            beatTime(beatIndex(sec.end) - kickBeats(stopBeats.toDouble(), kS)),
             sec.end,
             cutMusic: chops,
           ),
@@ -2506,9 +2571,16 @@ ZaagPlan planKicks(
         (p) => p.cutKicks && p.end > s0 + 0.01 && p.end <= end + 0.01,
       );
       if (be.stop == PartStop.none || end >= a.duration - 0.5) continue;
+      // On the kick grid of the part the stop ends (the main one in a
+      // break).
+      var kS = kpb;
+      for (var si = 0; si < sections.length; si++) {
+        final s = sections[si];
+        if (end - 1e-3 >= s.start && end - 1e-3 < s.end) kS = kOf(si);
+      }
       addPause(
         Pause(
-          beatTime((beatIndex(end) - stopBeats).toDouble()),
+          beatTime(beatIndex(end) - kickBeats(stopBeats.toDouble(), kS)),
           end,
           cutMusic: be.stop == PartStop.silence,
         ),
