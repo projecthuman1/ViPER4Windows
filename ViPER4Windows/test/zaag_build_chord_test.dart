@@ -3,10 +3,14 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
+import 'zaag_plan_checks.dart';
+
 void main() {
   // Claim it's case: the song sits on G for bars and moves up a semitone
   // (G#) for others; the drops often start on G#. Build kicks before a drop
   // must not play G# over a G bar (they rubbed against the song's bass).
+  // (The per-plan check is [expectNoRub]: the last kick beat before the
+  // drop leads into its note.)
   test('build kicks never rub against the bar they sound in', () {
     const n = 96;
     const beat = 60 / 128;
@@ -24,28 +28,12 @@ void main() {
     for (final name in ['Terror', 'Switch-up', 'Hardstyle', 'Uptempo']) {
       final o = ZaagOptions();
       zaagPresets.firstWhere((p) => p.name == name).apply(o);
+      // Off: the structure stays the planner's own on every take.
+      o.randomize = Randomize.off;
       for (var t = 1; t <= 6; t++) {
         final mix = o.switchUp ? switchUpStyles(o, t) : <ZaagOptions>[];
         final plan = planKicks(a, 1, o, mix: mix, take: t);
-        for (final b in plan.builds) {
-          for (final h in plan.hits) {
-            // The last kick beat before the drop leads into its note.
-            if (h.t < b.start || h.t >= b.end - plan.kickBeat - 1e-6) {
-              continue;
-            }
-            final bar = ((h.t / beat) / 4).floor();
-            final barChord = a.barRoots[bar] - 7;
-            final d = ((h.step - barChord) % 12 + 12) % 12;
-            expect(
-              [1, 6, 11].contains(d),
-              isFalse,
-              reason:
-                  '$name take $t at ${h.t.toStringAsFixed(2)}: '
-                  'step ${h.step} over bar chord $barChord',
-            );
-            checked++;
-          }
-        }
+        checked += expectNoRub(plan, a, '$name take $t');
       }
     }
     expect(checked, greaterThan(100));
@@ -74,20 +62,13 @@ void main() {
     );
     final o = ZaagOptions();
     zaagPresets.firstWhere((p) => p.name == 'Uptempo').apply(o);
+    o.randomize = Randomize.off;
     final kinds = <BuildStyle>{};
     var checked = 0;
     for (var t = 1; t <= 6; t++) {
       final plan = planKicks(a, 1, o, take: t);
       kinds.addAll(plan.buildKinds);
-      for (final b in plan.builds) {
-        for (final h in plan.hits) {
-          if (h.t < b.start || h.t >= b.end - plan.kickBeat - 1e-6) continue;
-          final bar = ((h.t / beat) / 4).floor();
-          final d = ((h.step - (a.barRoots[bar] - 7)) % 12 + 12) % 12;
-          expect([1, 6, 11].contains(d), isFalse, reason: 'take $t at ${h.t}');
-          checked++;
-        }
-      }
+      checked += expectNoRub(plan, a, 'take $t');
     }
     expect(kinds, containsAll([BuildStyle.climb, BuildStyle.halfTime]));
     expect(checked, greaterThan(100));

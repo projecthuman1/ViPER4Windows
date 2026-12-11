@@ -1,16 +1,184 @@
 // Checks on kick plans that several tests share: notes in the song's key,
-// build kicks that don't rub against their bar, hits on the kick grid.
+// build kicks that don't rub against their bar, hits on the kick grid; the
+// Rechnung regression song, plans as the app makes them, the golden plan
+// key, and temp folders that clean up after themselves.
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
-/// Options of preset [name].
-ZaagOptions preset(String name) {
+/// Options of preset [name], at [randomize] (Off by default, so a test's
+/// structure stays fixed whatever the take).
+ZaagOptions preset(String name, {Randomize randomize = Randomize.off}) {
   final o = ZaagOptions();
   zaagPresets.firstWhere((p) => p.name == name).apply(o);
-  return o;
+  return o..randomize = randomize;
 }
+
+/// The Rechnung regression song's block scores: 128.04 BPM, G major, 28
+/// blocks (one long loud stretch from block 8, the song's own dip at 18-22).
+const rechnungBlocks = <double>[
+  -45, -45, -45, -45, -45, -45, -45, -45, //
+  -25.8, -27.6, -27.2, -29.7, -26.4, -27.1, -26.0, -30.4, -30.7, -31.0, //
+  -40, -53, -76, -69, -57, -27.8, -32.1, -27.1, -30.8, -60.9,
+];
+
+/// The Rechnung regression song: each bar's barDb and barLowDb are its
+/// block's score / 2 (so [blockScores] gives [rechnungBlocks] back).
+Analysis rechnungSong() {
+  const bpm = 128.04;
+  const beat = 60 / bpm;
+  final bars = [for (final s in rechnungBlocks) ...List.filled(4, s / 2)];
+  final beats = [for (var i = 0; i < bars.length * 4 + 1; i++) i * beat];
+  return Analysis(
+    bpm: bpm,
+    beats: beats,
+    downbeat: 0,
+    key: const SongKey(7, false, 0.6),
+    barDb: bars,
+    barLowDb: bars,
+    duration: beats.last,
+  );
+}
+
+/// planKicks as runZaagify calls it: the tempo plan, the analysis scaled
+/// to it, switch-up parts, the style library and [take].
+ZaagPlan planFor(
+  Analysis a,
+  ZaagOptions o, {
+  int take = 0,
+  TakeScript? script,
+  ZaagEdits? edits,
+}) {
+  final tp = tempoPlanFor(a.bpm, o);
+  final s = a.scaled(
+    tp.speed,
+    semitones: tp.semitones.round(),
+    pitchRatio: o.pitchWithSpeed ? tp.speed : null,
+  );
+  return planKicks(
+    s,
+    tp.kickRatio,
+    o,
+    mix: o.switchUp ? switchUpStyles(o, take) : const [],
+    edits: edits,
+    take: take,
+    styleLib: presetLibrary(),
+    script: script,
+  );
+}
+
+/// The plan's structure as text: blocks, builds (kind:bars), openers,
+/// stop bars per kick part, breakdowns and teases. [a]: the analysis the
+/// plan was made on.
+String structurePrint(ZaagPlan p, Analysis a) {
+  String t(double x) => x.toStringAsFixed(2);
+  String span(Section s) => '${t(s.start)}-${t(s.end)}';
+  return [
+    'blocks ${p.blockOn.map((x) => x ? '#' : '.').join()}',
+    'builds ${[for (var i = 0; i < p.buildKinds.length; i++) '${p.buildKinds[i].name}:${i < p.buildBars.length ? p.buildBars[i] : '?'}'].join(' ')}',
+    'openers ${[for (final o in p.openers) '${o.kind.name}@${t(o.start)}-${t(o.end)}'].join(' ')}',
+    'stops ${[for (final s in p.kickSections) stopBarsIn(p, a, s).join(',')].join(' | ')}',
+    'breakdowns ${p.breakdowns.map(span).join(' ')}',
+    'teases ${p.teases.map(span).join(' ')}',
+  ].join('\n');
+}
+
+/// A temp dir deleted when the test (or, called from setUpAll, the group)
+/// ends.
+Directory zaagTempDir(String prefix) {
+  final d = Directory.systemTemp.createTempSync(prefix);
+  addTearDown(() {
+    if (d.existsSync()) d.deleteSync(recursive: true);
+  });
+  return d;
+}
+
+/// The plan as text: every hit and every section, pause, filter and level.
+/// Numbers are rounded to whole units of a fixed step, so tiny float noise
+/// from a refactor doesn't move a hash.
+String planKey(ZaagPlan p) {
+  String r(double x, double step) => '${(x / step).round()}';
+  String sec(Section s) => '${r(s.start, 1e-4)}-${r(s.end, 1e-4)}';
+  final b = StringBuffer();
+  for (final h in p.hits) {
+    b
+      ..write(r(h.t, 1e-4))
+      ..write('|${r(h.gain, 0.01)}')
+      ..write('|${r(h.maxLen, 0.001)}')
+      ..write('|${r(h.duck, 0.01)}')
+      ..write('|${h.bank}|${h.step}|${h.rise}')
+      ..write('|${r(h.hp, 1)}|${r(h.lp, 1)}')
+      ..write('|${r(h.skip, 0.001)}|${h.shift}\n');
+  }
+  b.write('pauses');
+  for (final s in p.pauses) {
+    b.write(' ${sec(s)}:${s.cutKicks}:${s.cutMusic}');
+  }
+  b.write('\nmutes');
+  for (final s in p.muteSpans) {
+    b.write(' ${sec(s)}');
+  }
+  b.write('\ndrops');
+  for (final t in p.dropTimes) {
+    b.write(' ${r(t, 1e-4)}');
+  }
+  b.write('\nfilters');
+  for (final f in p.filters) {
+    b.write(
+      ' ${sec(f)}:${f.lowPass}:${r(f.fromHz, 1)}:${r(f.toHz, 1)}:'
+      '${r(f.curve, 0.01)}',
+    );
+  }
+  b.write('\nlevels');
+  for (final l in p.levels) {
+    b.write(' ${sec(l)}:${r(l.fromDb, 0.01)}:${r(l.toDb, 0.01)}');
+  }
+  b.write('\nsections');
+  for (final s in p.kickSections) {
+    b.write(' ${sec(s)}');
+  }
+  b.write('\nbuilds');
+  for (final s in p.builds) {
+    b.write(' ${sec(s)}');
+  }
+  b
+    ..write('\nblocks ${p.blockOn.map((x) => x ? '#' : '.').join()}')
+    ..write('\nend ${p.endTime == null ? '-' : r(p.endTime!, 1e-4)}')
+    ..write(' fake ${p.fakeEnd == null ? '-' : r(p.fakeEnd!, 1e-4)}')
+    ..write(' banks ${p.banks}');
+  return b.toString();
+}
+
+/// FNV-1a, 64 bit, over the UTF-16 code units, as 16 hex digits.
+String fnv64(String s) {
+  const prime = 0x100000001b3;
+  var h = -3750763034362895579; // 0xcbf29ce484222325
+  for (final c in s.codeUnits) {
+    h ^= c;
+    h *= prime;
+  }
+  // Dart ints are signed: print the two 32-bit halves.
+  String hex(int x) => x.toRadixString(16).padLeft(8, '0');
+  return hex(h >>> 32) + hex(h & 0xffffffff);
+}
+
+/// The loose-bass test's passing notes: rises (semitones mod 12) a fill
+/// over an unclear bass must not play.
+const passingRises = {1, 2, 6, 8, 9, 10, 11};
+
+/// The loose-bass test's per-plan reading: the rises (mod 12) of the hits
+/// outside the build-ups (dives and build rolls walk through the key on
+/// purpose).
+List<int> risesOutsideBuilds(ZaagPlan plan) => [
+  for (final h in plan.hits)
+    if (!plan.builds.any((b) => h.t >= b.start && h.t < b.end))
+      (h.rise % 12 + 12) % 12,
+];
 
 /// A copy of [o].
 ZaagOptions copyOf(ZaagOptions o) => ZaagOptions.fromJson(o.toJson());

@@ -9,6 +9,8 @@ import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
+import 'zaag_plan_checks.dart';
+
 ZaagOptions _preset(String name) {
   final o = ZaagOptions();
   presetNamed(name)!.apply(o);
@@ -285,4 +287,118 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
   });
+
+  // A zaag.json as 2.14 saved it (before Randomize and the arrangement
+  // options): Uptempo with the kick 1 dB up, one saved style of the
+  // user's, a style mix.
+  test('a 2.14 zaag.json still shows its style, at Randomize Some', () {
+    final z = ZaagService.instance;
+    final before = (z.settingsPath, z.libraryDir, z.builtInDir);
+    addTearDown(() {
+      z
+        ..settingsPath = before.$1
+        ..libraryDir = before.$2
+        ..builtInDir = before.$3;
+    });
+    final d = zaagTempDir('zaag_style_214_');
+    z
+      ..settingsPath = '${d.path}/zaag.json'
+      ..libraryDir = '${d.path}/library'
+      ..builtInDir = '${d.path}/builtin';
+    File(z.settingsPath).writeAsStringSync(_zaagJson214);
+    z.load(force: true);
+
+    expect(z.options.randomize, Randomize.some);
+    expect(z.options.kickDb, 1);
+    expect(z.styleMix, ['Hard']);
+    expect(z.userStyle, '');
+    final s = z.styleState;
+    expect(s.base, 'Uptempo');
+    expect(s.user, isFalse);
+    expect(s.modified, isTrue);
+    expect(s.mix, ['Hard']);
+    expect(z.changesFromStyle, ['Kick level +1 dB']);
+    z.update((o) => o.kickDb = 0);
+    expect(z.styleState.modified, isFalse);
+
+    final u = z.userStyles.single;
+    expect(u.name, 'Night drive');
+    expect(u.styleMix, ['Zaagahton']);
+    expect(u.zaagOptions.randomize, Randomize.some);
+    expect(presetMatches(presetNamed('Terror')!, u.zaagOptions), isTrue);
+  });
 }
+
+const _zaagJson214 = '''
+{
+  "options": {
+    "targetBpm": 200.0,
+    "minBpm": 190.0,
+    "maxBpm": 220.0,
+    "feel": "auto",
+    "pitchWithSpeed": false,
+    "amount": "auto",
+    "kickDb": 1.0,
+    "sidechain": 0.55,
+    "builds": true,
+    "dropStops": true,
+    "followChords": true,
+    "variety": "perDrop",
+    "fills": "some",
+    "pattern": "straight",
+    "ending": "natural",
+    "variation": "lively",
+    "vocalDb": 4.0,
+    "kicks": "auto",
+    "structure": "built",
+    "pauses": "some",
+    "tone": "open",
+    "groove": "onBeat",
+    "ratio": "classic",
+    "switchUp": false,
+    "style": "Uptempo"
+  },
+  "kick": "auto",
+  "useBuiltIn": true,
+  "styleMix": [
+    "Hard"
+  ],
+  "bpmHints": {},
+  "userStyles": [
+    {
+      "name": "Night drive",
+      "options": {
+        "targetBpm": 160.0,
+        "minBpm": 150.0,
+        "maxBpm": 200.0,
+        "feel": "auto",
+        "pitchWithSpeed": false,
+        "amount": "auto",
+        "kickDb": 1.0,
+        "sidechain": 0.7,
+        "builds": true,
+        "dropStops": true,
+        "followChords": true,
+        "variety": "perPhrase",
+        "fills": "some",
+        "pattern": "roll",
+        "ending": "natural",
+        "variation": "lively",
+        "vocalDb": 4.0,
+        "kicks": "auto",
+        "structure": "tight",
+        "pauses": "chops",
+        "tone": "open",
+        "groove": "onBeat",
+        "ratio": "classic",
+        "switchUp": false,
+        "style": "Terror"
+      },
+      "styleMix": [
+        "Zaagahton"
+      ]
+    }
+  ],
+  "userStyle": ""
+}
+''';

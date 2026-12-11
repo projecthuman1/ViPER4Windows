@@ -1,7 +1,7 @@
-// The golden guard: a hash of every plan the presets make on two fixed
-// songs, takes 0..3. A change that should not move the kicks must keep
-// every hash; one that moves them on purpose updates only the entries it
-// names (and its commit message says why).
+// The golden guard: a hash of every plan the presets make on three fixed
+// songs, takes 0..3 (Randomize off). A change that should not move the
+// kicks must keep every hash; one that moves them on purpose updates only
+// the entries it names (and its commit message says why).
 //
 // To print a fresh map instead of checking it:
 //   ZAAG_GOLDEN_UPDATE=1 flutter test test/zaag_golden_test.dart
@@ -11,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+
+import 'zaag_plan_checks.dart';
 
 Analysis _song(
   double bpm,
@@ -35,9 +37,10 @@ Analysis _song(
   );
 }
 
-/// The two songs: G is like "Claim it" (128 BPM, G major, quiet 8 bars
+/// The three songs: G is like "Claim it" (128 BPM, G major, quiet 8 bars
 /// every 24, the chord moving to G# on every 4th bar); E is the terror
-/// test's E minor song at 160 BPM, with an unclear bass on every 3rd bar.
+/// test's E minor song at 160 BPM, with an unclear bass on every 3rd bar;
+/// R is the Rechnung regression song (see [rechnungSong]).
 final goldenSongs = <String, Analysis>{
   'G': _song(
     128,
@@ -62,81 +65,15 @@ final goldenSongs = <String, Analysis>{
       bassClarity: 0.2,
     );
   }(),
+  'R': rechnungSong(),
 };
-
-/// The plan as text: every hit and every section, pause, filter and level.
-/// Numbers are rounded to whole units of a fixed step, so tiny float noise
-/// from a refactor doesn't move a hash.
-String planKey(ZaagPlan p) {
-  String r(double x, double step) => '${(x / step).round()}';
-  String sec(Section s) => '${r(s.start, 1e-4)}-${r(s.end, 1e-4)}';
-  final b = StringBuffer();
-  for (final h in p.hits) {
-    b
-      ..write(r(h.t, 1e-4))
-      ..write('|${r(h.gain, 0.01)}')
-      ..write('|${r(h.maxLen, 0.001)}')
-      ..write('|${r(h.duck, 0.01)}')
-      ..write('|${h.bank}|${h.step}|${h.rise}')
-      ..write('|${r(h.hp, 1)}|${r(h.lp, 1)}')
-      ..write('|${r(h.skip, 0.001)}|${h.shift}\n');
-  }
-  b.write('pauses');
-  for (final s in p.pauses) {
-    b.write(' ${sec(s)}:${s.cutKicks}:${s.cutMusic}');
-  }
-  b.write('\nmutes');
-  for (final s in p.muteSpans) {
-    b.write(' ${sec(s)}');
-  }
-  b.write('\ndrops');
-  for (final t in p.dropTimes) {
-    b.write(' ${r(t, 1e-4)}');
-  }
-  b.write('\nfilters');
-  for (final f in p.filters) {
-    b.write(
-      ' ${sec(f)}:${f.lowPass}:${r(f.fromHz, 1)}:${r(f.toHz, 1)}:'
-      '${r(f.curve, 0.01)}',
-    );
-  }
-  b.write('\nlevels');
-  for (final l in p.levels) {
-    b.write(' ${sec(l)}:${r(l.fromDb, 0.01)}:${r(l.toDb, 0.01)}');
-  }
-  b.write('\nsections');
-  for (final s in p.kickSections) {
-    b.write(' ${sec(s)}');
-  }
-  b.write('\nbuilds');
-  for (final s in p.builds) {
-    b.write(' ${sec(s)}');
-  }
-  b
-    ..write('\nblocks ${p.blockOn.map((x) => x ? '#' : '.').join()}')
-    ..write('\nend ${p.endTime == null ? '-' : r(p.endTime!, 1e-4)}')
-    ..write(' fake ${p.fakeEnd == null ? '-' : r(p.fakeEnd!, 1e-4)}')
-    ..write(' banks ${p.banks}');
-  return b.toString();
-}
-
-/// FNV-1a, 64 bit, over the UTF-16 code units, as 16 hex digits.
-String fnv64(String s) {
-  const prime = 0x100000001b3;
-  var h = -3750763034362895579; // 0xcbf29ce484222325
-  for (final c in s.codeUnits) {
-    h ^= c;
-    h *= prime;
-  }
-  // Dart ints are signed: print the two 32-bit halves.
-  String hex(int x) => x.toRadixString(16).padLeft(8, '0');
-  return hex(h >>> 32) + hex(h & 0xffffffff);
-}
 
 /// The plan each preset makes on [a] at [take], as the app plans it.
 ZaagPlan goldenPlan(Analysis a, ZaagPreset p, int take) {
   final o = ZaagOptions();
   p.apply(o);
+  // Off: the golden plans pin the planner's own structure.
+  o.randomize = Randomize.off;
   return planKicks(
     a,
     tempoPlanFor(a.bpm, o).kickRatio,
@@ -280,4 +217,56 @@ const _golden = <String, String>{
   'E|Drops only|1': 'e99a00d7a926dc16',
   'E|Drops only|2': 'fc1f0b88ef158f0b',
   'E|Drops only|3': 'd983eb330bbe33c7',
+  'R|Uptempo|0': '6f8795d073141b35',
+  'R|Uptempo|1': '4f59f2c216461943',
+  'R|Uptempo|2': 'e086f1d0be387551',
+  'R|Uptempo|3': 'ae78f783bb86e3c9',
+  'R|Hard|0': '8a5672cc93f5c209',
+  'R|Hard|1': '601e4b0c4d120557',
+  'R|Hard|2': '22b959c7b2d647ef',
+  'R|Hard|3': '1e019da72929948b',
+  'R|Raw uptempo|0': 'c0d8f733c557cc8c',
+  'R|Raw uptempo|1': '81456d08721c79ff',
+  'R|Raw uptempo|2': '115c66bf70bbbbdb',
+  'R|Raw uptempo|3': 'e0afd9b2a4db44fc',
+  'R|Hardstyle|0': 'c2925b480f57b5fd',
+  'R|Hardstyle|1': '53c1ea2e577267b3',
+  'R|Hardstyle|2': '57a1f51ad78d136c',
+  'R|Hardstyle|3': '050c536e3efce93f',
+  'R|Hardtekk|0': '9b09bff588f31fdc',
+  'R|Hardtekk|1': 'f97252df2f35aba3',
+  'R|Hardtekk|2': 'c06608f5e8b52870',
+  'R|Hardtekk|3': '22f5427897666f7c',
+  'R|Oldschool hardcore|0': 'f7f161c233af1198',
+  'R|Oldschool hardcore|1': '8f28ea57663ba578',
+  'R|Oldschool hardcore|2': '6a1a3cbbffca9c86',
+  'R|Oldschool hardcore|3': '0920306cb2f1463c',
+  'R|Terror|0': '0f838ca432262a2a',
+  'R|Terror|1': '6e056efc397f845b',
+  'R|Terror|2': '523eddb005e85dc4',
+  'R|Terror|3': 'b63891b94bd8541e',
+  'R|Switch-up|0': 'fb227dff8c831d8e',
+  'R|Switch-up|1': '808ec4a78eeb5c77',
+  'R|Switch-up|2': '725ffd354f4f5c17',
+  'R|Switch-up|3': 'c318dda71ed77d7c',
+  'R|Slowtempo|0': '905984600e4b8e20',
+  'R|Slowtempo|1': '28e7c3348ad343a5',
+  'R|Slowtempo|2': '141c61fa93edb472',
+  'R|Slowtempo|3': 'c07f94261b8a0dfe',
+  'R|Zaagahton|0': 'eb4291d879d96d8a',
+  'R|Zaagahton|1': 'ce1c620be13b48f7',
+  'R|Zaagahton|2': 'fd736c18e5bf3657',
+  'R|Zaagahton|3': '4d4e5b13884eff39',
+  'R|Downtempo|0': '9b24ca73921c619d',
+  'R|Downtempo|1': '6a957e292f3bc077',
+  'R|Downtempo|2': 'daf608d42b94a695',
+  'R|Downtempo|3': '0fece1d7c301fd69',
+  'R|Sped up|0': '6be90f0eb82f0848',
+  'R|Sped up|1': 'd559033810c0dd0e',
+  'R|Sped up|2': '200c5a00a9110713',
+  'R|Sped up|3': '1af02a0825775652',
+  'R|Drops only|0': 'bf047591f48054f1',
+  'R|Drops only|1': '7e1b0f9439ebcc31',
+  'R|Drops only|2': '1b2397d62e60b02e',
+  'R|Drops only|3': 'fcb08468901e62a3',
 };

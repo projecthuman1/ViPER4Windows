@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'zaag_analysis.dart';
 import 'zaag_edits.dart';
 import 'zaag_render.dart';
+import 'zaag_script.dart';
 import 'zaag_service.dart';
 
 class ZaagEditorController extends ChangeNotifier {
@@ -190,11 +191,15 @@ class ZaagEditorController extends ChangeNotifier {
   /// Blocks auto-complete would change (0 when nothing is frozen).
   int get pendingAuto {
     if (!ready || edits.arrangement == null) return 0;
+    final r = result!;
+    final o = previewOptions();
+    // The take's own arrangement, as planKicks makes it.
     final auto = autoArrange(
       plan.blockDb,
-      previewOptions(),
+      o,
       a.beatSec,
-      edits.locks,
+      locks: edits.locks,
+      dice: StructureDice.forTake(a, o, r.take),
     ).on;
     var c = 0;
     for (var i = 0; i < auto.length && i < plan.blockOn.length; i++) {

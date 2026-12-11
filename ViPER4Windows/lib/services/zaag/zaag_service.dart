@@ -10,6 +10,7 @@ import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_script.dart';
 
 const _log = AppLogger('Zaag');
 const zaagSampleRate = 44100;
@@ -133,6 +134,10 @@ class ZaagResult {
   /// The tempo the user said the song has (a fix for a wrong reading), or
   /// null.
   final double? bpmHint;
+
+  /// What this take did with the structure, for the result card (see
+  /// [planNotes]); empty when it is the planner's own.
+  final List<String> notes;
   ZaagResult({
     required this.output,
     required this.songBpm,
@@ -171,6 +176,7 @@ class ZaagResult {
     this.tag = '',
     this.songKey = '',
     this.bpmHint,
+    this.notes = const [],
   });
 
   int get _perBar => perBar == 0 ? 4 * kicksPerBeat : perBar;
@@ -755,6 +761,7 @@ Future<ZaagResult> runZaagify({
     tag: tag,
     songKey: a0.key.toString(),
     bpmHint: bpmHint,
+    notes: planNotes(plan, a, o),
   );
 }
 
@@ -1030,7 +1037,10 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
       'rawResidueDb': s.rawResidueDb,
       'rawRestGapLu': s.rawRestGapLu,
       'kickTrackDb': s.kickTrackDb,
+      'restSpanCorrDb': s.restSpanCorrDb,
+      'bankTrimDb': s.bankTrimDb,
     },
+    'notes': r.notes,
     'kickTimes': r.kickTimes,
     'steadyTempo': r.steadyTempo,
     'alignShiftMs': r.alignShiftMs,
@@ -1108,7 +1118,10 @@ ZaagResult zaagResultFromMap(Map m) {
       rawResidueDb: d(s, 'rawResidueDb'),
       rawRestGapLu: d(s, 'rawRestGapLu'),
       kickTrackDb: d(s, 'kickTrackDb'),
+      restSpanCorrDb: ds(s['restSpanCorrDb']),
+      bankTrimDb: ds(s['bankTrimDb']),
     ),
+    notes: [for (final x in m['notes'] as List? ?? const []) '$x'],
     kickTimes: ds(m['kickTimes']),
     steadyTempo: m['steadyTempo'] as bool,
     alignShiftMs: d(m, 'alignShiftMs'),
@@ -1152,7 +1165,7 @@ class ZaagService extends ChangeNotifier {
   ZaagService._();
   static final ZaagService instance = ZaagService._();
 
-  ZaagOptions options = ZaagOptions();
+  ZaagOptions options = ZaagOptions(randomize: Randomize.some);
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
 
@@ -2019,6 +2032,13 @@ void Function(ZaagOptions) _style({
   bool switchUp = false,
   Groove groove = Groove.onBeat,
   TempoRatio ratio = TempoRatio.classic,
+  Randomize randomize = Randomize.some,
+  IntroStyle intro = IntroStyle.auto,
+  DropOpen opener = DropOpen.auto,
+  BuildStyle buildStyle = BuildStyle.auto,
+  DropLength dropLen = DropLength.auto,
+  BreakLength breakLen = BreakLength.auto,
+  StopAmount stopAmount = StopAmount.auto,
 }) =>
     (o) => o
       ..setKickTempo(bpm)
@@ -2044,7 +2064,14 @@ void Function(ZaagOptions) _style({
       ..tone = tone
       ..switchUp = switchUp
       ..groove = groove
-      ..ratio = ratio;
+      ..ratio = ratio
+      ..randomize = randomize
+      ..intro = intro
+      ..opener = opener
+      ..buildStyle = buildStyle
+      ..dropLen = dropLen
+      ..breakLen = breakLen
+      ..stopAmount = stopAmount;
 
 /// The styles one kick part can be switched to in the editor, by name:
 /// every preset but Switch-up (a mix of styles, not one part's sound).
@@ -2337,6 +2364,13 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'ratio': (o) => 'Kick ratio: ${o.ratio.label}',
   'amount': (o) => 'Kicks in: ${o.amount.label}',
   'structure': (o) => 'Structure: ${o.structure.label}',
+  'randomize': (o) => 'Randomize: ${o.randomize.label}',
+  'intro': (o) => 'Intro: ${o.intro.label}',
+  'opener': (o) => 'First drop: ${o.opener.label}',
+  'buildStyle': (o) => 'Build kind: ${o.buildStyle.label}',
+  'dropLen': (o) => 'Drop length: ${o.dropLen.label}',
+  'breakLen': (o) => 'Break length: ${o.breakLen.label}',
+  'stopAmount': (o) => 'Stops and chops: ${o.stopAmount.label}',
   'kicks': (o) => 'Kick type: ${o.kicks.label}',
   'pattern': (o) => 'Kick pattern: ${o.pattern.label}',
   'groove': (o) => 'Groove: ${o.groove.label}',

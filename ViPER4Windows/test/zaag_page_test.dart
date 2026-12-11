@@ -44,6 +44,13 @@ void main() {
         dropStops: false,
         groove: Groove.broken,
         ratio: TempoRatio.triplet,
+        randomize: Randomize.lots,
+        intro: IntroStyle.kicks,
+        opener: DropOpen.kickSolo,
+        buildStyle: BuildStyle.dive,
+        dropLen: DropLength.long,
+        breakLen: BreakLength.short,
+        stopAmount: StopAmount.more,
       );
       final b = ZaagOptions();
       p.apply(a);

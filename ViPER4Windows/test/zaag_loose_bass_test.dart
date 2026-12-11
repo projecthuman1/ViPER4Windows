@@ -3,6 +3,8 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
+import 'zaag_plan_checks.dart';
+
 void main() {
   // A song in A minor moving through its chords. With a clear bass (or no
   // bass reading at all) fills may use passing notes; with an unclear bass
@@ -26,21 +28,19 @@ void main() {
         : [for (var b = 0; b < n; b++) roots[(b ~/ 2) % 4]],
   );
 
-  const passing = {1, 2, 6, 8, 9, 10, 11};
-  // Rises of the hits outside the build-ups (dives and build rolls walk
-  // through the key on purpose), over every style and a few takes.
+  // Rises of the hits outside the build-ups (see [risesOutsideBuilds]),
+  // over every style and a few takes.
   List<int> rises(Analysis a) {
     final out = <int>[];
     for (final name in ['Terror', 'Switch-up', 'Hardstyle', 'Uptempo']) {
       final o = ZaagOptions();
       zaagPresets.firstWhere((p) => p.name == name).apply(o);
+      // Off: the structure stays the planner's own on every take.
+      o.randomize = Randomize.off;
       for (var t = 1; t <= 8; t++) {
         final mix = o.switchUp ? switchUpStyles(o, t) : <ZaagOptions>[];
         final plan = planKicks(a, 1, o, mix: mix, take: t);
-        for (final h in plan.hits) {
-          if (plan.builds.any((b) => h.t >= b.start && h.t < b.end)) continue;
-          out.add((h.rise % 12 + 12) % 12);
-        }
+        out.addAll(risesOutsideBuilds(plan));
       }
     }
     return out;
@@ -48,7 +48,7 @@ void main() {
 
   test('passing notes stay where the bass reading is missing or clear', () {
     final plain = rises(song());
-    expect(plain.where(passing.contains), isNotEmpty);
+    expect(plain.where(passingRises.contains), isNotEmpty);
     expect(rises(song(clarity: 0.45, barClarity: 0.45)), plain);
     // A song with an unclear bass, but this bar's bass is clear.
     expect(rises(song(clarity: 0.2, barClarity: 0.5)), plain);
@@ -57,6 +57,6 @@ void main() {
   test('an unclear bass keeps fills on the chord', () {
     final loose = rises(song(clarity: 0.2, barClarity: 0.1));
     expect(loose, isNotEmpty);
-    expect(loose.where(passing.contains), isEmpty);
+    expect(loose.where(passingRises.contains), isEmpty);
   });
 }

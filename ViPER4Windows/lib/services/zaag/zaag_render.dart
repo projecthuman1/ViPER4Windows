@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_script.dart';
 
 enum KickAmount {
   drops('Drops only'),
@@ -208,6 +209,71 @@ enum KickKind {
   const KickKind(this.label);
 }
 
+/// How much each take changes the edit's structure (see [StructureDice]).
+enum Randomize {
+  off('Off (the same structure every take)'),
+  some('Some (each take a little different)'),
+  lots('Lots (bolder openings, builds and chops)');
+
+  final String label;
+  const Randomize(this.label);
+}
+
+/// The look of the intro before the first build.
+enum IntroStyle {
+  auto('Auto'),
+  filtered('Filtered (quiet and muffled, opening up)'),
+  clean('Clean (the song plays, a little quieter)'),
+  kicks('Kick tease (muffled kicks before the build)');
+
+  final String label;
+  const IntroStyle(this.label);
+}
+
+/// How a drop starts. auto = the planner's rule (the muted-bass start on a
+/// first drop that fits it, else straight in).
+enum DropOpen {
+  auto('Auto'),
+  full('Straight in'),
+  mutedBass('Bass muted first, then the full drop'),
+  filtered('Song filtered first, opening up'),
+  kickSolo('Kicks alone for a bar, then the song slams in'),
+  halfTime('Half-time kicks for 4 bars, then full');
+
+  final String label;
+  const DropOpen(this.label);
+}
+
+/// How long the drops are (see [StructureShape]).
+enum DropLength {
+  auto('Auto (by Structure)'),
+  short('Short (about 16 bars)'),
+  long('Long (up to 32 bars)');
+
+  final String label;
+  const DropLength(this.label);
+}
+
+/// How long the breaks between drops are (see [StructureShape]).
+enum BreakLength {
+  auto('Auto (by Structure)'),
+  short('Short'),
+  long('Long');
+
+  final String label;
+  const BreakLength(this.label);
+}
+
+/// How often the kicks stop or chop inside a drop.
+enum StopAmount {
+  auto('Auto'),
+  fewer('Fewer'),
+  more('More');
+
+  final String label;
+  const StopAmount(this.label);
+}
+
 class ZaagOptions {
   double targetBpm;
 
@@ -268,6 +334,25 @@ class ZaagOptions {
   /// can be steered toward how that style should sound (see [mixRefFor]).
   String style;
 
+  /// How much each take changes the structure (see [StructureDice]). The
+  /// constructor's default is off (every test that builds options stays
+  /// fixed); settings read from JSON without it get [Randomize.some], as
+  /// every style sets.
+  Randomize randomize;
+
+  /// The intro's look (auto: the planner's, or the take's).
+  IntroStyle intro;
+
+  /// How the first drop starts (auto: the planner's, or the take's).
+  DropOpen opener;
+
+  /// The build into every drop (auto: the planner's, or the take's; never
+  /// [BuildStyle.none], which the Builds switch covers).
+  BuildStyle buildStyle;
+  DropLength dropLen;
+  BreakLength breakLen;
+  StopAmount stopAmount;
+
   /// [kicks] with auto resolved: slow kicks under [slowKickBpm], else zaag.
   KickKind get kickKind => kicks != KickKind.auto
       ? kicks
@@ -299,6 +384,13 @@ class ZaagOptions {
     this.ratio = TempoRatio.classic,
     this.switchUp = false,
     this.style = '',
+    this.randomize = Randomize.off,
+    this.intro = IntroStyle.auto,
+    this.opener = DropOpen.auto,
+    this.buildStyle = BuildStyle.auto,
+    this.dropLen = DropLength.auto,
+    this.breakLen = BreakLength.auto,
+    this.stopAmount = StopAmount.auto,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
        maxBpm = maxBpm ?? targetBpm * 1.06;
 
@@ -336,6 +428,13 @@ class ZaagOptions {
     'ratio': ratio.name,
     'switchUp': switchUp,
     'style': style,
+    'randomize': randomize.name,
+    'intro': intro.name,
+    'opener': opener.name,
+    'buildStyle': buildStyle.name,
+    'dropLen': dropLen.name,
+    'breakLen': breakLen.name,
+    'stopAmount': stopAmount.name,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -401,6 +500,37 @@ class ZaagOptions {
     ),
     switchUp: j['switchUp'] as bool? ?? false,
     style: j['style'] as String? ?? '',
+    // Settings saved before these options existed read as the styles set
+    // them (Randomize some, the rest auto).
+    randomize: Randomize.values.firstWhere(
+      (v) => v.name == j['randomize'],
+      orElse: () => Randomize.some,
+    ),
+    intro: IntroStyle.values.firstWhere(
+      (v) => v.name == j['intro'],
+      orElse: () => IntroStyle.auto,
+    ),
+    opener: DropOpen.values.firstWhere(
+      (v) => v.name == j['opener'],
+      orElse: () => DropOpen.auto,
+    ),
+    // "No build" is the Builds switch's, not a build kind.
+    buildStyle: BuildStyle.values.firstWhere(
+      (v) => v.name == j['buildStyle'] && v != BuildStyle.none,
+      orElse: () => BuildStyle.auto,
+    ),
+    dropLen: DropLength.values.firstWhere(
+      (v) => v.name == j['dropLen'],
+      orElse: () => DropLength.auto,
+    ),
+    breakLen: BreakLength.values.firstWhere(
+      (v) => v.name == j['breakLen'],
+      orElse: () => BreakLength.auto,
+    ),
+    stopAmount: StopAmount.values.firstWhere(
+      (v) => v.name == j['stopAmount'],
+      orElse: () => StopAmount.auto,
+    ),
   ).._readRange(j);
 
   /// The saved kick tempo range. Settings saved before ranges existed, or a
@@ -1133,6 +1263,47 @@ class ZaagPlan {
   /// to [end] (seconds), put on after the mix has measured the kicks (see
   /// [applyPartKickDb]).
   final List<({double start, double end, double db})> partKickDb;
+
+  // The take's structure (see zaag_script.dart). None of these enter the
+  // golden plan key.
+
+  /// Kickless spans as loud as the drops around them.
+  final List<Section> loudBreaks;
+
+  /// The take's structure choices.
+  final TakeScript script;
+
+  /// What [scriptTake] was told, per section.
+  final List<ScriptPart> scriptParts;
+
+  /// Drop starts that are not straight in, as they played.
+  final List<({double start, double end, DropOpen kind})> openers;
+
+  /// The planner's own build kind per [buildKinds] entry (parallel).
+  final List<BuildStyle> autoBuildKinds;
+
+  /// Roll bars actually played per [buildKinds] entry (0 for none).
+  final List<int> buildBars;
+
+  /// Per section, the inner stops / chops the Off grid places.
+  final List<int> gridStops;
+
+  /// Mid-drop half-time breakdowns.
+  final List<Section> breakdowns;
+
+  /// Kick-tease spans (intro and breaks).
+  final List<Section> teases;
+
+  /// The intro's look as it played ([IntroStyle.filtered] when the forced
+  /// intro's quiet, muffled look plays; else auto).
+  final IntroStyle introLook;
+
+  /// Per section, where the alternate groove plays (auto where the part
+  /// has none).
+  final List<SwitchPlan> switchPlans;
+
+  /// Bars the fade-out ending takes.
+  final int fadeBars;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -1154,6 +1325,18 @@ class ZaagPlan {
     this.buildKinds = const [],
     this.buildDrops = const [],
     this.partKickDb = const [],
+    this.loudBreaks = const [],
+    this.script = TakeScript.none,
+    this.scriptParts = const [],
+    this.openers = const [],
+    this.autoBuildKinds = const [],
+    this.buildBars = const [],
+    this.gridStops = const [],
+    this.breakdowns = const [],
+    this.teases = const [],
+    this.introLook = IntroStyle.auto,
+    this.switchPlans = const [],
+    this.fadeBars = 8,
   });
 }
 
@@ -1269,11 +1452,14 @@ class StructureShape {
 /// shape, or a song under 8 blocks, the blocks stay as they are.
 /// [locks]: blocks the user pinned in the editor (true = kicks, false =
 /// none, null = automatic); they never change, the rest fits around them.
+/// [dice]: the take's structure dice (not used yet: every take arranges
+/// as [StructureDice.off]).
 ({List<bool> on, bool introForced}) arrangeBlocks(
   List<bool> input,
   List<double> score,
   StructureShape? s, {
   List<bool?> locks = const [],
+  StructureDice dice = StructureDice.off,
 }) {
   final n = input.length;
   bool fixed(int k) => k < locks.length && locks[k] != null;
@@ -1285,7 +1471,7 @@ class StructureShape {
     return (on: seeded, introForced: false);
   }
   final on = [...seeded];
-  final hi = ([...score]..sort())[((n - 1) * 0.9).round()];
+  final hi = hiScore(score);
   void setOff(int from, int to) {
     for (var k = from; k < to; k++) {
       if (!fixed(k)) on[k] = false;
@@ -1478,17 +1664,20 @@ class StructureShape {
   return (on: on, introForced: introForced);
 }
 
-/// The automatic arrangement for [o], around the user's [locks].
+/// The automatic arrangement for [o], around the user's [locks], with the
+/// take's [dice].
 ({List<bool> on, bool introForced}) autoArrange(
   List<double> score,
   ZaagOptions o,
-  double beatSec, [
+  double beatSec, {
   List<bool?> locks = const [],
-]) => arrangeBlocks(
+  StructureDice dice = StructureDice.off,
+}) => arrangeBlocks(
   chooseKickBlocks(score, o.amount),
   score,
   o.structure == Structure.off ? null : StructureShape.of(o, beatSec),
   locks: locks,
+  dice: dice,
 );
 
 /// Whether a (frozen) arrangement starts with a forced intro: kicks start
@@ -1498,11 +1687,21 @@ bool introForcedFor(List<bool> on, List<double> score) {
   final n = on.length;
   final first = on.indexOf(true);
   if (n == 0 || first <= 0) return false;
-  final hi = ([...score]..sort())[((n - 1) * 0.9).round()];
+  final hi = hiScore(score);
   for (var k = 0; k < first; k++) {
     if (score[k] >= hi - 8) return true;
   }
   return false;
+}
+
+/// The power mean of [count] dB values of [v] from [from], dB (as
+/// [blockScores] averages a block).
+double _meanDb(List<double> v, int from, int count) {
+  var p = 0.0;
+  for (var k = from; k < from + count; k++) {
+    p += math.pow(10, v[k] / 10);
+  }
+  return 10 * math.log(p / count) / math.ln10;
 }
 
 /// 4-bar block scores: loudness plus kick/bass-band loudness (drops are loud
@@ -1664,6 +1863,97 @@ int runSeed(int base, int block, int reroll) {
   return (x ^ (x >> 16)) & 0x7fffffff;
 }
 
+/// The song's part of every take seed.
+int songSeed(Analysis a) =>
+    (a.key.root * 7919 + a.bars * 104729 + a.beats.length) & 0x7fffffff;
+
+/// planKicks' base seed for [take] (its dice before the first draw).
+int takeSeed(Analysis a, int take) =>
+    take == 0 ? songSeed(a) : (songSeed(a) ^ (take * 40503 + 7)) & 0x7fffffff;
+
+/// The 90th percentile of block scores (arrangeBlocks' `hi`);
+/// -infinity for no blocks.
+double hiScore(List<double> score) {
+  final n = score.length;
+  if (n == 0) return double.negativeInfinity;
+  return ([...score]..sort())[((n - 1) * 0.9).round()];
+}
+
+/// Fill phrase length of a part's style: 4 with Fills.lots or
+/// Variation.wild, else 8.
+int phraseLenOf(ZaagOptions o) =>
+    o.fills == Fills.lots || o.variation == Variation.wild ? 4 : 8;
+
+/// Whether the phrase-stop grid stops the kicks at the end of [bar]
+/// (0-based in the part): every [stopEvery] bars, never with [chops]
+/// (holes have their own grid).
+bool gridStop(
+  int bar, {
+  required int stopEvery,
+  required int phraseLen,
+  required bool chops,
+}) => !chops && (bar + 1) % stopEvery == 0;
+
+/// The planner's fake-drop (muted-bass start) condition for a part: zaag
+/// or tekk kicks, not subtle, not rolling, at least 16 bars.
+bool fakeDropRule(
+  KickKind mainKind,
+  ZaagOptions part,
+  double partSec,
+  double beatSec,
+) =>
+    (mainKind == KickKind.zaag || mainKind == KickKind.tekk) &&
+    part.variation != Variation.subtle &&
+    part.pattern != KickPattern.roll &&
+    partSec >= 64 * beatSec - 0.01;
+
+/// The planner's own build for a drop (the editor's pick aside): none
+/// without builds; with [chops], a dive when the part's first draw says so
+/// (replaying its seed's first roll(2), exactly as planKicks draws it;
+/// never out of the first part); climbing notes or a half-time build by
+/// (dropIdx + baseSeed) % 2 on middle drops (not rolling, not subtle);
+/// else a roll. [first]: the part is the song's first kick part (si 0);
+/// [isLast]: the last of two or more drops.
+BuildStyle autoBuildKind({
+  required int baseSeed,
+  required int firstBlock,
+  required int reroll,
+  required int dropIdx,
+  required bool first,
+  required bool isLast,
+  required ZaagOptions part,
+  required bool chops,
+}) {
+  if (!part.builds) return BuildStyle.none;
+  if (chops && !first) {
+    final s = runSeed(baseSeed, firstBlock, reroll);
+    final next = (s * 1103515245 + 12345) & 0x7fffffff;
+    if ((next >> 8) % 2 == 0) return BuildStyle.dive;
+  }
+  final middle = dropIdx > 0 && !isLast;
+  if (middle &&
+      part.pattern != KickPattern.roll &&
+      part.variation != Variation.subtle) {
+    return const [BuildStyle.climb, BuildStyle.halfTime][(dropIdx + baseSeed) %
+        2];
+  }
+  return BuildStyle.roll;
+}
+
+/// Kickless block spans `[g0, g1)` between two kick runs that stay about
+/// as loud as the drops around them. Not detected yet: always none.
+List<({int g0, int g1})> loudBreakBlocks(
+  List<bool> on,
+  List<double> score, {
+  List<double> lowDb = const [],
+}) => const [];
+
+/// High-pass corner on the music over a loud break, Hz.
+const kLoudBreakHz = 200.0;
+
+/// High-pass corner a build over loud music starts from, Hz.
+const kLoudBuildHz = 150.0;
+
 /// [kicksPerBeat]: kick beats per song beat ([TempoPlan.kickRatio]: 1, 2
 /// or 1.5; kept to whole kick beats per song bar). [styleLib]: the styles
 /// a part may be switched to in the editor, by name (see [presetLibrary]).
@@ -1679,6 +1969,7 @@ ZaagPlan planKicks(
   ZaagEdits? edits,
   int take = 0,
   Map<String, ZaagOptions> styleLib = const {},
+  TakeScript? script,
 }) {
   final kpb = math.max(1, (4 * kicksPerBeat).round()) / 4;
   final kb = a.beatSec / kpb;
@@ -1690,6 +1981,8 @@ ZaagPlan planKicks(
   // automatic one around the pinned blocks.
   final e = edits != null && edits.blocks == n ? edits : null;
   final ar = e?.arrangement;
+  // The take's structure dice (off at take 0 and with Randomize off).
+  final dice = StructureDice.forTake(a, o, take);
   final ({List<bool> on, bool introForced}) arr;
   if (e != null &&
       ar != null &&
@@ -1699,7 +1992,13 @@ ZaagPlan planKicks(
     final frozen = [for (var i = 0; i < n; i++) locks[i] ?? ar.on[i]];
     arr = (on: frozen, introForced: introForcedFor(frozen, blockDb));
   } else {
-    arr = autoArrange(blockDb, o, a.beatSec, e?.locks ?? const []);
+    arr = autoArrange(
+      blockDb,
+      o,
+      a.beatSec,
+      locks: e?.locks ?? const [],
+      dice: dice,
+    );
   }
   final on = arr.on;
   final starts = blockStarts(a);
@@ -1891,9 +2190,7 @@ ZaagPlan planKicks(
 
   // Small deterministic dice, different per song and per [take] (0: the
   // same on every run; each Redo makes a new take).
-  var seed =
-      (a.key.root * 7919 + a.bars * 104729 + a.beats.length) & 0x7fffffff;
-  if (take != 0) seed = (seed ^ (take * 40503 + 7)) & 0x7fffffff;
+  var seed = takeSeed(a, take);
   int roll(int n) {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
     return (seed >> 8) % n;
@@ -1995,6 +2292,139 @@ ZaagPlan planKicks(
   final buildDrops = <double>[]; // the drop each buildKinds entry is for
   final partHits = <int>[]; // index of each part's first hit in [hits]
   final baseSeed = seed;
+  final autoBuildKinds = <BuildStyle>[]; // parallel to buildKinds
+  final buildBars = <int>[]; // parallel to buildKinds
+  final openers = <({double start, double end, DropOpen kind})>[];
+  var introLook = IntroStyle.auto;
+
+  // What the take's script knows about each kick part: the planner's own
+  // choices, worked out with the same expressions as the loop below.
+  final hi = hiScore(blockDb);
+  final blockLowDb = a.barLowDb.length >= 4 * n
+      ? [for (var b = 0; b < n; b++) _meanDb(a.barLowDb, 4 * b, 4)]
+      : const <double>[];
+  final loud = loudBreakBlocks(on, blockDb, lowDb: blockLowDb);
+  final scriptParts = [
+    for (var si = 0; si < sections.length; si++)
+      () {
+        final sec = sections[si];
+        final run = runs[si];
+        final po = run.o;
+        final k = run.k;
+        final kbS = a.beatSec / k;
+        final b0 = beatIndex(sec.start);
+        var bars = 0;
+        while (beatTime(b0 + bars * 4.0) < sec.end - kbS * 0.5) {
+          bars++;
+        }
+        final isDrop = drops.contains(sec.start);
+        final dropIdx = drops.indexOf(sec.start);
+        final isLast = drops.length >= 2 && sec.start == drops.last;
+        final first = si == 0;
+        final db = blockAt(starts, sec.start + 1e-3);
+        final prevEnd = si > 0 ? sections[si - 1].end : 0.0;
+        var autoRoll = 0, longRoll = 0;
+        var gapBeats = 0.5;
+        var autoBuild = BuildStyle.none;
+        final userGap = isDrop && db >= 1
+            ? e?.stopAt(db - 1) ?? PartStop.auto
+            : PartStop.auto;
+        if (isDrop && structured) {
+          final fastKick = a.bpm * k >= 140;
+          final avail = sec.start - prevEnd;
+          final lMax = mainO.structure == Structure.tight || !fastKick ? 4 : 8;
+          autoRoll = 2;
+          for (final l in [lMax, 4, 2]) {
+            if (l <= lMax && 4 * l * kbS <= 0.5 * avail + 1e-6) {
+              autoRoll = l;
+              break;
+            }
+          }
+          longRoll = autoRoll;
+          for (final l in const [8, 4]) {
+            if (4 * l * kbS <= 0.5 * avail + 1e-6) {
+              longRoll = l;
+              break;
+            }
+          }
+          final gapOn = switch (userGap) {
+            PartStop.auto => mainO.pauses != Pauses.off && mainO.dropStops,
+            PartStop.none => false,
+            _ => true,
+          };
+          gapBeats = !gapOn
+              ? 0.5
+              : fastKick
+              ? (isLast ? 4.0 : 2.0)
+              : (isLast ? 2.0 : 1.0);
+          autoBuild = autoBuildKind(
+            baseSeed: baseSeed,
+            firstBlock: run.first,
+            reroll: run.edit.reroll,
+            dropIdx: dropIdx,
+            first: first,
+            isLast: isLast,
+            part: po,
+            chops: chops,
+          );
+        } else if (isDrop && po.builds) {
+          // Follow the song: an 8-kick roll (two kick bars) into each drop.
+          autoBuild = BuildStyle.roll;
+          autoRoll = longRoll = 2;
+        }
+        final fakeEligible = fakeDropRule(
+          mainKind,
+          po,
+          sec.end - sec.start,
+          a.beatSec,
+        );
+        return ScriptPart(
+          si: si,
+          firstBlock: run.first,
+          bars: bars,
+          phraseLen: phraseLenOf(po),
+          perBar: (4 * k).round(),
+          dropIdx: dropIdx,
+          startSec: sec.start,
+          barSec: barSec,
+          isDrop: isDrop,
+          isFirstDrop: dropIdx == 0,
+          isLastDrop: isLast,
+          fakeEligible: fakeEligible,
+          autoMuted: first && isDrop && structured && fakeEligible,
+          autoBuild: autoBuild,
+          autoRollBars: autoRoll,
+          longRollBars: longRoll,
+          breakBars: ((beatIndex(sec.start) - beatIndex(prevEnd)) / 4).round(),
+          gapBeats: gapBeats,
+          userGap: userGap,
+          loudBreak: isDrop && loud.any((s) => s.g1 == db),
+          loudBuild: db >= 1 && blockDb[db - 1] >= hi - 3,
+          looseBuild: isDrop && looseBass(barOfBeat(b0 - 1.0)),
+          o: po,
+          edit: run.edit,
+        );
+      }(),
+  ];
+  final loudBreaks = [
+    for (var si = 1; si < sections.length; si++)
+      if (scriptParts[si].loudBreak)
+        Section(sections[si - 1].end, sections[si].start),
+  ];
+  // The take's structure: the given one (tests), else the script's.
+  final takeScript =
+      script ??
+      (o.structure == Structure.off
+          ? TakeScript.none
+          : scriptTake(
+              dice,
+              o,
+              scriptParts,
+              introForced: arr.introForced,
+              barSec: barSec,
+              beatSec: a.beatSec,
+            ));
+
   for (var si = 0; si < sections.length; si++) {
     partHits.add(hits.length);
     final run = runs[si];
@@ -2086,32 +2516,32 @@ ZaagPlan planKicks(
       // then a bar of 8ths falling by semitones from the fifth down to
       // just under the drop's note, fading and darkening into the gap.
       // (Drawn whatever the editor picked, so a build change never
-      // reshuffles the part's riffs and fills.)
-      final rolledDive = o.builds && chops && !first && roll(2) == 0;
+      // reshuffles the part's riffs and fills; [autoBuildKind] replays it.)
+      if (o.builds && chops && !first) roll(2);
       // Drops in the middle of the song take turns between climbing notes
       // and a half-time build, so not every build is the same roll; the
       // first and last drops roll. Rolling kicks keep their rolls (their
       // builds already vary through dives).
-      final dropIdx = drops.indexOf(sec.start);
-      final middle = dropIdx > 0 && !isLast;
       final buildKind = !doBuild
           ? BuildStyle.none
           : switch (want) {
-              BuildStyle.auto when rolledDive => BuildStyle.dive,
-              BuildStyle.auto
-                  when middle &&
-                      o.pattern != KickPattern.roll &&
-                      o.variation != Variation.subtle =>
-                const [
-                  BuildStyle.climb,
-                  BuildStyle.halfTime,
-                ][(dropIdx + baseSeed) % 2],
-              BuildStyle.auto => BuildStyle.roll,
+              BuildStyle.auto => autoBuildKind(
+                baseSeed: baseSeed,
+                firstBlock: run.first,
+                reroll: r.reroll,
+                dropIdx: drops.indexOf(sec.start),
+                first: first,
+                isLast: isLast,
+                part: o,
+                chops: chops,
+              ),
               // Out of the quiet intro there is nothing to dive from.
               BuildStyle.dive => first ? BuildStyle.roll : BuildStyle.dive,
               _ => want,
             };
       buildKinds.add(buildKind);
+      autoBuildKinds.add(scriptParts[si].autoBuild);
+      buildBars.add(doBuild ? rollBars : 0);
       buildDrops.add(sec.start);
       if (doBuild) {
         final allow32 = kb / 8 >= 0.045;
@@ -2326,6 +2756,7 @@ ZaagPlan planKicks(
         // Intro: quiet and muffled, opening up and rising into the roll.
         final rise = doBuild ? rollStart : rampEnd;
         if (arr.introForced) {
+          introLook = IntroStyle.filtered;
           final subtle = o.variation == Variation.subtle;
           levels.add(GainRamp(0, rise, subtle ? -6 : -9, doBuild ? -3 : 0));
           if (doBuild) levels.add(GainRamp(rise, rampEnd, -3, 0));
@@ -2343,13 +2774,10 @@ ZaagPlan planKicks(
         }
         // Fake drop (zaag and tekk): the first bars hit without their low
         // end, the kicks stop while the song opens up, then the real drop.
-        final kind = mainO.kickKind;
-        if ((kind == KickKind.zaag || kind == KickKind.tekk) &&
-            o.variation != Variation.subtle &&
-            o.pattern != KickPattern.roll &&
-            sec.end - sec.start >= 64 * a.beatSec - 0.01) {
+        if (fakeDropRule(mainO.kickKind, o, sec.end - sec.start, a.beatSec)) {
           final fe = beatTime(b0 + 4.0 * fakeBars);
           fakeEnd = fe;
+          openers.add((start: sec.start, end: fe, kind: DropOpen.mutedBass));
           var holdEnd = fe;
           if (mainO.pauses != Pauses.off) {
             final ps = beatTime(
@@ -2373,6 +2801,8 @@ ZaagPlan planKicks(
         (r.build == BuildStyle.none ||
             (!o.builds && r.build == BuildStyle.auto))) {
       buildKinds.add(BuildStyle.none);
+      autoBuildKinds.add(scriptParts[si].autoBuild);
+      buildBars.add(0);
       buildDrops.add(sec.start);
     } else if (drops.contains(sec.start)) {
       // Roll over the 8 kicks before the drop: 4 straight, then 8ths,
@@ -2380,6 +2810,8 @@ ZaagPlan planKicks(
       // The roll climbs up to the drop's note. (Only the editor's "No
       // build" changes it.)
       buildKinds.add(BuildStyle.roll);
+      autoBuildKinds.add(scriptParts[si].autoBuild);
+      buildBars.add(2);
       buildDrops.add(sec.start);
       const pattern = <double>[
         0, 1, 2, 3, //
@@ -2526,9 +2958,7 @@ ZaagPlan planKicks(
         _ => grooved ? mainGroove(bar) : pushGroove(bar),
       },
     };
-    final phraseLen = o.fills == Fills.lots || o.variation == Variation.wild
-        ? 4
-        : 8;
+    final phraseLen = phraseLenOf(o);
     bool inPart(int bar) => beatTime(b0 + bar * 4.0) < sec.end - kb * 0.5;
     bool isLastBar(int bar) =>
         beatTime(b0 + bar * 4.0 + 4) >= sec.end - kb * 0.5;
@@ -2538,7 +2968,12 @@ ZaagPlan planKicks(
     // hole.)
     bool isStop(int bar) =>
         mainO.pauses != Pauses.off &&
-        (((bar + 1) % stopEvery == 0 && !chops) ||
+        (gridStop(
+              bar,
+              stopEvery: stopEvery,
+              phraseLen: phraseLen,
+              chops: chops,
+            ) ||
             (si == 0 && fakeEnd != null && bar == fakeBars - 1));
     bool fillBar(int bar) =>
         o.fills != Fills.off &&
@@ -2823,6 +3258,8 @@ ZaagPlan planKicks(
     if (p.end - p.start > 0.02 && !overlaps(p)) pauses.add(p);
   }
 
+  // Per section, the inner stops / chops the grid places.
+  final gridStops = List.filled(sections.length, 0);
   if (o.pauses != Pauses.off) {
     final every = stopEvery;
     for (var si = 0; si < sections.length; si++) {
@@ -2830,12 +3267,14 @@ ZaagPlan planKicks(
       final kS = runs[si].k;
       final kbS = a.beatSec / kS;
       final b0 = beatIndex(sec.start);
+      final phraseLen = phraseLenOf(runs[si].o);
       for (var r = 0; ; r++) {
         final barBeat = b0 + r * 4;
         if (beatTime(barBeat.toDouble()) >= sec.end - kbS * 0.5) break;
         if (beatTime(barBeat + 4.0) >= sec.end - kbS * 0.5) break; // last bar
-        if ((r + 1) % every != 0) continue;
         if (chops) {
+          if ((r + 1) % 8 != 0) continue;
+          gridStops[si]++;
           // A hole: the kicks leave on beat 2 and come back on beat 4
           // while the song plays on (on the kick beats nearest inside).
           addPause(
@@ -2847,6 +3286,15 @@ ZaagPlan planKicks(
           );
           continue;
         }
+        if (!gridStop(
+          r,
+          stopEvery: every,
+          phraseLen: phraseLen,
+          chops: chops,
+        )) {
+          continue;
+        }
+        gridStops[si]++;
         final len = (r + 1) % 16 == 0 ? stopBeats : 1;
         addPause(
           Pause(
@@ -2995,6 +3443,15 @@ ZaagPlan planKicks(
     fakeEnd: fakeEnd,
     buildKinds: buildKinds,
     buildDrops: buildDrops,
+    loudBreaks: loudBreaks,
+    script: takeScript,
+    scriptParts: scriptParts,
+    openers: openers,
+    autoBuildKinds: autoBuildKinds,
+    buildBars: buildBars,
+    gridStops: gridStops,
+    introLook: introLook,
+    switchPlans: List.filled(sections.length, SwitchPlan.auto),
     // Each kick rings until the next one, so a part's sound lasts from its
     // first kick to the next part's.
     partKickDb: [
@@ -3216,6 +3673,12 @@ class RenderStats {
 
   /// Kick track RMS before its level is set, in the kick parts, dB.
   final double kickTrackDb;
+
+  /// Per rest span between two kick sections, its level correction, dB.
+  final List<double> restSpanCorrDb;
+
+  /// Per kick bank, the sub-balance trim, dB.
+  final List<double> bankTrimDb;
   const RenderStats(
     this.musicGainDb,
     this.masterGainDb,
@@ -3244,6 +3707,8 @@ class RenderStats {
     this.rawResidueDb = 0,
     this.rawRestGapLu = 0,
     this.kickTrackDb = 0,
+    this.restSpanCorrDb = const [],
+    this.bankTrimDb = const [],
   });
 }
 

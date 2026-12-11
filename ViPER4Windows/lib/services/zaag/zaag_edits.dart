@@ -53,6 +53,12 @@ class BlockEdit {
   /// New dice for this part's riffs and fills (0 = the take's own idea).
   final int reroll;
 
+  /// How this part starts, as a drop (auto = the take's own).
+  final DropOpen open;
+
+  /// Stops / chops inside this part, 0..4 (null = the take's own).
+  final int? stopCount;
+
   const BlockEdit({
     this.kicks,
     this.pitch = 0,
@@ -64,6 +70,8 @@ class BlockEdit {
     this.kickDb = 0,
     this.build = BuildStyle.auto,
     this.reroll = 0,
+    this.open = DropOpen.auto,
+    this.stopCount,
   });
 
   bool get isEmpty =>
@@ -76,7 +84,9 @@ class BlockEdit {
       groove == null &&
       kickDb == 0 &&
       build == BuildStyle.auto &&
-      reroll == 0;
+      reroll == 0 &&
+      open == DropOpen.auto &&
+      stopCount == null;
 
   BlockEdit copyWith({
     Object? kicks = _keep,
@@ -89,6 +99,8 @@ class BlockEdit {
     int? kickDb,
     BuildStyle? build,
     int? reroll,
+    DropOpen? open,
+    Object? stopCount = _keep,
   }) => BlockEdit(
     kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
     pitch: pitch ?? this.pitch,
@@ -100,6 +112,8 @@ class BlockEdit {
     kickDb: kickDb ?? this.kickDb,
     build: build ?? this.build,
     reroll: reroll ?? this.reroll,
+    open: open ?? this.open,
+    stopCount: identical(stopCount, _keep) ? this.stopCount : stopCount as int?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -113,6 +127,8 @@ class BlockEdit {
     if (kickDb != 0) 'db': kickDb,
     if (build != BuildStyle.auto) 'b': build.name,
     if (reroll != 0) 'r': reroll,
+    if (open != DropOpen.auto) 'op': open.name,
+    if (stopCount != null) 'sc': stopCount,
   };
 
   factory BlockEdit.fromJson(Map j) {
@@ -126,6 +142,7 @@ class BlockEdit {
     }
 
     final style = j['st'];
+    final sc = j['sc'];
     return BlockEdit(
       kicks: j['k'] as bool?,
       pitch: ((j['p'] as num?)?.toInt() ?? 0).clamp(-12, 12),
@@ -139,21 +156,26 @@ class BlockEdit {
       kickDb: ((j['db'] as num?)?.toInt() ?? 0).clamp(-9, 6),
       build: named(BuildStyle.values, j['b']) ?? BuildStyle.auto,
       reroll: math.max(0, (j['r'] as num?)?.toInt() ?? 0),
+      open: named(DropOpen.values, j['op']) ?? DropOpen.auto,
+      stopCount: sc is int ? sc.clamp(0, 4) : null,
     );
   }
 }
 
 /// Per field, the first non-default run-level value (style, pattern,
-/// fills, groove, kick level, build, reroll) in blocks [from, to). The
-/// block-level fields (kicks, pitch, stop) are left at their defaults.
+/// fills, groove, kick level, build, reroll, opening, stop count) in
+/// blocks [from, to). The block-level fields (kicks, pitch, stop) are left
+/// at their defaults.
 BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   if (e == null) return const BlockEdit();
   String? style;
   KickPattern? pattern;
   Fills? fills;
   Groove? groove;
+  int? stopCount;
   var kickDb = 0, reroll = 0;
   var build = BuildStyle.auto;
+  var open = DropOpen.auto;
   for (var i = from; i < to; i++) {
     final b = e.parts[i];
     if (b == null) continue;
@@ -161,9 +183,11 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     pattern ??= b.pattern;
     fills ??= b.fills;
     groove ??= b.groove;
+    stopCount ??= b.stopCount;
     if (kickDb == 0) kickDb = b.kickDb;
     if (build == BuildStyle.auto) build = b.build;
     if (reroll == 0) reroll = b.reroll;
+    if (open == DropOpen.auto) open = b.open;
   }
   return BlockEdit(
     style: style,
@@ -173,6 +197,8 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     kickDb: kickDb,
     build: build,
     reroll: reroll,
+    open: open,
+    stopCount: stopCount,
   );
 }
 
@@ -302,10 +328,42 @@ class ZaagEdits {
 }
 
 /// Which style an [Arrangement] was made for: a different structure,
-/// amount, ending or block length re-arranges around the pins.
+/// amount, ending, block length, drop or break length or randomize level
+/// re-arranges around the pins. (The take is not in it: a frozen
+/// arrangement stays on Redo.)
 String arrangementBasis(ZaagOptions o, Analysis a) =>
     '${o.structure.name}|${o.amount.name}|${o.ending.name}|'
-    '${(16 * a.beatSec).toStringAsFixed(2)}';
+    '${(16 * a.beatSec).toStringAsFixed(2)}|'
+    '${o.dropLen.name}|${o.breakLen.name}|${o.randomize.name}';
+
+/// Distinct bars (0-based from [part]'s start) whose kicks stop inside
+/// [part]: kick pauses that start after the part's start and end before
+/// its end, minus the stop of a drop opening ([ZaagPlan.openers]). A
+/// stutter's two holes count once.
+List<int> stopBarsIn(ZaagPlan plan, Analysis a, Section part) {
+  // The song bar playing at [t].
+  int barAt(double t) {
+    var bar = 0;
+    for (var b = 0; b < a.bars && a.downbeatIndex(b) < a.beats.length; b++) {
+      if (a.barStart(b) <= t + 1e-6) bar = b;
+    }
+    return bar;
+  }
+
+  final openerEnds = [
+    for (final op in plan.openers)
+      if (op.start >= part.start - 1e-3 && op.start < part.end) op.end,
+  ];
+  final first = barAt(part.start);
+  final bars = <int>{};
+  for (final p in plan.pauses) {
+    if (!p.cutKicks) continue;
+    if (p.start <= part.start + 1e-6 || p.end >= part.end - 1e-3) continue;
+    if (openerEnds.any((e) => (p.end - e).abs() < 1e-3)) continue;
+    bars.add(barAt(p.start) - first);
+  }
+  return bars.toList()..sort();
+}
 
 /// Start time of each 4-bar block.
 List<double> blockStarts(Analysis a) => [
