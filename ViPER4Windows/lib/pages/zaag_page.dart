@@ -385,8 +385,7 @@ class _ZaagPageState extends State<ZaagPage> {
               child: ToggleButton(
                 checked: _z.styleMix.contains(p.name),
                 onChanged:
-                    busy ||
-                        (p.name == main && !_z.styleMix.contains(p.name))
+                    busy || (p.name == main && !_z.styleMix.contains(p.name))
                     ? null
                     : (_) => _z.toggleMix(p.name),
                 child: Text(
@@ -815,7 +814,7 @@ class _ZaagPageState extends State<ZaagPage> {
   }
 
   Widget _result(ZaagResult r) {
-    final name = r.output.split(r'\').last;
+    final name = r.output.split(RegExp(r'[\\/]')).last;
     final speed = r.speed == 1
         ? 'kept its speed'
         : '${r.speed.toStringAsFixed(2)}× ${r.speed > 1 ? 'faster' : 'slower'}';
@@ -831,6 +830,7 @@ class _ZaagPageState extends State<ZaagPage> {
         : 'tuned ${r.kickSemitones > 0 ? '+' : ''}'
               '${r.kickSemitones.toStringAsFixed(r.kickSemitones == r.kickSemitones.roundToDouble() ? 0 : 1)} semitones';
     final lines = [
+      if (r.style.isNotEmpty) 'Style: ${r.style}',
       'Song: ${r.songBpm.toStringAsFixed(1)} BPM in ${r.key}'
           '${r.steadyTempo ? '' : ' (live tempo, kicks follow it)'}, $speed$pitch.',
       'Kicks: ${r.kickBpm.round()} BPM'

@@ -118,10 +118,8 @@ void main() {
       z.result = null;
     });
 
-    Finder styleButton(String name) => find.ancestor(
-      of: find.text(name),
-      matching: find.byType(FilledButton),
-    );
+    Finder styleButton(String name) =>
+        find.ancestor(of: find.text(name), matching: find.byType(FilledButton));
 
     testWidgets('the picked style is highlighted; Reset brings it back', (
       t,

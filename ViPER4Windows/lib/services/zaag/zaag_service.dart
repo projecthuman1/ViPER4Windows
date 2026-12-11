@@ -927,26 +927,40 @@ class ZaagService extends ChangeNotifier {
                 })(),
         ];
 
-  /// "Song (Zaag Edit).mp3" next to the song, numbered so an earlier edit
-  /// is never overwritten. Falls back to the Music folder when the song's
-  /// folder can't be written (a read-only drive, Program Files…).
-  static String outputFor(String input) {
-    final slash = input.lastIndexOf(r'\');
+  /// "Song (Terror Zaag Edit).mp3" next to the song ([tag]: the style, see
+  /// [styleTag]; empty gives "Song (Zaag Edit).mp3"), numbered so an
+  /// earlier edit is never overwritten. Falls back to the Music folder
+  /// when the song's folder can't be written (a read-only drive, Program
+  /// Files…). The "Zaag Edit" stays in every name, so a search finds them.
+  static String outputFor(String input, {String tag = ''}) {
+    final slash = input.lastIndexOf(RegExp(r'[\\/]'));
     final name = input.substring(slash + 1);
     final dot = name.lastIndexOf('.');
-    final base = dot > 0 ? name.substring(0, dot) : name;
+    var base = dot > 0 ? name.substring(0, dot) : name;
     var dir = slash >= 0 ? input.substring(0, slash) : '.';
     if (!_writable(dir)) {
       dir = '${Platform.environment['USERPROFILE']}${r'\'}Music';
       Directory(dir).createSync(recursive: true);
     }
-    final sep = r'\';
-    var out = '$dir$sep$base (Zaag Edit).mp3';
+    const sep = r'\';
+    String end(int n) =>
+        ' (${tag.isEmpty ? '' : '$tag '}Zaag Edit${n > 1 ? ' $n' : ''}).mp3';
+    // Long paths break in many programs: past [_maxPath] (with room for a
+    // number), the tag goes first, then the song's name gets shorter.
+    int over() => '$dir$sep$base${end(1)}'.length + 4 - _maxPath;
+    if (over() > 0) tag = '';
+    if (over() > 0) {
+      base = base.substring(0, math.max(1, base.length - over())).trimRight();
+    }
+    var out = '$dir$sep$base${end(1)}';
     for (var n = 2; File(out).existsSync(); n++) {
-      out = '$dir$sep$base (Zaag Edit $n).mp3';
+      out = '$dir$sep$base${end(n)}';
     }
     return out;
   }
+
+  /// The longest output path [outputFor] makes.
+  static const _maxPath = 240;
 
   static bool _writable(String dir) {
     try {
@@ -997,11 +1011,19 @@ class ZaagService extends ChangeNotifier {
   }
 
   /// Renders the current edit again with the editor's changes and the
-  /// current settings, over the same file.
+  /// current settings: over the same file, or into a new one when the
+  /// style changed (its name is in the file name; the earlier file stays).
   Future<void> remake() async {
     final r = result;
-    if (r == null) return;
-    await zaagify(r.input, output: r.output, keepEdits: true);
+    if (r == null || busy) return;
+    final out = remakeOutput(r, styleTag(styleState));
+    await zaagify(r.input, output: out, keepEdits: true);
+    if (out != r.output && error == null && result?.output == out) {
+      remakeNote =
+          'Style changed: saved as ${out.split(RegExp(r'[\\/]')).last}. '
+          'The earlier file is kept.';
+      notifyListeners();
+    }
   }
 
   /// Makes a zaag edit of [song]. [output]: a file to (over)write instead of
@@ -1024,6 +1046,7 @@ class ZaagService extends ChangeNotifier {
     }
     busy = true;
     error = null;
+    remakeNote = null;
     remaking = output != null && result != null;
     if (!remaking) {
       result = null;
@@ -1049,7 +1072,11 @@ class ZaagService extends ChangeNotifier {
     final take = remaking && result != null
         ? result!.take
         : math.Random().nextInt(0x3ffffffe) + 1;
-    final out = output ?? outputFor(input);
+    // The style as it is now names the file and the title, even if the
+    // settings change while the job runs.
+    final style = styleState;
+    final tag = styleTag(style);
+    final out = output ?? outputFor(input, tag: tag);
     final editsJson = edits?.toJson();
     try {
       await beforeJob?.call();
@@ -1066,6 +1093,8 @@ class ZaagService extends ChangeNotifier {
         progress: send,
         edits: editsJson,
         take: take,
+        styleLabel: styleDisplay(style),
+        tag: tag,
       );
       final r = result!;
       if (r.editsIgnored) {
@@ -1508,8 +1537,7 @@ String _signedDb(double v) {
 /// The kick tempo and its range are one entry (see [presetDiff]).
 final _optionText = <String, String Function(ZaagOptions o)>{
   'feel': (o) => 'Song tempo: ${o.feel.label}',
-  'pitchWithSpeed': (o) =>
-      'Sped up (pitch rises): ${_onOff(o.pitchWithSpeed)}',
+  'pitchWithSpeed': (o) => 'Sped up (pitch rises): ${_onOff(o.pitchWithSpeed)}',
   'ratio': (o) => 'Kick ratio: ${o.ratio.label}',
   'amount': (o) => 'Kicks in: ${o.amount.label}',
   'structure': (o) => 'Structure: ${o.structure.label}',
@@ -1590,6 +1618,38 @@ String styleDisplay(StyleState s) {
       : s.base;
   return [name, ...s.mix].join(' → ');
 }
+
+/// The style's tag in the file name and the title: 'Terror', 'Custom
+/// Terror' (changed), 'Custom' (no style), 'Terror x Zaagahton', 'Terror x
+/// Hard +1' (two mixed in), or a saved style's name. Safe in a file name,
+/// at most 48 characters.
+String styleTag(StyleState s) {
+  final name = s.base.isEmpty
+      ? 'Custom'
+      : s.modified
+      ? 'Custom ${s.base}'
+      : s.base;
+  final mix = s.mix.isEmpty
+      ? ''
+      : ' x ${s.mix.first}${s.mix.length > 1 ? ' +${s.mix.length - 1}' : ''}';
+  return _fileSafe('$name$mix');
+}
+
+/// [s] without the characters Windows doesn't allow in a file name or
+/// control characters, single-spaced, at most 48 characters.
+String _fileSafe(String s) {
+  var t = s
+      .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f\x7f]'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (t.length > 48) t = t.substring(0, 48).trimRight();
+  return t;
+}
+
+/// Where a remake of [r] with the style tag [tag] goes: over [r] when the
+/// style is the same, else a new file (the earlier one is kept).
+String remakeOutput(ZaagResult r, String tag) =>
+    tag == r.tag ? r.output : ZaagService.outputFor(r.input, tag: tag);
 
 /// What [o] changed from the style [s] stands for (empty when nothing did,
 /// or there is no style). [user]: the saved style when [s] is one.
