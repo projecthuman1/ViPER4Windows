@@ -111,8 +111,12 @@ void main() {
       final feel = Platform.environment['ZAAG_FEEL'] ?? 'auto';
       for (final song in songs!.split('|')) {
         final name = song.split(RegExp(r'[\\/]')).last;
+        // Optional: ZAAG_TAKE (the take, as "Generate again" counts them)
+        // and ZAAG_RANDOMIZE (a Randomize name), both in the file name.
+        final take = int.tryParse(Platform.environment['ZAAG_TAKE'] ?? '') ?? 0;
+        final rnd = Platform.environment['ZAAG_RANDOMIZE'];
         final out =
-            '$outDir\\${name.replaceAll(RegExp(r'\.[^.]+$'), '')} (${Platform.environment['ZAAG_PRESET'] ?? '$mode, $feel'}${Platform.environment['ZAAG_GROOVE'] == null ? '' : ', ${Platform.environment['ZAAG_GROOVE']}'}${Platform.environment['ZAAG_RATIO'] == null ? '' : ', ${Platform.environment['ZAAG_RATIO']}'}).mp3';
+            '$outDir\\${name.replaceAll(RegExp(r'\.[^.]+$'), '')} (${Platform.environment['ZAAG_PRESET'] ?? '$mode, $feel'}${Platform.environment['ZAAG_GROOVE'] == null ? '' : ', ${Platform.environment['ZAAG_GROOVE']}'}${Platform.environment['ZAAG_RATIO'] == null ? '' : ', ${Platform.environment['ZAAG_RATIO']}'}${rnd == null ? '' : ', $rnd'}${take == 0 ? '' : ', take $take'}).mp3';
         final o = ZaagOptions(
           amount: KickAmount.values.firstWhere((a) => a.name == mode),
           feel: TempoFeel.values.firstWhere((f) => f.name == feel),
@@ -133,6 +137,9 @@ void main() {
         if (ratio != null) {
           o.ratio = TempoRatio.values.firstWhere((t) => t.name == ratio);
         }
+        if (rnd != null) {
+          o.randomize = Randomize.values.firstWhere((x) => x.name == rnd);
+        }
         if (Platform.environment['ZAAG_PLAIN'] == '1') {
           o
             ..variety = KickVariety.one
@@ -152,7 +159,10 @@ void main() {
               if (name.isNotEmpty) _styleOptions(name),
           ],
           adaptiveMix: Platform.environment['ZAAG_ADAPT'] != '0',
+          take: take,
         );
+        // ignore: avoid_print
+        print(r.notes.map((n) => '  note: $n').join('\n'));
 
         // The song's own hits around each kick (from the stretched original,
         // without our kicks): a sharp peak at 0 ms = kicks on the beat.
