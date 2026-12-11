@@ -669,17 +669,24 @@ void main() {
     };
     expect(got, {
       'Uptempo': 'uptempo',
+      'Zaagphoric': 'uptempo',
       'Hard': 'hard',
       'Raw uptempo': 'hard',
+      'Frenchcore': 'uptempo',
       'Hardstyle': 'hardstyle',
+      'Rawstyle': 'hardstyle',
+      'Euphoric hardstyle': 'hardstyle',
       'Hardtekk': 'hard',
+      'Tekk bounce': 'hard',
       'Oldschool hardcore': 'hardstyle',
       'Terror': 'rolling',
       'Switch-up': 'hard',
       'Slowtempo': 'slow',
       'Zaagahton': 'slow',
+      'Zaag bounce': 'slow',
       'Downtempo': 'slow',
       'Sped up': 'uptempo',
+      'Happy hardcore': 'uptempo',
       'Drops only': 'uptempo',
       'Euphoric': 'hardstyle',
       'Voice up': 'uptempo',
@@ -691,6 +698,21 @@ void main() {
     expect(brightStyle(s['Sped up']!), isTrue);
     expect(brightStyle(s['Voice up']!), isTrue);
     expect(brightStyle(s['Uptempo']!), isFalse);
+    // The new styles' flavour comes from these modifiers (plan B1).
+    for (final n in ['Euphoric hardstyle', 'Zaagphoric']) {
+      expect(euphoricStyle(s[n]!, s[n]!), isTrue, reason: n);
+    }
+    for (final n in [
+      'Happy hardcore',
+      'Euphoric hardstyle',
+      'Zaagphoric',
+    ]) {
+      expect(brightStyle(s[n]!), isTrue, reason: n);
+    }
+    for (final n in ['Frenchcore', 'Rawstyle', 'Tekk bounce', 'Zaag bounce']) {
+      expect(euphoricStyle(s[n]!, s[n]!), isFalse, reason: n);
+      expect(brightStyle(s[n]!), isFalse, reason: n);
+    }
   });
 
   test('the grid count is the planner\'s, every style on G, E and R', () {
@@ -1030,7 +1052,7 @@ void main() {
           }
         }
       }
-      expect(checked, 15 * 4 * 2 * 2000);
+      expect(checked, _styles().length * 4 * 2 * 2000);
       final lots = seen['lots']!;
       for (final k in [
         for (final o in DropOpen.values) 'open ${o.name}',
