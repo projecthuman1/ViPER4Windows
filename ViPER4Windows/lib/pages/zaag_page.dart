@@ -765,7 +765,9 @@ class _ZaagPageState extends State<ZaagPage> {
               padding: EdgeInsets.only(left: 112, bottom: 8),
               child: Text(
                 'Cuts, pickups, double-time rolls and off-beat pushes at the '
-                'end of a phrase, so the kick line breathes.',
+                'end of a phrase, so the kick line breathes. Latin chops: a '
+                'chop bar every 4th bar, beat-4 rolls and gated stutters '
+                'between.',
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
@@ -1027,7 +1029,8 @@ class _ZaagPageState extends State<ZaagPage> {
             : 'kicks at 3:2',
       if (o.followChords) 'kick follows the chords',
       if (o.variety != KickVariety.one) 'kick switching',
-      if (o.fills != Fills.off) 'fills',
+      if (o.fills != Fills.off)
+        o.fills == Fills.phrase ? 'latin chops every 4th bar' : 'fills',
       if (o.builds) 'rolls',
       if (o.dropStops) 'drop stops',
       if (o.ending != Ending.natural)

@@ -437,6 +437,23 @@ void main() {
     c.dispose();
   });
 
+  test('a drop on Latin chops takes no stops: it chops itself', () {
+    final c = ZaagEditorController(z);
+    final drops = c.parts.where((p) => p.kicks).toList();
+    final d2 = drops[1];
+    c.selectPartAt(d2.from);
+    expect(c.dropChopsItself, isFalse);
+    expect(c.maxStopCount, greaterThan(0));
+    c.setPartFills(Fills.phrase);
+    expect(c.dropChopsItself, isTrue);
+    expect(c.maxStopCount, 0);
+    // The other drops keep their room.
+    c.selectPartAt(drops[0].from);
+    expect(c.dropChopsItself, isFalse);
+    expect(c.maxStopCount, greaterThan(0));
+    c.dispose();
+  });
+
   test('auto says what the take does: the opening, the stops, the room', () {
     final c = ZaagEditorController(z);
     final d1 = c.parts.firstWhere((p) => p.kicks);

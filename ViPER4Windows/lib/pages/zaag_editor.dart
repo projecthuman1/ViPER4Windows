@@ -1605,9 +1605,12 @@ class _ZaagEditorState extends State<ZaagEditor>
         ],
         (n) => c.setStopCount(n < 0 ? null : n),
         off: {for (var n = max + 1; n <= 4; n++) n},
-        // Pauses off leaves no room at all, whatever the drop's length.
+        // Pauses off leaves no room at all, whatever the drop's length;
+        // the Latin chops program chops the drop itself.
         offTip: o.pauses == Pauses.off
             ? 'Stops are off (Pauses is Off in Fine-tune)'
+            : c.dropChopsItself
+            ? 'Latin chops chop this drop every 4th bar by themselves'
             : 'This drop is too short for more',
         key: const ValueKey('zaag-drop-stops'),
       ),

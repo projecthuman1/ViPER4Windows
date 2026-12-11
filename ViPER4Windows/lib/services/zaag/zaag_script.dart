@@ -1448,8 +1448,10 @@ String _fitNote(String head, List<String> bits) {
 /// finished [plan] (so every note is true, even where the planner fell
 /// back): the intro's look, then per drop (at its time, m:ss) its opening,
 /// a build other than the planner's own, a count of the take's stops
-/// other than the grid's, a half-time breakdown, the groove switch and a
-/// kick tease in the break before; then a longer fade. The planner's own muted-bass
+/// other than the grid's, a half-time breakdown, the groove switch, a
+/// kick tease in the break before and the Latin chops program in a drop of
+/// another style; the Latin chops style's chop bars (after the intro's
+/// note); then a longer fade. The planner's own muted-bass
 /// start is not news. At most 8 notes (drops first), each at most
 /// [noteMaxChars] characters. [a]: the analysis the plan was made on.
 List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
@@ -1534,6 +1536,12 @@ List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
           )) {
         bits.add('kick tease in the break before');
       }
+      // A drop that plays the Latin chops program in another style.
+      if (main.fills != Fills.phrase &&
+          si < plan.scriptParts.length &&
+          plan.scriptParts[si].o.fills == Fills.phrase) {
+        bits.add('latin chops');
+      }
     }
     if (bits.isNotEmpty) {
       dropNotes.add(_fitNote('Drop ${i + 1} (${clock(t)}): ', bits));
@@ -1555,12 +1563,22 @@ List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
       ? 'Fade over ${plan.fadeBars} bars'
       : null;
 
+  // The Latin chops style's kicks: how many chop bars the take played.
+  final chopBars = plan.latinBars.where((b) => b.kind.isChop).length;
+  final latinNote = main.fills == Fills.phrase && chopBars > 0
+      ? 'Kicks: latin chops, $chopBars chop bar${chopBars == 1 ? '' : 's'}'
+      : null;
+
   final kept = dropNotes.take(8).toList();
   final room = 8 - kept.length;
   final withIntro = introNote != null && room > 0;
+  final withLatin = latinNote != null && room - (withIntro ? 1 : 0) > 0;
   return [
     if (withIntro) introNote,
+    if (withLatin) latinNote,
     ...kept,
-    if (fadeNote != null && room - (withIntro ? 1 : 0) > 0) fadeNote,
+    if (fadeNote != null &&
+        room - (withIntro ? 1 : 0) - (withLatin ? 1 : 0) > 0)
+      fadeNote,
   ];
 }

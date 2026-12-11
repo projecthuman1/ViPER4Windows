@@ -113,7 +113,11 @@ String planKey(ZaagPlan p) {
       ..write('|${r(h.duck, 0.01)}')
       ..write('|${h.bank}|${h.step}|${h.rise}')
       ..write('|${r(h.hp, 1)}|${r(h.lp, 1)}')
-      ..write('|${r(h.skip, 0.001)}|${h.shift}\n');
+      ..write('|${r(h.skip, 0.001)}|${h.shift}');
+    // The Latin chops program's fades (only where a plan has them, so the
+    // keys of every other plan stay as they were).
+    if (h.gateFade != kChokeFade) b.write('|f${r(h.gateFade, 1e-4)}');
+    b.write('\n');
   }
   b.write('pauses');
   for (final s in p.pauses) {

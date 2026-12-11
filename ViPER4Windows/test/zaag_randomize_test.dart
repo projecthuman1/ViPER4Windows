@@ -127,6 +127,18 @@ void _expectNotesTrue(
       expect(plan.teases, isNotEmpty, reason: at);
       continue;
     }
+    final latin = RegExp(
+      r'^Kicks: latin chops, (\d+) chop bars?$',
+    ).firstMatch(n);
+    if (latin != null) {
+      expect(main.fills, Fills.phrase, reason: at);
+      expect(
+        plan.latinBars.where((b) => b.kind.isChop).length,
+        int.parse(latin.group(1)!),
+        reason: at,
+      );
+      continue;
+    }
     final fade = RegExp(r'^Fade over (\d+) bars$').firstMatch(n);
     if (fade != null) {
       expect(plan.fadeBars, int.parse(fade.group(1)!), reason: at);
@@ -180,6 +192,9 @@ void _expectNotesTrue(
         expect(plan.switchPlans[si], SwitchPlan.none, reason: b);
       } else if (bit == 'pushed kicks every other phrase') {
         expect(plan.switchPlans[si], SwitchPlan.pushes, reason: b);
+      } else if (bit == 'latin chops') {
+        expect(main.fills, isNot(Fills.phrase), reason: b);
+        expect(plan.scriptParts[si].o.fills, Fills.phrase, reason: b);
       } else if (bit == 'kick tease in the break before') {
         expect(si, greaterThan(0), reason: b);
         expect(
