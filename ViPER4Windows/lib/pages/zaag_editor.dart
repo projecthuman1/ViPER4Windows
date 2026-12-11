@@ -13,6 +13,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
@@ -30,6 +31,27 @@ String _time(double s) {
 }
 
 String _st(int v) => v == 0 ? '0 st' : '${v > 0 ? '+' : ''}$v st';
+
+const _stylePalette = [
+  Color(0xFF4FC3F7),
+  Color(0xFFBA68C8),
+  Color(0xFFFF8A65),
+  Color(0xFFAED581),
+  Color(0xFFFFD54F),
+  Color(0xFF4DB6AC),
+  Color(0xFFF06292),
+  Color(0xFF9FA8DA),
+];
+
+/// A colour per style name, the same on every run (not [String.hashCode],
+/// which may change between runs).
+Color styleColor(String name) {
+  var h = 0;
+  for (final u in name.codeUnits) {
+    h = (h * 31 + u) & 0x7fffffff;
+  }
+  return _stylePalette[h % _stylePalette.length];
+}
 
 /// Lanes of the timeline (y in px).
 abstract final class _Lane {
@@ -866,6 +888,7 @@ class _ZaagEditorState extends State<ZaagEditor>
         ),
         _section('KICK PITCH IN THIS PART'),
         _pitchRow(c.shownPitch, part: true),
+        if (c.selectionHasKicks) ..._soundRows(),
         _section('STOP AT THE END'),
         Wrap(
           spacing: 6,
@@ -908,6 +931,138 @@ class _ZaagEditorState extends State<ZaagEditor>
         ],
       ],
     );
+  }
+
+  /// A labelled ComboBox for one setting of a kick part.
+  Widget _partCombo<T>(
+    String label,
+    T value,
+    List<(T, String)> items,
+    void Function(T) onChanged,
+  ) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Row(
+      children: [
+        SizedBox(
+          width: 64,
+          child: Text(label, style: const TextStyle(fontSize: 12)),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: ComboBox<T>(
+            isExpanded: true,
+            value: value,
+            items: [
+              for (final (v, s) in items)
+                ComboBoxItem<T>(
+                  value: v,
+                  child: Text(s, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) {
+              if (v != null) onChanged(v);
+            },
+          ),
+        ),
+      ],
+    ),
+  );
+
+  /// "From the style" (-1) and every value of an enum, by index.
+  List<(int, String)> _enumItems<T extends Enum>(
+    List<T> values,
+    String Function(T) label,
+  ) => [
+    (-1, 'From the style'),
+    for (final v in values) (v.index, label(v)),
+  ];
+
+  List<Widget> _soundRows() {
+    final run = c.shownRun;
+    final db = run.kickDb;
+    return [
+      _section('SOUND OF THIS DROP'),
+      _partCombo<String>(
+        'Style',
+        run.style ?? '',
+        [
+          ('', 'Same as the song'),
+          for (final name in presetLibrary().keys) (name, name),
+        ],
+        (v) => c.setPartStyle(v.isEmpty ? null : v),
+      ),
+      _partCombo<int>(
+        'Pattern',
+        run.pattern?.index ?? -1,
+        _enumItems(KickPattern.values, (p) => p.label),
+        (i) => c.setPartPattern(i < 0 ? null : KickPattern.values[i]),
+      ),
+      _partCombo<int>(
+        'Fills',
+        run.fills?.index ?? -1,
+        _enumItems(Fills.values, (f) => f.label),
+        (i) => c.setPartFills(i < 0 ? null : Fills.values[i]),
+      ),
+      _partCombo<int>(
+        'Groove',
+        run.groove?.index ?? -1,
+        _enumItems(Groove.values, (g) => g.label),
+        (i) => c.setPartGroove(i < 0 ? null : Groove.values[i]),
+      ),
+      Row(
+        children: [
+          const SizedBox(
+            width: 70,
+            child: Text('Kick level', style: TextStyle(fontSize: 12)),
+          ),
+          Tooltip(
+            message: 'Kicks softer in this drop',
+            child: Button(
+              onPressed: db > -9 ? () => c.nudgePartKickDb(-1) : null,
+              child: const SizedBox(width: 22, child: Center(child: Text('−'))),
+            ),
+          ),
+          SizedBox(
+            width: 64,
+            child: Center(
+              child: Text(
+                db == 0 ? '0 dB' : '${db > 0 ? '+' : ''}$db dB',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Kicks louder in this drop',
+            child: Button(
+              onPressed: db < 6 ? () => c.nudgePartKickDb(1) : null,
+              child: const SizedBox(width: 22, child: Center(child: Text('+'))),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          const Text(
+            'Applies to the whole drop.',
+            style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+          const SizedBox(width: 6),
+          HyperlinkButton(
+            onPressed:
+                run.style == null &&
+                    run.pattern == null &&
+                    run.fills == null &&
+                    run.groove == null &&
+                    db == 0
+                ? null
+                : c.resetPartSound,
+            child: const Text('Reset sound', style: TextStyle(fontSize: 11)),
+          ),
+        ],
+      ),
+    ];
   }
 
   // ------------------------------------------------------------ bottom bar
@@ -1113,11 +1268,25 @@ class TimelinePainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..color = const Color(0x40FFFFFF),
       );
+      // A strip in the colour of the part's style.
+      final style = c.styleOfPart(p);
+      if (p.kicks) {
+        canvas.drawRect(
+          Rect.fromLTRB(
+            r.left + 1,
+            _Lane.partsBottom - 3.5,
+            r.right - 1,
+            _Lane.partsBottom - 0.5,
+          ),
+          Paint()..color = styleColor(style),
+        );
+      }
       if (r.width >= 36) {
         final sh = c.edits.shiftAt(p.from);
+        final other = p.kicks && style != c.songStyle ? ' · $style' : '';
         _text(
           canvas,
-          '${p.label}${sh != 0 && p.kicks ? '  ${_st(sh)}' : ''}',
+          '${p.label}$other${sh != 0 && p.kicks ? '  ${_st(sh)}' : ''}',
           Offset(r.left + 6, _Lane.partsTop + 6),
           12,
           const Color(0xFFFFFFFF),

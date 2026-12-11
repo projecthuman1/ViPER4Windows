@@ -495,5 +495,103 @@ void main() {
       expect(c.tempoStale, isTrue);
       c.dispose();
     });
+
+    test('the sound of a drop: on all its blocks, undo, unheard', () {
+      final c = ZaagEditorController(z);
+      final drops = c.parts.where((p) => p.kicks).toList();
+      expect(drops.length, greaterThanOrEqualTo(2));
+      final d1 = drops[0], d2 = drops[1];
+      expect(c.styleOfPart(d1), 'Custom'); // the options name no style
+      c.selectPartAt(d1.from);
+      expect(c.selectionHasKicks, isTrue);
+      final before = jsonEncode(c.edits.toJson());
+      c.setPartStyle('Terror');
+      for (var i = d1.from; i < d1.to; i++) {
+        expect(c.edits.parts[i]?.style, 'Terror', reason: 'block $i');
+        expect(c.edits.parts[i]?.kicks, isNull, reason: 'no pins');
+      }
+      expect(c.edits.parts.keys.every((i) => i >= d1.from && i < d1.to), isTrue);
+      expect(c.unheard, d1.to - d1.from);
+      expect(c.styleOfPart(d1), 'Terror');
+      expect(c.styleOfPart(d2), 'Custom');
+      expect(c.shownRun.style, 'Terror');
+      // A name that is not a style is refused.
+      c.setPartStyle('Switch-up');
+      expect(c.shownRun.style, 'Terror');
+
+      c.setPartPattern(KickPattern.gallop);
+      c.setPartFills(Fills.off);
+      c.setPartGroove(Groove.syncopated);
+      for (var i = 0; i < 20; i++) {
+        c.nudgePartKickDb(1);
+      }
+      expect(c.shownRun.kickDb, 6);
+      expect(
+        runEdit(c.edits, d1.from, d1.to).toJson(),
+        {'st': 'Terror', 'pt': 'gallop', 'f': 'off', 'g': 'syncopated', 'db': 6},
+      );
+      c.resetPartSound();
+      expect(c.edits.isEmpty, isTrue);
+      expect(c.unheard, 0);
+      c.undo();
+      expect(c.shownRun.kickDb, 6);
+      // 6 level steps, groove, fills, pattern and the style: no-ops were
+      // never recorded.
+      for (var i = 0; i < 10; i++) {
+        c.undo();
+      }
+      expect(c.canUndo, isFalse);
+      expect(jsonEncode(c.edits.toJson()), before);
+
+      // A selection across two drops changes both; each keeps its own
+      // level.
+      c.selectRange(d1.from, d2.from);
+      c.setPartStyle('Hard');
+      expect(c.styleOfPart(c.partAt(d1.from)!), 'Hard');
+      expect(c.styleOfPart(c.partAt(d2.from)!), 'Hard');
+      c.dispose();
+    });
+
+    test('the style mix names each drop\'s style', () {
+      z.styleMix
+        ..clear()
+        ..add('Hard');
+      addTearDown(z.styleMix.clear);
+      z.options.style = 'Terror';
+      final c = ZaagEditorController(z);
+      final drops = c.parts.where((p) => p.kicks).toList();
+      expect(c.styleOfPart(drops[0]), 'Terror');
+      expect(c.styleOfPart(drops[1]), 'Hard');
+      expect(c.styleOfPart(c.parts.first), '');
+      c.dispose();
+    });
+
+    test('a drop that grows or splits keeps its sound', () {
+      final c = ZaagEditorController(z);
+      final d1 = c.parts.firstWhere((p) => p.kicks);
+      c.selectPartAt(d1.from);
+      c.setPartStyle('Terror');
+      c.nudgePartKickDb(2);
+      // 8 bars longer: the new blocks play the same sound.
+      c.resize(2);
+      final grown = c.selectedPart!;
+      expect(grown.to, d1.to + 2);
+      for (var i = grown.from; i < grown.to; i++) {
+        expect(c.edits.parts[i]?.style, 'Terror', reason: 'block $i');
+        expect(c.edits.parts[i]?.kickDb, 2, reason: 'block $i');
+      }
+      // Shorter again: the blocks that left carry no sound.
+      c.resize(-2);
+      for (var i = d1.to; i < d1.to + 2; i++) {
+        expect(c.edits.parts[i]?.style, isNull, reason: 'block $i');
+      }
+      // A break in the middle: both halves keep the sound.
+      c.selectRange(d1.from + 2, d1.from + 3);
+      c.setKicks(false);
+      expect(c.edits.parts[d1.from + 2]?.style, isNull);
+      expect(c.edits.parts[d1.from]?.style, 'Terror');
+      expect(c.edits.parts[d1.to - 1]?.style, 'Terror');
+      c.dispose();
+    });
   });
 }

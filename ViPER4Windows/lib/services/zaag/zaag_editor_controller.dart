@@ -201,7 +201,8 @@ class ZaagEditorController extends ChangeNotifier {
     return c;
   }
 
-  /// Blocks that differ from what the file has (kicks, pitch or stop).
+  /// Blocks that differ from what the file has (kicks, pitch, stop or the
+  /// sound of their kick part).
   int get unheard {
     if (!ready) return 0;
     var c = 0;
@@ -210,12 +211,17 @@ class ZaagEditorController extends ChangeNotifier {
       final on = i < plan.blockOn.length ? plan.blockOn[i] : false;
       if (ron != on ||
           _renderedEdits.shiftAt(i) != edits.shiftAt(i) ||
-          _renderedEdits.stopAt(i) != edits.stopAt(i)) {
+          _renderedEdits.stopAt(i) != edits.stopAt(i) ||
+          _runKey(_renderedEdits.parts[i]) != _runKey(edits.parts[i])) {
         c++;
       }
     }
     return c;
   }
+
+  // A block's changes without its kicks pin (counted on their own above).
+  static String _runKey(BlockEdit? b) =>
+      b == null ? '{}' : jsonEncode(b.toJson()..remove('k'));
 
   /// Settings changed since the render.
   bool get settingsChanged {
@@ -293,6 +299,129 @@ class ZaagEditorController extends ChangeNotifier {
   /// Stops in the plan (kick stops and silences).
   int get stopCount => plan.pauses.length;
 
+  // ----------------------------------------------------------- kick parts
+
+  /// The kick parts (drops) the selection touches.
+  List<Part> get _selRuns {
+    final s = selection;
+    if (s == null) return const [];
+    return [
+      for (final p in parts)
+        if (p.kicks && p.from < s.$2 && p.to > s.$1) p,
+    ];
+  }
+
+  /// The selection touches a kick part, so its sound can be changed.
+  bool get selectionHasKicks => _selRuns.isNotEmpty;
+
+  /// The sound settings of the first kick part in the selection.
+  BlockEdit get shownRun {
+    final r = _selRuns;
+    if (r.isEmpty) return const BlockEdit();
+    return runEdit(edits, r.first.from, r.first.to);
+  }
+
+  /// The song's own style, as the style buttons name it.
+  String get songStyle =>
+      service.options.style.isEmpty ? 'Custom' : service.options.style;
+
+  /// The style kick part [p] plays: the user's choice, else the style mix's
+  /// turn for it (the first drop plays the song's style, then each mixed-in
+  /// style in turn, as [planKicks] does). '' for a part without kicks.
+  String styleOfPart(Part p) {
+    if (!p.kicks) return '';
+    final own = runEdit(edits, p.from, p.to).style;
+    if (own != null) return own;
+    final mix = service.sectionStyles;
+    final idx = parts.where((q) => q.kicks && q.from < p.from).length;
+    final n = idx % (mix.length + 1);
+    if (n == 0) return songStyle;
+    final name = mix[n - 1].style;
+    return name.isEmpty ? 'Custom' : name;
+  }
+
+  /// Changes the sound settings of every kick part the selection touches:
+  /// [f] gets a block and its part's current settings (see [runEdit]).
+  void _perRun(BlockEdit Function(BlockEdit b, BlockEdit run) f) =>
+      _perRunOf(_selRuns, f);
+
+  void _perRunOf(
+    Iterable<Part> runs,
+    BlockEdit Function(BlockEdit b, BlockEdit run) f,
+  ) {
+    var next = edits;
+    for (final p in runs) {
+      final r = runEdit(edits, p.from, p.to);
+      next = next.updateBlocks([
+        for (var i = p.from; i < p.to; i++) i,
+      ], (b) => f(b, r));
+    }
+    if (jsonEncode(next.toJson()) != jsonEncode(edits.toJson())) {
+      _commit(next);
+    }
+  }
+
+  /// The style the selected drops play (null = the style mix decides).
+  void setPartStyle(String? name) {
+    if (name != null && !presetLibrary().containsKey(name)) return;
+    _perRun((b, _) => b.copyWith(style: name));
+  }
+
+  void setPartPattern(KickPattern? p) =>
+      _perRun((b, _) => b.copyWith(pattern: p));
+  void setPartFills(Fills? f) => _perRun((b, _) => b.copyWith(fills: f));
+  void setPartGroove(Groove? g) => _perRun((b, _) => b.copyWith(groove: g));
+
+  /// The selected drops' kicks louder or softer by [d] dB.
+  void nudgePartKickDb(int d) =>
+      _perRun((b, r) => b.copyWith(kickDb: (r.kickDb + d).clamp(-9, 6)));
+
+  /// The selected drops sound as their style plays them again (their build
+  /// and new idea stay: they have their own resets).
+  void resetPartSound() => _perRun(
+    (b, _) => b.copyWith(
+      style: null,
+      pattern: null,
+      fills: null,
+      groove: null,
+      kickDb: 0,
+    ),
+  );
+
+  /// Every kick part carries its sound on all of its blocks and no other
+  /// block carries one: a part that grows, shrinks, splits or merges keeps
+  /// one sound (per setting the first one set, as [runEdit] reads it), and a
+  /// block that leaves a part never brings its old sound into the next part
+  /// it joins.
+  ZaagEdits _syncRuns(ZaagEdits e) {
+    final inRun = List.filled(blocks, false);
+    var next = e;
+    for (final p in parts) {
+      if (!p.kicks) continue;
+      final r = runEdit(e, p.from, p.to);
+      final idx = [for (var i = p.from; i < p.to && i < blocks; i++) i];
+      for (final i in idx) {
+        inRun[i] = true;
+      }
+      next = next.updateBlocks(idx, (b) => _withRun(b, r));
+    }
+    final outside = [
+      for (final i in e.parts.keys)
+        if (i < blocks && !inRun[i]) i,
+    ];
+    return next.updateBlocks(outside, (b) => _withRun(b, const BlockEdit()));
+  }
+
+  static BlockEdit _withRun(BlockEdit b, BlockEdit r) => b.copyWith(
+    style: r.style,
+    pattern: r.pattern,
+    fills: r.fills,
+    groove: r.groove,
+    kickDb: r.kickDb,
+    build: r.build,
+    reroll: r.reroll,
+  );
+
   // ------------------------------------------------------------ selection
 
   void selectPartAt(int block) {
@@ -344,6 +473,13 @@ class ZaagEditorController extends ChangeNotifier {
     edits = e;
     service.edits = e;
     replan();
+    // The parts may have moved: their sounds follow (see [_syncRuns]).
+    final synced = _syncRuns(edits);
+    if (jsonEncode(synced.toJson()) != jsonEncode(edits.toJson())) {
+      edits = synced;
+      service.edits = synced;
+      replan();
+    }
   }
 
   Arrangement _frozen(List<bool> on) => Arrangement(on, basis);

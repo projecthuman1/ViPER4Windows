@@ -241,6 +241,80 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
 
+    testWidgets('the sound of a drop: pick a style', (t) async {
+      t.view.physicalSize = const Size(1500, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: _FakePlayer())],
+          ),
+        ),
+      );
+      await t.pump();
+      final a = Analysis.fromJson(z.result!.analysis!);
+      final starts = blockStarts(a);
+      final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      final first = planKicks(a, 1, z.options).blockOn.indexOf(true);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[first] + 0.5) / a.duration * tl.width,
+          tl.top + _partsY,
+        ),
+      );
+      await t.pump();
+      expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
+      expect(find.text('Applies to the whole drop.'), findsOneWidget);
+      await t.tap(find.text('Same as the song'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Terror').last);
+      await t.pumpAndSettle();
+      final drop = blockAt(starts, starts[first] + 0.5);
+      final p = partsOf(
+        planKicks(a, 1, z.options).blockOn,
+      ).firstWhere((p) => p.kicks);
+      expect(runEdit(z.edits, drop, p.to).style, 'Terror');
+      expect(
+        find.text('Remake (${p.to - p.from} changes)'),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('a drop\'s panel fits at 560 px', (t) async {
+      t.view.physicalSize = const Size(560, 2400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        FluentApp(
+          theme: FluentThemeData.dark(),
+          home: ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: _FakePlayer())],
+          ),
+        ),
+      );
+      await t.pump();
+      final a = Analysis.fromJson(z.result!.analysis!);
+      final starts = blockStarts(a);
+      final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      final first = planKicks(a, 1, z.options).blockOn.indexOf(true);
+      await t.tapAt(
+        Offset(
+          tl.left + (starts[first] + 0.5) / a.duration * tl.width,
+          tl.top + _partsY,
+        ),
+      );
+      await t.pump();
+      expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
     testWidgets('remake lets go of the player first; a failure keeps it all', (
       t,
     ) async {
@@ -287,6 +361,9 @@ void main() {
     });
   });
 }
+
+// The middle of the parts row on the timeline.
+const _partsY = 40.0;
 
 ZaagResult _fakeResult(ZaagOptions o) {
   const bpm = 150.0;
