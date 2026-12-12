@@ -56,6 +56,58 @@ List<double> _subProfile(Float32List x, {int n = 12}) {
   return [for (final v in p.take(n)) 10 * math.log(v / mx + 1e-15) / math.ln10];
 }
 
+/// [out] (kickSubLayer of [k], tail note [f0]): the worst cycle of its
+/// sub from 30 ms to the handover, in cents off [f0], and its sub level
+/// over the attack (to 3 cycles past the handover) against [k]'s, in dB.
+/// The sub is [k]'s low end as kickSubLayer splits it (under 1.5 times the
+/// note, zero phase) plus the layer's change, so the kick's own body above
+/// it doesn't count.
+({double worstCents, double levelDb}) _subMeasure(
+  Float32List k,
+  Float32List out,
+  double f0,
+) {
+  final n = k.length ~/ 2;
+  final fc = (1.5 * f0).clamp(55.0, 260.0);
+  final own = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    own[i] = (k[2 * i] + k[2 * i + 1]) * 0.5;
+  }
+  for (var pass = 0; pass < 2; pass++) {
+    final f1 = _bq(fc, _sr, high: false), f2 = _bq(fc, _sr, high: false);
+    for (var j = 0; j < n; j++) {
+      final i = pass == 0 ? j : n - 1 - j;
+      own[i] = f2(f1(own[i]));
+    }
+  }
+  final sub = Float64List(n);
+  var tx = 0;
+  for (var i = 0; i < n; i++) {
+    final d = ((out[2 * i] + out[2 * i + 1]) - (k[2 * i] + k[2 * i + 1])) / 2;
+    sub[i] = own[i] + d;
+    if (d != 0) tx = i;
+  }
+  final zs = <double>[];
+  for (var i = 1; i <= tx; i++) {
+    if (sub[i - 1] < 0 && sub[i] >= 0) {
+      zs.add(i - sub[i] / (sub[i] - sub[i - 1]));
+    }
+  }
+  var worst = 0.0;
+  for (var j = 0; j + 1 < zs.length; j++) {
+    if (zs[j] < 0.03 * _sr) continue;
+    final c = 1200 * math.log(_sr / (zs[j + 1] - zs[j]) / f0) / math.ln2;
+    if (c.abs() > worst.abs()) worst = c;
+  }
+  final w = math.min(n, tx + (3 * _sr / f0).round());
+  var eOut = 0.0, eIn = 0.0;
+  for (var i = 0; i < w; i++) {
+    eOut += sub[i] * sub[i];
+    eIn += own[i] * own[i];
+  }
+  return (worstCents: worst, levelDb: 10 * math.log(eOut / eIn) / math.ln10);
+}
+
 /// A slow kick at [_sr]: a 1.5 kHz click, and a 50 Hz body that is full
 /// from the hit ([lateMs] 0) or swells in over [lateMs], ringing on.
 Float32List _slowKick({double lateMs = 0, double click = 0.3}) {
@@ -181,6 +233,58 @@ void main() {
       }
       expect(identical(kickSubLayer(clap, _sr), clap), isTrue);
     });
+
+    // Every installed kick, tuned to each of the 12 notes: the sub the
+    // layer builds (the kick's own low end, as kickSubLayer splits it, with
+    // the layer's change on it) rings on the kick's tail note from 30 ms to
+    // the handover, within 20 cents, and it never takes sub level away
+    // (the sine pushes with the kick's own low end, never against it).
+    const kickDir = r'C:\Program Files\ViPER4Windows\kicks';
+    final haveKicks =
+        File(_ffmpeg).existsSync() && Directory(kickDir).existsSync();
+    test(
+      'every installed kick: the attack on the note, no cancellation',
+      () async {
+        final files =
+            Directory(kickDir)
+                .listSync()
+                .whereType<File>()
+                .where((f) => f.path.toLowerCase().endsWith('.wav'))
+                .toList()
+              ..sort((a, b) => a.path.compareTo(b.path));
+        expect(files, isNotEmpty);
+        var layered = 0;
+        final bad = <String>[];
+        for (final f in files) {
+          final name = f.uri.pathSegments.last.replaceAll(
+            RegExp(r'\.wav$', caseSensitive: false),
+            '',
+          );
+          final raw = await decodeFile(_ffmpeg, f.path, sr: _sr, channels: 2);
+          final pc = keyFromName(name) ?? detectKickKey(raw, _sr);
+          if (pc == null) continue;
+          for (var t = 0; t < 12; t++) {
+            final k = prepareKick(raw, kickTuning(pc, t));
+            final f0 = kickTailHz(k, _sr);
+            if (f0 == null) continue;
+            final out = kickSubLayer(k, _sr);
+            if (identical(out, k)) continue;
+            layered++;
+            final m = _subMeasure(k, out, f0);
+            if (m.worstCents.abs() > 20 || m.levelDb < 0) {
+              bad.add(
+                '$name -> $t: ${m.worstCents.toStringAsFixed(1)} c, '
+                '${m.levelDb.toStringAsFixed(2)} dB',
+              );
+            }
+          }
+        }
+        expect(layered, greaterThan(0));
+        expect(bad, isEmpty, reason: bad.take(20).join('\n'));
+      },
+      skip: haveKicks ? false : 'no installed kicks or ffmpeg',
+      timeout: const Timeout(Duration(minutes: 20)),
+    );
   });
 
   group('the Latin kick pool', () {

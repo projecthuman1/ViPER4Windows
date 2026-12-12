@@ -171,13 +171,23 @@ void main() {
 
         // The song's own hits around each kick (from the stretched original,
         // without our kicks): a sharp peak at 0 ms = kicks on the beat.
-        final orig = await decodeFile(
+        // (Decoded as the render does: decodeSong, at 44.1 kHz stereo,
+        // here averaged down to 22.05 kHz mono.)
+        final song44 = await decodeSong(
           _ffmpeg,
           song,
-          sr: 22050,
-          channels: 1,
-          filter: speedFilter(r.speed, r.songSemitones),
+          speed: r.speed,
+          semitones: r.songSemitones,
         );
+        final orig = Float32List(song44.length ~/ 4);
+        for (var i = 0; i < orig.length; i++) {
+          orig[i] =
+              (song44[4 * i] +
+                  song44[4 * i + 1] +
+                  song44[4 * i + 2] +
+                  song44[4 * i + 3]) /
+              4;
+        }
         final (lo, hi) = _bandOnsets(orig);
         final (fl, lowPeak) = _fold(lo, r.kickTimes);
         final (fh, _) = _fold(hi, r.kickTimes);
