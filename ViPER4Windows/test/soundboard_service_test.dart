@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -201,6 +202,34 @@ void main() {
       sb.update((x) => x.playToMic = false);
       await sb.play(s.id);
       expect(sent('playClip'), isEmpty);
+    });
+
+    test('a virtual mic gets the sounds instead of the mic mix', () async {
+      final s = await sb.importFile(src);
+      var present = true;
+      sb
+        ..outputPresent = ((id) => present && id == 'cable-in')
+        ..update((x) => x.output = 'cable-in');
+      mic = false; // the mic mix is not needed for a virtual mic
+      await sb.play(s.id);
+      expect(args(sent('playClip').single)['sinks'], ['cable-in', 'default:']);
+      // Saved and read back.
+      await sb.flush();
+      expect(
+        (SoundboardSettings()..load(
+              jsonDecode(File(sb.settingsPath).readAsStringSync()) as Map,
+            ))
+            .output,
+        'cable-in',
+      );
+      // The cable is gone: the speakers only, and a clear message.
+      calls.clear();
+      present = false;
+      sb.update((x) => x.hearIt = false);
+      await sb.play(s.id);
+      expect(sent('playClip'), isEmpty);
+      expect(sb.lastError, contains('virtual mic'));
+      sb.update((x) => x.output = SoundboardSettings.micOutput);
     });
 
     test('pressing a playing sound restarts or stops it', () async {

@@ -8,6 +8,7 @@ import 'package:viper4windows/services/soundboard/safe_volume.dart';
 import 'package:viper4windows/services/soundboard/sound_files.dart';
 import 'package:viper4windows/services/soundboard/soundboard_models.dart';
 import 'package:viper4windows/services/soundboard/soundboard_service.dart';
+import 'package:viper4windows/services/virtual_mic_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/hotkey_capture_dialog.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
@@ -62,7 +63,12 @@ class _SoundboardPageState extends State<SoundboardPage>
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([_sb, MixerService.instance, _hk]),
+      listenable: Listenable.merge([
+        _sb,
+        MixerService.instance,
+        _hk,
+        VirtualMicService.instance,
+      ]),
       builder: (context, _) => ScaffoldPage.scrollable(
         padding: const EdgeInsets.all(20),
         children: [
@@ -81,7 +87,8 @@ class _SoundboardPageState extends State<SoundboardPage>
             style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
           ),
           const SizedBox(height: 16),
-          if (!_sb.micReady()) ...[
+          if (_sb.settings.output == SoundboardSettings.micOutput &&
+              !_sb.micReady()) ...[
             const MicSetupNote(
               what: 'the sounds',
               doneMessage: 'Sounds now play into your microphone.',
@@ -117,6 +124,182 @@ class _SoundboardPageState extends State<SoundboardPage>
 
   Widget _note(String t, {Color color = AppColors.subtitleText}) =>
       Text(t, style: TextStyle(fontSize: 12, color: color));
+
+  // ---------------------------------------------------- which microphone
+
+  /// "Send sounds to": the mic mix or a virtual mic, setting up VB-CABLE,
+  /// your voice in it, and "Mute my voice".
+  Widget _micTarget() {
+    final mx = MixerService.instance;
+    final vm = VirtualMicService.instance;
+    final s = _sb.settings;
+    final virtuals = [
+      for (final d in mx.devices)
+        if (isVbCableInput(d.name) || mx.virtualDevices.contains(d)) d,
+    ];
+    final micName = mx.selectedMic?.name ?? 'your microphone';
+    final current = s.output;
+    final known =
+        current == SoundboardSettings.micOutput ||
+        virtuals.any((d) => d.id == current);
+    final onVirtual = current != SoundboardSettings.micOutput;
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const SizedBox(
+                width: 120,
+                child: Text('Send sounds to', style: TextStyle(fontSize: 13)),
+              ),
+              Expanded(
+                child: ComboBox<String>(
+                  isExpanded: true,
+                  value: known ? current : null,
+                  placeholder: const Text('Virtual mic not found'),
+                  items: [
+                    ComboBoxItem(
+                      value: SoundboardSettings.micOutput,
+                      child: Text(
+                        'Microphone: $micName (Mic Mix)',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    for (final d in virtuals)
+                      ComboBoxItem(
+                        value: d.id,
+                        child: Text(
+                          'Virtual mic: ${virtualMicName(d.name)}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) => _setTarget(v),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          _note(
+            onVirtual
+                ? 'In Discord, games or OBS, pick '
+                      '"${_virtualMicLabel(virtuals, current)}" as your '
+                      'microphone. Your real mic is left as it is.'
+                : 'Sounds are mixed into $micName (set up on the Voice page). '
+                      'Or use a virtual mic to leave your real mic alone.',
+          ),
+          if (!vm.installed) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                FilledButton(
+                  onPressed: vm.busy ? null : _setupVirtualMic,
+                  child: const Text('Set up virtual mic'),
+                ),
+                const SizedBox(width: 10),
+                if (vm.busy) ...[
+                  const SizedBox(width: 16, height: 16, child: ProgressRing()),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: _note(
+                    vm.status ??
+                        'Installs VB-CABLE, a free virtual audio cable by '
+                            'VB-Audio, straight from vb-audio.com. No restart.',
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (vm.error != null) ...[
+            const SizedBox(height: 4),
+            _note(vm.error!, color: const Color(0xFFFF5252)),
+          ],
+          if (onVirtual) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const SizedBox(
+                  width: 120,
+                  child: Text('My voice from', style: TextStyle(fontSize: 13)),
+                ),
+                Expanded(
+                  child: ComboBox<String>(
+                    isExpanded: true,
+                    value: mx.virtualMicVoiceMic?.id,
+                    items: [
+                      for (final d in mx.captureDevices)
+                        if (!isVbCableInput(virtualMicName(d.name)) &&
+                            !d.name.toLowerCase().contains('cable output'))
+                          ComboBoxItem(
+                            value: d.id,
+                            child: Text(
+                              d.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                    ],
+                    onChanged: (v) => mx.setVirtualMic(
+                      mx.virtualMicId ?? current,
+                      voiceMicId: v,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                ToggleSwitch(
+                  checked: mx.virtualMicVoice,
+                  onChanged: (v) =>
+                      mx.setVirtualMic(mx.virtualMicId ?? current, voice: v),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
+          _switchRow(
+            'Mute my voice (only sounds go through, until you turn it off)',
+            mx.voiceMuted,
+            (v) => mx.setVoiceMuted(v),
+          ),
+          if (mx.voiceMuted)
+            _note(
+              onVirtual
+                  ? 'Your voice is kept out of the virtual mic.'
+                  : mx.micInstalled
+                  ? 'Your voice is silenced in $micName; sounds, text to '
+                        'speech and Mic Mix apps still go through. It is back '
+                        'to normal when ViPER4Windows is closed.'
+                  : 'Needs the mic set up on the Voice page.',
+              color: _orange,
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _virtualMicLabel(List<MixerDevice> virtuals, String id) {
+    final d = virtuals.where((d) => d.id == id).firstOrNull;
+    return d == null ? 'CABLE Output' : virtualMicName(d.name);
+  }
+
+  Future<void> _setTarget(String? id) async {
+    if (id == null) return;
+    _sb.update((x) => x.output = id);
+    await MixerService.instance.setVirtualMic(
+      id == SoundboardSettings.micOutput ? null : id,
+    );
+  }
+
+  Future<void> _setupVirtualMic() async {
+    final d = await VirtualMicService.instance.install();
+    if (d == null || !mounted) return;
+    await _setTarget(d.id);
+    _info(
+      'Virtual mic ready: pick "${virtualMicName(d.name)}" as your '
+      'microphone in Discord, games or OBS.',
+    );
+  }
 
   Widget _switchRow(String label, bool value, ValueChanged<bool> onChanged) =>
       Padding(
@@ -188,6 +371,7 @@ class _SoundboardPageState extends State<SoundboardPage>
             s.playToMic,
             (v) => _sb.update((x) => x.playToMic = v),
           ),
+          if (s.playToMic) _micTarget(),
           _switchRow(
             'Hear it myself (on your default speakers or headphones)',
             s.hearIt,
@@ -349,7 +533,9 @@ class _SoundboardPageState extends State<SoundboardPage>
 
   Future<void> _play(Sound s) async {
     final st = _sb.settings;
-    if (st.playToMic && !_sb.micReady()) {
+    if (st.playToMic &&
+        st.output == SoundboardSettings.micOutput &&
+        !_sb.micReady()) {
       _info(
         st.hearIt
             ? "Only you hear it: the ViPER mic isn't set up."

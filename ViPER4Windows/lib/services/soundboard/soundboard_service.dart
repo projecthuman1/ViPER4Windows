@@ -78,6 +78,15 @@ class SoundboardService extends ChangeNotifier {
       (p, {filter}) =>
           decodeFile(ffmpegPath, p, sr: soundRate, channels: 2, filter: filter);
   bool Function() micReady = () => MixerService.instance.micInstalled;
+
+  /// Whether "Play into the mic" can play now: the mic mix is set up, or
+  /// the virtual mic picked in [SoundboardSettings.output] is there.
+  bool Function(String output) outputPresent = (id) =>
+      MixerService.instance.devices.any((d) => d.id == id);
+
+  bool outputReady() => settings.output == SoundboardSettings.micOutput
+      ? micReady()
+      : outputPresent(settings.output);
   MethodChannel clipChannel = const MethodChannel('v4w/stream');
   bool renderInIsolate = true;
 
@@ -745,16 +754,18 @@ class SoundboardService extends ChangeNotifier {
       await stop(id);
       return;
     }
-    final toMic = settings.playToMic && micReady();
+    final toMic = settings.playToMic && outputReady();
     if (settings.playToMic && !toMic) {
       _log.info('mic not set up${fromHotkey ? ' (shortcut)' : ''}');
     }
-    final sinks = [if (toMic) 'mic:', if (settings.hearIt) 'default:'];
+    final sinks = [if (toMic) settings.output, if (settings.hearIt) 'default:'];
     if (sinks.isEmpty) {
       _setError(
         'noOutput',
         settings.playToMic
-            ? 'Set up the mic first.'
+            ? (settings.output == SoundboardSettings.micOutput
+                  ? 'Set up the mic first.'
+                  : "The virtual mic isn't there. Set it up again.")
             : 'Turn on "Play into the mic" or "Hear it myself".',
       );
       return;

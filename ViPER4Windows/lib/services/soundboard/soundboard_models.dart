@@ -233,6 +233,11 @@ class SoundboardSettings {
   double masterVolume = 1.0; // 0..1
   bool safeVolume = true;
   bool playToMic = true;
+
+  /// Where "Play into the mic" sends sounds: [micOutput] (the mic mix on
+  /// the Voice page) or a virtual mic's playback device id.
+  String output = micOutput;
+  static const micOutput = 'mic:';
   bool hearIt = true;
   double hearVolume = 0.6; // 0..1
   bool overlap = true;
@@ -245,6 +250,7 @@ class SoundboardSettings {
     'masterVolume': masterVolume,
     'safeVolume': safeVolume,
     'playToMic': playToMic,
+    'output': output,
     'hearIt': hearIt,
     'hearVolume': hearVolume,
     'overlap': overlap,
@@ -266,6 +272,10 @@ class SoundboardSettings {
     masterVolume = _d(j['masterVolume'], masterVolume, 0, 1);
     safeVolume = _b(j['safeVolume'], safeVolume);
     playToMic = _b(j['playToMic'], playToMic);
+    final out = j['output'];
+    output = out is String && out.isNotEmpty && out.length <= 512
+        ? out
+        : micOutput;
     hearIt = _b(j['hearIt'], hearIt);
     hearVolume = _d(j['hearVolume'], hearVolume, 0, 1);
     overlap = _b(j['overlap'], overlap);

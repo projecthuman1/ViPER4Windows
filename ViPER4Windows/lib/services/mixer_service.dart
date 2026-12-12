@@ -180,6 +180,21 @@ class MixerService extends ChangeNotifier {
   /// voice chat apps don't gate quiet music out.
   bool micLevel = true;
 
+  /// Your own voice is silenced in the mic mix and the virtual mic: only
+  /// what is sent into them (soundboard, text to speech, apps) goes out.
+  bool voiceMuted = false;
+
+  /// Virtual mic (Soundboard): the playback side of a virtual cable (e.g.
+  /// "CABLE Input"); apps record its other side ("CABLE Output").
+  String? virtualMicId;
+
+  /// The real microphone whose voice is passed into the virtual mic
+  /// (null = the Windows default microphone).
+  String? virtualMicVoiceId;
+
+  /// Pass your voice into the virtual mic.
+  bool virtualMicVoice = true;
+
   List<MixerDevice> captureDevices = [];
   bool micInstalled = false;
   bool micBusy = false;
@@ -272,6 +287,14 @@ class MixerService extends ChangeNotifier {
       micDeviceId = j['micDeviceId'] as String?;
       voiceGain = (j['voiceGain'] as num?)?.toDouble() ?? 1.0;
       micLevel = j['micLevel'] as bool? ?? true;
+      voiceMuted = j['voiceMuted'] is bool ? j['voiceMuted'] as bool : false;
+      virtualMicId = j['virtualMicId'] is String ? j['virtualMicId'] : null;
+      virtualMicVoiceId = j['virtualMicVoiceId'] is String
+          ? j['virtualMicVoiceId']
+          : null;
+      virtualMicVoice = j['virtualMicVoice'] is bool
+          ? j['virtualMicVoice'] as bool
+          : true;
       streamDeviceId = j['streamDeviceId'] as String?;
       (j['assignments'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
         if (v is String && channels.containsKey(v)) assignments[k] = v;
@@ -300,6 +323,10 @@ class MixerService extends ChangeNotifier {
           'micDeviceId': micDeviceId,
           'voiceGain': voiceGain,
           'micLevel': micLevel,
+          'voiceMuted': voiceMuted,
+          'virtualMicId': virtualMicId,
+          'virtualMicVoiceId': virtualMicVoiceId,
+          'virtualMicVoice': virtualMicVoice,
         }),
       );
     } catch (e) {
@@ -707,8 +734,28 @@ class MixerService extends ChangeNotifier {
         }
       }
     }
+    // "Mute my voice": the mic mix stays open (an idle mic mix lets the
+    // voice through), with the voice at 0.
+    if (voiceMuted && micInstalled) outputs.putIfAbsent(micSinkId, () => []);
+    // Virtual mic: your voice from the real mic, unless muted.
+    final vm = virtualMicId;
+    final voiceMic = virtualMicVoiceMic;
+    if (vm != null &&
+        vm.isNotEmpty &&
+        virtualMicVoice &&
+        !voiceMuted &&
+        voiceMic != null &&
+        !virtualMicLoops) {
+      final list = outputs.putIfAbsent(vm, () => []);
+      // Not twice when the Microphone channel already streams it there.
+      if (!list.any((s) => s['captureDeviceId'] == voiceMic.id)) {
+        list.add({'captureDeviceId': voiceMic.id, 'gain': 1.0});
+      }
+    }
     final cfg = {
-      'micVoiceGain': double.parse(voiceGain.toStringAsFixed(3)),
+      'micVoiceGain': voiceMuted
+          ? 0.0
+          : double.parse(voiceGain.toStringAsFixed(3)),
       'micLevel': micLevel,
       'outputs': [
         for (final e in outputs.entries)
@@ -835,6 +882,48 @@ class MixerService extends ChangeNotifier {
 
   Future<void> setMicLevel(bool v) async {
     micLevel = v;
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  Future<void> setVoiceMuted(bool v) async {
+    voiceMuted = v;
+    _save();
+    await _syncStream();
+    notifyListeners();
+  }
+
+  /// The real mic passed into the virtual mic (selected or default; never
+  /// a virtual cable's own output).
+  MixerDevice? get virtualMicVoiceMic {
+    final real = captureDevices.where((d) => _cableName(d.name) == null);
+    return real.where((d) => d.id == virtualMicVoiceId).firstOrNull ??
+        real.where((d) => d.isDefault).firstOrNull ??
+        real.firstOrNull;
+  }
+
+  /// True when the voice mic is the same cable as the virtual mic (it would
+  /// play into itself).
+  bool get virtualMicLoops {
+    final mic = virtualMicVoiceMic;
+    final out = devices.where((d) => d.id == virtualMicId).firstOrNull;
+    if (mic == null || out == null) return false;
+    final a = _cableName(mic.name);
+    return a != null && a == _cableName(out.name);
+  }
+
+  /// Routes the virtual mic: [id] is the cable's playback side (null = off).
+  Future<void> setVirtualMic(
+    String? id, {
+    String? voiceMicId,
+    bool? voice,
+  }) async {
+    virtualMicId = (id == null || id.isEmpty) ? null : id;
+    if (voiceMicId != null) {
+      virtualMicVoiceId = voiceMicId.isEmpty ? null : voiceMicId;
+    }
+    if (voice != null) virtualMicVoice = voice;
     _save();
     await _syncStream();
     notifyListeners();
