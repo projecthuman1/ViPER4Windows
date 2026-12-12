@@ -1,9 +1,22 @@
+import 'dart:io';
+
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/tts_page.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
 
 void main() {
+  late Directory dir;
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('v4w_tts_page_');
+    TtsService.instance.settingsPath = '${dir.path}\\tts.json';
+  });
+  tearDown(() {
+    try {
+      dir.deleteSync(recursive: true);
+    } catch (_) {}
+  });
+
   for (final width in [700.0, 1100.0]) {
     testWidgets('text to speech page lays out at $width px', (t) async {
       t.view.physicalSize = Size(width, 720);
@@ -24,6 +37,9 @@ void main() {
       expect(find.text('Set up mic'), findsOneWidget);
       expect(find.text('Open Voice'), findsOneWidget);
       expect(t.takeException(), isNull);
+      // Voice effects: the pitch slider and the voice changer.
+      expect(find.text('Voice effects'), findsOneWidget);
+      expect(find.text('Voice changer'), findsOneWidget);
       await t.scrollUntilVisible(
         find.text('Clear'),
         200,

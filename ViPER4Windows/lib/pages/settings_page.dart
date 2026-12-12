@@ -8,6 +8,7 @@ import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/backup_service.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/soundboard/soundboard_service.dart';
+import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/diagnostics_dialog.dart';
@@ -231,6 +232,7 @@ class _SettingsPageState extends State<SettingsPage> {
       await SoundboardService.instance.reload();
       AutoPresetService.instance.load();
       await VoiceService.instance.reload();
+      await TtsService.instance.reload();
     }
     if (!mounted) return;
     _info(err ?? 'Backup restored.', error: err != null);

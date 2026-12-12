@@ -1,11 +1,17 @@
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/tts/tts_engines.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
+import 'package:viper4windows/services/voice_service.dart';
 
 void main() {
   pitchTests();
+  fxTests();
   test('long text is split at sentence ends within the limit', () {
     final text = List.filled(30, 'This is a sentence.').join(' ');
     final parts = splitText(text, 200);
@@ -92,5 +98,97 @@ void pitchTests() {
     final s = TtsSettings()..pitch = -4.5;
     expect((TtsSettings()..load(s.toJson())).pitch, -4.5);
     expect((TtsSettings()..load({'pitch': 40})).pitch, 12);
+  });
+}
+
+void fxTests() {
+  test('voice effect is saved with the tts settings, off by default', () {
+    expect(TtsSettings().fx.on, isFalse);
+    final s = TtsSettings()
+      ..fx.on = true
+      ..fx.preset = 'Robot'
+      ..fx.ringHz = 80;
+    final copy = TtsSettings()..load(s.toJson());
+    expect(copy.fx.on, isTrue);
+    expect(copy.fx.preset, 'Robot');
+    expect(copy.fx.ringHz, 80);
+    expect(copy.toJson(), s.toJson());
+    // Old files have no effect: it stays off. A damaged one resets only
+    // the effect.
+    expect((TtsSettings()..load({'pitch': 2})).fx.on, isFalse);
+    final bad = TtsSettings()
+      ..load({
+        'speed': 10,
+        'fx': {'on': 'yes', 'pitch': 'x'},
+      });
+    expect(bad.speed, 10);
+    expect(bad.fx.on, isFalse);
+  });
+
+  test('the voice changer changes speech, and off leaves it alone', () async {
+    const rate = 48000;
+    final pcm = Float32List(rate * 2);
+    for (var i = 0; i < rate; i++) {
+      pcm[2 * i] = pcm[2 * i + 1] =
+          0.3 * math.sin(2 * math.pi * 220 * i / rate);
+    }
+    final off = VoiceFxSettings();
+    expect(identical(await TtsService.applyFx(pcm, off), pcm), isTrue);
+    final robot = VoiceFxSettings()
+      ..on = true
+      ..ringHz = 70
+      ..echoMs = 120
+      ..echoFb = 0.4;
+    final out = await TtsService.applyFx(pcm, robot);
+    expect(out.length, greaterThan(pcm.length)); // the echo rings out
+    var diff = 0.0;
+    for (var i = 0; i < pcm.length; i++) {
+      diff += (out[i] - pcm[i]).abs();
+      expect(out[i].isFinite, isTrue);
+    }
+    expect(diff / pcm.length, greaterThan(0.01));
+    // Dual mono, like the soundboard.
+    for (var i = 0; i < out.length; i += 2) {
+      expect(out[i], out[i + 1]);
+    }
+    // The input is not changed.
+    expect(
+      pcm[2 * 100],
+      closeTo(0.3 * math.sin(2 * math.pi * 220 * 100 / rate), 1e-6),
+    );
+  });
+  test('a waiting save is written at once, and reload reads it back', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final dir = Directory.systemTemp.createTempSync('v4w_tts_save_');
+    final tts = TtsService.instance;
+    final oldPath = tts.settingsPath;
+    final before = tts.settings.toJson();
+    addTearDown(() {
+      tts.settingsPath = oldPath;
+      tts.settings.load(before);
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    tts.settingsPath = '${dir.path}\\tts.json';
+    final file = File(tts.settingsPath);
+    tts.flushPending(); // nothing waiting: nothing written
+    expect(file.existsSync(), isFalse);
+    tts.update((s) {
+      s.fx.on = true;
+      s.fx.preset = 'Robot';
+      s.pitch = 3;
+    });
+    tts.flushPending();
+    expect(file.existsSync(), isTrue);
+    tts.update((s) {
+      s.fx.on = false;
+      s.pitch = 0;
+    });
+    // Restoring a backup: the file wins over what is in memory.
+    await tts.reload();
+    expect(tts.settings.fx.on, isTrue);
+    expect(tts.settings.fx.preset, 'Robot');
+    expect(tts.settings.pitch, 3);
   });
 }

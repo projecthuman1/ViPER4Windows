@@ -6,6 +6,7 @@ import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 import 'package:viper4windows/widgets/mic_setup_note.dart';
+import 'package:viper4windows/widgets/voice_fx_editor.dart';
 
 /// 2.10: type text, ViPER speaks it into your microphone.
 class TtsPage extends StatefulWidget {
@@ -112,6 +113,8 @@ class _TtsPageState extends State<TtsPage> {
               const SizedBox(height: 12),
               _piperCard(),
             ],
+            const SizedBox(height: 12),
+            _effectsCard(),
             const SizedBox(height: 12),
             _settingsCard(),
             if (_tts.settings.recent.isNotEmpty) ...[
@@ -433,18 +436,6 @@ class _TtsPageState extends State<TtsPage> {
                 v.round() == 0 ? 'Normal' : '${v > 0 ? '+' : ''}${v.round()}%',
             onChanged: (v) => _tts.update((x) => x.speed = v.round()),
           ),
-          LabeledSlider(
-            label: 'Pitch',
-            value: s.pitch,
-            min: -12,
-            max: 12,
-            decimals: 1,
-            valueFormatter: (v) => v.abs() < 0.05
-                ? 'Normal'
-                : '${v > 0 ? 'Lighter +' : 'Deeper '}'
-                      '${v.toStringAsFixed(1)} st',
-            onChanged: (v) => _tts.update((x) => x.pitch = v),
-          ),
           const SizedBox(height: 6),
           Row(
             children: [
@@ -471,11 +462,71 @@ class _TtsPageState extends State<TtsPage> {
             ),
           const SizedBox(height: 4),
           const Text(
-            'Pitch: lower = deeper voice, higher = lighter; it keeps the '
-            'speed. "st" = semitones (12 = one octave). Shortcuts (Shortcuts & '
-            'Backups page): open this page, repeat the last phrase, stop '
-            'speaking.',
+            'Shortcuts (Shortcuts & Backups page): open this page, repeat the '
+            'last phrase, stop speaking.',
             style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _effectsCard() {
+    final s = _tts.settings;
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _title('Voice effects'),
+          const SizedBox(height: 8),
+          LabeledSlider(
+            label: 'Pitch',
+            value: s.pitch,
+            min: -12,
+            max: 12,
+            decimals: 1,
+            valueFormatter: (v) => v.abs() < 0.05
+                ? 'Normal'
+                : '${v > 0 ? 'Lighter +' : 'Deeper '}'
+                      '${v.toStringAsFixed(1)} st',
+            onChanged: (v) => _tts.update((x) => x.pitch = v),
+          ),
+          const Text(
+            'Pitch: lower = deeper voice, higher = lighter; it keeps the '
+            'speed. "st" = semitones (12 = one octave).',
+            style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+          const SizedBox(height: 10),
+          Expander(
+            initiallyExpanded: s.fx.on,
+            header: const Text('Voice changer'),
+            trailing: ToggleSwitch(
+              checked: s.fx.on,
+              onChanged: (v) => _tts.update((x) => x.fx.on = v),
+            ),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'The Voice page\'s effects for the spoken voice: robot, '
+                  'radio, echo and more. Pick a preset or customize it; the '
+                  'next phrase you speak uses it. Picking a preset turns it '
+                  'on. The effect\'s own Pitch adds to the one above.',
+                  style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+                ),
+                const SizedBox(height: 10),
+                VoiceFxEditor(
+                  value: s.fx,
+                  onChanged: (f) => _tts.update((x) {
+                    // Picking a preset turns the effect on.
+                    if (f.preset.isNotEmpty && f.preset != x.fx.preset) {
+                      f.on = true;
+                    }
+                    x.fx = f;
+                  }),
+                ),
+              ],
+            ),
           ),
         ],
       ),

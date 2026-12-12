@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/soundboard/voice_fx_dsp.dart';
 import 'package:viper4windows/services/tts/tts_engines.dart';
+import 'package:viper4windows/services/voice_service.dart';
 
 class TtsSettings {
   String voice = ''; // TtsVoice.key
@@ -16,6 +19,9 @@ class TtsSettings {
   double pitch = 0; // semitones, -12..+12 (applied to every engine)
   List<String> recent = [];
 
+  /// The voice changer's effects on the spoken audio (off by default).
+  VoiceFxSettings fx = VoiceFxSettings();
+
   Map<String, dynamic> toJson() => {
     'voice': voice,
     'micVolume': micVolume,
@@ -24,6 +30,7 @@ class TtsSettings {
     'speed': speed,
     'pitch': pitch,
     'recent': recent,
+    'fx': fx.toJson(),
   };
 
   void load(Map j) {
@@ -36,6 +43,14 @@ class TtsSettings {
     );
     speed = ((j['speed'] as num?)?.toInt() ?? speed).clamp(-50, 50);
     pitch = ((j['pitch'] as num?)?.toDouble() ?? pitch).clamp(-12, 12);
+    final f = j['fx'];
+    if (f is Map) {
+      try {
+        fx = VoiceFxSettings()..load(f);
+      } catch (_) {
+        fx = VoiceFxSettings(); // a damaged effect only resets itself
+      }
+    }
     final r = j['recent'];
     if (r is List) {
       recent = r.whereType<String>().take(TtsService.maxRecent).toList();
@@ -71,10 +86,18 @@ class TtsService extends ChangeNotifier {
   Timer? _saveTimer;
   int _generation = 0;
 
-  File get _file =>
-      File('${Platform.environment['APPDATA']}\\ViPER4Windows\\tts.json');
+  /// Where the settings are saved (tests point it at a temp folder).
+  String settingsPath =
+      '${Platform.environment['APPDATA']}\\ViPER4Windows\\tts.json';
+
+  File get _file => File(settingsPath);
 
   Future<void> init() async {
+    _read();
+    await refreshVoices();
+  }
+
+  void _read() {
     try {
       if (_file.existsSync()) {
         // Hand-edited files may start with a byte-order mark.
@@ -82,8 +105,16 @@ class TtsService extends ChangeNotifier {
         settings.load(jsonDecode(raw) as Map);
       }
     } catch (e) {
-      _log.error('load tts.json failed: $e');
+      _log.error('load tts.json failed: ${e.runtimeType}');
     }
+  }
+
+  /// Reads the settings again (after a backup is restored).
+  Future<void> reload() async {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    settings.load(TtsSettings().toJson()); // back to the defaults first
+    _read();
     await refreshVoices();
   }
 
@@ -124,18 +155,33 @@ class TtsService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Saves a change still waiting to be saved (before a backup and when
+  /// the app quits). Nothing is written when nothing changed.
+  void flushPending() {
+    if (_saveTimer == null) return;
+    _saveTimer!.cancel();
+    _saveTimer = null;
+    _write();
+  }
+
   void _save() {
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 500), () {
-      try {
-        _file.parent.createSync(recursive: true);
-        _file.writeAsStringSync(
-          const JsonEncoder.withIndent('  ').convert(settings.toJson()),
-        );
-      } catch (e) {
-        _log.error('save tts.json failed: $e');
-      }
+      _saveTimer = null;
+      _write();
     });
+  }
+
+  void _write() {
+    try {
+      _file.parent.createSync(recursive: true);
+      _file.writeAsStringSync(
+        const JsonEncoder.withIndent('  ').convert(settings.toJson()),
+      );
+    } catch (e) {
+      // No path in the log.
+      _log.error('save tts.json failed: ${e.runtimeType}');
+    }
   }
 
   Future<Float32List> _synthesize(String text, TtsVoice v) =>
@@ -165,16 +211,19 @@ class TtsService extends ChangeNotifier {
       return;
     }
     final gen = _generation;
+    // What this phrase sounds like, fixed before the first await.
+    final pitch = settings.pitch;
+    final tempo = v.engine == TtsEngine.tiktok ? 1 + settings.speed / 100 : 1.0;
+    final fx = VoiceFxSettings()..load(settings.fx.toJson());
     busy = true;
     error = null;
     notifyListeners();
     try {
       // Pitch for every engine; speed too for TikTok, which has none.
-      final pcm = await pitchTempo(
-        await _synthesize(text, v),
-        settings.pitch,
-        v.engine == TtsEngine.tiktok ? 1 + settings.speed / 100 : 1,
-      );
+      var pcm = await pitchTempo(await _synthesize(text, v), pitch, tempo);
+      if (gen != _generation) return; // stopped meanwhile
+      // The voice changer, as on the Voice page and the soundboard.
+      if (fx.on) pcm = await applyFx(pcm, fx);
       if (gen != _generation) return; // stopped meanwhile
       await _stream.invokeMethod('playClip', {
         'pcm': pcm,
@@ -196,6 +245,14 @@ class TtsService extends ChangeNotifier {
       busy = false;
       notifyListeners();
     }
+  }
+
+  /// [pcm] (48 kHz interleaved stereo) through the voice changer [fx],
+  /// off the UI thread. Unchanged when [fx] is off.
+  static Future<Float32List> applyFx(Float32List pcm, VoiceFxSettings fx) {
+    if (!fx.on) return Future.value(pcm);
+    final copy = VoiceFxSettings()..load(fx.toJson());
+    return Isolate.run(() => renderVoiceFx(pcm, copy));
   }
 
   void _remember(String text) {

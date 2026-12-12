@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:viper4windows/app_version.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/tts/tts_service.dart';
 
 /// One backup file on disk.
 class BackupEntry {
@@ -56,6 +57,7 @@ class BackupService extends ChangeNotifier {
     'autoeq.json',
     'voice.json',
     'soundboard.json',
+    'tts.json',
   ];
 
   void start() {
@@ -72,6 +74,7 @@ class BackupService extends ChangeNotifier {
   Map<String, Uint8List> _collect({required bool includeBigKernels}) {
     try {
       beforeCollect?.call();
+      TtsService.instance.flushPending();
     } catch (e) {
       _log.warning('save before backup: ${e.runtimeType}');
     }
