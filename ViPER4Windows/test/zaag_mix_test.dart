@@ -250,13 +250,13 @@ void main() {
       expect(loud.onHitVoiceDb, lessThan(loud.rawVoiceDb));
     });
 
-    test('kick level by ear: steered toward the reference, at most 1.5 dB, '
+    test('kick level by ear: steered toward the reference, at most 3 dB, '
         'never over the voice', () {
       final o = terror();
       final ref = mixRefFor(o);
       for (final click in [0.0, 0.1, 0.6]) {
         final s = render(music(fake()), kick(click: click), o);
-        expect(s.kickCorrDb.abs(), lessThanOrEqualTo(1.5));
+        expect(s.kickCorrDb.abs(), lessThanOrEqualTo(3));
         if (s.kickCorrDb > 0) {
           expect(s.vocalVsKickDb, greaterThanOrEqualTo(1.0 - 1e-6));
         }

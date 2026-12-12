@@ -7811,7 +7811,7 @@ RenderStats renderZaag(
   // the ear (and a loudness meter) hardly hears, so kicks with a different
   // balance of sub and punch come out too soft or too loud. Steer the
   // K-weighted loudness of the hits over the music to the reference's,
-  // by at most 1.5 dB, and never so far up that the kicks pass the voice.
+  // by at most 3 dB, and never so far up that the kicks pass the voice.
   // The cut counts the level change it will get, so a kick turned up
   // does not end up over the voice again.
   final voiceOn = onHits(0.06);
@@ -7854,7 +7854,7 @@ RenderStats renderZaag(
   var kickCorr = 0.0;
   if (ref != null && enough) {
     double corrNow() {
-      var c = (ref.hitK + kickOffset - hitKNow).clamp(-1.5, 1.5);
+      var c = (ref.hitK + kickOffset - hitKNow).clamp(-3.0, 3.0);
       if (c > 0) {
         final voiceOver = musicBand - (kickBand + db(kickGain0));
         c = math.min(c, math.max(0.0, voiceOver - 1.0));

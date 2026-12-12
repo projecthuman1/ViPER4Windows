@@ -1,5 +1,5 @@
 // Levels and endings in renderZaag on synthetic songs: the natural
-// ending of a source that stops dead.
+// ending of a source that stops dead, the kick level by ear.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 /// RMS (dBFS) of interleaved stereo [x] over frames [a, b).
 double _rmsDb(Float32List x, int a, int b) {
@@ -33,6 +34,73 @@ Float32List _noise(
     x[2 * i] = x[2 * i + 1] = level * g * (rnd.nextDouble() * 2 - 1);
   }
   return x;
+}
+
+// A synthetic edit for the mix rules: a 160 BPM grid song of 48 bars,
+// bars 8-40 loud (the kick part), as in zaag_mix_test.
+const _sr = 16000;
+
+Analysis _grid({List<double>? barDb}) {
+  const bpm = 160.0;
+  const beat = 60 / bpm;
+  const bars = 48;
+  return Analysis(
+    bpm: bpm,
+    beats: [for (var i = 0; i < bars * 4 + 1; i++) i * beat],
+    downbeat: 0,
+    key: const SongKey(7, false, 0.8),
+    barDb:
+        barDb ??
+        [for (var b = 0; b < bars; b++) b >= 8 && b < 40 ? -12.0 : -26],
+    duration: bars * 4 * beat,
+  );
+}
+
+/// Noise music (low-heavy) with a bass line; [gainAt] gives each bar's
+/// level (default: 1 in bars 8-40, 0.7 elsewhere).
+Float32List _music(
+  Analysis a, {
+  double mid = 0.15,
+  double Function(int bar)? gainAt,
+}) {
+  final n = (a.duration * _sr).round();
+  final x = Float32List(n * 2);
+  final rnd = math.Random(4);
+  var lp = 0.0;
+  for (var i = 0; i < n; i++) {
+    final t = i / _sr;
+    final bar = (t / (4 * a.beatSec)).floor().clamp(0, a.bars - 1);
+    final g = gainAt?.call(bar) ?? (bar >= 8 && bar < 40 ? 1.0 : 0.7);
+    final w = rnd.nextDouble() * 2 - 1;
+    lp += 0.2 * (w - lp);
+    x[2 * i] = x[2 * i + 1] =
+        g * (mid * w + 0.4 * lp + 0.3 * math.sin(2 * math.pi * 50 * t));
+  }
+  return x;
+}
+
+/// A kick: a [hz] body plus a [click] amount of 1-3 kHz edge.
+Float32List _kick({double click = 0.1, double hz = 55}) {
+  final k = Float32List((0.3 * _sr).round() * 2);
+  final rnd = math.Random(9);
+  for (var i = 0; i < k.length ~/ 2; i++) {
+    final t = i / _sr;
+    final body = math.exp(-t * 9) * math.sin(2 * math.pi * hz * t);
+    final edge =
+        math.exp(-t * 30) *
+        (math.sin(2 * math.pi * 1500 * t) + 0.5 * (rnd.nextDouble() * 2 - 1));
+    k[2 * i] = k[2 * i + 1] = body + click * edge;
+  }
+  return k;
+}
+
+ZaagOptions _style(String name) {
+  final o = ZaagOptions();
+  zaagPresets.firstWhere((p) => p.name == name).apply(o);
+  return o
+    ..fills = Fills.off
+    ..pauses = Pauses.off
+    ..structure = Structure.off;
 }
 
 void main() {
@@ -119,6 +187,49 @@ void main() {
       final quiet = _noise(frames, 0.4, fadeOut: true);
       renderZaag(quiet, sr, plan, (_) => kick, o, adaptiveMix: false);
       expect(_rmsDb(quiet, frames - sr ~/ 10, frames), lessThan(-40));
+    });
+  });
+
+  group('kick level by ear', () {
+    test('a sub-heavy kick 2.7 dB under the reference gets all of it', () {
+      // A 40 Hz body without any edge: K-weighting hears little of it, so
+      // the RMS match leaves it well under the style's loudness.
+      final o = _style('Terror');
+      final ref = mixRefFor(o);
+      final a = _grid();
+      final s = renderZaag(
+        _music(a),
+        _sr,
+        planKicks(a, 1, o),
+        (_) => _kick(click: 0, hz: 40),
+        o,
+      );
+      expect(ref.hitK - s.rawHitK, greaterThan(2));
+      expect(s.kickCorrDb, greaterThan(1.5));
+      expect(s.kickCorrDb, lessThanOrEqualTo(3));
+      expect(s.kickHitVsMusicK, closeTo(ref.hitK, 0.1));
+      // Still under the voice, and the hits limited no more than allowed.
+      expect(s.vocalVsKickDb, greaterThanOrEqualTo(1.0 - 1e-6));
+      expect(
+        s.limOnHitDb,
+        lessThanOrEqualTo(math.max(1.0, ref.limitDb) + 0.15),
+      );
+    });
+
+    test('the correction stops at 3 dB', () {
+      // Happy hardcore wants the kicks 6.45 dB over the music by ear.
+      final o = _style('Happy hardcore');
+      final ref = mixRefFor(o);
+      final a = _grid();
+      final s = renderZaag(
+        _music(a),
+        _sr,
+        planKicks(a, 1, o),
+        (_) => _kick(click: 0, hz: 40),
+        o,
+      );
+      expect(ref.hitK - s.rawHitK, greaterThan(3));
+      expect(s.kickCorrDb, closeTo(3, 1e-9));
     });
   });
 }
