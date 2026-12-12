@@ -273,12 +273,18 @@ void main() {
       expect(const TempoPlan(1, 2).toString(), contains(', x2, '));
     });
 
-    test('classic plans are one or two kicks per song beat', () {
+    test('classic plans are one or two kicks per song beat (or 3:2 at the '
+        'song\'s own speed, past the stretch limits)', () {
       for (final p in zaagPresets) {
         final o = ZaagOptions();
         p.apply(o);
         for (var bpm = 60.0; bpm <= 220; bpm += 20) {
           final tp = tempoPlanFor(bpm, o);
+          if (tp.perBar == 6) {
+            expect(tp.speed, 1, reason: '${p.name} $bpm');
+            expect(tp.kickBpm(bpm), inInclusiveRange(o.minBpm, o.maxBpm));
+            continue;
+          }
           expect(tp.perBar, 4 * tp.kicksPerBeat, reason: '${p.name} $bpm');
           expect(tp.kickRatio, tp.kicksPerBeat, reason: '${p.name} $bpm');
         }
