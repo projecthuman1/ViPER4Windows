@@ -9,6 +9,9 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+// --- Sound FX (zaag_sfx) ---
+import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
+// --- end Sound FX ---
 
 import 'zaag_golden_test.dart' show goldenSongs, goldenPlan;
 import 'zaag_plan_checks.dart';
@@ -1112,5 +1115,47 @@ void main() {
       expect(old.stats.restSpanCorrDb, isEmpty);
       expect(old.stats.bankTrimDb, isEmpty);
     });
+
+    // --- Sound FX (zaag_sfx) ---
+    test('results carry the sound FX hits; older results have none', () {
+      const hit = SfxHit(
+        sound: 1,
+        name: 'air horn',
+        kind: SfxSlotKind.preDrop,
+        start: 88.5,
+        anchor: 91.25,
+        end: 91.25,
+        drop: 2,
+        gainDb: -17.5,
+      );
+      final r = ZaagResult(
+        output: 'out.mp3',
+        songBpm: 100,
+        kickBpm: 200,
+        speed: 1,
+        kicksPerBeat: 2,
+        key: 'Am',
+        kickName: 'Kick',
+        kickSemitones: 0,
+        sections: 1,
+        drops: 1,
+        seconds: 1,
+        stats: const RenderStats(0, 0, 0, 0, 0),
+        sfxHits: [hit.toJson()],
+      );
+      final m = _json(zaagResultToMap(r));
+      final back = zaagResultFromMap(m);
+      expect(back.sfxHits, [hit.toJson()]);
+      final h = SfxHit.fromJson(back.sfxHits.single)!;
+      expect(h.kind, SfxSlotKind.preDrop);
+      expect(h.anchor, 91.25);
+      expect(h.gainDb, -17.5);
+      m.remove('sfxHits');
+      expect(zaagResultFromMap(m).sfxHits, isEmpty);
+      // Not a list of maps: none.
+      m['sfxHits'] = 'x';
+      expect(zaagResultFromMap(m).sfxHits, isEmpty);
+    });
+    // --- end Sound FX ---
   });
 }

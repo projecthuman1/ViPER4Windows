@@ -145,6 +145,20 @@ void main() {
       tag: 'Custom Terror',
       songKey: 'Gm',
       bpmHint: 64,
+      // --- Sound FX (zaag_sfx) ---
+      sfxHits: const [
+        {
+          'sound': 0,
+          'name': 'air horn',
+          'kind': 'onDrop',
+          'start': 91.245,
+          'anchor': 91.25,
+          'end': 92.1,
+          'drop': 2,
+          'gainDb': -18.25,
+        },
+      ],
+      // --- end Sound FX ---
     );
     final map = zaagResultToMap(r);
     final back = zaagResultFromMap(
@@ -154,6 +168,10 @@ void main() {
     expect(back.kickRatio, 1.5);
     expect(back.stats.frames, 4410000);
     expect(back.bpmHint, 64);
+    // --- Sound FX (zaag_sfx) ---
+    expect(back.sfxHits.single['kind'], 'onDrop');
+    expect(back.sfxHits.single['gainDb'], -18.25);
+    // --- end Sound FX ---
   });
 
   for (final at in ['Reading the song', 'Placing the kicks']) {

@@ -14,6 +14,7 @@ import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 // --- Sound FX (zaag_sfx) ---
+import 'package:viper4windows/services/zaag/zaag_sfx_job.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
 // --- end Sound FX ---
 import 'package:viper4windows/services/zaag/zaag_stretch.dart';
@@ -144,6 +145,11 @@ class ZaagResult {
   /// What this take did with the structure, for the result card (see
   /// [planNotes]); empty when it is the planner's own.
   final List<String> notes;
+
+  // --- Sound FX (zaag_sfx) ---
+  /// The sound FX hits as they play in the edit ([SfxHit.toJson] maps).
+  final List<Map<String, dynamic>> sfxHits;
+  // --- end Sound FX ---
   ZaagResult({
     required this.output,
     required this.songBpm,
@@ -183,6 +189,9 @@ class ZaagResult {
     this.songKey = '',
     this.bpmHint,
     this.notes = const [],
+    // --- Sound FX (zaag_sfx) ---
+    this.sfxHits = const [],
+    // --- end Sound FX ---
   });
 
   int get _perBar => perBar == 0 ? 4 * kicksPerBeat : perBar;
@@ -681,6 +690,9 @@ Future<ZaagResult> runZaagify({
   String tag = '',
   PidReport? onPid,
   bool replaceOutput = true,
+  // --- Sound FX (zaag_sfx) ---
+  SfxJob? sfx,
+  // --- end Sound FX ---
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -913,6 +925,22 @@ Future<ZaagResult> runZaagify({
     take: take,
     styleLib: styleLib,
   );
+  // --- Sound FX (zaag_sfx) ---
+  SfxRun? sfxRun;
+  if (sfx != null && !sfx.isEmpty) {
+    step('Adding the sound FX', 0.67);
+    sfxRun = await prepareSfx(
+      ffmpeg: ffmpeg,
+      job: sfx,
+      plan: plan,
+      a: a,
+      o: o,
+      take: take,
+      sr: zaagSampleRate,
+      onPid: onPid,
+    );
+  }
+  // --- end Sound FX ---
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(
     music,
@@ -929,6 +957,9 @@ Future<ZaagResult> runZaagify({
             sr: zaagSampleRate,
             semitones: pitchShift - pitchShift.round(),
           ),
+    // --- Sound FX (zaag_sfx) ---
+    sfx: sfxRun?.layer,
+    // --- end Sound FX ---
   );
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) h.bank % chosen.length};
@@ -1023,7 +1054,14 @@ Future<ZaagResult> runZaagify({
       if (stats.songDembow)
         'Percussion: the song has its own dembow snare, so the added snare '
             'plays ${(-kSongDembowCutDb).round()} dB lower',
+      // --- Sound FX (zaag_sfx) ---
+      ...?sfx?.notes,
+      ...?sfxRun?.notes,
+      // --- end Sound FX ---
     ],
+    // --- Sound FX (zaag_sfx) ---
+    sfxHits: [for (final h in sfxRun?.mixedHits ?? const []) h.toJson()],
+    // --- end Sound FX ---
   );
 }
 
@@ -1054,6 +1092,9 @@ Future<ZaagResult> runZaagifyInBackground({
   void Function(Isolate job)? onStart,
   void Function(SendPort control)? onControl,
   PidReport? onPid,
+  // --- Sound FX (zaag_sfx) ---
+  SfxJob? sfx,
+  // --- end Sound FX ---
 }) async {
   final args = <String, Object?>{
     'ffmpeg': ffmpeg,
@@ -1069,6 +1110,9 @@ Future<ZaagResult> runZaagifyInBackground({
     'bpmHint': bpmHint,
     'styleLabel': styleLabel,
     'tag': tag,
+    // --- Sound FX (zaag_sfx) ---
+    'sfx': sfx?.toJson(),
+    // --- end Sound FX ---
   };
   final port = ReceivePort();
   final done = Completer<ZaagResult>();
@@ -1177,6 +1221,9 @@ Future<void> _zaagJob(List<Object?> message) async {
         send.send(['pid', pid, running]);
       },
       replaceOutput: false,
+      // --- Sound FX (zaag_sfx) ---
+      sfx: SfxJob.fromJson(a['sfx']),
+      // --- end Sound FX ---
     );
   } catch (e) {
     control.close();
@@ -1324,6 +1371,9 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
     'tag': r.tag,
     'songKey': r.songKey,
     'bpmHint': r.bpmHint,
+    // --- Sound FX (zaag_sfx) ---
+    'sfxHits': r.sfxHits,
+    // --- end Sound FX ---
   };
 }
 
@@ -1408,6 +1458,12 @@ ZaagResult zaagResultFromMap(Map m) {
     tag: m['tag'] as String,
     songKey: m['songKey'] as String,
     bpmHint: (m['bpmHint'] as num?)?.toDouble(),
+    // --- Sound FX (zaag_sfx) ---
+    sfxHits: [
+      for (final x in m['sfxHits'] is List ? m['sfxHits'] as List : const [])
+        if (x is Map) Map<String, dynamic>.from(x),
+    ],
+    // --- end Sound FX ---
   );
 }
 
@@ -2183,6 +2239,9 @@ class ZaagService extends ChangeNotifier {
         styleLabel: styleDisplay(style),
         tag: tag,
         bpmHint: bpmHints[input],
+        // --- Sound FX (zaag_sfx) ---
+        sfx: sfx.on ? resolveSfxJob(sfx, sfxDir) : null,
+        // --- end Sound FX ---
         onStart: (job) {
           _job = job;
           // Cancelled while it was starting, and it did not stop in time.
