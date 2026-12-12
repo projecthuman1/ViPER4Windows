@@ -307,11 +307,22 @@ class SoundboardService extends ChangeNotifier {
         .trim();
     if (display.isEmpty) display = 'Sound';
     if (display.length > maxNameLength) {
-      display = display.substring(0, maxNameLength).trim();
+      var cut = maxNameLength;
+      final last = display.codeUnitAt(cut - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) cut--; // keep emoji whole
+      display = display.substring(0, cut).trim();
     }
-    final dir = Directory(soundsDir)..createSync(recursive: true);
-    final target = uniqueTarget(dir, sanitizeSoundFileName(display, ext));
-    await src.copy(target.path);
+    final File target;
+    try {
+      final dir = Directory(soundsDir)..createSync(recursive: true);
+      target = uniqueTarget(dir, sanitizeSoundFileName(display, ext));
+      await src.copy(target.path);
+    } on FileSystemException catch (e) {
+      _log.warning('import copy failed: ${e.osError?.errorCode}');
+      throw const SoundboardException(
+        "The file can't be copied into the soundboard folder.",
+      );
+    }
     final s = Sound(
       id: _newId(),
       name: display,
@@ -323,10 +334,16 @@ class SoundboardService extends ChangeNotifier {
     while (ids.contains(s.id)) {
       s.id = _newId();
     }
-    final Float32List decoded;
+    final SoundRender r;
     try {
-      decoded = await decode(target.path, filter: decodeFilter(0, 0));
+      final decoded = await decode(target.path, filter: decodeFilter(0, 0));
       if (decoded.length < 2) throw const FormatException('no audio');
+      r = await renderSound(
+        decoded,
+        fx: effectiveFx(s),
+        safe: settings.safeVolume,
+        inIsolate: renderInIsolate,
+      );
     } catch (e) {
       _log.warning('import failed: ${e.runtimeType}');
       try {
@@ -336,12 +353,6 @@ class SoundboardService extends ChangeNotifier {
         "The file can't be read as audio (damaged, or not a sound).",
       );
     }
-    final r = await renderSound(
-      decoded,
-      fx: effectiveFx(s),
-      safe: settings.safeVolume,
-      inIsolate: renderInIsolate,
-    );
     if (r.shortened) {
       s.trimEnd = Sound.maxSeconds;
       s.shortened = true;
