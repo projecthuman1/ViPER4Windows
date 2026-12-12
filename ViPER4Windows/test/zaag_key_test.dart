@@ -418,7 +418,25 @@ void main() {
   });
 
   test('A440 control: a clear song plans exactly as without the new '
-      'measures', () {
+      'measures, outside the builds; in them only the notes move', () {
+    // The builds' notes read the bar's bass (a whole step against it
+    // rubs, see buildStep and fitRise); everything else is as before.
+    List<String> lines(ZaagPlan p, {required bool notes}) {
+      final key = planKey(p).split('\n');
+      bool inBuild(double t) =>
+          p.builds.any((s) => t >= s.start - 1e-6 && t < s.end + 1e-6);
+      return [
+        for (var i = 0; i < key.length; i++)
+          if (i >= p.hits.length)
+            key[i]
+          else if (!inBuild(p.hits[i].t))
+            key[i]
+          else if (!notes)
+            // Without step and rise (fields 5 and 6).
+            (key[i].split('|')..removeRange(5, 7)).join('|'),
+      ];
+    }
+
     for (final (root, minor) in [(7, false), (4, true)]) {
       final a = analyze(synthSong(progression(root, minor, 8)), _sr);
       expect(a.tuningCents, 0);
@@ -426,9 +444,10 @@ void main() {
       for (final p in zaagPresets) {
         for (var t = 0; t <= 1; t++) {
           final o = preset(p.name);
+          final now = planFor(a, o, take: t), was = planFor(old, o, take: t);
           expect(
-            fnv64(planKey(planFor(a, o, take: t))),
-            fnv64(planKey(planFor(old, o, take: t))),
+            lines(now, notes: false),
+            lines(was, notes: false),
             reason: '${noteNames[root]}${minor ? 'm' : ''} ${p.name} take $t',
           );
         }

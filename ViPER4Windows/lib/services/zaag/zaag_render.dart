@@ -3750,6 +3750,10 @@ const kLoudBreakHz = 200.0;
 /// High-pass corner a build over loud music starts from, Hz.
 const kLoudBuildHz = 150.0;
 
+/// A high-pass on the music from this corner on takes the song's bass out
+/// (a build kick may then play a whole step from it, see buildStep), Hz.
+const kBassAudibleHz = 100.0;
+
 /// The longest a kick rings before the next hit chokes it, seconds (the
 /// song's last kick excepted).
 const kMaxRing = 2.0;
@@ -3965,13 +3969,25 @@ ZaagPlan planKicks(
   // root or the bar's bass, see [safeNote]) only the final 8th leads in
   // (16ths on the drop's G# over a sure G bar, or over a steady G bass,
   // rub); over a guessed one (a held root, the tonic) the whole beat does.
-  int buildStep(int target, double pos, double drop, double lastKick) {
+  // Where the song's bass still sounds ([bassCut] false: no bass-cut
+  // build, loud-break hold or high-pass from [kBassAudibleHz] there), a
+  // whole step against the bar's stable bass rubs too (two low notes a
+  // whole step apart beat).
+  int buildStep(
+    int target,
+    double pos,
+    double drop,
+    double lastKick, {
+    bool bassCut = false,
+  }) {
     final last = pos >= drop - lastKick - 1e-9;
     if (last && a.barRootConf.isEmpty) return target;
     final bar = barOfBeat(pos);
     final c = chordStep(bar);
     final d = ((target - c) % 12 + 12) % 12;
-    if (d != 1 && d != 6 && d != 11) return target;
+    final bass = bassCut ? null : a.stableBassPc(bar);
+    final db = bass == null ? 0 : ((a.key.root + target - bass) % 12 + 12) % 12;
+    if (d != 1 && d != 6 && d != 11 && db != 2 && db != 10) return target;
     if (!last) return c;
     if (pos >= drop - 0.5 - 1e-9) return target;
     final backed = !o.followChords || a.barRoots.isEmpty || noteOf(bar).backed;
@@ -4006,6 +4022,40 @@ ZaagPlan planKicks(
       _ => r,
     };
     return aboveD1(chord, rise - r + to);
+  }
+
+  // A roll's climb to [chord] at progress [u] (0..1): the notes of the key
+  // from [depth] semitones under it up to its own note (always), the kick
+  // [u] of the way up that ladder (not chromatic: a minor key's tonic
+  // drop climbs D E F G A, never through F# or G#).
+  int rollRise(int chord, int depth, double u, {int? bar}) {
+    final notes = [
+      for (var t = -depth; t <= 0; t++)
+        if (t == 0 || inKey(chord + t, bar)) t,
+    ];
+    return notes[(u.clamp(0.0, 1.0) * (notes.length - 1)).round()];
+  }
+
+  // A build, dive or roll note [rise] over [chord] in [bar], made to fit
+  // the bar: in its key and not rubbing against the bar's own note (a
+  // semitone or tritone) or its half-steady bass ([_bassRubs]); in an
+  // unsure bar (see [unsure]) only root, fourth, fifth or octave
+  // ([plainRise]). Else the plain note, else the chord's own note.
+  int fitRise(int chord, int rise, int bar) {
+    if (rise == 0) return 0;
+    final c = chordStep(bar);
+    final low = a.stableBassPc(bar, stable: 0.4);
+    bool fits(int r) {
+      final n = chord + r;
+      if (!inKey(n, bar)) return false;
+      if (const {1, 6, 11}.contains(((n - c) % 12 + 12) % 12)) return false;
+      return low == null || !_bassRubs(a.key.root + n, low);
+    }
+
+    if (!unsure(bar) && fits(rise)) return rise;
+    final plain = plainRise(chord, rise);
+    if (plain % 12 == 0 || fits(plain)) return plain;
+    return 0;
   }
 
   // The chord's third in the key: major if the key has it, else minor.
@@ -4370,6 +4420,7 @@ ZaagPlan planKicks(
   //    kick's sub tone (no click, low-passed) rising -28 to -9 dB.
   //  - rollCut: a bar of 16ths at -6 dB rising to -3 dB, then a bar with
   //    a kick on the 1 cut after a 16th and nothing under 300 Hz.
+  // [heldOut]: a loud break holds the song's bass out up to the cut.
   void cutBuildInto({
     required BuildStyle kind,
     required double endPos,
@@ -4380,10 +4431,21 @@ ZaagPlan planKicks(
     required double level,
     required ZaagOptions o,
     required num k,
+    bool heldOut = false,
   }) {
     final target = chordStep(barOfBeat(drop));
     final s16 = 1 / (4 * k);
-    int stepAt(double pos) => buildStep(target, pos, drop, 1 / k);
+    // Where the build's own cut takes the song's bass out.
+    final cutFrom = kind == BuildStyle.beatRoll
+        ? endPos - 3.25
+        : endPos - 4 + 0.25;
+    int stepAt(double pos) => buildStep(
+      target,
+      pos,
+      drop,
+      1 / k,
+      bassCut: heldOut || pos >= cutFrom - 1e-9,
+    );
     void kick(
       double pos,
       double db, {
@@ -4727,6 +4789,7 @@ ZaagPlan planKicks(
           level: level,
           o: o,
           k: k,
+          heldOut: loudBreak,
         );
       } else if (doBuild) {
         // (On the Latin chops program no two kicks come closer than
@@ -4735,6 +4798,31 @@ ZaagPlan planKicks(
         final target = chordStep(barOfBeat(b0.toDouble()));
         final toneLp = o.tone.lowPassHz;
         final dive = buildKind == BuildStyle.dive;
+        // The high-pass ramp on the music under the build (added below):
+        // soft builds keep the gentle ramp from 40 Hz; over a loud break
+        // or loud music it starts with the sub already out.
+        final rampFrom = soft
+            ? 40.0
+            : loudBreak
+            ? kLoudBreakHz
+            : loudMusic
+            ? kLoudBuildHz
+            : 40.0;
+        final rampTo = o.variation == Variation.subtle ? 700.0 : 1500.0;
+        final rampCurve = loudMusic ? 1.5 : 2.0;
+        // Whether that ramp has taken the song's bass out at song beat
+        // [pos] (see [buildStep]).
+        bool bassOut(double pos) {
+          final span = rampEnd - rollStart;
+          final p = span <= 0
+              ? 0.0
+              : ((beatTime(pos) - rollStart) / span).clamp(0.0, 1.0);
+          final hz =
+              rampFrom *
+              math.pow(rampTo / rampFrom, math.pow(p, rampCurve)).toDouble();
+          return hz >= kBassAudibleHz;
+        }
+
         if (dive) {
           // Walks down the song's key from the fourth to just under the
           // drop's note (higher would fold an octave down on some notes,
@@ -4774,7 +4862,13 @@ ZaagPlan planKicks(
             final inDive = q >= diveFrom - 1e-9;
             final s = inDive && diveStep != null
                 ? diveStep
-                : buildStep(target, pos, b0.toDouble(), 1 / k);
+                : buildStep(
+                    target,
+                    pos,
+                    b0.toDouble(),
+                    1 / k,
+                    bassCut: bassOut(pos),
+                  );
             final fall = falls[s] ??= keyFall(s, 5, 8, under: true);
             if (t >= 0 && t >= prevEnd + 1e-3) {
               if (inDive) {
@@ -4790,7 +4884,11 @@ ZaagPlan planKicks(
                     o.sidechain * 0.5,
                     bank: mapBank(dropBank),
                     step: s,
-                    rise: fall[(u * 7).round().clamp(0, 7)],
+                    rise: fitRise(
+                      s,
+                      fall[(u * 7).round().clamp(0, 7)],
+                      barOfBeat(pos),
+                    ),
                     lp: u < 0.3
                         ? toneLp
                         : dark *
@@ -4860,16 +4958,25 @@ ZaagPlan planKicks(
           final t = beatTime(pos);
           if (t >= 0 && t >= prevEnd + 1e-3) {
             final u = (q / (playBeats - 0.5)).clamp(0.0, 1.0);
-            final step = buildStep(target, pos, b0.toDouble(), 1 / k);
-            var rise = (-(rollBars >= 8 ? 7 : 5) * (1 - u)).round();
+            final step = buildStep(
+              target,
+              pos,
+              b0.toDouble(),
+              1 / k,
+              bassCut: bassOut(pos),
+            );
+            final bar = barOfBeat(pos);
+            // The roll climbs the key up to the drop's note; each note
+            // fits its bar (see [fitRise]).
+            var rise = rollRise(step, rollBars >= 8 ? 7 : 5, u, bar: bar);
             if (climb) {
               rise = keyRise(
                 step,
                 climbNotes[(q ~/ 4).clamp(0, rollBars - 1)],
-                bar: barOfBeat(pos),
+                bar: bar,
               );
-              if (unsure(barOfBeat(pos))) rise = plainRise(step, rise);
             }
+            rise = fitRise(step, rise, bar);
             final double gain, hp, lp;
             if (soft) {
               gain = 0.15 + 0.7 * math.pow(u, 1.4).toDouble();
@@ -4940,23 +5047,15 @@ ZaagPlan planKicks(
                   : (allow32 ? 0.125 : 0.25),
           };
         }
-        // Soft builds (out of the intro or a very quiet break) keep the
-        // gentle ramp from 40 Hz; over a loud break or loud music the
-        // ramp starts with the sub already out and rises sooner.
+        // The high-pass ramp under the build (see [bassOut]).
         filters.add(
           FilterRamp(
             rollStart,
             rampEnd,
             lowPass: false,
-            fromHz: soft
-                ? 40
-                : loudBreak
-                ? kLoudBreakHz
-                : loudMusic
-                ? kLoudBuildHz
-                : 40,
-            toHz: o.variation == Variation.subtle ? 700 : 1500,
-            curve: loudMusic ? 1.5 : 2,
+            fromHz: rampFrom,
+            toHz: rampTo,
+            curve: rampCurve,
           ),
         );
       }
@@ -5201,7 +5300,21 @@ ZaagPlan planKicks(
         final t = beatTime(pos);
         if (t < 0) continue;
         final gain = (0.35 + 0.5 * pattern[p] / 7.25) * level;
-        final rise = ((pattern[p] / 7.25 - 1) * 5).round();
+        // The filter build (a high-pass from 150 Hz) takes the song's
+        // bass out under all but the last 8th.
+        final step = buildStep(
+          target,
+          pos,
+          b0.toDouble(),
+          1 / k,
+          bassCut: o.variation != Variation.subtle && pos < b0 - 0.5 / k - 1e-9,
+        );
+        final bar = barOfBeat(pos);
+        final rise = fitRise(
+          step,
+          rollRise(step, 5, pattern[p] / 7.25, bar: bar),
+          bar,
+        );
         hits.add(
           KickHit(
             t,
@@ -5209,7 +5322,7 @@ ZaagPlan planKicks(
             0,
             o.sidechain * 0.5,
             bank: mapBank(dropBank),
-            step: buildStep(target, pos, b0.toDouble(), 1 / k),
+            step: step,
             rise: rise,
             lp: o.tone.lowPassHz,
           ),
