@@ -956,14 +956,28 @@ TakeScript scriptTake(
           }
         } else if (dice.on && g == StyleGroup.latin) {
           // The Latin group's short builds (the first drop's too), never
-          // the kind the drop before played: its whole palette is the
-          // style's own, so it takes nothing from the budget.
+          // the kind the drop before played, nor (rolls aside) the next
+          // drop's where that one draws none of its own (picked in the
+          // editor, or another group's planner build; a Latin drop left
+          // on auto keeps clear of this one's itself): its whole palette
+          // is the style's own, so it takes nothing from the budget.
           final prevKind = prevDrop >= 0
               ? _effBuild(parts[prevDrop], work[prevDrop].build)
               : null;
+          BuildStyle? nextKind;
+          for (var j = si + 1; j < n; j++) {
+            if (!parts[j].isDrop) continue;
+            final draws =
+                parts[j].edit.build == BuildStyle.auto &&
+                styleGroupOf(main, parts[j].o) == StyleGroup.latin;
+            if (!draws && nextAuto != BuildStyle.roll) nextKind = nextAuto;
+            break;
+          }
           final w = [
             for (var i = 0; i < _buildKinds.length; i++)
-              _buildKinds[i] == prevKind ? 0.0 : _latinBuilds[i],
+              _buildKinds[i] == prevKind || _buildKinds[i] == nextKind
+                  ? 0.0
+                  : _latinBuilds[i],
           ];
           final k = _buildKinds[dice.pick(DiceTag.build, idx, w, reroll: rr)];
           x.build = k == p.autoBuild ? BuildStyle.auto : k;
@@ -1049,10 +1063,12 @@ TakeScript scriptTake(
       // Breakdown: 4 half-time bars in the middle of a long later drop;
       // in the Latin group a 4-bar chop break (staccato, a quiet roll, a
       // bass-cut bar) in a later drop of 20 bars or more, at a 4-bar line
-      // with 8 bars or more on both sides.
+      // with 8 bars or more on both sides (not on the rolling pattern,
+      // which plays no breakdown: no dice drawn there).
       if (dice.on && g == StyleGroup.latin) {
         final bd = latinBreakdownAt(p.bars);
         if (!p.isFirstDrop &&
+            p.o.pattern != KickPattern.roll &&
             bd != null &&
             dice.chance(
               DiceTag.breakdown,

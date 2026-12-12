@@ -184,6 +184,23 @@ void main() {
     z.update((o) => o.pauses = Pauses.off);
     await t.pump();
     expect(combo<StopAmount>().onChanged, isNull);
+    // Latin chops take no stops: off with them, on again with a style
+    // mixed in that plays fills, or with Switch-up.
+    z.update((o) => o.pauses = Pauses.some);
+    await t.pump();
+    expect(combo<StopAmount>().onChanged, isNotNull);
+    z.update((o) => o.fills = Fills.phrase);
+    await t.pump();
+    expect(combo<StopAmount>().onChanged, isNull);
+    z.update((o) => o.switchUp = true);
+    await t.pump();
+    expect(combo<StopAmount>().onChanged, isNotNull);
+    z.update((o) => o.switchUp = false);
+    await t.pump();
+    expect(combo<StopAmount>().onChanged, isNull);
+    z.update((o) => o.fills = Fills.some);
+    await t.pump();
+    expect(combo<StopAmount>().onChanged, isNotNull);
 
     // Picking a value sets it, and the summary says it.
     z.update((o) => o.builds = true);
@@ -302,6 +319,21 @@ void main() {
       ),
       isNot(contains('more stops')),
     );
+    // Nor with Latin chops in every part (they take no stops); a style
+    // mixed in that plays fills, or Switch-up, takes them.
+    for (final amount in [StopAmount.more, StopAmount.fewer]) {
+      final latin = ZaagOptions();
+      presetNamed('Latin zaag')!.apply(latin);
+      latin.stopAmount = amount;
+      final words = '${amount.name} stops';
+      expect(latinChopsOnly(latin), isTrue);
+      expect(arrangementSummary(latin), isNot(contains(words)));
+      expect(arrangementSummary(latin, ['Latin zaag']), isNot(contains(words)));
+      expect(latinChopsOnly(latin, ['Uptempo']), isFalse);
+      expect(arrangementSummary(latin, ['Uptempo']), contains(words));
+      latin.switchUp = true;
+      expect(arrangementSummary(latin), contains(words));
+    }
     expect(
       arrangementSummary(
         ZaagOptions(

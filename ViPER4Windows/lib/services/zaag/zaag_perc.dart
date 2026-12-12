@@ -486,11 +486,20 @@ class PercPart {
   /// [start] when it has none), and where the part before it ended.
   final double leadIn, prevEnd;
 
-  /// The first kick part (it gets the intro).
+  /// The first drop: the first kick part after a break, as the take's
+  /// script counts drops ([ScriptPart.isFirstDrop]); it gets the intro. (A
+  /// kick part from the first block is no drop: its intro would fall
+  /// before the song.)
   final bool first;
 
   /// The part's kick pattern, 16ths of a kick bar (to tell a chop bar).
   final List<int> pattern;
+
+  /// The bars (from the part's first) whose groove moves the kicks off
+  /// [pattern] (a groove cell, a lively part's other groove, a push), with
+  /// the kicks the bar plays as fractions of the bar before any fill or
+  /// chop: a chop is told against these there.
+  final Map<int, List<double>> grooveBars;
 
   /// The part's own percussion dice (see [kPercSeed]).
   final int seed;
@@ -510,6 +519,7 @@ class PercPart {
     required this.prevEnd,
     required this.first,
     required this.pattern,
+    this.grooveBars = const {},
     required this.seed,
     this.script,
   });
@@ -758,8 +768,9 @@ PercPlan planPerc({
 }
 
 /// Whether the kicks of song bar [barBeat] chop: an on-beat kick of the
-/// part's pattern missing (a cut, a stop, a chop bar), or at least two
-/// kicks more than the pattern has (a roll, a stutter).
+/// part's pattern (in a grooved bar: of the groove it plays, see
+/// [PercPart.grooveBars]) missing (a cut, a stop, a chop bar), or at least
+/// two kicks more than that (a roll, a stutter).
 bool _chops(
   PercPart part,
   int barBeat,
@@ -772,7 +783,20 @@ bool _chops(
       if (k.t >= t0 - 0.005 && k.t < t1 - 0.005) k.t,
   ];
   final bar = ((barBeat - part.b0) / 4).round();
-  final plain = percPositions(part.pattern, bar, part.perBar);
+  // A grooved bar against the groove it plays (its on-beat kicks: those on
+  // a kick beat), any other against the pattern.
+  final grooved = part.grooveBars[bar];
+  final plain = grooved != null
+      ? [
+          for (final p in grooved)
+            (
+              p,
+              ((p * part.perBar) - (p * part.perBar).round()).abs() < 1e-6
+                  ? 0
+                  : 1,
+            ),
+        ]
+      : percPositions(part.pattern, bar, part.perBar);
   final tol = part.kickBeat / 8;
   for (final (p, s) in plain) {
     if (s % 4 != 0) continue;

@@ -268,6 +268,44 @@ void main() {
       expect(z.options.style, 'Hard');
     });
 
+    test('a saved style named like a built-in one added since is renamed '
+        'on load (picked or not), so the two never share a file tag', () {
+      final mine = _preset('Uptempo')..kickDb = 2;
+      final saved = {
+        'options': mine.toJson(),
+        'userStyles': [
+          {'name': 'Latin zaag', 'options': mine.toJson()},
+          {'name': 'latin zaag (mine)', 'options': mine.toJson()},
+          {'name': 'HARD', 'options': mine.toJson()},
+          {'name': 'Night drive', 'options': mine.toJson()},
+        ],
+        'userStyle': 'Latin zaag',
+      };
+      File(z.settingsPath).writeAsStringSync(jsonEncode(saved));
+      z.load(force: true);
+      expect(z.userStyles.map((u) => u.name), [
+        'Latin zaag (mine 2)',
+        'latin zaag (mine)',
+        'HARD (mine)',
+        'Night drive',
+      ]);
+      // The picked one keeps being picked, under its new name.
+      expect(z.userStyle, 'Latin zaag (mine 2)');
+      expect(styleTag(z.styleState), 'Latin zaag (mine 2)');
+      z.applyPreset(presetNamed('Latin zaag')!);
+      expect(styleTag(z.styleState), 'Latin zaag');
+      // Written back: a new load reads the new names.
+      final back = jsonDecode(File(z.settingsPath).readAsStringSync()) as Map;
+      expect((back['userStyles'] as List).first['name'], 'Latin zaag (mine 2)');
+      for (final u in z.userStyles) {
+        expect(u.name.length, lessThanOrEqualTo(40));
+        expect(z.userStyleNameError(u.name, renaming: u.name), isNull);
+      }
+      z.userStyles = [];
+      z.userStyle = '';
+      z.save();
+    });
+
     test('names: 1 to 40 characters, never a built-in style, at most 24', () {
       expect(z.userStyleNameError(''), isNotNull);
       expect(z.userStyleNameError('   '), isNotNull);

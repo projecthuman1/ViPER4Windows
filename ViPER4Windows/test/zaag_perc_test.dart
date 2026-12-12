@@ -605,6 +605,31 @@ void main() {
       expect(congas, greaterThan(0));
     });
 
+    test('a groove is no chop: the conga fills fall in the same bars as on '
+        'the beat', () {
+      final a = _song();
+      // The bars (from the song's first) with a conga fill.
+      Set<int> congaBars(Groove g, Variation v, int take) {
+        final o = _latin(Percussion.full)
+          ..groove = g
+          ..variation = v;
+        final plan = planFor(a, o, take: take);
+        return {
+          for (final h in plan.perc)
+            if (h.voice == PercVoice.conga) _barOf(a, h.t),
+        };
+      }
+
+      for (final v in [Variation.subtle, Variation.lively]) {
+        for (final take in [0, 1]) {
+          final plain = congaBars(Groove.onBeat, v, take);
+          for (final g in [Groove.syncopated, Groove.broken]) {
+            expect(congaBars(g, v, take), plain, reason: '$g $v take $take');
+          }
+        }
+      }
+    });
+
     test('3:2 and two kicks a beat: the cell on the kick grid, clear of the '
         'kicks, never in the drop\'s last half beat', () {
       // (song BPM, style, ratio, kick beats per song bar)

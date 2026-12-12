@@ -402,6 +402,46 @@ void main() {
     expect(plain.where((h) => h.maxLen < 0.2), isEmpty);
   });
 
+  test('the dice never give a drop the build the next drop has from the '
+      'editor (rolls aside)', () {
+    final o = latinChopsStyle(randomize: Randomize.some);
+    final base = planKicks(a, 1, o);
+    expect(base.kickSections.length, greaterThanOrEqualTo(3));
+    for (final kind in [BuildStyle.bassCut, BuildStyle.rollCut]) {
+      final e = buildEdit(base, 2, kind);
+      var drawn = 0;
+      for (var t = 1; t <= 40; t++) {
+        final p = planKicks(a, 1, o, edits: e, take: t);
+        final b = {
+          for (var i = 0; i < p.buildDrops.length; i++)
+            p.kickSections.indexWhere(
+              (s) => (s.start - p.buildDrops[i]).abs() < 1e-6,
+            ): p.buildKinds[i],
+        };
+        expect(b[2], kind, reason: 'take $t');
+        expect(b[1], isNot(kind), reason: 'take $t: $b');
+        if (b[1] != null) drawn++;
+      }
+      expect(drawn, greaterThan(10));
+    }
+  });
+
+  test('no chop break drawn for a rolling part (it plays none)', () {
+    final o = _long()
+      ..pattern = KickPattern.roll
+      ..randomize = Randomize.lots;
+    var parts = 0;
+    for (var t = 1; t <= 12; t++) {
+      final p = planKicks(a, 1, o, take: t);
+      for (var si = 1; si < p.kickSections.length; si++) {
+        if (latinBreakdownAt(p.scriptParts[si].bars) == null) continue;
+        parts++;
+        expect(p.script.part(si).breakdownAt, isNull, reason: 'take $t $si');
+      }
+    }
+    expect(parts, greaterThan(0));
+  });
+
   test('every Latin take is sound: no two kicks within 50 ms, no mid-part '
       'stops, notes fit, short builds run into their drops', () {
     for (final level in [Randomize.some, Randomize.lots]) {

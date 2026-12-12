@@ -22,9 +22,11 @@ class ZaagPage extends StatefulWidget {
 /// each take', 'kick tease intro', 'long roll builds', 'short drops', …);
 /// nothing for the defaults of Randomize off and auto. Nothing at all with
 /// Structure off (the take then has no script: the options do nothing),
-/// no build kind without builds and no stops without pauses. Drop and
-/// break lengths are said as they come out (Tight's Auto is short), once.
-List<String> arrangementSummary(ZaagOptions o) {
+/// no build kind without builds and no stops without pauses or where every
+/// part plays the Latin chops ([latinChopsOnly], with the styles [mix]
+/// mixes in). Drop and break lengths are said as they come out (Tight's
+/// Auto is short), once.
+List<String> arrangementSummary(ZaagOptions o, [List<String> mix = const []]) {
   if (o.structure == Structure.off) return const [];
   final tight = o.structure == Structure.tight;
   String? size(bool short, bool long) => short
@@ -40,6 +42,7 @@ List<String> arrangementSummary(ZaagOptions o) {
     o.breakLen == BreakLength.short || tight && o.breakLen == BreakLength.auto,
     o.breakLen == BreakLength.long,
   );
+  final stops = o.pauses != Pauses.off && !latinChopsOnly(o, mix);
   return [
     if (o.randomize == Randomize.some) 'a new structure each take',
     if (o.randomize == Randomize.lots) 'bold new structures each take',
@@ -73,11 +76,25 @@ List<String> arrangementSummary(ZaagOptions o) {
       if (drops != null) '$drops drops',
       if (breaks != null) '$breaks breaks',
     ],
-    if (o.pauses != Pauses.off && o.stopAmount == StopAmount.fewer)
-      'fewer stops',
-    if (o.pauses != Pauses.off && o.stopAmount == StopAmount.more) 'more stops',
+    if (stops && o.stopAmount == StopAmount.fewer) 'fewer stops',
+    if (stops && o.stopAmount == StopAmount.more) 'more stops',
   ];
 }
+
+/// Whether every kick part plays the Latin chops program: the main style
+/// and each style [mix] mixes in (Switch-up off: its own parts play
+/// fills). Those parts chop every 4th bar themselves and take no stops, so
+/// Stops and chops has nothing to change.
+bool latinChopsOnly(ZaagOptions o, [List<String> mix = const []]) =>
+    o.fills == Fills.phrase &&
+    !o.switchUp &&
+    mix.every((n) {
+      final p = presetNamed(n);
+      if (p == null) return true;
+      final x = ZaagOptions();
+      p.apply(x);
+      return x.fills == Fills.phrase;
+    });
 
 const _songExtensions = [
   'mp3',
@@ -720,26 +737,27 @@ class _ZaagPageState extends State<ZaagPage> {
               child: Text(
                 'A latin layer between the kicks: a reggaeton snare on the '
                 '16ths around the beats, coming up where the kicks stop. '
-                'Quieter over a song that already has one.',
+                'Quieter over a song that already has one. Perc level also '
+                'sets it for a drop the editor gives percussion.',
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
-            if (o.perc != Percussion.off)
-              _sliderRow(
-                'Perc level',
-                o.percDb == 0
-                    ? 'balanced'
-                    : '${o.percDb > 0 ? '+' : ''}${o.percDb.round()} dB',
-                Slider(
-                  min: -12,
-                  max: 6,
-                  divisions: 18,
-                  value: o.percDb.clamp(-12, 6),
-                  onChanged: busy
-                      ? null
-                      : (v) => _z.update((o) => o.percDb = v),
-                ),
+            // Always shown (as Build style is with the rolls off): the
+            // level counts with Percussion off too (a drop the editor gives
+            // percussion plays at it, and it marks the style as changed).
+            _sliderRow(
+              'Perc level',
+              o.percDb == 0
+                  ? 'balanced'
+                  : '${o.percDb > 0 ? '+' : ''}${o.percDb.round()} dB',
+              Slider(
+                min: -12,
+                max: 6,
+                divisions: 18,
+                value: o.percDb.clamp(-12, 6),
+                onChanged: busy ? null : (v) => _z.update((o) => o.percDb = v),
               ),
+            ),
             _comboRow<KickTone>(
               'Kick tone',
               o.tone,
@@ -1003,13 +1021,14 @@ class _ZaagPageState extends State<ZaagPage> {
         o.stopAmount,
         StopAmount.values,
         (s) => s == StopAmount.auto ? auto : s.label,
-        off || o.pauses == Pauses.off
+        off || o.pauses == Pauses.off || latinChopsOnly(o, _z.styleMix)
             ? null
             : (v) => _z.update((o) => o.stopAmount = v),
       ),
       help(
         'How often the kicks stop or chop inside a drop. Auto lets each '
-        'take decide.',
+        'take decide. Latin chops chop every 4th bar by themselves and '
+        'take no stops.',
       ),
     ];
   }
@@ -1035,7 +1054,7 @@ class _ZaagPageState extends State<ZaagPage> {
         o.structure == Structure.tight
             ? 'quiet intro'
             : 'quiet intro and breaks',
-      ...arrangementSummary(o),
+      ...arrangementSummary(o, _z.styleMix),
       if (o.switchUp) 'a new kick style each drop',
       if (o.pauses != Pauses.off)
         switch (o.pauses) {

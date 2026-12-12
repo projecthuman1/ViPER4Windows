@@ -70,6 +70,35 @@ void main() {
     });
   }
 
+  testWidgets('Perc level shows with Percussion off too (a level set there '
+      'counts: it can always be put back)', (t) async {
+    final z = ZaagService.instance;
+    z.options = ZaagOptions(perc: Percussion.dembow, percDb: -6);
+    await pumpPage(t, 560);
+    await t.tap(find.text('Fine-tune'));
+    await t.pumpAndSettle();
+    expect(find.text('Perc level'), findsOneWidget);
+    z.update((o) => o.perc = Percussion.off);
+    await t.pump();
+    expect(find.text('Perc level'), findsOneWidget);
+    expect(find.text('-6 dB'), findsOneWidget);
+    final row = find.ancestor(
+      of: find.text('Perc level'),
+      matching: find.byType(Row),
+    );
+    final slider = t.widget<Slider>(
+      find.descendant(of: row.first, matching: find.byType(Slider)),
+    );
+    expect(slider.onChanged, isNotNull);
+    slider.onChanged!(0);
+    await t.pump();
+    expect(z.options.percDb, 0);
+    expect(find.text('Perc level'), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('save as my style, then it is the highlighted one', (t) async {
     final z = ZaagService.instance
       ..userStyles = []

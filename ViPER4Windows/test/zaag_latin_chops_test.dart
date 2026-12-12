@@ -32,7 +32,8 @@ ZaagOptions latinStyle({Randomize randomize = Randomize.off}) =>
 
 /// A steady F minor song at 110 BPM: intro, a long drop, a break, a drop.
 /// The chords move under the beat-4 bars too, so the kick's tail plays
-/// F1 (room for the octave), C2 (a fifth) and C#2 (neither).
+/// F1 (room for the octave), C2 (a fifth) and C#2 (neither: the fifth
+/// below).
 final _bars = [
   ...List.filled(8, -30.0),
   ...List.filled(24, -10.0),
@@ -210,6 +211,21 @@ void main() {
         expect(latinBarPlan(12, seed).last, LatinBar.plain);
         expect(latinBarPlan(12, seed, endChop: true).last, LatinBar.staccato);
       }
+    });
+
+    test('never two staccato bars in a row before the last kick', () {
+      var seen = 0;
+      for (var seed = 0; seed < 500; seed++) {
+        // Bar 15 is a chop bar (r = 3), right before the staccato end bar.
+        final plan = latinBarPlan(17, seed, endChop: true);
+        expect(plan[16], LatinBar.staccato, reason: 'seed $seed');
+        expect(plan[15], isNot(LatinBar.staccato), reason: 'seed $seed');
+        expect(plan[15].isChop, isTrue, reason: 'seed $seed');
+        expect(plan[15], isNot(plan[11]), reason: 'seed $seed');
+        // Without the end chop it may be one.
+        if (latinBarPlan(17, seed)[15] == LatinBar.staccato) seen++;
+      }
+      expect(seen, greaterThan(0));
     });
 
     test('a skipped bar is plain and moves no other bar', () {
@@ -569,9 +585,50 @@ void main() {
       expect(seen, LatinBar.values.toSet().difference({LatinBar.plain}));
     });
 
-    test('octave pickups never fold down: a fifth instead, no thirds', () {
+    test('a staccato chop on a drifting beat: every kick rings 0.8 of its '
+        'own 16th, right up to its hole', () {
+      // The song's beats alternate 8 ms long and short (a live drummer).
+      final s = _song;
+      final beats = [
+        for (var i = 0; i < s.beats.length; i++)
+          s.beats[i] + (i.isOdd && i < s.beats.length - 1 ? 0.008 : 0.0),
+      ];
+      final a = Analysis(
+        bpm: s.bpm,
+        beats: beats,
+        downbeat: s.downbeat,
+        key: s.key,
+        barDb: s.barDb,
+        barRoots: s.barRoots,
+        duration: s.duration,
+      );
+      var n = 0;
+      for (var t = 0; t <= 6; t++) {
+        final p = planFor(a, o, take: t);
+        for (final b in p.latinBars) {
+          if (b.kind != LatinBar.staccato) continue;
+          for (final h in _hitsIn(p, b.start, b.end)) {
+            // Its beat's length (it sits on the beat).
+            final i = beats.indexWhere((x) => (x - h.t).abs() < 1e-6);
+            expect(i, greaterThanOrEqualTo(0), reason: '${h.t}');
+            final own = (beats[i + 1] - beats[i]) / 4;
+            expect(
+              h.maxLen,
+              closeTo(0.8 * own, 1e-6),
+              reason: 'take $t at ${h.t.toStringAsFixed(3)}',
+            );
+            n++;
+          }
+        }
+        _expectGated(p, 'drift take $t');
+      }
+      expect(n, greaterThanOrEqualTo(8));
+    });
+
+    test('octave pickups never fold down: a fifth instead (up, else the one '
+        'below), no thirds, always a jump', () {
       const kickPc = 5; // an F kick
-      var octaves = 0, fifths = 0;
+      var octaves = 0, fifths = 0, fifthsBelow = 0;
       for (var t = 0; t <= 40; t++) {
         final p = planFor(_song, o, take: t);
         expectInKey(p, _song, 'take $t');
@@ -581,7 +638,9 @@ void main() {
           final notePc = ((_song.key.root + h.step) % 12 + 12) % 12;
           final base = kickTuning(kickPc, notePc);
           final why = 'take $t at ${b.start.toStringAsFixed(2)} step ${h.step}';
-          expect([12, 7, 0], contains(h.rise), reason: why);
+          // (A fourth up only where the fifth is out of key: not in this
+          // song's chords.)
+          expect([12, 7, -5], contains(h.rise), reason: why);
           expect(
             kickTuningWithRise(kickPc, base, h.rise),
             base + h.rise,
@@ -589,8 +648,10 @@ void main() {
           );
           final tail = kickPc + base;
           if (tail + 12 <= 19) expect(h.rise, 12, reason: why);
+          if (tail + 12 > 19 && tail + 7 <= 19) expect(h.rise, 7, reason: why);
           if (h.rise == 12) octaves++;
           if (h.rise == 7) fifths++;
+          if (h.rise == -5) fifthsBelow++;
         }
         // Every other kick plays the bar's own note.
         for (final h in p.hits) {
@@ -609,6 +670,30 @@ void main() {
       }
       expect(octaves, greaterThan(0));
       expect(fifths, greaterThan(0));
+      // The C#2 bars (no room for an octave or a fifth up).
+      expect(fifthsBelow, greaterThan(0));
+    });
+
+    test('octave pickup over a chord whose fifth is out of key: a fourth, '
+        'never the bar\'s own note', () {
+      // C major, a B chord in every bar (its fifth F# is out of the key).
+      final a = steadySong(
+        110,
+        _bars,
+        key: const SongKey(0, false, 0.8),
+        barRoots: List.filled(_bars.length, 11),
+      );
+      var n = 0;
+      for (var t = 0; t <= 40; t++) {
+        final p = planFor(a, o, take: t);
+        for (final b in p.latinBars) {
+          if (b.kind != LatinBar.octavePickup) continue;
+          final h = _hitsIn(p, b.start, b.end).last;
+          expect(h.rise, 5, reason: 'take $t at ${b.start}');
+          n++;
+        }
+      }
+      expect(n, greaterThan(0));
     });
 
     test('take 0 is fixed, the takes differ', () {

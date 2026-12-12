@@ -1315,10 +1315,37 @@ class ZaagService extends ChangeNotifier {
           for (final u in (j['userStyles'] as List? ?? const []))
             ?UserStyle.fromJson(u),
         ].take(maxUserStyles).toList();
-        final picked = j['userStyle'];
+        var picked = j['userStyle'];
+        // A saved style with a built-in style's name (one added since, as
+        // 'Latin zaag') gets a name of its own: the two would share a file
+        // tag, and it could never be saved again under its old name.
+        var renamed = false;
+        for (final u in userStyles) {
+          if (!_builtInName(u.name)) continue;
+          final base = u.name.trim();
+          String name(int i) {
+            final tail = i == 1 ? ' (mine)' : ' (mine $i)';
+            final room = 40 - tail.length;
+            return '${base.length > room ? base.substring(0, room).trimRight() : base}$tail';
+          }
+
+          var i = 1;
+          while (_builtInName(name(i)) ||
+              userStyles.any(
+                (o) =>
+                    !identical(o, u) &&
+                    o.name.toLowerCase() == name(i).toLowerCase(),
+              )) {
+            i++;
+          }
+          if (picked == u.name) picked = name(i);
+          u.name = name(i);
+          renamed = true;
+        }
         userStyle = userStyles.any((u) => u.name == picked)
             ? picked as String
             : '';
+        if (renamed) save();
       }
     } catch (e) {
       _log.error('load zaag.json failed: $e');
@@ -1583,17 +1610,20 @@ class ZaagService extends ChangeNotifier {
     return null;
   }
 
+  /// Whether [name] (any case) is a built-in style's, or 'Custom': what the
+  /// file name says for settings of no style.
+  static bool _builtInName(String name) {
+    final n = name.trim().toLowerCase();
+    return n == 'custom' || zaagPresets.any((p) => p.name.toLowerCase() == n);
+  }
+
   /// Why [name] can't be a saved style's name, or null when it can.
   /// [renaming]: the style being renamed (its own name is fine).
   String? userStyleNameError(String name, {String? renaming}) {
     final n = name.trim();
     if (n.isEmpty) return 'Type a name.';
     if (n.length > 40) return 'At most 40 characters.';
-    // 'Custom' is what the file name says for settings of no style.
-    if (zaagPresets.any((p) => p.name.toLowerCase() == n.toLowerCase()) ||
-        n.toLowerCase() == 'custom') {
-      return 'That name belongs to a built-in style.';
-    }
+    if (_builtInName(n)) return 'That name belongs to a built-in style.';
     final same = _userNamed(n);
     if (renaming != null) {
       if (same != null && same.name != renaming) {

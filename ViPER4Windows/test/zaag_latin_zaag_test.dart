@@ -168,4 +168,49 @@ void main() {
     };
     expect(intros.length, greaterThan(1), reason: '$intros');
   });
+
+  test('kicks from the first block: the intro goes before the first drop '
+      '(the first kick part after a break), as the script draws it', () {
+    final o = preset('Latin zaag', randomize: Randomize.some);
+    final n = blockScores(a).length;
+    final e = ZaagEdits(
+      input: 'song.mp3',
+      blocks: n,
+      parts: {0: const BlockEdit(kicks: true)},
+    );
+    // The snares in the break before the first drop (its first bar after
+    // the kick part before it, to the drop).
+    int breakSnares(ZaagPlan p) {
+      final s = p.kickSections;
+      return p.perc
+          .where(
+            (h) =>
+                h.voice == PercVoice.snare &&
+                h.t > s[0].end + 1e-3 &&
+                h.t < s[1].start - 1e-3,
+          )
+          .length;
+    }
+
+    final p0 = planKicks(a, 1, o, edits: e, take: 0);
+    expect(p0.kickSections.first.start, lessThan(a.beatSec * 4));
+    expect(p0.kickSections.length, greaterThanOrEqualTo(2));
+    // Take 0: the standard 4-bar intro (its last bar silent) before drop 1.
+    expect(breakSnares(p0), greaterThan(0));
+    // The takes: the script's intro draw for the first drop is heard (an
+    // 'i0' take plays no snare there, an 'i8' take more than an 'i4').
+    final byIntro = <int, Set<int>>{};
+    for (var t = 1; t <= 16; t++) {
+      final p = planKicks(a, 1, o, edits: e, take: t);
+      final intro = p.script.part(1).perc.introBars;
+      (byIntro[intro] ??= {}).add(breakSnares(p));
+    }
+    expect(byIntro.length, greaterThan(1), reason: '$byIntro');
+    if (byIntro[0] != null) expect(byIntro[0], {0}, reason: '$byIntro');
+    for (final i in [4, 8]) {
+      for (final c in byIntro[i] ?? const <int>{}) {
+        expect(c, greaterThan(0), reason: '$byIntro');
+      }
+    }
+  });
 }
