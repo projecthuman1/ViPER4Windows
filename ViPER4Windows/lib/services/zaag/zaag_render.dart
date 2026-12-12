@@ -177,7 +177,7 @@ const kCutBarHz = 300.0;
 const looseBassThreshold = 0.35;
 
 /// A bar's chord root counts as sure from this [Analysis.barRootConf] on.
-const rootSureMin = 0.3;
+const rootSureMin = rootSureLevel;
 
 /// In a song whose key the analysis trusts (A440, the key not unsure), a
 /// chord root outside the bar's key plays from this sureness on (a
@@ -211,8 +211,16 @@ bool unsureBar(Analysis a, int bar) {
   return kc.isNotEmpty && kc[bar.clamp(0, kc.length - 1)] < keySureMin;
 }
 
-bool _clashes(int a, int b) =>
-    const {1, 6, 11}.contains(((a - b) % 12 + 12) % 12);
+/// A kick note against the song's bass: a semitone, a whole step or a
+/// tritone either way rubs (two low notes a whole step apart beat as
+/// hard as a semitone does high up).
+bool _bassRubs(int a, int b) =>
+    const {1, 2, 6, 10, 11}.contains(((a - b) % 12 + 12) % 12);
+
+/// Share of a bar's bass frames on one note under which the bass counts
+/// as not steady, and a chord root needs the bar's chroma behind it (see
+/// [safeNote]).
+const rootChromaBass = 0.3;
 
 /// The note (pitch class) the kicks play in [bar], by the safe-note
 /// ladder (see [safeNote]).
@@ -224,14 +232,20 @@ int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) =>
 /// the bar's key, or on its stable bass, or very sure (0.6), or from
 /// [rootKeepMin] in a song whose key the analysis trusts (an A440 song
 /// whose key is not unsure, in a bar whose key is sure: a borrowed bVII
-/// plays its root, as it always did); else the stable bass note; else the last sure root up to 2 bars back (not
-/// across a [split], where the planner's sections change) when it fits
-/// this bar (in its key and not rubbing against a half-steady bass, or on
-/// that bass); else that half-steady bass when it is in the key; else the
-/// bar key's tonic, or its fifth (else third) when the tonic rubs (a
-/// semitone, tritone or major 7th) against the bar's bass. Analyses
-/// without root sureness
-/// (older results) play the chord root, as they always did.
+/// plays its root, as it always did); in a bar without a steady bass
+/// (under [rootChromaBass]) only when the bar's chroma backs it (one of
+/// its [Analysis.barTopPcs], none of the stronger ones a semitone off
+/// it). Else the stable bass note; else the bar's strongest note when its
+/// bass notes ([Analysis.barBassPc]) name it too; else a half-steady bass
+/// in the key;
+/// else the last sure root up to 2 bars back (not across a [split], where
+/// the planner's sections change) when it fits this bar (one of its top
+/// pitch classes, in its key and not rubbing against a half-steady bass);
+/// else the bar key's tonic, or its fifth (else third) when the tonic
+/// rubs (see [_bassRubs]: a semitone, whole step or tritone) against the
+/// bar's bass. Analyses without root sureness (older results) play the
+/// chord root, as they always did; without top pitch classes, roots are
+/// taken as read.
 ///
 /// [backed]: the note was measured in this bar (its sure chord root, or
 /// its stable or half-steady bass), not carried over or guessed (a held
@@ -246,9 +260,30 @@ int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) =>
   final b = bar.clamp(0, roots.length - 1);
   if (a.barRootConf.isEmpty) return (pc: roots[b], backed: true);
   final trusted = a.tuningCents == 0 && !a.keyUnsure;
+  // Whether bar [i]'s chroma backs [pc]: one of its top pitch classes,
+  // and none stronger a semitone off it (true when not measured).
+  bool heard(int i, int pc) {
+    final tops = a.barTopPcs;
+    if (tops.isEmpty) return true;
+    final t = tops[i.clamp(0, tops.length - 1)];
+    if (t.isEmpty) return true;
+    final at = t.indexOf(pc);
+    if (at < 0) return false;
+    for (var j = 0; j < at; j++) {
+      if (const {1, 11}.contains(((t[j] - pc) % 12 + 12) % 12)) return false;
+    }
+    return true;
+  }
+
   bool sure(int i) {
     final conf = a.barRootConf[i.clamp(0, a.barRootConf.length - 1)];
     if (conf < rootSureMin) return false;
+    // Without a steady bass the chroma root is a guess at the chord: the
+    // bar has to play it.
+    if (a.stableBassPc(i, stable: rootChromaBass) == null &&
+        !heard(i, roots[i])) {
+      return false;
+    }
     if (conf >= 0.6 || a.stableBassPc(i) == roots[i]) return true;
     final kc = a.barKeyConf;
     if (trusted &&
@@ -271,24 +306,42 @@ int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) =>
   // A bass steady for part of the bar: too loose to play on its own, but a
   // note the kick must not rub against.
   final low = a.stableBassPc(b, stable: 0.4);
-  for (var p = b - 1; p >= math.max(0, b - 2); p--) {
-    if (split?.call(p, b) ?? false) break;
-    if (!sure(p)) continue;
-    // The held root has to fit this bar too: on its bass, or in its key
-    // and not rubbing against the bass (a chord change the analysis
-    // missed must not leave the kick a semitone off the bass).
-    final r = roots[p];
-    if (r == low || (inKey(r) && (low == null || !_clashes(r, low)))) {
-      return (pc: r, backed: r == low);
+  // The bar's strongest note when its bass notes lean on it too (a bass
+  // too busy to hold one frequency, its chord too loose for a root): in
+  // the key and not rubbing against a half-steady bass.
+  final tops = a.barTopPcs;
+  final bc = a.barBassClarity;
+  if (tops.isNotEmpty &&
+      a.barBassPc.isNotEmpty &&
+      bc.isNotEmpty &&
+      bc[b.clamp(0, bc.length - 1)] > 0) {
+    final t = tops[b.clamp(0, tops.length - 1)];
+    final bp = a.barBassPc[b.clamp(0, a.barBassPc.length - 1)];
+    if (t.isNotEmpty &&
+        t.first == bp &&
+        inKey(bp) &&
+        (low == null || !_bassRubs(bp, low))) {
+      return (pc: bp, backed: true);
     }
-    break;
   }
   // The half-steady bass when it is in the key: the kick is the bass.
   if (low != null && inKey(low)) return (pc: low, backed: true);
+  for (var p = b - 1; p >= math.max(0, b - 2); p--) {
+    if (split?.call(p, b) ?? false) break;
+    if (!sure(p)) continue;
+    // The held root has to fit this bar too: played in it, in its key
+    // and not rubbing against the bass (a chord change the analysis
+    // missed must not leave the kick a semitone off the bass).
+    final r = roots[p];
+    if (inKey(r) && heard(b, r) && (low == null || !_bassRubs(r, low))) {
+      return (pc: r, backed: false);
+    }
+    break;
+  }
   // The tonic, or its fifth (else the third) when the tonic rubs.
   final third = (k.root + (k.minor ? 3 : 4)) % 12;
   for (final c in [k.root, (k.root + 7) % 12, third]) {
-    if (low == null || !_clashes(c, low)) return (pc: c, backed: false);
+    if (low == null || !_bassRubs(c, low)) return (pc: c, backed: false);
   }
   return (pc: k.root, backed: false);
 }

@@ -184,6 +184,12 @@ class Analysis {
   /// [chordRoot]). Empty when not measured (every root counts as sure).
   final List<double> barRootConf;
 
+  /// Per bar: its strongest pitch classes in the key chroma, up to
+  /// 4, strongest first (see [barTopPcsOf]): what the bar plays, for the
+  /// safe-note ladder to check a chord root against. Empty when not
+  /// measured (then roots are taken as read).
+  final List<List<int>> barTopPcs;
+
   /// How sure the key analyzer is of [key] (0..1; 0 = not measured, then
   /// [SongKey.confidence] is all there is), the next best key (a key code,
   /// -1 = none) and how much worse that one fits.
@@ -216,6 +222,7 @@ class Analysis {
     this.barKey = const [],
     this.barKeyConf = const [],
     this.barRootConf = const [],
+    this.barTopPcs = const [],
     this.keySure = 0,
     this.keyRunnerUp = -1,
     this.keyMargin = 0,
@@ -287,6 +294,7 @@ class Analysis {
     List<int>? barBassPc,
     List<double>? barBassHz,
     List<int>? barKey,
+    List<List<int>>? barTopPcs,
     int? keyRunnerUp,
     double? shiftCents,
   }) => Analysis(
@@ -314,6 +322,7 @@ class Analysis {
     barKey: barKey ?? this.barKey,
     barKeyConf: barKeyConf,
     barRootConf: barRootConf,
+    barTopPcs: barTopPcs ?? this.barTopPcs,
     keySure: keySure,
     keyRunnerUp: keyRunnerUp ?? this.keyRunnerUp,
     keyMargin: keyMargin,
@@ -352,6 +361,9 @@ class Analysis {
       barBassPc: [for (final p in barBassPc) up(p)],
       barBassHz: [for (final h in barBassHz) h * whole],
       barKey: [for (final k in barKey) upKey(k)],
+      barTopPcs: [
+        for (final t in barTopPcs) [for (final p in t) up(p)],
+      ],
       keyRunnerUp: upKey(keyRunnerUp),
       shiftCents: shiftCents + cents,
     );
@@ -385,6 +397,7 @@ class Analysis {
     'barKey': barKey,
     'barKeyConf': barKeyConf,
     'barRootConf': barRootConf,
+    'barTopPcs': barTopPcs,
     'keySure': keySure,
     'keyRunnerUp': keyRunnerUp,
     'keyMargin': keyMargin,
@@ -408,6 +421,10 @@ class Analysis {
       barKey: ints('barKey'),
       barKeyConf: d('barKeyConf'),
       barRootConf: d('barRootConf'),
+      barTopPcs: [
+        for (final t in (j['barTopPcs'] as List? ?? const []))
+          [for (final p in t as List) (p as num).toInt()],
+      ],
       keySure: n('keySure'),
       keyRunnerUp: (j['keyRunnerUp'] as num?)?.toInt() ?? -1,
       keyMargin: n('keyMargin'),
@@ -1709,14 +1726,16 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     nBars,
     tuningCents: tuning,
   );
-  int? bassPcOf(int b) {
+  int? bassPcAt(int b, double stable) {
     final hz = bass.barHz[b];
-    if (hz <= 0 || bass.barStable[b] < stableBass) return null;
+    if (hz <= 0 || bass.barStable[b] < stable) return null;
     final midi = 12 * math.log(hz / 440) / math.ln2 + 69 - tuning / 100;
     return (midi.round() % 12 + 12) % 12;
   }
 
-  final barBass = [for (var b = 0; b < nBars; b++) bassPcOf(b) ?? -1];
+  final barBass = [
+    for (var b = 0; b < nBars; b++) bassPcAt(b, stableBass) ?? -1,
+  ];
 
   // The key analyzer's reading (see [readKey]) on the key chroma.
   final keyChroma = [for (final c in barChroma) c.sublist(24, 36)];
@@ -1792,20 +1811,31 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
   // raised to the bass's steadiness where a stable bass plays that root,
   // and cut where a stable bass plays another note (the kick is the
   // bass: over C/G it plays G), the steadier the bass the more.
+  // A root the steady bass (at least [rootBassSteady]) disagrees with,
+  // cut under [rootSureLevel] by it, gives way to that bass note: the
+  // chroma guessed a chord over a bass that plays one note.
   final barRoots = <int>[];
   final barRootConf = <double>[];
   for (var b = 0; b < nBars; b++) {
     final r = chordRoot(barChroma[b], keyOf(reading.barKey[b]));
     var conf = r.conf;
+    var root = r.root;
     final p = barBass[b];
     if (p >= 0) {
       conf = p == r.root
           ? math.max(conf, bass.barStable[b])
           : conf * (1 - bass.barStable[b]);
     }
-    barRoots.add(r.root);
+    final steady = bassPcAt(b, rootBassSteady);
+    if (steady != null && steady != root && conf < rootSureLevel) {
+      root = steady;
+    }
+    barRoots.add(root);
     barRootConf.add(conf);
   }
+  final barTopPcs = [
+    for (final c in barChroma) barTopPcsOf(Float64List.sublistView(c, 24, 36)),
+  ];
   final bpm = steady
       ? 60 / beatSec
       : 60 * (beats.length - 1) / (beats.last - beats.first);
@@ -1842,6 +1872,7 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     barKey: reading.barKey,
     barKeyConf: reading.barSure,
     barRootConf: barRootConf,
+    barTopPcs: barTopPcs,
     keySure: keySure,
     keyRunnerUp: reading.runnerUp,
     keyMargin: reading.margin,
@@ -1851,6 +1882,33 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
 /// Share of a bar's bass frames on one note (see [Analysis.barBassStable])
 /// from which the bar's bass counts as a stable note.
 const stableBass = 0.6;
+
+/// A chord root under this sureness counts as a guess (the planner's
+/// rootSureMin).
+const rootSureLevel = 0.3;
+
+/// Share of a bar's bass frames on one note from which that note replaces
+/// a chord root it cut to a guess (see [rootSureLevel]).
+const rootBassSteady = 0.5;
+
+/// How many of a bar's strongest pitch classes [Analysis.barTopPcs] keeps.
+const barTopCount = 4;
+
+/// The strongest pitch classes of one bar's key chroma ([_chroma]'s
+/// bins 24-35: the notes from 130 Hz to 2 kHz by energy, the chord above
+/// the bass), up to [barTopCount], strongest first; only those with at
+/// least a tenth of the strongest one's weight. Empty for a bar without
+/// notes.
+List<int> barTopPcsOf(Float64List c) {
+  final order = [for (var k = 0; k < 12; k++) k]
+    ..sort((x, y) => c[y] != c[x] ? c[y].compareTo(c[x]) : x - y);
+  final top = c[order.first];
+  if (top <= 0) return const [];
+  return [
+    for (final k in order.take(barTopCount))
+      if (c[k] >= 0.1 * top) k,
+  ];
+}
 
 /// The profile fit (see [detectKey]) from which an A440 song keeps its
 /// profile key (the app has called keys under 0.5 unsure all along).

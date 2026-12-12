@@ -133,6 +133,7 @@ Analysis legacy(Analysis a) {
         'keySure',
         'keyRunnerUp',
         'keyMargin',
+        'barTopPcs',
       ].contains(k),
     );
   return Analysis.fromJson(j);
@@ -447,6 +448,8 @@ void main() {
       expect(old.tuningCents, 0);
       expect(old.barKey, isEmpty);
       expect(old.barRootConf, isEmpty);
+      expect(old.barTopPcs, isEmpty);
+      expect(a.barTopPcs, hasLength(a.bars));
       expect(old.keySure, 0);
       expect(old.keyRunnerUp, -1);
       expect(old.keyAt(3), old.key);
@@ -473,6 +476,9 @@ void main() {
         expect(up.stableBassPc(b), pc == null ? null : (pc + 2) % 12);
       }
       expect(up.shifted(0.1).barKeyConf, a.barKeyConf);
+      expect(up.barTopPcs, [
+        for (final t in a.barTopPcs) [for (final p in t) (p + 2) % 12],
+      ]);
     });
 
     test('the key summary', () {
@@ -776,7 +782,8 @@ void main() {
         songKickTuning(at(0, [(55.2, 0.9), (55.2, 0.9), (49.2, 0.9)])).cents,
         0,
       );
-      // Always on the 2 cent grid.
+      // Always on the 2 cent grid (the snare plays the harmony's tuning:
+      // the two stay within the 10 cents the bass may pull the kicks).
       for (var c = -60.0; c < -14; c += 0.7) {
         final v = songKickTuning(
           at(c, [(hzAt(33, c - 3), 0.9), (hzAt(33, c - 3), 0.9)]),
@@ -784,12 +791,155 @@ void main() {
         expect(v % fineKickStepCents, 0, reason: '$c: $v');
       }
     });
+
+    // Per bar: (root, conf, bass Hz, stable, top pcs, bass pc, clarity).
+    Analysis bars(
+      SongKey key,
+      List<(int, double, double, double, List<int>, int, double)> b,
+    ) => Analysis(
+      bpm: 120,
+      beats: [for (var i = 0; i <= 4 * b.length; i++) i * 0.5],
+      downbeat: 0,
+      key: key,
+      barDb: List.filled(b.length, -12),
+      barRoots: [for (final x in b) x.$1],
+      duration: 2.0 * b.length,
+      barRootConf: [for (final x in b) x.$2],
+      barKeyConf: List.filled(b.length, 1),
+      barKey: List.filled(b.length, keyCode(key.root, key.minor)),
+      barBassHz: [for (final x in b) x.$3],
+      barBassStable: [for (final x in b) x.$4],
+      barTopPcs: [for (final x in b) x.$5],
+      barBassPc: [for (final x in b) x.$6],
+      barBassClarity: [for (final x in b) x.$7],
+    );
+
+    test('a root without a steady bass needs the bar\'s chroma behind it '
+        '(Claim it bars 92-95: no C over a B chord)', () {
+      final a = bars(const SongKey(9, true, 0.8), [
+        (9, 1, 55, 0.9, [9, 4, 7, 11], 9, 0.5), // A, sure on its bass
+        // C read very sure, but the bar plays B, A#, A, G: the held A.
+        (0, 0.9, 120.9, 0.24, [11, 10, 9, 7], 0, 0.2),
+        // C in the chroma under a stronger B a semitone off it: not
+        // sure; A is not played here either: the tonic.
+        (0, 0.9, 46.9, 0.2, [11, 0, 4, 7], 7, 0.18),
+        // The bar plays C: kept.
+        (0, 0.9, 0, 0, [0, 4, 7, 9], 0, 0),
+        // An unsure bar holds that C (played here too).
+        (5, 0.1, 0, 0, [5, 0, 3, 10], 5, 0),
+        // ... but not into a bar that does not play it: the tonic.
+        (5, 0.1, 0, 0, [5, 9, 2, 10], 5, 0),
+      ]);
+      expect(safeRoot(a, 0), 9);
+      expect(safeRoot(a, 1), 9);
+      expect(safeNote(a, 1).backed, isFalse);
+      expect(safeRoot(a, 2), 9);
+      expect(safeRoot(a, 3), 0);
+      expect(safeRoot(a, 4), 0);
+      expect(safeRoot(a, 5), 9);
+      // A steady bass (from 0.3) keeps the root as read.
+      final steady = bars(const SongKey(9, true, 0.8), [
+        (0, 0.9, 65.4, 0.35, [11, 10, 9, 7], 0, 0.3),
+      ]);
+      expect(safeRoot(steady, 0), 0);
+      // Older analyses (no top pitch classes): roots taken as read.
+      final old = Analysis.fromJson(
+        jsonDecode(jsonEncode(a.toJson())) as Map<String, dynamic>
+          ..remove('barTopPcs'),
+      );
+      expect(safeRoot(old, 1), 0);
+    });
+
+    test('Extra Life (C minor, C-Eb-F-Ab): a busy F bass under a loose chord '
+        'plays F, not the held Eb', () {
+      final a = bars(const SongKey(0, true, 0.8), [
+        (0, 1, 65.4, 0.7, [0, 3, 7, 10], 0, 0.2),
+        (3, 0.9, 77.8, 0.62, [3, 10, 7, 0], 3, 0.2),
+        // No root (the tonic kept), the bass too busy to hold a
+        // frequency; the chord's strongest note and the bass notes: F.
+        (0, 0, 79.5, 0.21, [5, 0, 3, 10], 5, 0.23),
+        (8, 0.9, 103.7, 0.67, [8, 0, 3, 11], 8, 0.2),
+        // A half-steady F bass (0.45) wins over the held Ab.
+        (0, 0, 87.3, 0.45, [0, 3, 7, 10], 5, 0.2),
+      ]);
+      expect([for (var b = 0; b < 5; b++) safeRoot(a, b)], [0, 3, 5, 8, 5]);
+      expect(safeNote(a, 2).backed, isTrue);
+      // The bar's strongest note alone (the bass notes elsewhere) is
+      // not enough: the held Eb (played in the bar).
+      final loose = bars(const SongKey(0, true, 0.8), [
+        (3, 0.9, 77.8, 0.62, [3, 10, 7, 0], 3, 0.2),
+        (0, 0, 79.5, 0.21, [5, 0, 3, 10], 1, 0.23),
+      ]);
+      expect(safeRoot(loose, 1), 3);
+    });
+
+    test('against the bass a whole step rubs too: the tonic gives way to '
+        'its fifth, a held root to the tonic', () {
+      // C major over a half-steady A# (out of the key): C is a whole step
+      // above it, so G.
+      final c = bars(const SongKey(0, false, 0.8), [
+        (2, 0.1, 58.3, 0.45, [10, 2, 5, 0], -1, 0),
+      ]);
+      expect(safeRoot(c, 0), 7);
+      // A minor: a held E over a half-steady F# (out of the key): the
+      // tonic A.
+      final am = bars(const SongKey(9, true, 0.8), [
+        (4, 1, 41.2, 0.9, [4, 11, 7, 9], 4, 0.5),
+        (2, 0.1, 46.2, 0.45, [4, 6, 9, 1], -1, 0),
+      ]);
+      expect(safeRoot(am, 1), 9);
+    });
   });
 
   test('the percussion plays in the song\'s tuning', () {
     expect(snarePitch(7), closeTo(196, 0.5));
     expect(snarePitch(7, -37), closeTo(196 * math.pow(2, -37 / 1200), 0.5));
     expect(pcHz(9, 160, -37), closeTo(220 * math.pow(2, -37 / 1200), 0.01));
+  });
+
+  test('top pitch classes: the chord of each bar; a steady bass replaces a '
+      'root it cut to a guess', () {
+    expect(
+      barTopPcsOf(Float64List.fromList([0, 0, 1, 0, 0, 3, 0, 0, 0, 2, 0, 0])),
+      [5, 9, 2],
+    );
+    expect(barTopPcsOf(Float64List(12)), isEmpty);
+    // Strongest first, at most 4, none under a tenth of the strongest.
+    expect(
+      barTopPcsOf(
+        Float64List.fromList([9, 1, 8, 0.5, 7, 6, 5, 0, 0, 0, 0, 0.1]),
+      ),
+      [0, 2, 4, 5],
+    );
+    // A minor at A=431: each bar's triad is in its top pitch classes.
+    final bars = progression(9, true, 4);
+    final a = analyze(synthSong(bars, detune: -37), _sr);
+    for (var b = 0; b < a.bars; b++) {
+      final s = bars[b % bars.length];
+      final third = s.root + (s.minor ? 3 : 4);
+      for (final pc in [s.root, third, s.root + 7]) {
+        expect(a.barTopPcs[b], contains(pc % 12), reason: 'bar $b');
+      }
+    }
+    // An F triad over a steady G bass: G, or F read surely.
+    final over = analyze(
+      synthSong([
+        for (var i = 0; i < 4; i++) ...[
+          const SynthBar(9, minor: true),
+          const SynthBar(5, bass: 7),
+        ],
+      ], detune: -37),
+      _sr,
+    );
+    for (var b = 0; b < over.bars; b++) {
+      final bass = over.stableBassPc(b, stable: rootBassSteady);
+      if (bass == null || over.barRoots[b] == bass) continue;
+      expect(
+        over.barRootConf[b],
+        greaterThanOrEqualTo(rootSureLevel),
+        reason: 'bar $b: ${noteNames[over.barRoots[b]]} over $bass',
+      );
+    }
   });
 
   test('readKey: the home note of a scale set follows the roots', () {
