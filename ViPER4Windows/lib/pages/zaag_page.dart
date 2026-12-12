@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
+import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -277,6 +278,7 @@ class _ZaagPageState extends State<ZaagPage> {
         const SizedBox(height: 16),
         _kicksCard(),
         _styleCard(o),
+        ZaagSfxCard(service: _z),
         _songCard(),
         if (_z.result?.analysis != null)
           ZaagEditor(key: _editorKey, service: _z),
@@ -1153,7 +1155,7 @@ class _ZaagPageState extends State<ZaagPage> {
     final r = _z.result;
     final canStart = !busy && _z.kicks.isNotEmpty;
     return _card([
-      _label('3. Song'),
+      _label('4. Song'),
       Wrap(
         spacing: 10,
         runSpacing: 8,
