@@ -17,6 +17,7 @@ import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/pages/output_page.dart';
 import 'package:viper4windows/pages/preset_page.dart';
 import 'package:viper4windows/pages/settings_page.dart';
+import 'package:viper4windows/pages/soundboard_page.dart';
 import 'package:viper4windows/pages/spatial_page.dart';
 import 'package:viper4windows/pages/tone_page.dart';
 import 'package:viper4windows/pages/updates_page.dart';
@@ -27,6 +28,7 @@ import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/mixer_service.dart';
+import 'package:viper4windows/services/soundboard/soundboard_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:viper4windows/services/ui_prefs.dart';
@@ -149,8 +151,8 @@ class _ShellState extends State<_Shell> with WindowListener {
     exit(0);
   }
 
-  // Index of the Updates pane: 5 items + 9th footer item.
-  static const _updatesIndex = 14;
+  // Index of the Updates pane: 5 items + the 11th (last) footer item.
+  static const _updatesIndex = 15;
   bool _updatePrompted = false;
 
   /// Opens the Updates page and checks GitHub now (manual check).
@@ -476,6 +478,11 @@ class _ShellState extends State<_Shell> with WindowListener {
         TtsService.instance.repeatLast();
       case HotkeyAction.ttsStop:
         TtsService.instance.stop();
+      case HotkeyAction.soundboardStop:
+        SoundboardService.instance.stopAll();
+      case HotkeyAction.soundboardOpen:
+        _restoreWindow();
+        openPageHook?.call(PageIndex.soundboard);
     }
   }
 
@@ -768,6 +775,7 @@ class _ShellState extends State<_Shell> with WindowListener {
               _nav(FluentIcons.slider, 'Mixer', const MixerPage()),
               _nav(FluentIcons.microphone, 'Voice', const VoicePage()),
               _nav(FluentIcons.speech, 'Text to speech', const TtsPage()),
+              _nav(FluentIcons.dialpad, 'Soundboard', const SoundboardPage()),
               _nav(
                 FluentIcons.music_in_collection_fill,
                 'Remaster File',

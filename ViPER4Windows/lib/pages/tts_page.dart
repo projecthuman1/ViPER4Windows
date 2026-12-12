@@ -1,11 +1,11 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/services/tts/tts_engines.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
+import 'package:viper4windows/widgets/mic_setup_note.dart';
 
 /// 2.10: type text, ViPER speaks it into your microphone.
 class TtsPage extends StatefulWidget {
@@ -102,7 +102,7 @@ class _TtsPageState extends State<TtsPage> {
             ),
             const SizedBox(height: 16),
             if (!_mixer.micInstalled) ...[
-              _setupNote(),
+              const MicSetupNote(),
               const SizedBox(height: 12),
             ],
             _speakCard(),
@@ -138,84 +138,6 @@ class _TtsPageState extends State<TtsPage> {
     t,
     style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
   );
-
-  String? _setupError;
-
-  Future<void> _setUpMic() async {
-    setState(() => _setupError = null);
-    final err = await _mixer.installMicMix();
-    if (!mounted) return;
-    setState(() => _setupError = err);
-    if (err == null) {
-      displayInfoBar(
-        context,
-        builder: (ctx, close) => InfoBar(
-          title: const Text('Mic is set up'),
-          content: const Text(
-            'Text to speech now goes into your microphone. Apps that already '
-            'had the mic open (Discord...) may need to rejoin the call.',
-          ),
-          severity: InfoBarSeverity.success,
-          action: IconButton(
-            icon: const Icon(FluentIcons.clear),
-            onPressed: close,
-          ),
-        ),
-      );
-    }
-  }
-
-  Widget _setupNote() {
-    final mic = _mixer.selectedMic;
-    return _card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              const Icon(FluentIcons.warning, color: Color(0xFFFFAB40)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  mic == null
-                      ? 'No microphone found. Plug one in to speak into the mic.'
-                      : 'The ViPER Mic driver is not set up on "${mic.name}" yet, '
-                            'so others will not hear the speech. Set it up once '
-                            '(takes a few seconds, no restart).',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
-              const SizedBox(width: 10),
-              if (_mixer.micBusy)
-                const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: ProgressRing(strokeWidth: 2.5),
-                )
-              else
-                FilledButton(
-                  onPressed: mic == null ? null : _setUpMic,
-                  child: const Text('Set up mic'),
-                ),
-              const SizedBox(width: 8),
-              Button(
-                onPressed: () => openPageHook?.call(PageIndex.voice),
-                child: const Text('Open Voice'),
-              ),
-            ],
-          ),
-          if (_setupError != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8, left: 30),
-              child: Text(
-                'Setup failed: $_setupError',
-                style: const TextStyle(fontSize: 12, color: Color(0xFFFF5252)),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
 
   Widget _speakCard() {
     final status = _tts.busy

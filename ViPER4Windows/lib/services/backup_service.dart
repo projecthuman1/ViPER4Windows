@@ -19,8 +19,10 @@ class BackupEntry {
 }
 
 /// Backs up everything you configured (settings, per-device settings,
-/// presets, EQ/Dynamic System presets, DDC and convolver files, hotkeys)
-/// into one `.v4wbackup` file (JSON).
+/// presets, EQ/Dynamic System presets, DDC and convolver files, hotkeys,
+/// the soundboard's settings) into one `.v4wbackup` file (JSON). The
+/// soundboard's sound files are not backed up: sounds whose file is gone
+/// after a restore show as missing.
 ///
 /// Automatic backups go to %APPDATA%\ViPER4Windows\Backups: one at start-up
 /// and then every 30 minutes, only when something changed. The last 10 are
@@ -49,6 +51,7 @@ class BackupService extends ChangeNotifier {
     'autopresets.json',
     'autoeq.json',
     'voice.json',
+    'soundboard.json',
   ];
 
   void start() {

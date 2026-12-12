@@ -7,9 +7,11 @@ import 'package:viper4windows/services/auto_preset_service.dart';
 import 'package:viper4windows/services/app_lifecycle.dart';
 import 'package:viper4windows/services/backup_service.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
+import 'package:viper4windows/services/soundboard/soundboard_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/diagnostics_dialog.dart';
+import 'package:viper4windows/widgets/hotkey_capture_dialog.dart';
 import 'package:viper4windows/widgets/setup_wizard.dart';
 
 /// Keyboard shortcuts and settings backups.
@@ -91,23 +93,12 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---- Shortcuts --------------------------------------------------------
 
   Future<void> _capture(HotkeyAction a) async {
-    final result = await showDialog<HotkeyBinding>(
-      context: context,
-      builder: (ctx) => _CaptureDialog(action: a),
-    );
+    final result = await showHotkeyCaptureDialog(context, title: a.label);
     if (result == null) return;
-    for (final other in HotkeyAction.values) {
-      final b = _hk.bindings[other]!;
-      if (other != a &&
-          b.enabled &&
-          b.mods == result.mods &&
-          b.vk == result.vk) {
-        _info(
-          '${result.text} is already used for "${other.label}".',
-          error: true,
-        );
-        return;
-      }
+    final other = _hk.whoUses(result.mods, result.vk, ignoreAction: a);
+    if (other != null) {
+      _info('${result.text} is already used for "$other".', error: true);
+      return;
     }
     await _hk.set(a, result);
     if (_hk.conflicts.contains(a)) {
@@ -228,6 +219,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (err == null) {
       await state.reloadFromDisk();
       await HotkeyService.instance.reload();
+      await SoundboardService.instance.reload();
       AutoPresetService.instance.load();
       await VoiceService.instance.reload();
     }
@@ -372,8 +364,9 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               _heading('Backups'),
               _sub(
-                'Your settings, device settings, presets and DDC/convolver '
-                'files are backed up automatically when the app starts and '
+                'Your settings, device settings, presets, DDC/convolver '
+                "files and the soundboard's settings (not its sound files) "
+                'are backed up automatically when the app starts and '
                 'every 30 minutes (only when something changed). The last '
                 '${BackupService.keep} are kept. Export a backup to keep it '
                 'somewhere safe or move to another PC.',
@@ -405,76 +398,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Waits for a key combination with at least one modifier.
-class _CaptureDialog extends StatefulWidget {
-  const _CaptureDialog({required this.action});
-  final HotkeyAction action;
-
-  @override
-  State<_CaptureDialog> createState() => _CaptureDialogState();
-}
-
-class _CaptureDialogState extends State<_CaptureDialog> {
-  final _focus = FocusNode();
-  String _hint = 'Press the keys now, e.g. Ctrl + Alt + V';
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
-  }
-
-  @override
-  void dispose() {
-    _focus.dispose();
-    super.dispose();
-  }
-
-  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
-    if (e is! KeyDownEvent) return KeyEventResult.handled;
-    if (e.logicalKey == LogicalKeyboardKey.escape) {
-      Navigator.pop(context);
-      return KeyEventResult.handled;
-    }
-    final kb = HardwareKeyboard.instance;
-    var mods = 0;
-    if (kb.isControlPressed) mods |= modCtrl;
-    if (kb.isAltPressed) mods |= modAlt;
-    if (kb.isShiftPressed) mods |= modShift;
-    if (kb.isMetaPressed) mods |= modWin;
-    final vk = vkFromLogicalKey(e.logicalKey);
-    if (vk == null) return KeyEventResult.handled; // a modifier alone
-    if (mods == 0 || mods == modShift) {
-      setState(
-        () => _hint =
-            'Use Ctrl, Alt or Win with the key, so it '
-            "doesn't get in the way of typing.",
-      );
-      return KeyEventResult.handled;
-    }
-    Navigator.pop(context, HotkeyBinding(mods, vk));
-    return KeyEventResult.handled;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Focus(
-      focusNode: _focus,
-      onKeyEvent: _onKey,
-      child: ContentDialog(
-        title: Text(widget.action.label),
-        content: Text(_hint),
-        actions: [
-          Button(
-            child: const Text('Cancel'),
-            onPressed: () => Navigator.pop(context),
-          ),
-        ],
-      ),
     );
   }
 }

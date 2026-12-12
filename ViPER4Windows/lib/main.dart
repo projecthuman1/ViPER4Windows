@@ -19,6 +19,7 @@ import 'package:viper4windows/services/latency_service.dart';
 import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/services/settings_service.dart';
 import 'package:viper4windows/services/shared_memory_service.dart';
+import 'package:viper4windows/services/soundboard/soundboard_service.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
@@ -105,6 +106,9 @@ void main(List<String> args) async {
   BackupService.instance.start();
   AutoPresetService.instance.start(viperState);
   unawaited(HotkeyService.instance.start());
+  // After the hotkeys: it registers the sounds' shortcuts there (the
+  // registrations run one after another, so the order is safe).
+  unawaited(SoundboardService.instance.start());
   unawaited(VoiceService.instance.start());
   unawaited(TtsService.instance.init());
 

@@ -5,6 +5,7 @@ import 'package:viper4windows/app_version.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
+import 'package:viper4windows/services/soundboard/soundboard_service.dart';
 
 final _log = AppLogger('Diagnostics');
 
@@ -128,6 +129,12 @@ class DiagnosticsService {
     ]) {
       section(name);
       sb.writeln(_file('$appData\\$name'));
+    }
+
+    // Counts and switches only: the sounds' names and files stay private.
+    section('Soundboard');
+    for (final e in SoundboardService.instance.diagnosticsSummary().entries) {
+      sb.writeln('${e.key}: ${e.value}');
     }
 
     section('App log (viper.log, latest part)');

@@ -35,6 +35,17 @@ List<String> hygieneProblems(String name, String src) {
   if (code.contains('ZaagService.instance') && !code.contains('settingsPath')) {
     problems.add('$name: uses ZaagService.instance without settingsPath');
   }
+  if (code.contains('SoundboardService.instance') &&
+      !(code.contains('settingsPath') && code.contains('soundsDir'))) {
+    problems.add(
+      '$name: uses SoundboardService.instance without settingsPath and '
+      'soundsDir',
+    );
+  }
+  if (code.contains('HotkeyService.instance') &&
+      !code.contains('settingsPath')) {
+    problems.add('$name: uses HotkeyService.instance without settingsPath');
+  }
   return problems;
 }
 
@@ -75,6 +86,29 @@ void main() {
   final z = ZaagService.instance;
   z.options = ZaagOptions();'''),
       hasLength(1),
+    );
+    // The soundboard and the shortcuts keep off the real settings too.
+    expect(
+      hygieneProblems('g', '''
+  SoundboardService.instance.settingsPath = '\${d.path}/s.json';'''),
+      hasLength(1),
+    );
+    expect(
+      hygieneProblems('h', '''
+  SoundboardService.instance
+    ..settingsPath = '\${d.path}/s.json'
+    ..soundsDir = '\${d.path}/S';'''),
+      isEmpty,
+    );
+    expect(
+      hygieneProblems('i', '''
+  await HotkeyService.instance.reload();'''),
+      hasLength(1),
+    );
+    expect(
+      hygieneProblems('j', '''
+  HotkeyService.instance.settingsPath = '\${d.path}/h.json';'''),
+      isEmpty,
     );
     // Comments don't count.
     expect(
