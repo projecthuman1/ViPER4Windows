@@ -132,8 +132,9 @@ void main() {
       await t.pump();
       if (done != null
           ? done()
-          : i >= 5 && find.byType(ProgressRing).evaluate().isEmpty)
+          : i >= 5 && find.byType(ProgressRing).evaluate().isEmpty) {
         break;
+      }
     }
     await t.pump(const Duration(milliseconds: 400));
   }
