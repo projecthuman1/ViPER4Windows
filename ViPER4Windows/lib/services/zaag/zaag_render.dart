@@ -6411,11 +6411,11 @@ const mixRefs = <String, MixRef>{
     KickKind.slow,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 5.12,
-    voiceDb: 7.84,
+    hitK: 5.39,
+    voiceDb: 8.27,
     residueDb: -12.92,
     restGapLu: -2.17,
-    limitDb: 0.42,
+    limitDb: 0.95,
   ),
 };
 
