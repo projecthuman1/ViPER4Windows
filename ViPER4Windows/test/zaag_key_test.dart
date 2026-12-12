@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_key.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -249,6 +250,37 @@ void main() {
         }
       });
     }
+
+    // A change to the parallel mode: the new part's scale set is another
+    // key's (C minor is on Eb major's), but its home note is the song's.
+    // (A minor to A major at A=431 Hz: at A440 the trusted profile key,
+    // A minor, is kept on the song's best set, here A major's.)
+    for (final (root, minor, detune) in [(0, false, 0.0), (9, true, -37.0)]) {
+      final from = '${noteNames[root]}${minor ? 'm' : ''}';
+      final to = '${noteNames[root]}${minor ? '' : 'm'}';
+      test('$from to $to at bar 16 ($detune cents): the new part reads '
+          '$to', () {
+        final a = analyze(
+          synthSong([
+            ...progression(root, minor, 4),
+            ...progression(root, !minor, 4),
+          ], detune: detune),
+          _sr,
+        );
+        expect(a.barKey.first, keyCode(root, minor), reason: '${a.barKey}');
+        expect(a.barKey.last, keyCode(root, !minor), reason: '${a.barKey}');
+        // Every bar reads one of the two keys (never the relative of the
+        // new part's set), and the ambiguous bars' fallback root, the
+        // bar key's tonic, stays the song's root.
+        expect(a.barKey.toSet(), {
+          keyCode(root, minor),
+          keyCode(root, !minor),
+        });
+        for (var b = 0; b < a.bars; b++) {
+          expect(a.keyAt(b).root, root, reason: 'bar $b');
+        }
+      });
+    }
   });
 
   group('unsure parts', () {
@@ -462,6 +494,29 @@ void main() {
       expect(a.keySummary, matches(RegExp(r'^A minor · A=431 Hz · \d+%$')));
       final old = legacy(a);
       expect(old.keySummary, matches(RegExp(r'^A minor · \d+%$')));
+      // "Sped up" by +0.6 semitones: the notes move by 1, the readout
+      // shows the 40 cents under it (A=431 Hz less 40 cents), the notes
+      // are read as before.
+      final up = a.scaled(1.035, semitones: 1, pitchRatio: 1.035, cents: -40);
+      final whole = a.scaled(1.035, semitones: 1, pitchRatio: 1.035);
+      expect(up.keySummary, matches(RegExp(r'^A# minor · A=421 Hz · \d+%$')));
+      expect(up.tuningCents, a.tuningCents);
+      for (var b = 0; b < a.bars; b++) {
+        expect(up.stableBassPc(b), whole.stableBassPc(b));
+        expect(fineKickCents(up, b, 10), fineKickCents(whole, b, 10));
+      }
+      // Kept through JSON (the editor's copy).
+      final back = Analysis.fromJson(
+        jsonDecode(jsonEncode(up.toJson())) as Map,
+      );
+      expect(back.keyDetails, up.keyDetails);
+      // An A440 song: A=430 Hz.
+      final c = analyze(synthSong(progression(0, false, 4)), _sr);
+      expect(c.tuningCents, 0);
+      expect(
+        c.scaled(1.035, semitones: 1, cents: -40).keyDetails,
+        startsWith('A=430 Hz'),
+      );
     });
   });
 
@@ -496,21 +551,123 @@ void main() {
       expect(safeRoot(a, 2, split: (from, to) => true), 9);
     });
 
-    test('a sure root outside the key is kept only on its bass or when '
-        'very sure', () {
-      final a = Analysis(
+    test('a sure root outside the key is kept on its bass, when very sure, '
+        'or in a song whose key is trusted', () {
+      Analysis song({double tuning = 0, double keyFit = 0.8}) => Analysis(
         bpm: 120,
-        beats: [for (var i = 0; i < 9; i++) i * 0.5],
+        beats: [for (var i = 0; i < 13; i++) i * 0.5],
         downbeat: 0,
-        key: const SongKey(9, true, 0.8),
-        barDb: List.filled(2, -12),
-        barRoots: const [1, 1], // C# in A minor
-        duration: 4,
-        barRootConf: const [0.4, 0.7],
-        barKeyConf: const [1, 1],
+        key: SongKey(9, true, keyFit),
+        barDb: List.filled(3, -12),
+        barRoots: const [1, 1, 1], // C# in A minor
+        duration: 6,
+        tuningCents: tuning,
+        barRootConf: const [0.35, 0.45, 0.7],
+        barKeyConf: const [1, 1, 1],
       );
+      // A440 with a trusted key: a borrowed chord's root plays from 0.4
+      // (as it did before the safe-note ladder); a stray one just over
+      // 0.3 (a drums-only bar) does not.
+      final a = song();
       expect(safeRoot(a, 0), 9);
       expect(safeRoot(a, 1), 1);
+      expect(safeRoot(a, 2), 1);
+      // Off A440, or an unsure key: only when very sure.
+      for (final b in [song(tuning: -37), song(keyFit: 0.3)]) {
+        expect(safeRoot(b, 1), 9);
+        expect(safeRoot(b, 2), 1);
+      }
+    });
+
+    test('a bar whose note the ladder moved is unsure for the fills, and '
+        'the plan shows the editor that note', () {
+      // F major at A=431 Hz: 16 bars of F, every 4th of them read as a
+      // B root (outside the key, 0.45 sure, no bass to back it): the
+      // ladder holds the F before it.
+      final roots = [for (var b = 0; b < 16; b++) b % 4 == 2 ? 11 : 5];
+      final a = Analysis(
+        bpm: 120,
+        beats: [for (var i = 0; i < 16 * 4 + 1; i++) i * 0.5],
+        downbeat: 0,
+        key: const SongKey(5, false, 0.8),
+        barDb: List.filled(16, -10),
+        barRoots: roots,
+        duration: 32,
+        tuningCents: -37,
+        barRootConf: [for (final r in roots) r == 11 ? 0.45 : 1.0],
+        barKeyConf: List.filled(16, 1),
+        barKey: List.filled(16, keyCode(5, false)),
+      );
+      expect(unsureBar(a, 2), isFalse);
+      expect(safeRoot(a, 2), 5);
+      final plan = planKicks(a, 1, preset('Uptempo'));
+      expect(plan.barNotes, hasLength(16));
+      expect(plan.barNotes[2], 5);
+      expect(plan.barLoose[2], isTrue);
+      expect(plan.barLoose[1], isFalse);
+      // The editor's bars are the plan's.
+      final bars = barInfos(a, plan: plan);
+      expect(bars[2].rootPc, 5);
+      expect(bars[2].loose, isTrue);
+    });
+
+    test('the editor shows the note the plan plays where a section starts '
+        '(no root held across it)', () {
+      final db = [
+        ...List.filled(8, -30.0),
+        ...List.filled(16, -10.0),
+        ...List.filled(8, -30.0),
+      ];
+      Analysis song(List<int> roots, List<double> conf) {
+        final s = steadySong(
+          120,
+          db,
+          key: const SongKey(9, true, 0.8),
+          barRoots: roots,
+        );
+        return Analysis(
+          bpm: s.bpm,
+          beats: s.beats,
+          downbeat: 0,
+          key: s.key,
+          barDb: db,
+          barRoots: roots,
+          duration: s.duration,
+          barRootConf: conf,
+          barKeyConf: List.filled(db.length, 1),
+          barKey: List.filled(db.length, keyCode(9, true)),
+        );
+      }
+
+      final o = preset('Uptempo');
+      final first = planKicks(
+        song(List.filled(db.length, 9), List.filled(db.length, 1)),
+        1,
+        o,
+      );
+      expect(first.kickSections, isNotEmpty);
+      final t0 = first.kickSections.first.start;
+      final s = first.hits.isEmpty
+          ? 0
+          : [
+              for (var b = 1; b < db.length; b++)
+                if ((b * 2.0 - t0).abs() < 1e-6) b,
+            ].single;
+      // An unsure bar where the section starts, after a sure E.
+      final roots = List.filled(db.length, 9);
+      final conf = List.filled(db.length, 1.0);
+      roots[s - 1] = 4;
+      roots[s] = 3;
+      conf[s] = 0.1;
+      final a = song(roots, conf);
+      final plan = planKicks(a, 1, o);
+      expect(plan.kickSections.first.start, t0);
+      // Without the plan's sections the ladder would hold E; the plan
+      // does not hold across its section start and plays the tonic.
+      expect(safeRoot(a, s), 4);
+      expect(plan.barNotes[s], 9);
+      expect(barInfos(a, plan: plan)[s].rootPc, 9);
+      expect(barInfos(a)[s].rootPc, 4);
     });
 
     test('the tonic gives way to its fifth over a rubbing bass', () {
@@ -574,6 +731,14 @@ void main() {
       );
       // A bass 24 cents under A at A=431: the kick goes there (-61 c).
       expect(fineKickCents(at(-37, 53.1, 0.9), 0, 9), closeTo(-60.9, 1));
+      // On a 2 cent grid: bars a cent apart share one prepared kick.
+      expect(fineKickCents(at(-37, 53.1, 0.9), 0, 9), -60);
+      expect(fineKickCents(at(-37, 53.12, 0.9), 0, 9), -60);
+      for (var hz = 52.0; hz < 54.5; hz += 0.037) {
+        final c = fineKickCents(at(-37, hz, 0.9), 0, 9);
+        if (c == -37) continue; // (the bass is too far off: the tuning)
+        expect(c % fineKickStepCents, 0, reason: '$hz Hz: $c');
+      }
       // An unstable bass: the song's tuning.
       expect(fineKickCents(at(-37, 53.1, 0.3), 0, 9), -37);
       // A bass on another note: the song's tuning.

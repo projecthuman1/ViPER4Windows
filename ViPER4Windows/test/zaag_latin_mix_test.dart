@@ -61,8 +61,9 @@ List<double> _subProfile(Float32List x, {int n = 12}) {
 /// over the attack (to 3 cycles past the handover) against [k]'s, in dB.
 /// The sub is [k]'s low end as kickSubLayer splits it (under 1.5 times the
 /// note, zero phase) plus the layer's change, so the kick's own body above
-/// it doesn't count.
-({double worstCents, double levelDb}) _subMeasure(
+/// it doesn't count. [startLevel]: where the layer starts after the hit,
+/// the kick's own low end there against its loudest (0 at the hit).
+({double worstCents, double levelDb, double startLevel}) _subMeasure(
   Float32List k,
   Float32List out,
   double f0,
@@ -81,11 +82,16 @@ List<double> _subProfile(Float32List x, {int n = 12}) {
     }
   }
   final sub = Float64List(n);
-  var tx = 0;
+  var tx = 0, i0 = -1;
+  var ownPeak = 0.0;
   for (var i = 0; i < n; i++) {
     final d = ((out[2 * i] + out[2 * i + 1]) - (k[2 * i] + k[2 * i + 1])) / 2;
     sub[i] = own[i] + d;
-    if (d != 0) tx = i;
+    if (d != 0) {
+      tx = i;
+      if (i0 < 0) i0 = i;
+    }
+    if (i < _sr ~/ 2) ownPeak = math.max(ownPeak, own[i].abs());
   }
   final zs = <double>[];
   for (var i = 1; i <= tx; i++) {
@@ -105,7 +111,11 @@ List<double> _subProfile(Float32List x, {int n = 12}) {
     eOut += sub[i] * sub[i];
     eIn += own[i] * own[i];
   }
-  return (worstCents: worst, levelDb: 10 * math.log(eOut / eIn) / math.ln10);
+  return (
+    worstCents: worst,
+    levelDb: 10 * math.log(eOut / eIn) / math.ln10,
+    startLevel: i0 > 1 && ownPeak > 0 ? own[i0].abs() / ownPeak : 0.0,
+  );
 }
 
 /// A slow kick at [_sr]: a 1.5 kHz click, and a 50 Hz body that is full
@@ -238,7 +248,9 @@ void main() {
     // layer builds (the kick's own low end, as kickSubLayer splits it, with
     // the layer's change on it) rings on the kick's tail note from 30 ms to
     // the handover, within 20 cents, and it never takes sub level away
-    // (the sine pushes with the kick's own low end, never against it).
+    // (the sine pushes with the kick's own low end, never against it). A
+    // layer that starts after the hit starts where the kick's own low end
+    // is near a zero crossing (never cut off mid-swing).
     const kickDir = r'C:\Program Files\ViPER4Windows\kicks';
     final haveKicks =
         File(_ffmpeg).existsSync() && Directory(kickDir).existsSync();
@@ -271,10 +283,13 @@ void main() {
             if (identical(out, k)) continue;
             layered++;
             final m = _subMeasure(k, out, f0);
-            if (m.worstCents.abs() > 20 || m.levelDb < 0) {
+            if (m.worstCents.abs() > 20 ||
+                m.levelDb < 0 ||
+                m.startLevel > 0.2) {
               bad.add(
                 '$name -> $t: ${m.worstCents.toStringAsFixed(1)} c, '
-                '${m.levelDb.toStringAsFixed(2)} dB',
+                '${m.levelDb.toStringAsFixed(2)} dB, starts at '
+                '${m.startLevel.toStringAsFixed(2)} of its low end',
               );
             }
           }

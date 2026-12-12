@@ -158,6 +158,13 @@ class Analysis {
   /// and percussion are tuned to it.
   final double tuningCents;
 
+  /// The fraction of a semitone the edit moves the song by on top of the
+  /// whole semitones its notes moved by ([scaled]: "sped up" mode moves
+  /// the pitch with the speed, +0.6 semitones is 1 semitone and -40 cents
+  /// here), in cents. Only the key readout ([keyDetails]) adds it to
+  /// [tuningCents]; the notes are read against [tuningCents] alone.
+  final double shiftCents;
+
   /// Per bar: the bass note in Hz (the median of the strongest 30-130 Hz
   /// peak, 0 = none) and the share of the bar's frames within 30 cents of
   /// it (1 = one steady note). Unlike [barBassClarity] this does not
@@ -203,6 +210,7 @@ class Analysis {
     this.barBassClarity = const [],
     this.barBassPc = const [],
     this.tuningCents = 0,
+    this.shiftCents = 0,
     this.barBassHz = const [],
     this.barBassStable = const [],
     this.barKey = const [],
@@ -244,12 +252,14 @@ class Analysis {
   String get keyName =>
       '${noteNames[key.root]} ${key.minor ? 'minor' : 'major'}';
 
-  /// "A=431 Hz · 81%" (the tuning only when measured).
+  /// "A=431 Hz · 81%" (the tuning only when measured): the tuning the
+  /// key plays in, with the edit's fraction of a semitone ([shiftCents]).
   String get keyDetails {
     final sure = keySure > 0 ? keySure : key.confidence.clamp(0.0, 1.0);
-    final a = 440 * math.pow(2, tuningCents / 1200);
+    final cents = tuningCents + shiftCents;
+    final a = 440 * math.pow(2, cents / 1200);
     return [
-      if (keySure > 0 || tuningCents != 0) 'A=${a.round()} Hz',
+      if (keySure > 0 || cents != 0) 'A=${a.round()} Hz',
       '${(sure * 100).round()}%',
     ].join(' · ');
   }
@@ -278,6 +288,7 @@ class Analysis {
     List<double>? barBassHz,
     List<int>? barKey,
     int? keyRunnerUp,
+    double? shiftCents,
   }) => Analysis(
     bpm: bpm ?? this.bpm,
     beats: beats ?? this.beats,
@@ -297,6 +308,7 @@ class Analysis {
     barBassClarity: barBassClarity,
     barBassPc: barBassPc ?? this.barBassPc,
     tuningCents: tuningCents,
+    shiftCents: shiftCents ?? this.shiftCents,
     barBassHz: barBassHz ?? this.barBassHz,
     barBassStable: barBassStable,
     barKey: barKey ?? this.barKey,
@@ -314,8 +326,14 @@ class Analysis {
   /// may be a fraction of a semitone), else exactly [semitones]. The notes
   /// (key, roots, bar keys, the bar bass in Hz) move by whole [semitones]
   /// and the tuning stays the song's own: a fraction of a semitone is the
-  /// caller's to add (the kicks and percussion add it).
-  Analysis scaled(double speed, {int semitones = 0, double? pitchRatio}) {
+  /// caller's to add (the kicks and percussion add it); [cents], that
+  /// fraction, only goes to the key readout ([shiftCents]).
+  Analysis scaled(
+    double speed, {
+    int semitones = 0,
+    double? pitchRatio,
+    double cents = 0,
+  }) {
     final pitch = pitchRatio ?? math.pow(2, semitones / 12).toDouble();
     final whole = math.pow(2, semitones / 12).toDouble();
     int up(int pc) => (pc + semitones % 12 + 12) % 12;
@@ -335,6 +353,7 @@ class Analysis {
       barBassHz: [for (final h in barBassHz) h * whole],
       barKey: [for (final k in barKey) upKey(k)],
       keyRunnerUp: upKey(keyRunnerUp),
+      shiftCents: shiftCents + cents,
     );
   }
 
@@ -360,6 +379,7 @@ class Analysis {
     'barBassClarity': barBassClarity,
     'barBassPc': barBassPc,
     'tuningCents': tuningCents,
+    'shiftCents': shiftCents,
     'barBassHz': barBassHz,
     'barBassStable': barBassStable,
     'barKey': barKey,
@@ -382,6 +402,7 @@ class Analysis {
     double n(String k) => (j[k] as num?)?.toDouble() ?? 0;
     return Analysis(
       tuningCents: n('tuningCents'),
+      shiftCents: n('shiftCents'),
       barBassHz: d('barBassHz'),
       barBassStable: d('barBassStable'),
       barKey: ints('barKey'),

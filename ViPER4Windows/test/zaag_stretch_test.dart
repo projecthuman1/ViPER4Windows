@@ -1,6 +1,7 @@
 // The song's time-stretch with the sub bass kept in tune (zaag_stretch.dart
-// and decodeSong): low sines keep their note through the stretch, the
-// split between the two stretches is flat on noise, and the join's own
+// and decodeSong): low sines keep their note through the stretch, a hit's
+// low end stays with its click (as plain atempo keeps it), the split
+// between the two stretches is flat on noise, and the join's own
 // arithmetic (alignment, the crossover, the phase undo) is exact.
 import 'dart:io';
 import 'dart:math' as math;
@@ -77,6 +78,104 @@ double _peakHz(Float32List x, double hz) {
 
 double _cents(double a, double b) => 1200 * math.log(a / b) / math.ln2;
 
+/// [x]'s left channel (interleaved stereo at [sr]) through one-pole
+/// filters run forward and back (no delay), [passes] times: a low-pass at
+/// [f], or with [high] the high-pass that leaves.
+Float64List _smooth(
+  Float32List x,
+  int sr,
+  double f,
+  int passes, {
+  bool high = false,
+}) {
+  final n = x.length ~/ 2;
+  final y = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    y[i] = x[2 * i];
+  }
+  final a = math.exp(-2 * math.pi * f / sr);
+  for (var pass = 0; pass < passes; pass++) {
+    var v = 0.0;
+    for (var j = 0; j < n; j++) {
+      final i = pass.isEven ? j : n - 1 - j;
+      v = (1 - a) * y[i] + a * v;
+      y[i] = high ? y[i] - v : v;
+    }
+  }
+  return y;
+}
+
+/// Per hit of [x] (interleaved stereo at [sr], a hit every [per] s from
+/// 0): where the energy of its low end (under about 100 Hz) sits, s.
+List<double> _hitTimes(Float32List x, int sr, double per) {
+  final y = _smooth(x, sr, 100, 4);
+  final n = y.length;
+  final out = <double>[];
+  for (var k = 1; (k + 1) * per * sr < n; k++) {
+    final s = ((k - 0.25) * per * sr).round();
+    final e = ((k + 0.75) * per * sr).round();
+    var w = 0.0, m = 0.0;
+    for (var i = s; i < e; i++) {
+      w += y[i] * y[i];
+      m += y[i] * y[i] * i;
+    }
+    out.add(m / w / sr);
+  }
+  return out;
+}
+
+/// Per hit of [x] (as [_hitTimes]): when its kick's low end (45-100 Hz,
+/// over a held bass below that) comes in: its envelope's first time
+/// halfway from the low before it to its peak, s.
+List<double> _kickOnsets(Float32List x, int sr, double per) {
+  final y = _smooth(x, sr, 100, 4);
+  final h = Float32List(2 * y.length);
+  for (var i = 0; i < y.length; i++) {
+    h[2 * i] = y[i];
+  }
+  final b = _smooth(h, sr, 45, 4, high: true);
+  for (var i = 0; i < b.length; i++) {
+    h[2 * i] = b[i].abs();
+  }
+  final e = _smooth(h, sr, 40, 2);
+  final n = e.length;
+  final out = <double>[];
+  for (var k = 1; (k + 1) * per * sr < n; k++) {
+    final s = ((k - 0.4) * per * sr).round();
+    final en = ((k + 0.4) * per * sr).round();
+    var lo = double.infinity, hi = 0.0, hiAt = s;
+    for (var i = s; i < en; i++) {
+      if (e[i] > hi) {
+        hi = e[i];
+        hiAt = i;
+      }
+    }
+    for (var i = s; i < hiAt; i++) {
+      if (e[i] < lo) lo = e[i];
+    }
+    var t = hiAt;
+    for (var i = hiAt; i > s; i--) {
+      if (e[i] < (lo + hi) / 2) {
+        t = i;
+        break;
+      }
+    }
+    out.add(t / sr);
+  }
+  return out;
+}
+
+/// A kick every 0.5 s (its body falling from about 150 Hz onto 55 Hz, a
+/// 3 kHz click), and with [bass] a held 32.7 Hz bass (C1, under the band
+/// [_kickOnsets] reads), as an ffmpeg source.
+String _kickTrack({required bool bass}) {
+  const k =
+      '0.5*exp(-mod(t,0.5)/0.08)*sin(2*PI*(55*mod(t,0.5)+0.95*'
+      '(1-exp(-mod(t,0.5)/0.01))))+0.3*exp(-mod(t,0.5)/0.004)*'
+      'sin(2*PI*3000*mod(t,0.5))';
+  return "aevalsrc='$k${bass ? '+0.2*sin(2*PI*32.7*t)' : ''}':s=$_sr:d=20";
+}
+
 /// The averaged power spectrum of [x] (Hann, 8192, half overlap, from
 /// 1 s on).
 Float64List _psd(Float32List x) {
@@ -142,24 +241,84 @@ void main() {
   }
 
   group('the filters', () {
-    test('the low stretch: the same resampling, then a long window', () {
+    test('the low stretch: the same resampling, then the stretch here', () {
       expect(lowSpeedFilter(1), isNull);
       expect(lowSpeedFilter(1.5, 12 * math.log(1.5) / math.ln2), isNull);
       final f = lowSpeedFilter(0.9375)!;
-      expect(f, contains('aresample=$kLowStretchRate'));
-      expect(
-        f,
-        contains(
-          'asetrate=${kLowStretchRate * kLowStretchRelabel},'
-          'atempo=0.93750,asetrate=$kLowStretchRate',
-        ),
-      );
+      expect(f.filter, 'aresample=$kLowStretchRate');
+      expect(f.ratio, 0.9375);
       // Resampling for the semitones first, as in speedFilter.
       final g = lowSpeedFilter(1.391, 2)!;
-      expect(g, startsWith('aresample=44100,asetrate=49501'));
-      expect(g, contains('atempo=1.239'));
+      expect(g.filter, startsWith('aresample=44100,asetrate=49501'));
+      expect(g.filter, isNot(contains('atempo')));
+      expect(g.ratio, closeTo(1.239, 1e-3));
       // The plain stretch is what it was.
       expect(speedFilter(0.9375), 'atempo=0.93750');
+    });
+  });
+
+  group('lowStretch', () {
+    const sr = kLowStretchRate;
+    // Sub notes from 30 Hz up keep their pitch at any ratio.
+    for (final r in [0.75, 0.9375, 1.07, 1.25]) {
+      test('30-80 Hz on their notes at $r', () {
+        for (final f in [30.0, 41.0, 49.1, 53.1, 80.0]) {
+          final x = Float32List(2 * 12 * sr);
+          for (var i = 0; i < x.length ~/ 2; i++) {
+            x[2 * i] = x[2 * i + 1] = 0.4 * math.sin(2 * math.pi * f * i / sr);
+          }
+          final y = lowStretch(x, sr, r);
+          expect(y.length ~/ 2, closeTo(12 * sr / r, 2));
+          // The mean period between upward zero crossings (middle 60 %).
+          final n = y.length ~/ 2;
+          double? first, last;
+          var count = 0;
+          for (var i = n ~/ 5 + 1; i < n * 4 ~/ 5; i++) {
+            final y0 = y[2 * (i - 1)], y1 = y[2 * i];
+            if (y0 < 0 && y1 >= 0) {
+              final z = i - y1 / (y1 - y0);
+              first ??= z;
+              last = z;
+              count++;
+            }
+          }
+          final hz = (count - 1) * sr / (last! - first!);
+          expect(_cents(hz, f).abs(), lessThan(2), reason: '$f Hz: $hz');
+        }
+      });
+    }
+
+    // A hit's low end lands where an exact time-scaling puts it, every
+    // hit within a few ms of the others (ffmpeg's long window let each
+    // one wander by up to about 90 ms).
+    test('a hit\'s low end stays in place', () {
+      for (final r in [0.75, 0.9375, 1.07, 1.25]) {
+        final n = 20 * sr;
+        final x = Float32List(2 * n);
+        for (var i = 0; i < n; i++) {
+          final t = (i % (sr ~/ 2)) / sr;
+          x[2 * i] = x[2 * i + 1] =
+              0.5 * math.exp(-t / 0.08) * math.sin(2 * math.pi * 55 * t);
+        }
+        final y = lowStretch(x, sr, r);
+        // The same hits, scaled exactly.
+        final m = y.length ~/ 2;
+        final z = Float32List(2 * m);
+        for (var i = 0; i < m; i++) {
+          final t = ((i * r) % (sr / 2)) / sr;
+          z[2 * i] = z[2 * i + 1] =
+              0.5 * math.exp(-t / 0.08) * math.sin(2 * math.pi * 55 * t);
+        }
+        final hy = _hitTimes(y, sr, 0.5 / r), hz = _hitTimes(z, sr, 0.5 / r);
+        final d = [
+          for (var k = 0; k < math.min(hy.length, hz.length); k++)
+            (hy[k] - hz[k]) * 1000,
+        ]..sort();
+        expect(d.length, greaterThan(20));
+        expect(d.last - d.first, lessThan(15), reason: 'at $r: $d');
+        expect(d.first, greaterThan(-15), reason: 'at $r: $d');
+        expect(d.last, lessThan(15), reason: 'at $r: $d');
+      }
     });
   });
 
@@ -220,6 +379,43 @@ void main() {
               c2 = _cents(_peakHz(y, 392), 392);
           expect(c1.abs(), lessThan(5), reason: '$f Hz: $c1 c');
           expect(c2.abs(), lessThan(5), reason: '392 Hz: $c2 c');
+        }, skip: haveFfmpeg ? false : 'no ffmpeg');
+      }
+    }
+
+    // A kick track (with and without a held bass): each hit's low end comes
+    // in where the plain stretch (its click with it) has it, within 6 ms.
+    // (atempo moves each hit by a few ms; the low stretch follows it. The
+    // low end stretched on its own, lined up once for the song, landed up
+    // to about 55 ms off.)
+    for (final bass in [false, true]) {
+      for (final r in [0.75, 0.9375, 1.07, 1.25]) {
+        test('kicks${bass ? ' over a held bass' : ''} at $r: the low end '
+            'stays with its click', () async {
+          final src = await source(
+            'kicks_${bass}_$r',
+            _kickTrack(bass: bass),
+            20,
+          );
+          final joined = await decodeSong(_ffmpeg, src, speed: r);
+          final plain = await decodeFile(
+            _ffmpeg,
+            src,
+            sr: _sr,
+            channels: 2,
+            filter: speedFilter(r),
+          );
+          final per = 0.5 / r;
+          final lowJ = _kickOnsets(joined, _sr, per);
+          final lowP = _kickOnsets(plain, _sr, per);
+          final n = math.min(lowJ.length, lowP.length);
+          expect(n, greaterThan(25));
+          final off = <String>[];
+          for (var k = 0; k < n; k++) {
+            final d = (lowJ[k] - lowP[k]) * 1000;
+            if (d.abs() > 6) off.add('hit $k: ${d.toStringAsFixed(1)} ms');
+          }
+          expect(off, isEmpty, reason: off.join(', '));
         }, skip: haveFfmpeg ? false : 'no ffmpeg');
       }
     }

@@ -423,8 +423,14 @@ class BarInfo {
   });
 }
 
-List<BarInfo> barInfos(Analysis a) {
+/// The bars of [a] as [plan] plays them: its notes ([ZaagPlan.barNotes])
+/// and unsure bars, which follow the plan's sections. Without a plan (or
+/// one made for other bars) the analysis' own reading, as a plan without
+/// sections would play it.
+List<BarInfo> barInfos(Analysis a, {ZaagPlan? plan}) {
   final n = a.bars;
+  final fromPlan =
+      plan != null && plan.barNotes.length == n && plan.barLoose.length == n;
   final cl = a.barBassClarity;
   double conf(List<double> v, int b) =>
       v.isEmpty ? 1.0 : v[b.clamp(0, v.length - 1)];
@@ -445,9 +451,9 @@ List<BarInfo> barInfos(Analysis a) {
           b,
           at(b),
           math.min(a.duration, at(b + 1)),
-          safeRoot(a, b),
+          fromPlan ? plan.barNotes[b] : safeRoot(a, b),
           c,
-          unsureBar(a, b),
+          fromPlan ? plan.barLoose[b] : unsureBar(a, b),
           key: a.keyAt(b),
           keyConf: conf(a.barKeyConf, b),
           rootConf: conf(a.barRootConf, b),

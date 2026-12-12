@@ -175,6 +175,13 @@ const looseBassThreshold = 0.35;
 /// A bar's chord root counts as sure from this [Analysis.barRootConf] on.
 const rootSureMin = 0.3;
 
+/// In a song whose key the analysis trusts (A440, the key not unsure), a
+/// chord root outside the bar's key plays from this sureness on (a
+/// borrowed bVII keeps its root, as it always did); under it, or in other
+/// songs under 0.6, it needs its bass (see [safeNote]). A drums-only bar
+/// that reads a stray root just over [rootSureMin] still gets a safe note.
+const rootKeepMin = 0.4;
+
 /// A bar's key counts as sure from this [Analysis.barKeyConf] on.
 const keySureMin = 0.3;
 
@@ -204,9 +211,16 @@ bool _clashes(int a, int b) =>
     const {1, 6, 11}.contains(((a - b) % 12 + 12) % 12);
 
 /// The note (pitch class) the kicks play in [bar], by the safe-note
+/// ladder (see [safeNote]).
+int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) =>
+    safeNote(a, bar, split: split).pc;
+
+/// The note (pitch class) the kicks play in [bar], by the safe-note
 /// ladder: the chord root when it is sure (at least [rootSureMin]) and in
-/// the bar's key, or on its stable bass, or very sure (0.6); else the
-/// stable bass note; else the last sure root up to 2 bars back (not
+/// the bar's key, or on its stable bass, or very sure (0.6), or from
+/// [rootKeepMin] in a song whose key the analysis trusts (an A440 song
+/// whose key is not unsure, in a bar whose key is sure: a borrowed bVII
+/// plays its root, as it always did); else the stable bass note; else the last sure root up to 2 bars back (not
 /// across a [split], where the planner's sections change) when it fits
 /// this bar (in its key and not rubbing against a half-steady bass, or on
 /// that bass); else that half-steady bass when it is in the key; else the
@@ -214,23 +228,38 @@ bool _clashes(int a, int b) =>
 /// semitone, tritone or major 7th) against the bar's bass. Analyses
 /// without root sureness
 /// (older results) play the chord root, as they always did.
-int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) {
+///
+/// [backed]: the note was measured in this bar (its sure chord root, or
+/// its stable or half-steady bass), not carried over or guessed (a held
+/// root, the tonic or its fifth).
+({int pc, bool backed}) safeNote(
+  Analysis a,
+  int bar, {
+  bool Function(int from, int to)? split,
+}) {
   final roots = a.barRoots;
-  if (roots.isEmpty) return a.key.root;
+  if (roots.isEmpty) return (pc: a.key.root, backed: false);
   final b = bar.clamp(0, roots.length - 1);
-  if (a.barRootConf.isEmpty) return roots[b];
+  if (a.barRootConf.isEmpty) return (pc: roots[b], backed: true);
+  final trusted = a.tuningCents == 0 && !a.keyUnsure;
   bool sure(int i) {
     final conf = a.barRootConf[i.clamp(0, a.barRootConf.length - 1)];
     if (conf < rootSureMin) return false;
     if (conf >= 0.6 || a.stableBassPc(i) == roots[i]) return true;
+    final kc = a.barKeyConf;
+    if (trusted &&
+        conf >= rootKeepMin &&
+        (kc.isEmpty || kc[i.clamp(0, kc.length - 1)] >= keySureMin)) {
+      return true;
+    }
     final k = a.keyAt(i);
     final steps = k.minor ? minorSteps : majorSteps;
     return steps.contains(((roots[i] - k.root) % 12 + 12) % 12);
   }
 
-  if (sure(b)) return roots[b];
+  if (sure(b)) return (pc: roots[b], backed: true);
   final bass = a.stableBassPc(b);
-  if (bass != null) return bass;
+  if (bass != null) return (pc: bass, backed: true);
   final k = a.keyAt(b);
   bool inKey(int pc) => (k.minor ? minorSteps : majorSteps).contains(
     ((pc - k.root) % 12 + 12) % 12,
@@ -246,18 +275,18 @@ int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) {
     // missed must not leave the kick a semitone off the bass).
     final r = roots[p];
     if (r == low || (inKey(r) && (low == null || !_clashes(r, low)))) {
-      return r;
+      return (pc: r, backed: r == low);
     }
     break;
   }
   // The half-steady bass when it is in the key: the kick is the bass.
-  if (low != null && inKey(low)) return low;
+  if (low != null && inKey(low)) return (pc: low, backed: true);
   // The tonic, or its fifth (else the third) when the tonic rubs.
   final third = (k.root + (k.minor ? 3 : 4)) % 12;
   for (final c in [k.root, (k.root + 7) % 12, third]) {
-    if (low == null || !_clashes(c, low)) return c;
+    if (low == null || !_clashes(c, low)) return (pc: c, backed: false);
   }
-  return k.root;
+  return (pc: k.root, backed: false);
 }
 
 /// The kick's colour: a low-pass on every kick of the kick line.
@@ -1496,6 +1525,10 @@ double? kickTailHz(Float32List stereo, int sr) {
   return null;
 }
 
+/// The most of the sine's level (see [kickSubLayer]) the kick's own low
+/// end may have where a late sine starts.
+const _subStartMax = 0.1;
+
 /// [stereo] (a prepared kick, see [prepareKick]) with a sine sub from its
 /// attack on ([ZaagOptions.kickSub]). Slow kicks often swell their sub in
 /// late: the hit is a mid "click" for 100-200 ms (an 8th note) and a 16th
@@ -1518,6 +1551,11 @@ double? kickTailHz(Float32List stereo, int sr) {
 /// plays on as it is (its pitch, its fall, its gate). The kick's top (its
 /// click and body) is left as it is. A kick whose low end is full from
 /// the start, or that has no ringing tail, comes back as it is.
+///
+/// A sine that starts after the hit starts where the kick's own low end
+/// is near a zero crossing too (within [_subStartMax] of the sine's
+/// level), and the two crossfade over 1 ms: the low end it replaces is
+/// never cut off mid-swing.
 Float32List kickSubLayer(Float32List stereo, int sr) {
   final frames = stereo.length ~/ 2;
   final f0 = kickTailHz(stereo, sr);
@@ -1596,28 +1634,6 @@ Float32List kickSubLayer(Float32List stereo, int sr) {
     return s;
   }
 
-  final maxTs = math.min(period, 0.6 * x.z) / sr;
-  var best = (b: 0.6, tau: 0.006, ts: 0.0, half: 0.0, cost: double.infinity);
-  for (var ts = 0.0; ts <= maxTs + 1e-9; ts += 0.0001) {
-    final half = lobe((ts * sr).round()) < 0 ? 0.5 : 0.0;
-    final d = tx - ts;
-    for (var b = 0.0; b <= 1.2 + 1e-9; b += 0.05) {
-      for (var tau = 0.003; tau <= 0.008 + 1e-9; tau += 0.00025) {
-        if (b * math.exp(-(0.03 - ts) / tau) > 0.008) continue;
-        final cycles = f0 * (d + b * tau * (1 - math.exp(-d / tau))) - half;
-        final miss = (cycles - cycles.round()).abs();
-        final cost =
-            miss * 100 +
-            (b - 0.6).abs() * 0.5 +
-            (tau - 0.006).abs() * 20 +
-            ts * 30;
-        if (cost < best.cost) {
-          best = (b: b, tau: tau, ts: ts, half: half, cost: cost);
-        }
-      }
-    }
-  }
-  final b = best.b, tau = best.tau, ts = best.ts;
   // The sine's level: the kick's own low end at [tx] counts its second
   // harmonic too (an octave up, still sub), which a lone sine lacks: the
   // sine gets the power of both (up to 3 dB more than the fundamental's).
@@ -1640,6 +1656,36 @@ Float32List kickSubLayer(Float32List stereo, int sr) {
   final level = eFund > 0
       ? x.amp * math.sqrt(eBand / eFund).clamp(1.0, math.sqrt2)
       : x.amp;
+
+  // A late start (ts > 0) only where the kick's own low end is near a zero
+  // crossing (within [_subStartMax] of the sine's level): it fades out
+  // over 1 ms there, and taking a swing off that fast dents the low end.
+  final maxTs = math.min(period, 0.6 * x.z) / sr;
+  var best = (b: 0.6, tau: 0.006, ts: 0.0, half: 0.0, cost: double.infinity);
+  for (var ts = 0.0; ts <= maxTs + 1e-9; ts += 0.0001) {
+    final its = (ts * sr).round();
+    if (its > 0 && lp[math.min(its, frames - 1)].abs() > _subStartMax * level) {
+      continue;
+    }
+    final half = lobe(its) < 0 ? 0.5 : 0.0;
+    final d = tx - ts;
+    for (var b = 0.0; b <= 1.2 + 1e-9; b += 0.05) {
+      for (var tau = 0.003; tau <= 0.008 + 1e-9; tau += 0.00025) {
+        if (b * math.exp(-(0.03 - ts) / tau) > 0.008) continue;
+        final cycles = f0 * (d + b * tau * (1 - math.exp(-d / tau))) - half;
+        final miss = (cycles - cycles.round()).abs();
+        final cost =
+            miss * 100 +
+            (b - 0.6).abs() * 0.5 +
+            (tau - 0.006).abs() * 20 +
+            ts * 30;
+        if (cost < best.cost) {
+          best = (b: b, tau: tau, ts: ts, half: half, cost: cost);
+        }
+      }
+    }
+  }
+  final b = best.b, tau = best.tau, ts = best.ts;
   double cyclesTo(double t) =>
       f0 * ((t - ts) + b * tau * (1 - math.exp(-(t - ts) / tau)));
   final total = cyclesTo(tx);
@@ -1654,10 +1700,11 @@ Float32List kickSubLayer(Float32List stereo, int sr) {
     double sine;
     double keep; // how much of the kick's own low end stays
     if (i < x.z) {
-      // From ts the sine fades in as the kick's own low end fades out.
+      // From ts the sine fades in as the kick's own low end fades out (a
+      // crossfade: the low end is lp (1 - g) + g sine).
       final u = math.min(1.0, (i - i0) / fadeIn);
       final g = 0.5 - 0.5 * math.cos(math.pi * u);
-      sine = g * level * math.sin(2 * math.pi * phaseAt(i / sr));
+      sine = level * math.sin(2 * math.pi * phaseAt(i / sr));
       keep = 1 - g;
     } else {
       // The kick's own cycle, in phase: crossfade into it.
@@ -1981,6 +2028,15 @@ class ZaagPlan {
   /// Where the song ducks with the held shape ([Pump.hold]), by kick time,
   /// as [subSpans].
   final List<Section> holdSpans;
+
+  /// Per song bar, the note (pitch class) the kicks follow there, as the
+  /// plan chose it (the chord root, or the safe note of [safeNote], which
+  /// never holds a root across one of this plan's sections), and whether
+  /// fills keep to root, fifth and octave there (the planner's unsure
+  /// bars). For the editor; not in the golden plan key. Empty for plans
+  /// made by hand.
+  final List<int> barNotes;
+  final List<bool> barLoose;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -2024,6 +2080,8 @@ class ZaagPlan {
     this.ownBass = const [],
     this.subSpans = const [],
     this.holdSpans = const [],
+    this.barNotes = const [],
+    this.barLoose = const [],
   });
 }
 
@@ -3606,13 +3664,16 @@ ZaagPlan planKicks(
   // Semitones from the song root to bar [bar]'s note, in -6..+5: the chord
   // root, or where the analysis is unsure of it, the safe note (see
   // [safeRoot]).
-  final safeRoots = <int, int>{};
+  final safeNotes = <int, ({int pc, bool backed})>{};
+  ({int pc, bool backed}) noteOf(int bar) {
+    final b = a.barRoots.isEmpty ? 0 : bar.clamp(0, a.barRoots.length - 1);
+    return safeNotes[b] ??= safeNote(a, b, split: splitBetween);
+  }
+
   int chordStep(int bar) {
     if (!o.followChords || a.barRoots.isEmpty) return 0;
     final b = bar.clamp(0, a.barRoots.length - 1);
-    final r = a.barRootConf.isEmpty
-        ? a.barRoots[b]
-        : safeRoots[b] ??= safeRoot(a, b, split: splitBetween);
+    final r = a.barRootConf.isEmpty ? a.barRoots[b] : noteOf(b).pc;
     return ((r - a.key.root + 6) % 12 + 12) % 12 - 6;
   }
 
@@ -3674,9 +3735,10 @@ ZaagPlan planKicks(
   // own chord): then it plays the bar's chord. The last kick beat before
   // the drop ([lastKick] song beats) leads into the drop's note; with a
   // measured root sureness (see [Analysis.barRootConf]) a rub is checked
-  // there too: over a bar whose chord is sure only the final 8th leads in
-  // (16ths on the drop's G# over a sure G bar rub), over an unsure one the
-  // whole beat does.
+  // there too: over a bar whose note was measured there (a sure chord
+  // root or the bar's bass, see [safeNote]) only the final 8th leads in
+  // (16ths on the drop's G# over a sure G bar, or over a steady G bass,
+  // rub); over a guessed one (a held root, the tonic) the whole beat does.
   int buildStep(int target, double pos, double drop, double lastKick) {
     final last = pos >= drop - lastKick - 1e-9;
     if (last && a.barRootConf.isEmpty) return target;
@@ -3686,8 +3748,8 @@ ZaagPlan planKicks(
     if (d != 1 && d != 6 && d != 11) return target;
     if (!last) return c;
     if (pos >= drop - 0.5 - 1e-9) return target;
-    final rc = a.barRootConf[bar.clamp(0, a.barRootConf.length - 1)];
-    return rc >= rootSureMin ? c : target;
+    final backed = !o.followChords || a.barRoots.isEmpty || noteOf(bar).backed;
+    return backed ? c : target;
   }
 
   // A song whose bass rarely holds one clear note (a wide synth, a rumble,
@@ -3696,8 +3758,18 @@ ZaagPlan planKicks(
   // could rub against what really plays low, so they move to the nearest
   // safe note: root, fifth or octave. Chord tones (and thirds) stay. A song
   // with a clear bass keeps every note. The same goes for the bars where
-  // the analysis is unsure of the chord or the key (see [unsureBar]).
-  bool unsure(int bar) => unsureBar(a, bar);
+  // the analysis is unsure of the chord or the key (see [unsureBar]), and
+  // where the kicks play another note than the bar's chord root (the
+  // safe-note ladder moved it, see [safeNote]: a 6th over that note may
+  // rub against the chord that really plays).
+  bool unsure(int bar) {
+    if (unsureBar(a, bar)) return true;
+    if (!o.followChords || a.barRoots.isEmpty || a.barRootConf.isEmpty) {
+      return false;
+    }
+    final b = bar.clamp(0, a.barRoots.length - 1);
+    return noteOf(b).pc != a.barRoots[b];
+  }
   int plainRise(int chord, int rise) {
     final r = (rise % 12 + 12) % 12;
     final to = switch (r) {
@@ -6040,6 +6112,15 @@ ZaagPlan planKicks(
     ownBass: ownBass,
     subSpans: partSpans((x) => x.kickSub),
     holdSpans: partSpans((x) => x.pump == Pump.hold),
+    barNotes: [
+      for (var b = 0; b < a.bars; b++)
+        a.barRoots.isEmpty
+            ? a.key.root
+            : a.barRootConf.isEmpty
+            ? a.barRoots[b.clamp(0, a.barRoots.length - 1)]
+            : noteOf(b).pc,
+    ],
+    barLoose: [for (var b = 0; b < a.bars; b++) unsure(b)],
     // Each kick rings until the next one, so a part's sound lasts from its
     // first kick to the next part's.
     partKickDb: [
@@ -6057,6 +6138,11 @@ ZaagPlan planKicks(
 /// Least fine tuning (cents) a kick gets: nearer than this the whole
 /// semitones play, as they always did.
 const fineKickMinCents = 10.0;
+
+/// The grid (cents) a kick tuned to its bar's bass ([fineKickCents]) is
+/// rounded to: far under what is heard (and the 10 cent guard), and the
+/// kicks of bars whose bass differs by a cent share one prepared copy.
+const fineKickStepCents = 2.0;
 
 /// The bar of [a] that time [t] (seconds) falls in (0 before the first).
 int barAt(Analysis a, double t) {
@@ -6090,7 +6176,11 @@ double fineKickCents(Analysis a, int bar, int notePc) {
       final midi = 12 * math.log(hz / 440) / math.ln2 + 69;
       // Semitones from the note (any octave), in -6..6.
       final d = ((midi - notePc) % 12 + 18) % 12 - 6;
-      if ((d * 100 - a.tuningCents).abs() <= 50) cents = d * 100;
+      // On a [fineKickStepCents] grid: bars whose bass is a cent or two
+      // apart share one prepared kick (and its sine sub).
+      if ((d * 100 - a.tuningCents).abs() <= 50) {
+        cents = (d * 100 / fineKickStepCents).round() * fineKickStepCents;
+      }
     }
   }
   return cents.abs() >= fineKickMinCents ? cents : 0;

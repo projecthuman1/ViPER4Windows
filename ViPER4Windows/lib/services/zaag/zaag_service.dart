@@ -475,13 +475,19 @@ String speedFilter(double speed, [double semitones = 0]) {
   return parts.isEmpty ? 'anull' : parts.join(',');
 }
 
-/// The ffmpeg filter for the low end of a stretched song (see
-/// [lowStretchFilter]): the same resampling as [speedFilter], then the
-/// stretch with a long window, so the sub bass keeps its note. Null when
-/// [speedFilter] has no stretch (a resample keeps every note).
-String? lowSpeedFilter(double speed, [double semitones = 0]) {
+/// The low end of a stretched song: the ffmpeg filter that decodes the song
+/// for it (see [lowStretchFilter]: the same resampling as [speedFilter],
+/// not stretched) and the ratio [lowStretch] then stretches its low end
+/// by, so the sub bass keeps its note. Null when [speedFilter] has no stretch (a
+/// resample keeps every note).
+({String filter, double ratio})? lowSpeedFilter(
+  double speed, [
+  double semitones = 0,
+]) {
   final (pitch, stretch) = _speedParts(speed, semitones);
-  return stretch == null ? null : lowStretchFilter(pitch, stretch);
+  return stretch == null
+      ? null
+      : (filter: lowStretchFilter(pitch), ratio: stretch);
 }
 
 /// [speedFilter]'s two stages: the resampling for [semitones] ('' for none)
@@ -525,15 +531,26 @@ Future<Float32List> decodeSong(
   );
   final low = lowSpeedFilter(speed, semitones);
   if (low == null) return a;
-  final b = await decodeFile(
+  final raw = await decodeFile(
     ffmpeg,
     path,
     sr: kLowStretchRate,
     channels: 2,
-    filter: low,
+    filter: low.filter,
     onPid: onPid,
   );
-  return joinStretch(a, zaagSampleRate, b, kLowStretchRate);
+  // B follows A's timeline (atempo moves each hit by a few ms), so the
+  // song's own sub stays under its click; where it holds no note, A's low
+  // end plays.
+  final tone = Float32List((raw.length ~/ 2 / low.ratio).round());
+  final b = lowStretch(
+    lowStretchInput(raw, kLowStretchRate),
+    kLowStretchRate,
+    low.ratio,
+    path: stretchPath(a, zaagSampleRate, raw, kLowStretchRate, low.ratio),
+    tone: tone,
+  );
+  return joinStretch(a, zaagSampleRate, b, kLowStretchRate, lag: 0, tone: tone);
 }
 
 /// Puts the finished `[output].part.mp3` in [output]'s place in one step: a
@@ -690,6 +707,8 @@ Future<ZaagResult> runZaagify({
     tp.speed,
     semitones: pitchShift.round(),
     pitchRatio: o.pitchWithSpeed ? tp.speed : null,
+    // (The key readout's tuning; the kicks and percussion add it below.)
+    cents: 100 * (pitchShift - pitchShift.round()),
   );
 
   step(tp.speed == 1 ? 'Preparing the song' : 'Changing the speed', 0.3);

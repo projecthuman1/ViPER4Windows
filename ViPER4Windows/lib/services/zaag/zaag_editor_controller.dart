@@ -148,6 +148,8 @@ class ZaagEditorController extends ChangeNotifier {
       o = previewOptions();
     }
     plan = _planWith(edits, o);
+    // The notes the plan plays (they follow its sections).
+    bars = barInfos(a, plan: plan);
     _autoPlans.clear();
     parts = partsOf(plan.blockOn, endTime: plan.endTime, starts: starts);
     revision++;

@@ -75,6 +75,12 @@ const _switchCost = 4.8;
 /// returns to the song's key instead of staying in the bridge's.
 const _homeBonus = 0.4;
 
+/// How clearly a key change's own bars must name its home note (the vote
+/// of [readKey]'s roots, bass, edges and profiles) to take another mode
+/// than the song's: a parallel-minor bridge (C major to C minor) clears it
+/// by far, an even run keeps the song's mode.
+const _modeVoteMin = 0.25;
+
 /// The cost of a change from scale set [a] to [b]: [_switchCost], three
 /// times that to a neighbour on the circle of fifths. A neighbour differs
 /// in one note only, which a borrowed chord or a melody's passing note
@@ -290,10 +296,11 @@ KeyReading readKey({
     sure = math.max(sure, homeSure.clamp(0.0, 1.0).toDouble());
   }
 
-  // The home note of a set: its major tonic or its relative minor's.
+  // The home note of a set over bars [from, to): its major tonic or its
+  // relative minor's. Above 0 the minor's, under 0 the major's.
   final rootCache = <int, List<int>>{};
   List<int> roots(int s) => rootCache[s] ??= rootsFor(s);
-  bool minorHome(int s, {int from = 0, int? to}) {
+  double minorVote(int s, {int from = 0, int? to}) {
     final maj = s, min = (s + 9) % 12;
     final end = to ?? bars;
     final r = roots(s);
@@ -333,12 +340,12 @@ KeyReading readKey({
     }
     vote +=
         0.5 * (_pearson(chroma, kkMinor, min) - _pearson(chroma, kkMajor, maj));
-    return vote > 0;
+    return vote;
   }
 
   final songMinor = home != null
       ? home >= 12
-      : (bars == 0 ? false : minorHome(set));
+      : (bars == 0 ? false : minorVote(set) > 0);
   // A set's key: the kept key on its own set (and the song's best one),
   // else the set's key in the mode of the song's home key.
   int keyOfSet(int s) {
@@ -427,6 +434,33 @@ KeyReading readKey({
     b = e;
   }
 
+  // A run on another set (a key change) has its own home note: a C major
+  // song's C minor bridge is on Eb major's set, but its roots, bass and
+  // edges are on C, so it reads C minor, not Eb major. Where the run's
+  // votes are close (under [_modeVoteMin]), it takes the song's mode.
+  final runKey = List<int?>.filled(bars, null);
+  for (var b = 0; b < bars;) {
+    var e = b;
+    while (e < bars && path[e] == path[b]) {
+      e++;
+    }
+    final s = path[b];
+    final kept = s == set || (home != null && s == scaleSetOf(home));
+    if (!kept) {
+      final v = minorVote(s, from: b, to: e);
+      final minor = v >= _modeVoteMin
+          ? true
+          : v <= -_modeVoteMin
+          ? false
+          : songMinor;
+      final code = keyCode(minor ? (s + 9) % 12 : s, minor);
+      for (var k = b; k < e; k++) {
+        runKey[k] = code;
+      }
+    }
+    b = e;
+  }
+
   // How sure each bar is of its key: on the song's set, the song's
   // sureness; on another set (a key change), that set's lead in the
   // window. Either way less where the window prefers another set, and
@@ -435,7 +469,7 @@ KeyReading readKey({
   final barSure = <double>[];
   for (var b = 0; b < bars; b++) {
     final s = path[b];
-    barKey.add(keyOfSet(s));
+    barKey.add(runKey[b] ?? keyOfSet(s));
     final lead0 = lead(b, s).clamp(0.0, 1.0).toDouble();
     final base = s == set ? math.max(sure, lead0) : lead0;
     // (A key the caller trusts, [homeSure], is not doubted where a window
