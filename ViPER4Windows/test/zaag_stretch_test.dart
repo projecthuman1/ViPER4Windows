@@ -381,6 +381,40 @@ void main() {
       expect(10 * math.log(e / eIn) / math.ln10, lessThan(-30));
     });
 
+    test('a held sub stays in tune when A plays it a few cents off', () {
+      // B (in tune) and A (1-5 cents sharp) hold the same note for 20 s.
+      // B used to follow A's phase, and bent by 20 cents for a second
+      // each time the lag's peak moved on a cycle.
+      const srB = 11025, n = _sr * 20, nb = srB * 20;
+      for (final (hz, cents) in [(55.0, 5.0), (78.0, 2.0), (110.0, 1.0)]) {
+        final ha = hz * math.pow(2, cents / 1200);
+        final a = Float32List(2 * n), b = Float32List(2 * nb);
+        for (var i = 0; i < n; i++) {
+          a[2 * i] = a[2 * i + 1] = 0.5 * math.sin(2 * math.pi * ha * i / _sr);
+        }
+        for (var i = 0; i < nb; i++) {
+          b[2 * i] = b[2 * i + 1] = 0.5 * math.sin(2 * math.pi * hz * i / srB);
+        }
+        final out = joinStretch(a, _sr, b, srB, lag: 0);
+        // Its pitch per 0.25 s (zero crossings), after the first second.
+        final w = _sr ~/ 4;
+        for (var s = _sr; s + w < n - _sr; s += w) {
+          final zc = <double>[];
+          for (var i = s; i < s + w; i++) {
+            final x0 = out[2 * i], x1 = out[2 * i + 2];
+            if (x0 <= 0 && x1 > 0) zc.add(i + x0 / (x0 - x1));
+          }
+          final per = (zc.last - zc.first) / (zc.length - 1) / _sr;
+          final c = 1200 * math.log(1 / per / hz) / math.ln2;
+          expect(
+            c.abs(),
+            lessThan(2),
+            reason: '$hz Hz, A $cents c, ${s / _sr} s',
+          );
+        }
+      }
+    });
+
     test('a handover between two low ends not in phase keeps the level', () {
       // A and B hold the same 50 Hz note a quarter cycle apart (no
       // correlation); B's tone falls from 1 to 0 over the middle second.

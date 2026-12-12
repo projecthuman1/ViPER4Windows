@@ -30,12 +30,13 @@
 // places: near the split they hold no fixed phase (A itself is a few cents
 // off there: about 9 cents at 78 Hz at 0.9375, so a steady tone there
 // beats once every 2-3 s). The split is a steep power-complementary pair,
-// flat on noise and on music, at 150 Hz where A is nearly in tune; B is
-// moved onto A's phase there block by block ([_residualLag]), and the
-// handover from B to A before a hit keeps its level ([_handoverGain]). A
-// lone steady tone right at the split still beats a little between the
-// two (a 120 Hz tone within about 4 dB; with a 5th-order split at 120 Hz
-// it dipped by up to 34 dB). That's the price of a sub bass in tune.
+// flat on noise and on music, at 160 Hz where A is nearly in tune; B is
+// moved onto A's phase there block by block ([_residualLag]: slowly where
+// B holds a note, so a held sub stays in tune), and the handover from B to
+// A before a hit keeps its level ([_handoverGain]). A lone steady tone
+// near the split still beats a little between the two (a 120 Hz tone
+// within about 3 dB; with a 5th-order split at 120 Hz it dipped by up to
+// 34 dB). That's the price of a sub bass in tune.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -45,8 +46,9 @@ import 'dart:typed_data';
 /// plays the bass up to here, and A's leak below falls 42 dB per octave.
 /// (Lower, at 78 Hz, the kick bodies of the song's own drums came from B
 /// and landed up to 60 ms off their clicks at 1.25; a steady tone at the
-/// split beat down to -30 dB.)
-const kStretchSplitHz = 150.0;
+/// split beat down to -30 dB; at 150 Hz a 120 Hz tone, where A is still a
+/// few cents off, swung by 4.4 dB.)
+const kStretchSplitHz = 160.0;
 
 /// The low stretch runs (and is decoded) at this rate.
 const kLowStretchRate = 11025;
@@ -446,7 +448,7 @@ class _Section {
 }
 
 /// A 7th-order Butterworth low- or high-pass at [f] (42 dB per octave: A
-/// and B are within 10 dB of each other only over 127-177 Hz at a 150 Hz
+/// and B are within 10 dB of each other only over 135-189 Hz at a 160 Hz
 /// split). The two halves of an odd-order Butterworth pair add up in
 /// power (|L|^2 + |H|^2 = 1), which keeps the sum flat where A and B hold
 /// no fixed phase (an in-phase Linkwitz-Riley pair dips 3 dB there), and
@@ -580,7 +582,7 @@ Float32List joinStretch(
 }) {
   final n = a.length ~/ 2, nb = b.length ~/ 2;
   lag ??= stretchAlign(a, sr, b, srB).lag;
-  final drift = _residualLag(a, sr, b, srB, lag);
+  final drift = _residualLag(a, sr, b, srB, lag, tone);
   final blk = _residualBlockSec * sr;
   List<_Section> lowPass() => _butter7(true, kStretchSplitHz, sr);
   final loA = [for (var c = 0; c < 2; c++) lowPass()];
@@ -695,14 +697,18 @@ const _residualBlockSec = 1.0;
 /// note there beat down to silence; B moved onto A's phase there adds up
 /// with it. Blocks that correlate by less than 0.6 (no shared note, or a
 /// sub that A plays off) follow the nearest ones that did (in between, a
-/// straight line), or with none: 0.
+/// straight line), or with none: 0. Where B holds a note ([tone] half
+/// and more over the block; everywhere without it) the lag follows its
+/// peak from block to block, not the strongest one, and moves by at most
+/// [_residualSlope]: B stays in tune when A plays the note a little off.
 Float64List _residualLag(
   Float32List a,
   int sr,
   Float32List b,
   int srB,
-  double lag,
-) {
+  double lag, [
+  Float32List? tone,
+]) {
   if (sr % _alignRate != 0 || srB % _alignRate != 0) return Float64List(0);
   final xa = _bandMono(a, sr, sr ~/ _alignRate, lo: 60, hi: 160);
   final xb = _bandMono(b, srB, srB ~/ _alignRate, lo: 60, hi: 160);
@@ -711,6 +717,22 @@ Float64List _residualLag(
   final shift = lag * _alignRate;
   final blocks = (xa.length / blk).ceil();
   final got = List<double?>.filled(blocks, null);
+  // Blocks where B holds a note (all, without [tone]).
+  final held = List<bool>.filled(blocks, true);
+  if (tone != null) {
+    for (var k = 0; k < blocks; k++) {
+      final t0 = k * _residualBlockSec - lag, t1 = t0 + _residualBlockSec;
+      final j0 = math.max(0, (t0 * srB).round());
+      final j1 = math.min(tone.length, (t1 * srB).round());
+      var sum = 0.0;
+      for (var j = j0; j < j1; j++) {
+        sum += tone[j];
+      }
+      held[k] = j1 > j0 && sum / (j1 - j0) >= 0.5;
+    }
+  }
+  double? prev;
+  var missed = 0;
   for (var k = 0; k < blocks; k++) {
     final s = ((k + 0.5) * blk - blk).round();
     double corr(int l) {
@@ -727,16 +749,38 @@ Float64List _residualLag(
     }
 
     final rs = [for (var l = -maxL - 1; l <= maxL + 1; l++) corr(l)];
-    var best = 1;
+    // The correlation peaks (0.6 and up), as lags.
+    final peaks = <(double, double)>[];
     for (var i = 1; i < rs.length - 1; i++) {
-      if (rs[i] > rs[best]) best = i;
+      if (rs[i] < 0.6 || rs[i] < rs[i - 1] || rs[i] < rs[i + 1]) continue;
+      final den = rs[i - 1] - 2 * rs[i] + rs[i + 1];
+      final off = den < 0
+          ? (0.5 * (rs[i - 1] - rs[i + 1]) / den).clamp(-0.5, 0.5)
+          : 0.0;
+      peaks.add((
+        (i - maxL - 1 + off + shift.round() - shift) / _alignRate,
+        rs[i],
+      ));
     }
-    if (rs[best] < 0.6) continue;
-    final den = rs[best - 1] - 2 * rs[best] + rs[best + 1];
-    final off = den < 0
-        ? (0.5 * (rs[best - 1] - rs[best + 1]) / den).clamp(-0.5, 0.5)
-        : 0.0;
-    got[k] = (best - maxL - 1 + off + shift.round() - shift) / _alignRate;
+    if (peaks.isEmpty) continue;
+    // The strongest at first; then the one nearest the last (a held note
+    // A plays a little off moves its peak on smoothly: the strongest
+    // jumps a cycle). One that is far from it 3 blocks in a row is taken.
+    var pick = peaks.first;
+    final strongest = prev == null || !held[k];
+    for (final p in peaks) {
+      if (strongest
+          ? p.$2 > pick.$2
+          : (p.$1 - prev).abs() < (pick.$1 - prev).abs()) {
+        pick = p;
+      }
+    }
+    if (!strongest && (pick.$1 - prev).abs() > _residualJump && ++missed < 3) {
+      continue;
+    }
+    missed = 0;
+    prev = pick.$1;
+    got[k] = pick.$1;
   }
   final known = [
     for (var k = 0; k < blocks; k++)
@@ -761,5 +805,22 @@ Float64List _residualLag(
       out[k] = got[k0]! + (got[k1]! - got[k0]!) * (k - k0) / (k1 - k0);
     }
   }
+  // Slowly: moving B by d s every second plays it d (a share) faster, and
+  // a held sub must stay in tune.
+  const step = _residualSlope * _residualBlockSec;
+  for (var k = 1; k < out.length; k++) {
+    if (!held[k] && !held[k - 1]) continue;
+    out[k] = out[k].clamp(out[k - 1] - step, out[k - 1] + step);
+  }
   return out;
 }
+
+/// The most B's residual lag changes per second (s/s) where B holds a note:
+/// 1 ms a second plays B 0.1 % (1.7 cents) off. (Unlimited, a held sub
+/// followed A's few cents off, and each time the peak moved on a cycle it
+/// bent by 20 cents for a second.)
+const _residualSlope = 1.0e-3;
+
+/// A block's lag further than this (s) from the last one's is a different
+/// peak (a cycle on), not the same one moving on.
+const _residualJump = 0.002;
