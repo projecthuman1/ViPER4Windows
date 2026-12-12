@@ -113,6 +113,8 @@ void main() {
       'stopAmount': (o) => o.stopAmount = StopAmount.fewer,
       'perc': (o) => o.perc = Percussion.full,
       'percDb': (o) => o.percDb = -4,
+      'kickSub': (o) => o.kickSub = true,
+      'pump': (o) => o.pump = Pump.hold,
     };
     expect(
       change.keys.toSet(),

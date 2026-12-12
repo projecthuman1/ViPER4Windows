@@ -979,3 +979,100 @@ double percHitDb(Float32List stereo, int sr, {double len = 0.06}) {
   }
   return n == 0 ? -120 : 10 * math.log(p / (2 * n) + 1e-12) / math.ln10;
 }
+
+/// Where a lead-in snare (the intro's, a break tease's: [hits] outside the
+/// kick [sections]) may play over [music] (interleaved stereo): only where
+/// the song's 1-4 kHz, over the bar around the hit ([barSec]), is within
+/// [kLeadInRangeDb] of the drop it leads into (its first 8 bars). Over a
+/// quiet fade-in a lone snare sounds like a metronome: a lead-in starts at
+/// the first of its hits from which the song stays that loud (the earlier
+/// ones are left out). The hits in the kick parts stay as they are.
+List<PercHit> audibleLeadIns(
+  List<PercHit> hits,
+  List<Section> sections,
+  Float32List music,
+  int sr,
+  double barSec,
+) {
+  if (hits.isEmpty || sections.isEmpty) return hits;
+  final secs = [...sections]..sort((a, b) => a.start.compareTo(b.start));
+  bool inKicks(double t) =>
+      secs.any((s) => t >= s.start - 0.01 && t < s.end + 0.01);
+  if (hits.every((h) => inKicks(h.t))) return hits;
+  // The song's 1-4 kHz (centre), as running power sums.
+  final frames = music.length ~/ 2;
+  final fs = [
+    _Bq.highpass(1000, 0.707, sr),
+    _Bq.highpass(1000, 0.707, sr),
+    _Bq.lowpass(4000, 0.707, sr),
+    _Bq.lowpass(4000, 0.707, sr),
+  ];
+  final cum = Float64List(frames + 1);
+  for (var i = 0; i < frames; i++) {
+    var v = (music[2 * i] + music[2 * i + 1]) * 0.5;
+    for (final f in fs) {
+      v = f.run(v);
+    }
+    cum[i + 1] = cum[i] + v * v;
+  }
+  double db(double t0, double t1) {
+    final a = (t0 * sr).round().clamp(0, frames);
+    final b = (t1 * sr).round().clamp(0, frames);
+    if (b <= a) return -120;
+    return 10 * math.log((cum[b] - cum[a]) / (b - a) + 1e-12) / math.ln10;
+  }
+
+  // Per kick part: its drop's level, and the first lead-in time kept.
+  final from = <int, double>{};
+  for (var k = 0; k < secs.length; k++) {
+    final s = secs[k];
+    final prevEnd = k > 0 ? secs[k - 1].end : double.negativeInfinity;
+    final lead = [
+      for (final h in hits)
+        if (h.t < s.start - 0.01 && h.t >= prevEnd + 0.01) h.t,
+    ]..sort();
+    if (lead.isEmpty) continue;
+    final drop = db(s.start, math.min(s.end, s.start + 8 * barSec));
+    var keep = double.infinity;
+    for (final t in lead.reversed) {
+      if (db(t - barSec / 2, t + barSec / 2) < drop - kLeadInRangeDb) break;
+      keep = t;
+    }
+    from[k] = keep;
+  }
+  return [
+    for (final h in hits)
+      if (inKicks(h.t) ||
+          () {
+            final k = secs.indexWhere((s) => h.t < s.start - 0.01);
+            return k < 0 || h.t >= (from[k] ?? double.negativeInfinity) - 1e-6;
+          }())
+        h,
+  ];
+}
+
+/// See [audibleLeadIns].
+const kLeadInRangeDb = 15.0;
+
+/// The dB a drop's snare goes up so it stands out of what plays around it
+/// ([snareDb]: its 1.2-3 kHz over a 16th from the hit, at the level the kick
+/// rule sets; [bedDb]: the song and kicks in that band at the snare's
+/// steps, before the snare): to [kSnareOverBed] over the bed, at most
+/// [kSnareLiftMaxDb] (the snare stays near the kick rule), never down.
+double snareLiftDb(double snareDb, double bedDb) =>
+    (kSnareOverBed - (snareDb - bedDb)).clamp(0.0, kSnareLiftMaxDb);
+
+/// A snare 4.5 dB over the bed in its band reads as a step about 5.7 dB
+/// over the bar's other 16ths (the reference: 6.3 to 7 dB)...
+const kSnareOverBed = 4.5;
+
+/// ...lifted at most this much over the kick rule (15 dB under a kick).
+const kSnareLiftMaxDb = 6.0;
+
+/// ...and what that leaves short, the snare gets as a presence boost
+/// (1.2-3 kHz, see [snareBright]) of at most this much.
+const kSnareBrightMaxDb = 10.0;
+
+/// A lifted snare's peaks stay at most this far over the kicks' (the
+/// limiter takes a little off a snare's sharp front, not more).
+const kSnarePeakOverKickDb = 3.0;

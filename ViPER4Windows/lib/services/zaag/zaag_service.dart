@@ -544,6 +544,32 @@ Future<List<T>> poolCandidates<T>(
   return clean;
 }
 
+/// The kicks a pool is picked from when its kicks should not be gritty
+/// ([gritty], see [kickGritty]): the clean ones of [near] (in pick order),
+/// topped up to [poolSize] with clean ones of [wider] (kicks a little
+/// further from the song's key, nearest first, whose top does not rub,
+/// [rubs]). Two clean kicks (one for a one-kick pool) are enough; with
+/// fewer, the gritty ones of [near] follow in order (a song whose key only
+/// suits gritty kicks still gets a pool).
+Future<List<T>> cleanKicksFirst<T>(
+  List<T> near,
+  Future<bool> Function(T) gritty, {
+  required int poolSize,
+  List<T> wider = const [],
+  Future<bool> Function(T)? rubs,
+}) async {
+  final want = math.max(1, poolSize);
+  final clean = <T>[], rest = <T>[];
+  for (final k in near) {
+    (await gritty(k) ? rest : clean).add(k);
+  }
+  for (final k in wider) {
+    if (clean.length >= want) break;
+    if (!await gritty(k) && !(await rubs?.call(k) ?? false)) clean.add(k);
+  }
+  return clean.length >= math.min(2, want) ? clean : [...clean, ...rest];
+}
+
 /// The whole job. [kicks] holds one kick, or several for "Auto" (the one
 /// that needs the least re-tuning for the song is used). The edit is saved
 /// to `[output].part.mp3` first; [replaceOutput] false leaves it there for
@@ -659,6 +685,18 @@ Future<ZaagResult> runZaagify({
   // [poolCandidates]), a pool whose kicks carry about the same share of sub
   // (see [balancedPool]): a kick with much less sub than the others sounds
   // thin in its drop. Those are decoded to measure it.
+  // A kind of kick that plays under the sine sub ([ZaagOptions.kickSub],
+  // the Latin zaag style's) picks its kicks for a clean top and an early
+  // sub: the sine fills in a late sub, but a gritty 1-4 kHz top would mask
+  // the snare and sound thin next to the reference's pure sine.
+  final subKinds = {
+    for (final s in [
+      o,
+      ...mix,
+      for (final name in editStyleNames(ed)) ?styleLib[name],
+    ])
+      if (s.kickSub) s.kickKind,
+  };
   Future<List<(ZaagKick, int?)>> pick(KickKind kind) async {
     // No kicks of that kind: the nearest kind that has some, else any.
     var from = <(ZaagKick, int?)>[];
@@ -671,10 +709,30 @@ Future<ZaagResult> runZaagify({
     }
     if (from.isEmpty) from = keyed;
     final best = from.map(dist).reduce(math.min);
-    final near = [
+    var near = [
       for (final k in from)
         if (dist(k) <= best + 2) k,
     ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name)));
+    if (subKinds.contains(kind)) {
+      // (Up to 5 semitones of re-tuning when the near ones are gritty: a
+      // slow kick's sine tail takes it well.)
+      final wider =
+          [
+            for (final k in from)
+              if (dist(k) > best + 2 && dist(k) <= best + 5) k,
+          ]..sort(
+            (x, y) => dist(x) != dist(y)
+                ? dist(x) - dist(y)
+                : order(x.$1.name).compareTo(order(y.$1.name)),
+          );
+      near = await cleanKicksFirst(
+        near,
+        (k) async => kickGritty(await raw(k.$1), zaagSampleRate),
+        poolSize: poolSize,
+        wider: wider,
+        rubs: (k) async => kickTopRubs(await raw(k.$1), zaagSampleRate, k.$2),
+      );
+    }
     // A kick whose tonal top rubs against its own note clashes with every
     // chord it plays (see [kickTopRubs]): the first 6 others in that order.
     final candidates = await poolCandidates(
@@ -2155,6 +2213,8 @@ void Function(ZaagOptions) _style({
   StopAmount stopAmount = StopAmount.auto,
   Percussion perc = Percussion.off,
   double percDb = 0,
+  bool kickSub = false,
+  Pump pump = Pump.quick,
 }) =>
     (o) => o
       ..setKickTempo(bpm)
@@ -2189,7 +2249,9 @@ void Function(ZaagOptions) _style({
       ..breakLen = breakLen
       ..stopAmount = stopAmount
       ..perc = perc
-      ..percDb = percDb;
+      ..percDb = percDb
+      ..kickSub = kickSub
+      ..pump = pump;
 
 /// The styles one kick part can be switched to in the editor, by name:
 /// every preset but Switch-up (a mix of styles, not one part's sound).
@@ -2452,6 +2514,10 @@ final zaagPresets = <ZaagPreset>[
       sidechain: 0.65,
       variation: Variation.subtle,
       ending: Ending.lastKick,
+      // The reference's kick is a near pure sine sub at full level from
+      // the hit on, and the song breathes with it.
+      kickSub: true,
+      pump: Pump.hold,
     ),
   ),
   ZaagPreset(
@@ -2621,6 +2687,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'perc': (o) => 'Percussion: ${o.perc.label}',
   'percDb': (o) => 'Percussion level ${_signedDb(o.percDb)}',
   'tone': (o) => 'Kick tone: ${o.tone.label}',
+  'kickSub': (o) => 'Sine sub under the kick: ${_onOff(o.kickSub)}',
   'ending': (o) => 'Ending: ${o.ending.label}',
   'variety': (o) => 'Kick variety: ${o.variety.label}',
   'variation': (o) => 'Variation: ${o.variation.label}',
@@ -2631,6 +2698,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
   'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',
   'sidechain': (o) => 'Ducking ${(o.sidechain * 100).round()}%',
+  'pump': (o) => 'Ducking shape: ${o.pump.label}',
   'builds': (o) => 'Kick roll before each drop: ${_onOff(o.builds)}',
   'dropStops': (o) => 'Stop before each drop: ${_onOff(o.dropStops)}',
   'switchUp': (o) => 'Switch up: ${_onOff(o.switchUp)}',

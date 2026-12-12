@@ -250,6 +250,66 @@ void main() {
     expect(own.end, lessThan(p.kickSections[1].start - kb));
   });
 
+  test('a cut drop end stops only the kicks where the song stays up; into a '
+      'quiet break it still cuts', () {
+    // Part 0 ends inside the first loud stretch (the planner's own break
+    // in it), part 1 at the song's break.
+    const script = TakeScript(
+      parts: [
+        PartScript(end: DropEnd.cut),
+        PartScript(end: DropEnd.cut),
+      ],
+    );
+    for (final (breakDb, cuts) in [(-13.0, false), (-20.0, true)]) {
+      final s = latinSong(breakDb: breakDb);
+      final p = planKicks(s, 1, latinChopsStyle(), script: script);
+      for (final (part, want) in [(0, false), (1, cuts)]) {
+        final end = p.kickSections[part].end;
+        final stop = p.pauses.firstWhere((q) => (q.end - end).abs() < 1e-6);
+        final why = 'break $breakDb dB, part $part';
+        expect(stop.cutKicks, isTrue, reason: why);
+        expect(stop.cutMusic, want, reason: why);
+      }
+    }
+    // Two drops back to back: never a music cut between them.
+    final joined = steadySong(110, [
+      ...List.filled(8, -14.0),
+      ...List.filled(64, -12.0),
+      ...List.filled(8, -30.0),
+    ]);
+    final p = planKicks(
+      joined,
+      1,
+      latinChopsStyle(),
+      script: const TakeScript(
+        parts: [
+          PartScript(end: DropEnd.cut),
+          PartScript(end: DropEnd.cut),
+        ],
+      ),
+    );
+    for (var i = 0; i + 1 < p.kickSections.length; i++) {
+      if (p.kickSections[i + 1].start - p.kickSections[i].end > p.barSec) {
+        continue;
+      }
+      for (final q in p.pauses) {
+        if ((q.end - p.kickSections[i].end).abs() < 1e-6) {
+          expect(q.cutMusic, isFalse);
+        }
+      }
+    }
+    // The other styles keep their full cut.
+    final up = planKicks(
+      latinSong(breakDb: -13),
+      1,
+      preset('Zaagahton')..setKickTempo(110),
+      script: script,
+    );
+    final end = up.kickSections[0].end;
+    final stop = up.pauses.where((q) => (q.end - end).abs() < 1e-6);
+    expect(stop.every((q) => q.cutMusic), isTrue);
+  });
+
   test('a stop the user set at the drop\'s end replaces the bass-cut end', () {
     final o = latinChopsStyle();
     const script = TakeScript(parts: [PartScript(end: DropEnd.bassCut)]);
@@ -365,12 +425,11 @@ void main() {
     );
     expect(cut.length, 1);
     expect(p.filters.where((f) => f.lowPass && f.start > 30), isEmpty);
-    // The staccato bars play over the whole song, its own bass too (the
-    // roll bar and the cut bar without it).
+    // The staccato bars keep the high-pass under the music like the rest
+    // of the drop: the song's own bass would fill the gaps between the
+    // short kicks and the chop would be lost.
     final own = p.ownBass.where((s) => s.start > p.kickSections[si].start);
-    expect(own.length, 1);
-    expect(_beat(a, own.single.start), closeTo(b0 + 4 * bd, 1e-6));
-    expect(_beat(a, own.single.end), closeTo(b0 + 4 * bd + 8, 1e-6));
+    expect(own, isEmpty);
     expect(bar(bd + 4).length, greaterThanOrEqualTo(4), reason: 'drop on');
     expect(p.breakdowns.length, 1);
     expect(

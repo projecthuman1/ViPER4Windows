@@ -4,6 +4,7 @@
 //   ZAAG_SONGS="a.mp3|b.ogg" ZAAG_KICKS="D:\sound" ZAAG_OUT="C:\tmp" flutter test test/zaag_real_test.dart
 // Optional: ZAAG_MODE = drops | auto | whole, ZAAG_FEEL = auto | full | half | keep.
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -163,6 +164,10 @@ void main() {
         );
         // ignore: avoid_print
         print(r.notes.map((n) => '  note: $n').join('\n'));
+        // Optional: ZAAG_DUMP=1 writes the plan next to the edit
+        // ("<edit>.plan.json": kicks, parts, Latin bars, percussion, bar
+        // lines and pauses) for measuring the result.
+        if (Platform.environment['ZAAG_DUMP'] == '1') _dumpPlan(r, out);
 
         // The song's own hits around each kick (from the stretched original,
         // without our kicks): a sharp peak at 0 ms = kicks on the beat.
@@ -243,6 +248,49 @@ void main() {
     },
     skip: skip,
     timeout: const Timeout(Duration(minutes: 20)),
+  );
+}
+
+/// The plan of [r] again (as the editor makes it), as JSON at
+/// "[out].plan.json".
+void _dumpPlan(ZaagResult r, String out) {
+  final a = Analysis.fromJson(r.analysis!);
+  final plan = planKicks(
+    a,
+    r.kickRatio,
+    ZaagOptions.fromJson(r.options!),
+    banks: r.banks,
+    mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
+    otherBanks: {
+      for (final e in r.otherBanks.entries)
+        KickKind.values.byName(e.key): e.value,
+    },
+    take: r.take,
+    styleLib: presetLibrary(),
+  );
+  List<double> sec(Section s) => [s.start, s.end];
+  File('$out.plan.json').writeAsStringSync(
+    jsonEncode({
+      'barSec': plan.barSec,
+      'bars': [for (var b = 0; b < a.bars; b++) a.barStart(b)],
+      'hits': [
+        for (final h in plan.hits)
+          [h.t, h.gain, h.gate, h.maxLen, h.skip, h.duck],
+      ],
+      'sections': [for (final s in plan.kickSections) sec(s)],
+      'latinBars': [
+        for (final b in plan.latinBars) [b.start, b.end, b.kind.name],
+      ],
+      'perc': [
+        for (final p in plan.perc) [p.t, p.voice.name, p.gain],
+      ],
+      'pauses': [
+        for (final p in plan.pauses) [p.start, p.end, p.cutMusic],
+      ],
+      'kickFree': [for (final s in plan.kickFree) sec(s)],
+      'breakdowns': [for (final s in plan.breakdowns) sec(s)],
+      'endTime': plan.endTime,
+    }),
   );
 }
 

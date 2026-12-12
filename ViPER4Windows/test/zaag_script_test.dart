@@ -1934,7 +1934,7 @@ void main() {
                 const [
                   DropEnd.auto,
                   DropEnd.bassCut,
-                  DropEnd.cut,
+                  // (Never a full cut: the song never drops out mid-song.)
                   DropEnd.ring,
                 ].contains(ps.end),
                 isTrue,
@@ -1955,7 +1955,6 @@ void main() {
         'build rollCut',
         'end auto',
         'end bassCut',
-        'end cut',
         'end ring',
         'chop break',
       });

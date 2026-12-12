@@ -194,6 +194,14 @@ String planKey(ZaagPlan p) {
   if (p.ownBass.isNotEmpty) {
     b.write('\nownBass ${p.ownBass.map(sec).join(' ')}');
   }
+  String span(Section s) =>
+      '${r(s.start, 1e-4)}-${s.end.isFinite ? r(s.end, 1e-4) : 'end'}';
+  if (p.subSpans.isNotEmpty) {
+    b.write('\nsub ${p.subSpans.map(span).join(' ')}');
+  }
+  if (p.holdSpans.isNotEmpty) {
+    b.write('\nhold ${p.holdSpans.map(span).join(' ')}');
+  }
   return b.toString();
 }
 

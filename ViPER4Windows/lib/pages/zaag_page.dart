@@ -934,6 +934,22 @@ class _ZaagPageState extends State<ZaagPage> {
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
+            _comboRow<Pump>(
+              'Duck shape',
+              o.pump,
+              Pump.values,
+              (p) => p.label,
+              busy ? null : (v) => _z.update((o) => o.pump = v),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _check(
+                o.kickSub,
+                busy ? null : (v) => _z.update((o) => o.kickSub = v),
+                'Sine sub under the kick (full low end from the hit on, '
+                'for slow kicks)',
+              ),
+            ),
             _check(
               o.builds,
               busy ? null : (v) => _z.update((o) => o.builds = v),

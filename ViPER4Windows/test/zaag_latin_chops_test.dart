@@ -143,7 +143,13 @@ void main() {
           switch (bar % 4) {
             case 0:
               expect(
-                [LatinBar.plain, if (bar >= 4) LatinBar.downbeatStutter],
+                [
+                  LatinBar.plain,
+                  if (bar >= 4) LatinBar.downbeatStutter,
+                  LatinBar.eighths,
+                  LatinBar.cut,
+                  LatinBar.swell,
+                ],
                 contains(k),
                 reason: why,
               );
@@ -161,7 +167,12 @@ void main() {
               );
             case 2:
               expect(
-                [LatinBar.plain, LatinBar.roll, LatinBar.beat3Run],
+                [
+                  LatinBar.plain,
+                  LatinBar.roll,
+                  LatinBar.beat3Run,
+                  LatinBar.eighths,
+                ],
                 contains(k),
                 reason: why,
               );
@@ -170,40 +181,88 @@ void main() {
               expect(k, isNot(last), reason: why);
               last = k;
           }
+          // Never three plain bars in a row.
+          if (bar >= 2) {
+            expect(
+              [
+                plan[bar - 2],
+                plan[bar - 1],
+                k,
+              ].every((b) => b == LatinBar.plain),
+              isFalse,
+              reason: '$why bar $bar',
+            );
+          }
         }
       }
     });
 
     test('the draws come out near their weights', () {
-      final count = <LatinBar, int>{};
-      var r1 = 0, r2 = 0, r0 = 0;
+      final count = <int, Map<LatinBar, int>>{0: {}, 1: {}, 2: {}};
+      var r1 = 0, r2 = 0, r0 = 0, groove = 0, varied = 0;
       for (var seed = 0; seed < 2000; seed++) {
         final plan = latinBarPlan(33, seed);
         for (var bar = 0; bar < 32; bar++) {
-          count[plan[bar]] = (count[plan[bar]] ?? 0) + 1;
-          if (bar % 4 == 1) r1++;
-          if (bar % 4 == 2) r2++;
-          if (bar % 4 == 0 && bar >= 4) r0++;
+          final r = bar % 4;
+          if (r == 3) continue;
+          if (r == 0 && bar < 4) continue;
+          final c = count[r]!;
+          c[plan[bar]] = (c[plan[bar]] ?? 0) + 1;
+          if (r == 1) r1++;
+          if (r == 2) r2++;
+          if (r == 0) r0++;
+          groove++;
+          if (plan[bar] != LatinBar.plain) varied++;
         }
       }
-      double share(LatinBar k, int of) => (count[k] ?? 0) / of;
-      // r = 1: 60 % an event, split 35/20/30/15.
-      expect(share(LatinBar.pickup, r1), closeTo(0.60 * 0.35, 0.02));
-      expect(share(LatinBar.ghosts, r1), closeTo(0.60 * 0.20, 0.02));
-      expect(share(LatinBar.eighths, r1), closeTo(0.60 * 0.30, 0.02));
-      expect(share(LatinBar.octavePickup, r1), closeTo(0.60 * 0.15, 0.02));
-      // r = 2: 60 % a roll, 25 % 16ths on beat 3.
-      expect(share(LatinBar.roll, r2), closeTo(0.60, 0.02));
-      expect(share(LatinBar.beat3Run, r2), closeTo(0.25, 0.02));
-      // r = 0 after the first phrase: a stutter one time in 4.
-      expect(share(LatinBar.downbeatStutter, r0), closeTo(0.25, 0.02));
+      double share(int r, LatinBar k, int of) => (count[r]![k] ?? 0) / of;
+      // r = 1: 95 % an event, split 35/20/30/15.
+      expect(share(1, LatinBar.pickup, r1), closeTo(0.95 * 0.35, 0.02));
+      expect(share(1, LatinBar.ghosts, r1), closeTo(0.95 * 0.20, 0.02));
+      expect(share(1, LatinBar.eighths, r1), closeTo(0.95 * 0.30, 0.02));
+      expect(share(1, LatinBar.octavePickup, r1), closeTo(0.95 * 0.15, 0.02));
+      // r = 2: 90 % an event (a little more: a third plain bar varies),
+      // 45 % a roll, 20 % 16ths on beat 3, 25 % 8ths.
+      expect(share(2, LatinBar.plain, r2), closeTo(0.10, 0.02));
+      expect(share(2, LatinBar.roll, r2), closeTo(0.45, 0.02));
+      expect(share(2, LatinBar.beat3Run, r2), closeTo(0.20, 0.02));
+      expect(share(2, LatinBar.eighths, r2), closeTo(0.25, 0.02));
+      // r = 0 after the first phrase: a stutter 15 %, else 55 % a beat-4
+      // event (8ths 45 %, a cut 30 %, a swell 25 %): 70 % vary.
+      expect(share(0, LatinBar.downbeatStutter, r0), closeTo(0.15, 0.02));
+      expect(share(0, LatinBar.eighths, r0), closeTo(0.55 * 0.45, 0.02));
+      expect(share(0, LatinBar.cut, r0), closeTo(0.55 * 0.30, 0.02));
+      expect(share(0, LatinBar.swell, r0), closeTo(0.55 * 0.25, 0.02));
+      // The reference varies 83 % of its groove bars.
+      expect(varied / groove, inInclusiveRange(0.8, 0.9));
+      final chopCount = <LatinBar, int>{};
+      for (var seed = 0; seed < 2000; seed++) {
+        final plan = latinBarPlan(33, seed);
+        for (var bar = 3; bar < 32; bar += 4) {
+          chopCount[plan[bar]] = (chopCount[plan[bar]] ?? 0) + 1;
+        }
+      }
       // Every chop kind plays, the bar roll most and the stutter least.
       final chops = [
         for (final k in LatinBar.values)
-          if (k.isChop) count[k] ?? 0,
+          if (k.isChop) chopCount[k] ?? 0,
       ];
       expect(chops.every((c) => c > 0), isTrue);
       expect(chops.first, greaterThan(chops.last * 2));
+    });
+
+    test('never three plain bars in a row, the plain drop end counted', () {
+      for (var seed = 0; seed < 3000; seed++) {
+        final bars = 5 + seed % 31;
+        for (final endChop in [false, true]) {
+          final plan = latinBarPlan(bars, seed * 31 + 7, endChop: endChop);
+          var run = 0;
+          for (final k in plan) {
+            run = k == LatinBar.plain ? run + 1 : 0;
+            expect(run, lessThan(3), reason: 'seed $seed: $plan');
+          }
+        }
+      }
     });
 
     test('the last bar is plain, or a staccato chop before the last kick', () {
@@ -213,17 +272,21 @@ void main() {
       }
     });
 
-    test('never two staccato bars in a row before the last kick', () {
+    test('never two chop bars in a row before the last kick', () {
       var seen = 0;
       for (var seed = 0; seed < 500; seed++) {
-        // Bar 15 is a chop bar (r = 3), right before the staccato end bar.
+        // Bar 15 would be a chop bar (r = 3), right before the staccato end
+        // bar: it plays plain (one chop, not two).
         final plan = latinBarPlan(17, seed, endChop: true);
         expect(plan[16], LatinBar.staccato, reason: 'seed $seed');
-        expect(plan[15], isNot(LatinBar.staccato), reason: 'seed $seed');
-        expect(plan[15].isChop, isTrue, reason: 'seed $seed');
-        expect(plan[15], isNot(plan[11]), reason: 'seed $seed');
-        // Without the end chop it may be one.
-        if (latinBarPlan(17, seed)[15] == LatinBar.staccato) seen++;
+        expect(plan[15], LatinBar.plain, reason: 'seed $seed');
+        // The bars before it as without the end chop (bar 14 aside: it
+        // varies where it would make three plain bars with bar 15).
+        final open = latinBarPlan(17, seed);
+        expect(plan.sublist(0, 14), open.sublist(0, 14), reason: 'seed $seed');
+        // Without the end chop it stays a chop bar.
+        expect(open[15].isChop, isTrue, reason: 'seed $seed');
+        if (open[15] == LatinBar.staccato) seen++;
       }
       expect(seen, greaterThan(0));
     });
@@ -576,6 +639,46 @@ void main() {
                   12,
                   14,
                 ].map((x) => closeTo(x, 1e-6)).toList(),
+              );
+            case LatinBar.cut:
+              // Beat 4 empty: the beat-3 kick stops before it.
+              expect(steps, [0, 4, 8].map((x) => closeTo(x, 1e-6)).toList());
+              expect(
+                hs.last.t + hs.last.maxLen,
+                lessThanOrEqualTo(b.start + 12 * stepSec - kGateLead + 1e-6),
+                reason: why,
+              );
+            case LatinBar.swell:
+              expect(
+                steps,
+                [
+                  0,
+                  4,
+                  8,
+                  12,
+                  13.5,
+                  14,
+                  14.5,
+                  15,
+                  15.5,
+                ].map((x) => closeTo(x, 1e-6)).toList(),
+                reason: why,
+              );
+              // The swell: dark, from inside the kick, rising, not ducking,
+              // gone 10 ms before the 1.
+              final sw = hs.sublist(4);
+              for (var i = 0; i < sw.length; i++) {
+                expect(sw[i].skip, kSwellSkip, reason: why);
+                expect(sw[i].lp, kSwellLp, reason: why);
+                expect(sw[i].duck, 0, reason: why);
+                if (i > 0) {
+                  expect(sw[i].gain, greaterThan(sw[i - 1].gain), reason: why);
+                }
+              }
+              expect(
+                sw.last.t + sw.last.maxLen,
+                lessThanOrEqualTo(b.start + 16 * stepSec - 0.010 + 1e-6),
+                reason: why,
               );
             case LatinBar.plain:
               fail('$why: a plain bar is not listed');

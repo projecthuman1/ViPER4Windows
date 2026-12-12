@@ -1220,9 +1220,14 @@ TakeScript scriptTake(
         // so the draw keeps its slot (nothing reshuffles) but leaves the end
         // to the planner (auto plays the same as stop for these styles).
         // So does the bass cut: it is for a quiet break.
+        // The Latin group never cuts the song mid-song: its slot is the
+        // kicks-only stop (the planner's own end, or the stop where the
+        // planner chops): a full cut at a part join, or a moment before
+        // the song itself leaves the drop, sounds like a dropout.
         final playsOn = parts[si + 1].loudBreak;
         x.end = switch (k) {
           0 => DropEnd.auto,
+          1 when g == StyleGroup.latin => chops ? DropEnd.stop : DropEnd.auto,
           1 => chops ? DropEnd.stop : (playsOn ? DropEnd.auto : DropEnd.cut),
           2 => DropEnd.ring,
           _ => playsOn ? DropEnd.auto : DropEnd.bassCut,

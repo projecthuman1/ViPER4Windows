@@ -319,6 +319,22 @@ enum Percussion {
   const Percussion(this.label);
 }
 
+/// How the song ducks under each kick (see [ZaagOptions.sidechain] for how
+/// deep).
+enum Pump {
+  /// Down at the hit, back up over 0.8 of a kick beat (every style but the
+  /// ones made for [hold]).
+  quick('Quick (back up over the beat)'),
+
+  /// Held down for about 120 ms, then a long release over the rest of the
+  /// beat: the song breathes with the kicks (the Latin zaag reference
+  /// ducks about 8.6 dB at 60 ms and still 6.8 dB at 120 ms).
+  hold('Breathing (held, long release)');
+
+  final String label;
+  const Pump(this.label);
+}
+
 class ZaagOptions {
   double targetBpm;
 
@@ -406,6 +422,16 @@ class ZaagOptions {
   /// (-12..+6).
   double percDb;
 
+  /// A sine sub under each kick, on the kick's note from its attack on
+  /// (see [kickSubLayer]): slow kicks whose own sub swells in late still
+  /// hit with their low end at once, and every 16th of a roll retriggers
+  /// it. Off in every style but the ones made for it, and in settings
+  /// saved before it existed.
+  bool kickSub;
+
+  /// How the song ducks under each kick (see [Pump]).
+  Pump pump;
+
   /// [kicks] with auto resolved: slow kicks under [slowKickBpm], else zaag.
   KickKind get kickKind => kicks != KickKind.auto
       ? kicks
@@ -446,6 +472,8 @@ class ZaagOptions {
     this.stopAmount = StopAmount.auto,
     this.perc = Percussion.off,
     this.percDb = 0,
+    this.kickSub = false,
+    this.pump = Pump.quick,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
        maxBpm = maxBpm ?? targetBpm * 1.06;
 
@@ -492,6 +520,8 @@ class ZaagOptions {
     'stopAmount': stopAmount.name,
     'perc': perc.name,
     'percDb': percDb,
+    'kickSub': kickSub,
+    'pump': pump.name,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -593,6 +623,12 @@ class ZaagOptions {
       orElse: () => Percussion.off,
     ),
     percDb: ((j['percDb'] as num?)?.toDouble() ?? 0).clamp(-12, 6),
+    // Settings saved before these existed play as they did.
+    kickSub: j['kickSub'] as bool? ?? false,
+    pump: Pump.values.firstWhere(
+      (v) => v.name == j['pump'],
+      orElse: () => Pump.quick,
+    ),
   ).._readRange(j);
 
   /// The saved kick tempo range. Settings saved before ranges existed, or a
@@ -1105,6 +1141,78 @@ double kickSubRatioDb(Float32List stereo, int sr) {
   );
 }
 
+/// How late a kick's sub comes in and how gritty its top is (the centre
+/// channel, from its first sound): [subMs], when its sub (under 90 Hz, in
+/// 10 ms windows) first comes within 6 dB of its loudest (in its first
+/// 0.6 s), and [topDb], its 1-4 kHz against that sub over its first 0.3 s.
+/// The installed slow kicks: 03 F# / 04 G 5 ms and -9 to -10 dB, 10 F
+/// 180 ms and -10.5 dB, 11 F# 155 ms and +7 dB, 01 B 105 ms and -1 dB,
+/// 12 G# 110 ms and -1.6 dB.
+({double subMs, double topDb}) kickGrit(Float32List stereo, int sr) {
+  final frames = stereo.length ~/ 2;
+  var s0 = 0;
+  while (s0 < frames &&
+      stereo[2 * s0].abs() < 0.003 &&
+      stereo[2 * s0 + 1].abs() < 0.003) {
+    s0++;
+  }
+  final hop = (0.005 * sr).round(), win = (0.01 * sr).round();
+  final n = math.min(frames - s0, (0.6 * sr).round());
+  if (n < 2 * win) return (subMs: 0, topDb: -60);
+  final sub = [_Biquad.lowpass(90, 0.707, sr), _Biquad.lowpass(90, 0.707, sr)];
+  final top = [
+    _Biquad.highpass(1000, 0.707, sr),
+    _Biquad.highpass(1000, 0.707, sr),
+    _Biquad.lowpass(4000, 0.707, sr),
+    _Biquad.lowpass(4000, 0.707, sr),
+  ];
+  final ps = Float64List(n), pt = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    final m = (stereo[2 * (s0 + i)] + stereo[2 * (s0 + i) + 1]) * 0.5;
+    var a = m, b = m;
+    for (final f in sub) {
+      a = f.run(0, a);
+    }
+    for (final f in top) {
+      b = f.run(0, b);
+    }
+    ps[i] = a * a;
+    pt[i] = b * b;
+  }
+  final ws = <double>[], wt = <double>[];
+  for (var i = 0; i + win <= n; i += hop) {
+    var a = 0.0, b = 0.0;
+    for (var j = i; j < i + win; j++) {
+      a += ps[j];
+      b += pt[j];
+    }
+    ws.add(a / win + 1e-14);
+    wt.add(b / win + 1e-14);
+  }
+  final peak = ws.reduce(math.max);
+  final at = ws.indexWhere((v) => v >= peak / 3.981); // -6 dB
+  final early = math.min(ws.length, (0.3 * sr / hop).round());
+  var a = 0.0, b = 0.0;
+  for (var i = 0; i < early; i++) {
+    a += ws[i];
+    b += wt[i];
+  }
+  return (subMs: at * hop * 1000 / sr, topDb: 10 * math.log(b / a) / math.ln10);
+}
+
+/// Whether a kick sounds gritty and late under the Latin zaag style
+/// ([ZaagOptions.kickSub]): its top ([kickGrit]) plus 3 dB for every
+/// 100 ms its sub comes in late above -2 dB. Of the installed slow kicks
+/// 01 B (+2.4), 05 G# (+2.9), 06 F (+3.6), 11 F# (+11.7) and 12 G# (+1.7)
+/// are; 02 A# (-5.2), 03 F# (-9.8), 04 G (-8.6) and 10 F (-5.1) are not.
+bool kickGritty(Float32List stereo, int sr) {
+  final g = kickGrit(stereo, sr);
+  return g.topDb + 0.03 * g.subMs > kGritMaxDb;
+}
+
+/// See [kickGritty].
+const kGritMaxDb = -2.0;
+
 /// Whether a kick's tonal top rubs against the note it plays, on every
 /// chord: within 12 dB of its body and a semitone, tritone or major 7th
 /// above the tail (the intervals [planKicks] keeps build kicks off).
@@ -1242,6 +1350,204 @@ Float32List _removeDc(Float32List stereo, int start) {
   return out;
 }
 
+/// The frequency (Hz) of a kick's ringing tail, 30-250 Hz, between 0.12
+/// and 0.45 s (less for a short one): the shortest period its low end
+/// (under 300 Hz, at a quarter of the rate) repeats at (YIN, threshold
+/// 0.2), so a strong second harmonic never reads as the note. Null when it
+/// doesn't ring there (a clap, a too short sound).
+double? kickTailHz(Float32List stereo, int sr) {
+  const dec = 4;
+  final frames = stereo.length ~/ 2;
+  final a = math.min((0.12 * sr).round(), frames ~/ 4);
+  final b = math.min((0.45 * sr).round(), frames);
+  if (b - a < (0.08 * sr).round()) return null;
+  final lp = [_Biquad.lowpass(300, 0.707, sr), _Biquad.lowpass(300, 0.707, sr)];
+  final x = <double>[];
+  for (var i = 0; i < b; i++) {
+    var v = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
+    for (final f in lp) {
+      v = f.run(0, v);
+    }
+    if (i >= a && (i - a) % dec == 0) x.add(v);
+  }
+  final r = sr / dec;
+  final lo = (r / 250).floor(), hi = (r / 30).ceil();
+  final w = x.length - hi - 1;
+  if (w < (0.04 * r).round()) return null;
+  final d = Float64List(hi + 2);
+  for (var tau = 1; tau <= hi + 1; tau++) {
+    var s = 0.0;
+    for (var i = 0; i < w; i++) {
+      final e = x[i] - x[i + tau];
+      s += e * e;
+    }
+    d[tau] = s;
+  }
+  // Cumulative mean normalised difference; the first dip under 0.2, at
+  // its bottom.
+  var run = 0.0;
+  final dn = Float64List(hi + 2);
+  for (var tau = 1; tau <= hi + 1; tau++) {
+    run += d[tau];
+    dn[tau] = run > 0 ? d[tau] * tau / run : 1;
+  }
+  for (var tau = math.max(2, lo); tau <= hi; tau++) {
+    if (dn[tau] < 0.2) {
+      while (tau < hi && dn[tau + 1] < dn[tau]) {
+        tau++;
+      }
+      // Parabolic interpolation of the dip.
+      final y0 = dn[tau - 1], y1 = dn[tau], y2 = dn[tau + 1];
+      final den = y0 - 2 * y1 + y2;
+      final t = den > 0 ? tau + 0.5 * (y0 - y2) / den : tau.toDouble();
+      return r / t;
+    }
+  }
+  return null;
+}
+
+/// [stereo] (a prepared kick, see [prepareKick]) with a sine sub from its
+/// attack on ([ZaagOptions.kickSub]). Slow kicks often swell their sub in
+/// late: the hit is a mid "click" for 100-200 ms (an 8th note) and a 16th
+/// roll never reaches the sub at all. The reference's kick is a near pure
+/// sine at full level within about 17 ms.
+///
+/// The kick's own low end (under 1.5 times its tail note, zero phase) is
+/// followed to the first cycle that rings within 1.5 dB of its loudest
+/// ([t_x], an upward zero crossing). Before it, that low end is replaced
+/// by a sine at the level of that cycle: from about 1.6 times the note,
+/// falling onto it in 10-20 ms (the reference's attack: one cycle near
+/// 70 Hz, then the note), timed so it lands in phase with the kick's own
+/// cycle at [t_x] and starts on a zero crossing (no click). Over that
+/// cycle it crossfades into the kick's own low end, which plays on as it
+/// is (its pitch, its fall, its gate). The kick's top (its click and body)
+/// is left as it is. A kick whose low end is full from the start, or that
+/// has no ringing tail, comes back as it is.
+Float32List kickSubLayer(Float32List stereo, int sr) {
+  final frames = stereo.length ~/ 2;
+  final f0 = kickTailHz(stereo, sr);
+  if (f0 == null) return stereo;
+  // The low end, zero phase (forward and back through a 4th-order
+  // low-pass): taking it off leaves the rest of the kick in place.
+  final fc = (1.5 * f0).clamp(55.0, 260.0);
+  final lp = Float64List(frames);
+  for (var i = 0; i < frames; i++) {
+    lp[i] = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
+  }
+  for (var pass = 0; pass < 2; pass++) {
+    final fs = [_Biquad.lowpass(fc, 0.707, sr), _Biquad.lowpass(fc, 0.707, sr)];
+    for (var n = 0; n < frames; n++) {
+      final i = pass == 0 ? n : frames - 1 - n;
+      var v = lp[i];
+      for (final f in fs) {
+        v = f.run(0, v);
+      }
+      lp[i] = v;
+    }
+  }
+  // Its cycles: upward zero crossings, and each cycle's peak.
+  final period = sr / f0;
+  final zs = <double>[];
+  for (var i = 1; i < frames; i++) {
+    if (lp[i - 1] < 0 && lp[i] >= 0) {
+      zs.add(i - lp[i] / (lp[i] - lp[i - 1]));
+    }
+  }
+  final cyc = <({double z, double p, double amp})>[];
+  for (var k = 0; k + 1 < zs.length; k++) {
+    final p = zs[k + 1] - zs[k];
+    if (p < 0.6 * period || p > 1.6 * period) continue;
+    var amp = 0.0;
+    for (var i = zs[k].ceil(); i < zs[k + 1] && i < frames; i++) {
+      amp = math.max(amp, lp[i].abs());
+    }
+    cyc.add((z: zs[k], p: p, amp: amp));
+  }
+  final early = [
+    for (final c in cyc)
+      if (c.z < 0.5 * sr) c,
+  ];
+  if (early.isEmpty) return stereo;
+  final full = early.map((c) => c.amp).reduce(math.max);
+  final x = early.firstWhere((c) => c.amp >= full * 0.84); // -1.5 dB
+  // Full from the start (within a cycle and a bit): nothing to fill.
+  if (x.z < 1.2 * period) return stereo;
+  final tx = x.z / sr;
+  final fx = sr / x.p;
+  // The fall onto the note: f(t) = fx (1 + b e^(-t / tau)). Its phase over
+  // [0, tx] must come to a whole number of half cycles, so the sine starts
+  // on a zero crossing and meets the kick's cycle at tx rising through 0:
+  // a whole number of cycles when the kick's own low end starts upward, a
+  // half more when it starts downward, so the sine pushes the same way as
+  // the attack it replaces (the other way, the two cancel in the first
+  // 20 ms). The shape closest to b 0.6, tau 10 ms that does it.
+  var lobe = 0.0;
+  for (var i = 0; i < math.min(frames, (0.25 * period).round()); i++) {
+    lobe += lp[i];
+  }
+  final half = lobe < 0 ? 0.5 : 0.0;
+  var best = (b: 0.6, tau: 0.01, cost: double.infinity);
+  for (var b = 0.3; b <= 1.2 + 1e-9; b += 0.02) {
+    for (var tau = 0.004; tau <= 0.025 + 1e-9; tau += 0.0005) {
+      final cycles = fx * (tx + b * tau * (1 - math.exp(-tx / tau))) - half;
+      final miss = (cycles - cycles.round()).abs();
+      final cost = miss * 100 + (b - 0.6).abs() * 0.5 + (tau - 0.01).abs() * 20;
+      if (cost < best.cost) best = (b: b, tau: tau, cost: cost);
+    }
+  }
+  final b = best.b, tau = best.tau;
+  // The sine's level: the kick's own low end at [tx] counts its second
+  // harmonic too (an octave up, still sub), which a lone sine lacks: the
+  // sine gets the power of both (up to 3 dB more than the fundamental's).
+  final band = [
+    _Biquad.lowpass(2.5 * f0, 0.707, sr),
+    _Biquad.lowpass(2.5 * f0, 0.707, sr),
+  ];
+  final w0 = x.z.round(), w1 = math.min(frames, (x.z + 3 * x.p).round());
+  var eBand = 0.0, eFund = 0.0;
+  for (var i = 0; i < w1; i++) {
+    var v = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
+    for (final f in band) {
+      v = f.run(0, v);
+    }
+    if (i >= w0) {
+      eBand += v * v;
+      eFund += lp[i] * lp[i];
+    }
+  }
+  final level = eFund > 0
+      ? x.amp * math.sqrt(eBand / eFund).clamp(1.0, math.sqrt2)
+      : x.amp;
+  final total = fx * (tx + b * tau * (1 - math.exp(-tx / tau)));
+  // The sine's phase in cycles: 0 at tx (where the kick's cycle starts).
+  double phaseAt(double t) =>
+      fx * (t + b * tau * (1 - math.exp(-t / tau))) - total;
+  final fadeIn = math.max(1, (0.001 * sr).round());
+  final xEnd = math.min(frames.toDouble(), x.z + x.p);
+  final next = cyc.indexOf(x) + 1 < cyc.length ? cyc[cyc.indexOf(x) + 1] : x;
+  final out = Float32List.fromList(stereo);
+  for (var i = 0; i < xEnd.ceil() && i < frames; i++) {
+    double sine;
+    double keep; // how much of the kick's own low end stays
+    if (i < x.z) {
+      final t = i / sr;
+      sine = level * math.sin(2 * math.pi * phaseAt(t));
+      if (i < fadeIn) sine *= 0.5 - 0.5 * math.cos(math.pi * i / fadeIn);
+      keep = 0;
+    } else {
+      // The kick's own cycle, in phase: crossfade into it.
+      final u = (i - x.z) / x.p;
+      final amp = level + (next.amp - level) * u;
+      sine = amp * math.sin(2 * math.pi * u);
+      keep = 0.5 - 0.5 * math.cos(math.pi * u);
+    }
+    final d = (sine - lp[i]) * (1 - keep);
+    out[2 * i] += d;
+    out[2 * i + 1] += d;
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- plan
 
 /// The fade at the end of a kick hit where the next one chokes it,
@@ -1262,6 +1568,15 @@ const kHardGateFade = 0.008;
 
 /// The closest two kicks of the Latin chops program ever are, seconds.
 const kMinKickGap = 0.050;
+
+/// The held duck ([Pump.hold]): the song stays all the way down for this
+/// much of a kick beat (82 ms at 110 BPM)...
+const kHoldDuck = 0.15;
+
+/// ...then comes back up in a straight line until this much of it. At
+/// 110 BPM and 65 % ducking that is -9.1 dB at 60 ms, -7.8 dB at 120 ms and
+/// -2.4 dB at 350 ms (the reference: -8.6, -6.8 and about -3).
+const kHoldRelease = 0.95;
 
 class KickHit {
   final double t; // seconds
@@ -1529,10 +1844,18 @@ class ZaagPlan {
   final List<double> throughDrops;
 
   /// Spans inside kick parts where the song keeps its own bass (no
-  /// high-pass under the kicks there): the chop break's staccato bars, and
-  /// the end of a bass-cut drop end, where the bass comes back before the
-  /// break. Not in the golden plan key while empty.
+  /// high-pass under the kicks there): the end of a bass-cut drop end,
+  /// where the bass comes back before the break. Not in the golden plan key while empty.
   final List<Section> ownBass;
+
+  /// Where the kicks get a sine sub under them ([ZaagOptions.kickSub]):
+  /// the kicks of the parts whose style has it, by time (see
+  /// [kickSubLayer]). Not in the golden plan key while empty.
+  final List<Section> subSpans;
+
+  /// Where the song ducks with the held shape ([Pump.hold]), by kick time,
+  /// as [subSpans].
+  final List<Section> holdSpans;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -1574,6 +1897,8 @@ class ZaagPlan {
 
     this.throughDrops = const [],
     this.ownBass = const [],
+    this.subSpans = const [],
+    this.holdSpans = const [],
   });
 }
 
@@ -2436,10 +2761,18 @@ enum LatinBar {
   staccato,
 
   /// Chop: beats 1-3, gated 32nds on steps 10-11.5, 8ths on beat 4.
-  stutter;
+  stutter,
+
+  /// r = 0: beat 4 cut (the beat-3 kick stops on it, the snare comes up).
+  cut,
+
+  /// r = 0: the beat-4 kick cut after about a 16th and a half, then a low
+  /// swell into the 1: the kick's settled tone, dark, on 32nds from step
+  /// 13.5, rising -16 to -5 dB, stopping 10 ms before the downbeat.
+  swell;
 
   /// Whether this is a chop bar (the 4th bar of each phrase).
-  bool get isChop => index >= LatinBar.barRoll.index;
+  bool get isChop => const {barRoll, halfBar, staccato, stutter}.contains(this);
 }
 
 /// The dice of a Latin chops part (see [latinBarPlan]), seeded like its
@@ -2451,22 +2784,27 @@ int latinSeed(int base, int block, int reroll) =>
 /// The Latin chops program ([Fills.phrase]) for a kick part of [bars] song
 /// bars, from the part's dice [seed] (see [latinSeed]). The part runs in
 /// 4-bar phrases, r = bar % 4 counted from its first bar (the reference
-/// chops the 4th bar of every phrase and varies beat 4 in most others):
-/// - r = 0: plain; from the part's second phrase on, one in 4 opens with a
-///   downbeat stutter;
-/// - r = 1: 60 % a beat-4 event: a pickup (35 %), ghost 16ths (20 %),
+/// chops the 4th bar of every phrase and varies beat 4 in 83 % of the
+/// others):
+/// - r = 0: from the part's second phrase on, 15 % open with a downbeat
+///   stutter; else 55 % a beat-4 event: 8ths (45 %), beat 4 cut (30 %) or
+///   a low swell into the next bar (25 %);
+/// - r = 1: 95 % a beat-4 event: a pickup (35 %), ghost 16ths (20 %),
 ///   8ths (30 %) or an octave pickup (15 %);
-/// - r = 2: 60 % a full-level 16th roll on beat 4, 25 % 16ths on beat 3
-///   into 8ths;
+/// - r = 2: 45 % a full-level 16th roll on beat 4, 20 % 16ths on beat 3
+///   into 8ths, 25 % 8ths on beat 4;
 /// - r = 3: always a chop bar: a bar roll (40 %), half a bar (30 %),
 ///   staccato (20 %) or a 32nd stutter (10 %), never the kind of the part's
 ///   chop before.
 ///
-/// The part's last bar is the drop's end: plain, or with [endChop] (the
-/// song ends on one last kick right after it) a staccato chop (a chop bar
-/// right before it is then never a staccato one). [skip]:
-/// bars that keep their own kicks (half-time bars, a stop); every bar
-/// draws its dice all the same, so a skipped bar never moves later ones.
+/// Never three plain bars in a row (a bar that would be the third varies
+/// all the same, as does one that would make the plain drop end the
+/// third). The part's last bar is the drop's end: plain, or with [endChop]
+/// (the song ends on one last kick right after it) a staccato chop; a chop
+/// bar right before that one plays plain instead (two chop bars in a row
+/// would chop twice). [skip]: bars that keep their own kicks (half-time
+/// bars, a stop); every bar draws its dice all the same, so a skipped bar
+/// never moves later ones.
 List<LatinBar> latinBarPlan(
   int bars,
   int seed, {
@@ -2497,7 +2835,31 @@ List<LatinBar> latinBarPlan(
     LatinBar.stutter,
   ];
   const chopW = [40.0, 30.0, 20.0, 10.0];
+  // The beat-4 events per r (0-2), drawn by [y].
+  LatinBar event(int r, double y) => switch (r) {
+    0 => pick(
+      const [LatinBar.eighths, LatinBar.cut, LatinBar.swell],
+      const [45, 30, 25],
+      y,
+    ),
+    1 => pick(
+      const [
+        LatinBar.pickup,
+        LatinBar.ghosts,
+        LatinBar.eighths,
+        LatinBar.octavePickup,
+      ],
+      const [35, 20, 30, 15],
+      y,
+    ),
+    _ => pick(
+      const [LatinBar.roll, LatinBar.beat3Run, LatinBar.eighths],
+      const [45, 20, 25],
+      y,
+    ),
+  };
   LatinBar? lastChop;
+  var plainRun = 0; // plain groove bars right before this one
   final out = <LatinBar>[];
   for (var bar = 0; bar < bars; bar++) {
     // Two draws per bar, always.
@@ -2506,46 +2868,47 @@ List<LatinBar> latinBarPlan(
       out.add(endChop ? LatinBar.staccato : LatinBar.plain);
       continue;
     }
-    if (skip?.call(bar) ?? false) {
-      out.add(LatinBar.plain);
-      continue;
+    final r = bar % 4;
+    LatinBar kind;
+    if (r == 3) {
+      // A chop bar never plays the part's chop before; right before the
+      // staccato end bar it plays plain.
+      if (endChop && bar == bars - 2) {
+        kind = LatinBar.plain;
+      } else {
+        kind = lastChop = pick(
+          [
+            for (final k in chops)
+              if (k != lastChop) k,
+          ],
+          [
+            for (var i = 0; i < chops.length; i++)
+              if (chops[i] != lastChop) chopW[i],
+          ],
+          y,
+        );
+      }
+    } else {
+      kind = switch (r) {
+        0 when bar >= 4 && x < 0.15 => LatinBar.downbeatStutter,
+        0 => x < (bar >= 4 ? 0.7 : 0.55) ? event(0, y) : LatinBar.plain,
+        1 => x < 0.95 ? event(1, y) : LatinBar.plain,
+        _ => x < 0.9 ? event(2, y) : LatinBar.plain,
+      };
+      // Never a third plain bar in a row (a plain bar coming next counts:
+      // the plain drop end, or the chop bar before a staccato end).
+      final plainEnd =
+          (!endChop && bar == bars - 2) ||
+          (endChop && bar == bars - 3 && (bar + 1) % 4 == 3);
+      if (kind == LatinBar.plain &&
+          (plainRun >= 2 || (plainEnd && plainRun >= 1))) {
+        kind = event(r, y);
+      }
     }
-    // A chop bar never plays the part's chop before, nor a staccato right
-    // before the staccato end bar.
-    final ban = {?lastChop, if (endChop && bar == bars - 2) LatinBar.staccato};
-    out.add(switch (bar % 4) {
-      0 => bar >= 4 && x < 0.25 ? LatinBar.downbeatStutter : LatinBar.plain,
-      1 =>
-        x < 0.6
-            ? pick(
-                const [
-                  LatinBar.pickup,
-                  LatinBar.ghosts,
-                  LatinBar.eighths,
-                  LatinBar.octavePickup,
-                ],
-                const [35, 20, 30, 15],
-                y,
-              )
-            : LatinBar.plain,
-      2 =>
-        x < 0.6
-            ? LatinBar.roll
-            : x < 0.85
-            ? LatinBar.beat3Run
-            : LatinBar.plain,
-      _ => lastChop = pick(
-        [
-          for (final k in chops)
-            if (!ban.contains(k)) k,
-        ],
-        [
-          for (var i = 0; i < chops.length; i++)
-            if (!ban.contains(chops[i])) chopW[i],
-        ],
-        y,
-      ),
-    });
+    plainRun = kind == LatinBar.plain ? plainRun + 1 : 0;
+    // A skipped bar plays its own kicks; the run goes on as drawn, so it
+    // moves no other bar.
+    out.add((skip?.call(bar) ?? false) ? LatinBar.plain : kind);
   }
   return out;
 }
@@ -2582,6 +2945,10 @@ class LatinKicks {
 
   /// Kick-free spans [from, to) of the bar, the song playing on.
   final List<(double, double)> free;
+
+  /// The swell's kicks ([LatinBar.swell]): the kick's settled tone (from
+  /// [kSwellSkip] into it), low-passed at [kSwellLp], not ducking.
+  final Set<double> swell;
   const LatinKicks(
     this.pos, {
     this.gain = const {},
@@ -2590,8 +2957,16 @@ class LatinKicks {
     this.gateTo = const {},
     this.hard = const {},
     this.free = const [],
+    this.swell = const {},
   });
 }
+
+/// Where a swell kick ([LatinBar.swell]) starts into the kick, seconds:
+/// past its click, on its settled tone...
+const kSwellSkip = 0.06;
+
+/// ...low-passed here, Hz (the reference's swell: about 135 Hz and sub).
+const kSwellLp = 160.0;
 
 /// Bar [kind] of the Latin chops program over [base], the song bar's own
 /// groove (fractions of the bar), in [kickBars] kick bars per song bar (1,
@@ -2632,6 +3007,7 @@ LatinKicks latinBarKicks(
   final hard = <double>{};
   final up = <double>{};
   final free = <(double, double)>[];
+  final swell = <double>{};
   void add(num s, {double g = 1, double? gateSec, bool isHard = false}) {
     final p = at(s);
     gain[p] = g;
@@ -2715,6 +3091,27 @@ LatinKicks latinBarKicks(
       }
       add(12);
       add(14);
+    case LatinBar.cut:
+      // Beat 4 empty: the beat-3 kick stops on it.
+      keep = before(12);
+      hole(12, 16);
+    case LatinBar.swell:
+      // A short beat 4, then the swell on 32nds into the 1 (the last one
+      // stops 10 ms before it, hard).
+      keep = before(12);
+      add(12, gateSec: 1.4 * stepSec);
+      const db = [-16.0, -13.0, -10.0, -7.0, -5.0];
+      for (var i = 0; i < db.length; i++) {
+        final s = 13.5 + 0.5 * i;
+        final last = i == db.length - 1;
+        add(
+          s,
+          g: math.pow(10, db[i] / 20).toDouble(),
+          gateSec: last ? math.max(0.02, 0.5 * stepSec - 0.010) : null,
+          isHard: last,
+        );
+        swell.add(at(s));
+      }
   }
   return LatinKicks(
     {...keep, ...gain.keys}.toList()..sort(),
@@ -2723,6 +3120,7 @@ LatinKicks latinBarKicks(
     gate: gate,
     gateTo: gateTo,
     hard: hard,
+    swell: swell,
     free: [
       for (final f in free)
         if (f.$2 > f.$1 + 1e-9) f,
@@ -4483,15 +4881,17 @@ ZaagPlan planKicks(
     final breakdown = !rolling && bd >= 0 && bd + 4 <= partBars;
     bool inBreakdown(int bar) => breakdown && bar >= bd && bar < bd + 4;
     // On the Latin chops program the breakdown is a chop break instead:
-    // two bars of staccato kicks over the whole song (its own bass and
-    // groove between the short kicks), a bar of quiet 16ths, a bar with a
+    // two bars of staccato kicks over the song (high-passed as under any
+    // kicks, so only the song's groove plays between the short kicks and
+    // they chop), a bar of quiet 16ths, a bar with a
     // kick on the 1 and nothing under 300 Hz (see [chopBar]).
     final latin = o.fills == Fills.phrase;
     final chopBreak = breakdown && latin;
     if (breakdown) {
       final s0 = beatTime(b0 + 4.0 * bd), s1 = beatTime(b0 + 4.0 * bd + 16);
       if (chopBreak) {
-        ownBass.add(Section(s0, beatTime(b0 + 4.0 * bd + 8)));
+        // (The song stays high-passed under the staccato bars: with its own
+        // bass and kick between the short kicks, they lost their chop.)
         cutBass(b0 + 4.0 * bd + 12.25, b0 + 4.0 * bd + 16, kCutBarHz);
       } else {
         // The song muffled under it.
@@ -4903,6 +5303,8 @@ ZaagPlan planKicks(
         }
         // The program's ghost 16ths barely move the song.
         final ghost = lk != null && (lk.gain[p] ?? 1) < 0.5;
+        // A swell's kicks: the kick's dark, settled tone, not ducking.
+        final swelling = lk != null && lk.swell.contains(p);
         final gateTo = lk?.gateTo[p];
         final hit = KickHit(
           t,
@@ -4917,7 +5319,11 @@ ZaagPlan planKicks(
               level *
               (fake ? 0.8 : 1.0),
           0,
-          (ghost ? 0.25 : 1.0) *
+          (swelling
+                  ? 0.0
+                  : ghost
+                  ? 0.25
+                  : 1.0) *
               (!rolling
                   ? (offCell ? o.sidechain * 0.8 : o.sidechain)
                   : (between ? 0 : o.sidechain * 0.6)),
@@ -4925,12 +5331,18 @@ ZaagPlan planKicks(
           step: chord,
           rise: rise,
           hp: fake ? 180 : 0,
-          lp: between
+          lp: swelling
+              ? kSwellLp
+              : between
               ? (o.tone.lowPassHz > 0
                     ? math.min(o.tone.lowPassHz, rollLp)
                     : rollLp)
               : o.tone.lowPassHz,
-          skip: between ? rollSkip : 0,
+          skip: swelling
+              ? kSwellSkip
+              : between
+              ? rollSkip
+              : 0,
           // Every kick of a Latin chops part is gated (see [KickHit.gate]):
           // its own gate, else as long as any kick may ring. A rolling
           // line's own 16ths keep their legato choke (right at the next
@@ -5138,15 +5550,25 @@ ZaagPlan planKicks(
             j < n &&
             (blockStart(j) - sec.end).abs() < 0.05 &&
             blockDb[j] - blockDb[j - 1] >= 3;
+        // A Latin chops part never cuts the song where the next drop
+        // follows right on or the song stays at drop level after it (that
+        // is a dropout); only a cut the editor or the script asks for,
+        // into a quieter song, does.
+        final nextDrop =
+            si + 1 < sections.length &&
+            sections[si + 1].start - sec.end < barSec + 0.05;
+        final staysUp = j >= 1 && j < n && blockDb[j] > blockDb[j - 1] - 3;
         addPause(
           Pause(
             beatTime(beatIndex(sec.end) - kickBeats(stopBeats.toDouble(), kS)),
             sec.end,
-            cutMusic: switch (ps.end) {
-              DropEnd.cut => true,
-              DropEnd.stop => lifts,
-              _ => chops || lifts,
-            },
+            cutMusic: latin
+                ? ps.end == DropEnd.cut && !nextDrop && !staysUp
+                : switch (ps.end) {
+                    DropEnd.cut => true,
+                    DropEnd.stop => lifts,
+                    _ => chops || lifts,
+                  },
           ),
         );
       }
@@ -5359,6 +5781,17 @@ ZaagPlan planKicks(
           keyRoot: a.key.root,
           randomized: dice.on,
         );
+  // The kicks of the parts whose style asks for them: from a part's first
+  // kick (its build or tease) to the next part's first one (the last part
+  // to the end, its last kick included).
+  List<Section> partSpans(bool Function(ZaagOptions o) wants) => [
+    for (var si = 0; si < sections.length; si++)
+      if (wants(runs[si].o))
+        Section(
+          partFrom[si] - 1e-3,
+          si + 1 < sections.length ? partFrom[si + 1] - 1e-3 : double.infinity,
+        ),
+  ];
   return ZaagPlan(
     hits,
     sections,
@@ -5402,6 +5835,8 @@ ZaagPlan planKicks(
 
     throughDrops: throughDrops,
     ownBass: ownBass,
+    subSpans: partSpans((x) => x.kickSub),
+    holdSpans: partSpans((x) => x.pump == Pump.hold),
     // Each kick rings until the next one, so a part's sound lasts from its
     // first kick to the next part's.
     partKickDb: [
@@ -5466,6 +5901,20 @@ class _Biquad {
     b0 = (1 - c) / 2 / a0;
     b1 = (1 - c) / a0;
     b2 = (1 - c) / 2 / a0;
+    a1 = -2 * c / a0;
+    a2 = (1 - alpha) / a0;
+  }
+
+  /// Band-pass (RBJ cookbook), 0 dB at [f]: the signal minus this is a
+  /// notch at [f] of the same width.
+  _Biquad.bandpass(double f, double q, int sr) {
+    final w = 2 * math.pi * math.min(f, 0.45 * sr) / sr;
+    final alpha = math.sin(w) / (2 * q);
+    final c = math.cos(w);
+    final a0 = 1 + alpha;
+    b0 = alpha / a0;
+    b1 = 0;
+    b2 = -alpha / a0;
     a1 = -2 * c / a0;
     a2 = (1 - alpha) / a0;
   }
@@ -6230,6 +6679,44 @@ const _kickRef = 7.0;
 /// the regular uptempo / zaag kicks.
 const slowKickBpm = 140.0;
 
+/// [x] (interleaved stereo) with a presence boost around 1.9 kHz: plus [k]
+/// times its band-pass there (1.2-3 kHz wide), 20·log10(1 + [k]) dB at
+/// 1.9 kHz.
+Float32List snareBright(Float32List x, double k, int sr) {
+  final out = Float32List.fromList(x);
+  if (k <= 0) return out;
+  for (var c = 0; c < 2; c++) {
+    final bp = _Biquad.bandpass(1900, 0.7, sr);
+    for (var i = c; i < x.length; i += 2) {
+      out[i] += k * bp.run(0, x[i]);
+    }
+  }
+  return out;
+}
+
+/// [snareBright] on [track] (interleaved stereo, in place) from [start] to
+/// [end] s and the half second after (the last hits' ring), eased in and
+/// out over 10 ms.
+void brightenSpan(
+  Float32List track,
+  int sr,
+  double start,
+  double end,
+  double k,
+) {
+  final frames = track.length ~/ 2;
+  final a = (start * sr).round().clamp(0, frames);
+  final b = ((end + 0.5) * sr).round().clamp(0, frames);
+  final ease = math.max(1, (0.01 * sr).round());
+  for (var c = 0; c < 2; c++) {
+    final bp = _Biquad.bandpass(1900, 0.7, sr);
+    for (var i = a; i < b; i++) {
+      final w = math.min(1.0, math.min(i - a, b - 1 - i) / ease);
+      track[2 * i + c] += w * k * bp.run(0, track[2 * i + c]);
+    }
+  }
+}
+
 /// Mixes the kicks into [music] (interleaved stereo at [sr]), in place.
 ///
 /// [adaptiveMix] (on in the app) fits the mix to the song: the high-pass
@@ -6257,6 +6744,12 @@ RenderStats renderZaag(
   final percOn = percFor != null && plan.perc.isNotEmpty;
   final dembowRatio = percOn ? songDembowRatio(music, sr, plan.percBars) : 0.0;
   final songDembow = dembowRatio > kSongDembowRatio;
+  // A lead-in snare plays only where the song is near the level of the
+  // drop it leads into (see [audibleLeadIns]; read before anything changes
+  // the song).
+  final percHits = percOn
+      ? audibleLeadIns(plan.perc, plan.kickSections, music, sr, plan.barSec)
+      : plan.perc;
   // The music's mute, gate, level ramps and duck per frame, for the
   // percussion (it sits in the music: silent where the music is, quiet with
   // a quiet intro, ducked like its top end).
@@ -6388,6 +6881,15 @@ RenderStats renderZaag(
   const pre = 0.003; // duck starts just before the kick
   var hi = 0;
   final hits = plan.hits;
+  // The held shape ([Pump.hold], [ZaagPlan.holdSpans]): all the way down
+  // for [kHoldDuck] of a kick beat, then back up in a straight line until
+  // [kHoldRelease] of it.
+  final held = [
+    for (final h in hits)
+      plan.holdSpans.any((s) => h.t >= s.start && h.t < s.end),
+  ];
+  final holdEnd = plan.kickBeat * kHoldDuck;
+  final holdRelease = plan.kickBeat * kHoldRelease;
   // The last hit that ducks (rolling 16ths between the beats don't): its
   // release keeps running under the hits after it.
   var lastDuck = hits.isNotEmpty && hits[0].duck > 0 ? 0 : -1;
@@ -6411,6 +6913,14 @@ RenderStats renderZaag(
         continue;
       } else if (d < 0) {
         env = (d + pre) / pre;
+      } else if (held[k]) {
+        if (d < holdEnd) {
+          env = 1;
+        } else if (d < holdRelease) {
+          env = 1 - (d - holdEnd) / (holdRelease - holdEnd);
+        } else {
+          continue;
+        }
       } else if (d < release) {
         final x = 1 - d / release;
         env = x * x;
@@ -6698,6 +7208,27 @@ RenderStats renderZaag(
       ? 0
       : hits.map((h) => h.bank).reduce(math.max) + 1;
   final bankTrimDb = List<double>.filled(bankCount, 0);
+  // The sine sub under the kicks of the parts that ask for it
+  // ([ZaagPlan.subSpans], see [kickSubLayer]): one layered copy per
+  // prepared kick (by identity), measured and played as it sounds.
+  final layered = Map<Float32List, Float32List>.identity();
+  bool subUnder(double t) =>
+      plan.subSpans.any((s) => t >= s.start && t < s.end);
+  Float32List kickOf(KickHit h, {bool? sub}) {
+    final k = kickFor(h);
+    if (!(sub ?? subUnder(h.t))) return k;
+    return layered.putIfAbsent(k, () => kickSubLayer(k, sr));
+  }
+
+  // A bank plays with the sine sub where its measured hits do.
+  final bankSub = List<bool>.filled(bankCount, false);
+  if (plan.subSpans.isNotEmpty) {
+    for (final h in probeHits) {
+      if (h.bank >= 0 && h.bank < bankCount && subUnder(h.t)) {
+        bankSub[h.bank] = true;
+      }
+    }
+  }
   // A bank's pool: 0 = the main style's, then one per other kick kind.
   int poolOf(int b) => plan.poolStarts.where((s) => s <= b).length;
   final poolCount = plan.poolStarts.length + 1;
@@ -6744,8 +7275,9 @@ RenderStats renderZaag(
 
     double sub(int b) {
       final p = poolOf(b);
-      final k = kickFor(
+      final k = kickOf(
         KickHit(0, 1, subWindows[p], 1, bank: b, step: noteOf(p)),
+        sub: bankSub[b],
       );
       return _spansDb(
         k,
@@ -6774,7 +7306,7 @@ RenderStats renderZaag(
   // same buffer is shelved once).
   final shelved = <int, Map<Float32List, Float32List>>{};
   Float32List playedKick(KickHit h) {
-    final k = kickFor(h);
+    final k = kickOf(h);
     if (h.bank < 0 || h.bank >= bankCount || bankTrimDb[h.bank] <= 0) {
       return k;
     }
@@ -7022,13 +7554,6 @@ RenderStats renderZaag(
   //     [ZaagOptions.percDb]), silent and ducked with the music.
   Float32List? percTrack;
   if (percFor != null && percEnv != null) {
-    final track = buildPercTrack(
-      plan.perc,
-      percFor,
-      frames,
-      sr,
-      snareDb: songDembow ? kSongDembowCutDb : 0,
-    );
     // A plain snare hit (the plan's own, tuned; a plan whose snares all
     // sit on kicks, like the dembow kick pattern's, still sets the level
     // by a snare, so its fills keep their place under the kicks).
@@ -7036,8 +7561,109 @@ RenderStats renderZaag(
       (h) => h.voice == PercVoice.snare,
       orElse: () => const PercHit(0, 1, PercVoice.snare),
     );
-    final snare60 = percHitDb(percFor(snare), sr);
+    final snareSound = percFor(snare);
+    final snare60 = percHitDb(snareSound, sr);
     final pg = math.pow(10, (kick60 - 15 + o.percDb - snare60) / 20).toDouble();
+    // Each drop's snare stands out of what plays around it: the song and
+    // the kicks at 1.2-3 kHz on the snare's steps can mask a snare at the
+    // kick rule (a bright song, a kick with a gritty top; the song is
+    // often 5-9 dB over it there). It goes up toward [kSnareOverBed] over
+    // them there, by at most [kSnareLiftMaxDb] (see [snareLiftDb]), its
+    // peaks at most [kSnarePeakOverKickDb] over the kicks'; the rest, it
+    // gets as a presence boost in that band. Not over a song with its own
+    // dembow snare (that one is meant to lead).
+    var heard = percHits;
+    final bright = <Section, double>{};
+    if (!songDembow) {
+      final settle = (0.02 * sr).round();
+      // Over a whole 16th from each hit (the snare and its ring against
+      // what else sounds in that step).
+      final win = (plan.barSec / 16 * sr).round();
+      List<_Biquad> snareBand() => _band(1200, 3000, sr);
+      final snareBandDb =
+          _spansDb(snareSound, [(0, win)], snareBand, mid: true) + db(pg);
+      var snarePeak = 0.0, kickPeak = 0.0;
+      for (final v in snareSound) {
+        snarePeak = math.max(snarePeak, v.abs() * pg);
+      }
+      for (final v in kickTrack) {
+        kickPeak = math.max(kickPeak, v.abs() * kickGain);
+      }
+      final peakRoom = snarePeak > 0 && kickPeak > 0
+          ? db(kickPeak / snarePeak) + kSnarePeakOverKickDb
+          : 0.0;
+      final lift = <Section, double>{};
+      for (final s in plan.kickSections) {
+        final sn = [
+          for (final h in percHits)
+            if (h.voice == PercVoice.snare && h.t >= s.start && h.t < s.end) h,
+        ];
+        if (sn.length < 8) continue;
+        final at = [
+          for (final h in sn) ((h.t * sr).round(), (h.t * sr).round() + win),
+        ];
+        final bedDb = _spansDb(music, at, snareBand, mid: true, pre: settle);
+        var g2 = 0.0;
+        for (final h in sn) {
+          final i = ((h.t + 0.02) * sr).round().clamp(0, frames - 1);
+          final g = h.gain * percEnv[i];
+          g2 += g * g;
+        }
+        if (g2 <= 0) continue;
+        final snDb = snareBandDb + 10 * math.log(g2 / sn.length) / math.ln10;
+        // What the lift leaves short, the snare gets in its band: a
+        // presence boost around 1.9 kHz, 1 dB at a time up to
+        // [kSnareBrightMaxDb], while its peaks keep within that too.
+        var k = 0.0;
+        var up = math.min(snareLiftDb(snDb, bedDb), math.max(0.0, peakRoom));
+        for (var tryDb = 1.0; tryDb <= kSnareBrightMaxDb + 1e-9; tryDb++) {
+          if (snDb + up >= bedDb + kSnareOverBed) break;
+          final kk = math.pow(10, tryDb / 20).toDouble() - 1;
+          final b = snareBright(snareSound, kk, sr);
+          final gainDb =
+              _spansDb(b, [(0, win)], snareBand, mid: true) +
+              db(pg) -
+              snareBandDb;
+          var pk = 0.0;
+          for (final v in b) {
+            pk = math.max(pk, v.abs() * pg);
+          }
+          final room = pk > 0 ? db(kickPeak / pk) + kSnarePeakOverKickDb : 0.0;
+          if (room < 0) break;
+          final upK = math.min(snareLiftDb(snDb + gainDb, bedDb), room);
+          k = kk;
+          up = upK;
+          if (snDb + gainDb + upK >= bedDb + kSnareOverBed) break;
+        }
+        if (k > 0) bright[s] = k;
+        if (up > 0) lift[s] = up;
+      }
+      if (lift.isNotEmpty) {
+        heard = [
+          for (final h in percHits)
+            () {
+              for (final e in lift.entries) {
+                if (h.t >= e.key.start && h.t < e.key.end) {
+                  return h.copyWith(
+                    gain: h.gain * math.pow(10, e.value / 20).toDouble(),
+                  );
+                }
+              }
+              return h;
+            }(),
+        ];
+      }
+    }
+    final track = buildPercTrack(
+      heard,
+      percFor,
+      frames,
+      sr,
+      snareDb: songDembow ? kSongDembowCutDb : 0,
+    );
+    for (final e in bright.entries) {
+      brightenSpan(track, sr, e.key.start, e.key.end, e.value);
+    }
     // A low-pass on the music outside the drops (the filtered intro)
     // muffles the percussion with it: a bright snare over a muffled intro
     // would give the drop away. In a drop (a filtered opening, a
