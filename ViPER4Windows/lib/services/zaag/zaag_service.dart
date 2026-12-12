@@ -67,6 +67,21 @@ class ZaagKick {
   String get keyLabel => keyPc == null ? '' : noteNames[keyPc!];
 }
 
+/// One kick of an edit's pool as it was tuned: its name and the semitones
+/// that move it to the song's root note (see [kickTuning]; null: it has no
+/// note and plays untuned). Each hit adds its chord's step and the song's
+/// cents ([ZaagResult.kickCents]).
+class KickTuneInfo {
+  final String name;
+  final double? semis;
+  const KickTuneInfo(this.name, this.semis);
+
+  Map<String, dynamic> toJson() => {'name': name, 'semis': semis};
+
+  factory KickTuneInfo.fromJson(Map m) =>
+      KickTuneInfo(m['name'] as String, (m['semis'] as num?)?.toDouble());
+}
+
 class ZaagResult {
   final String output;
   final double songBpm;
@@ -150,6 +165,21 @@ class ZaagResult {
   /// The sound FX hits as they play in the edit ([SfxHit.toJson] maps).
   final List<Map<String, dynamic>> sfxHits;
   // --- end Sound FX ---
+
+  /// Each kick of the pool as it was tuned to the song's root (see
+  /// [KickTuneInfo]); empty for results made before this was kept.
+  final List<KickTuneInfo> kickTunings;
+
+  /// The cents every kick plays off the A440 grid on top of its semitones
+  /// (see songKickTuning), and where they come from: 'harmony' (the
+  /// song's tuning) or 'bass' (a bass a few cents off it on every note).
+  final double kickCents;
+  final String kickCentsSource;
+
+  /// Kicks whose heard-tail correction hit its one-semitone limit (see
+  /// heardSemisCheck).
+  final int kickTuneSaturated;
+
   ZaagResult({
     required this.output,
     required this.songBpm,
@@ -192,6 +222,10 @@ class ZaagResult {
     // --- Sound FX (zaag_sfx) ---
     this.sfxHits = const [],
     // --- end Sound FX ---
+    this.kickTunings = const [],
+    this.kickCents = 0,
+    this.kickCentsSource = 'harmony',
+    this.kickTuneSaturated = 0,
   });
 
   int get _perBar => perBar == 0 ? 4 * kicksPerBeat : perBar;
@@ -203,7 +237,74 @@ class ZaagResult {
   String get ratioLabel => kickRatioLabel(_perBar);
 }
 
+/// How far a kick of note [kickPc] is from the song (root [songRoot],
+/// shifted by [pitchShift]) for the pool: the semitones it is moved
+/// ([kickTuning]), 2 more when that is [kFarDownSemis] or more down (its
+/// glide slows with it, and the tail heard over a kick beat sits further
+/// off the note than a nearer kick's, see heardSemisCheck), and 7 for a
+/// kick with no note (unnamed and unreadable, see [detectKickKey]: it
+/// plays untuned). Lower is picked first.
+int kickPoolDistance(int? kickPc, int songRoot, [double pitchShift = 0]) {
+  if (kickPc == null) return 7;
+  final t = kickTuning(kickPc, songRoot, pitchShift);
+  return t.abs().round() + (t <= -kFarDownSemis ? 2 : 0);
+}
+
 // ------------------------------------------------------- what it heard
+
+String _semis(double s) {
+  final whole = s == s.roundToDouble();
+  return '${s >= 0 ? '+' : ''}${s.toStringAsFixed(whole ? 0 : 1)}';
+}
+
+/// How the kicks were tuned, for the log: each kick with its own
+/// semitones to the song's root, then the song's cents and where they
+/// come from, e.g. "Slow Kick 04 G +2 / Slow Kick 02 A# -1 st, -36 c
+/// (harmony)". Results made before the per-kick tuning was kept give the
+/// first kick's semitones.
+String kickTuningSummary(ZaagResult r) {
+  if (r.kickTunings.isEmpty) {
+    return '${r.kickName} ${_semis(r.kickSemitones)} st';
+  }
+  final kicks = [
+    for (final k in r.kickTunings)
+      k.semis == null ? '${k.name} untuned' : '${k.name} ${_semis(k.semis!)}',
+  ].join(' / ');
+  final sat = r.kickTuneSaturated;
+  final st = r.kickTunings.any((k) => k.semis != null) ? ' st' : '';
+  return '$kicks$st, ${r.kickCents.round()} c (${r.kickCentsSource})'
+      '${sat > 0 ? ', $sat at the tail-correction limit' : ''}';
+}
+
+/// How the kicks were tuned, for the result card: "each kick tuned to the
+/// chords (-36 cents)" when the pool has more than one kick or the kicks
+/// follow the chords (each kick moves by its own semitones, per note);
+/// one kick on one note keeps "tuned +2 semitones" ("already in key").
+String kickTuneLabel(ZaagResult r) {
+  final cents = r.kickCents.round();
+  final off = cents == 0 ? '' : ' (${cents > 0 ? '+' : ''}$cents cents)';
+  if (r.kickTunings.length > 1 ||
+      r.kickNotes > 1 ||
+      r.kickName.contains(' / ')) {
+    return 'each kick tuned to the chords$off';
+  }
+  final s = r.kickTunings.isEmpty ? r.kickSemitones : r.kickTunings.first.semis;
+  if (s == null) return 'played as it is (no note found)';
+  if (s.abs() < 0.05) return 'already in key$off';
+  return 'tuned ${_semis(s)} semitones$off';
+}
+
+/// The log line for a finished edit (no file names or paths).
+String zaagLogLine(ZaagResult r) =>
+    'zaagified: song ${r.songBpm.toStringAsFixed(1)} BPM, '
+    'kicks ${r.kickBpm.toStringAsFixed(1)} BPM (speed '
+    '${r.speed.toStringAsFixed(3)} = atempo '
+    '${r.atempo.toStringAsFixed(3)} + ${r.songSemitones.toStringAsFixed(1)} st, '
+    '${r.ratioLabel}), key ${r.key}, '
+    'kick ${kickTuningSummary(r)}, '
+    '${r.sections} kick sections, ${r.drops} drops, ${r.pauses} pauses, '
+    'limiter ${r.stats.maxReductionDb.toStringAsFixed(1)} dB, '
+    '${r.seconds.toStringAsFixed(1)} s';
 
 String _bpm(double v) => (v - v.roundToDouble()).abs() < 0.05
     ? '${v.round()}'
@@ -780,11 +881,9 @@ Future<ZaagResult> runZaagify({
   for (final k in kicks.take(400)) {
     keyed.add((k, k.keyPc ?? detectKickKey(await raw(k), zaagSampleRate)));
   }
-  // A kick with no note (unnamed and unreadable, see [detectKickKey]: it
-  // plays untuned) comes last.
-  int dist((ZaagKick, int?) k) => k.$2 == null
-      ? 7
-      : kickTuning(k.$2!, a0.key.root, pitchShift).abs().round();
+  int dist((ZaagKick, int?) k) =>
+      kickPoolDistance(k.$2, a0.key.root, pitchShift);
+
   int order(String s) {
     var h =
         (a0.bpm * 100).round() ^ (a0.key.root * 977) ^ a0.bars ^ (take * 7919);
@@ -896,6 +995,8 @@ Future<ZaagResult> runZaagify({
   // semitones as before when that is under 10 cents.
   final kickCents = songKickTuning(a0);
   final cents = kickCents.cents;
+  // Banks whose heard-tail correction hit its limit (see heardSemisCheck).
+  final saturated = <int>{};
   Float32List kickFor(KickHit h) {
     final bank = h.bank % chosen.length;
     final k = chosen[bank];
@@ -910,10 +1011,17 @@ Future<ZaagResult> runZaagify({
     final pc = k.$3;
     if (pc == null) return prepared(semis);
     return prepared(
-      heard.putIfAbsent(
-        '$bank:${semis.toStringAsFixed(3)}',
-        () => heardSemis(prepared, zaagSampleRate, kickBeat, pc, semis),
-      ),
+      heard.putIfAbsent('$bank:${semis.toStringAsFixed(3)}', () {
+        final r = heardSemisCheck(
+          prepared,
+          zaagSampleRate,
+          kickBeat,
+          pc,
+          semis,
+        );
+        if (r.saturated) saturated.add(bank);
+        return r.semis;
+      }),
     );
   }
 
@@ -1025,6 +1133,18 @@ Future<ZaagResult> runZaagify({
     ].join(" / "),
     kickNotes: notes,
     kickSemitones: semis,
+    kickTunings: [
+      for (final b in usedBanks.toList()..sort())
+        KickTuneInfo(
+          chosen[b].$1.name,
+          chosen[b].$3 == null
+              ? null
+              : kickTuning(chosen[b].$3!, a0.key.root, pitchShift),
+        ),
+    ],
+    kickCents: cents,
+    kickCentsSource: kickCents.source.name,
+    kickTuneSaturated: saturated.intersection(usedBanks).length,
     sections: plan.kickSections.length,
     drops: plan.dropTimes.length,
     pauses: plan.pauses.length,
@@ -1378,6 +1498,10 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
     // --- Sound FX (zaag_sfx) ---
     'sfxHits': r.sfxHits,
     // --- end Sound FX ---
+    'kickTunings': [for (final k in r.kickTunings) k.toJson()],
+    'kickCents': r.kickCents,
+    'kickCentsSource': r.kickCentsSource,
+    'kickTuneSaturated': r.kickTuneSaturated,
   };
 }
 
@@ -1468,6 +1592,14 @@ ZaagResult zaagResultFromMap(Map m) {
         if (x is Map) Map<String, dynamic>.from(x),
     ],
     // --- end Sound FX ---
+    kickTunings: [
+      for (final x
+          in m['kickTunings'] is List ? m['kickTunings'] as List : const [])
+        if (x is Map) KickTuneInfo.fromJson(x),
+    ],
+    kickCents: (m['kickCents'] as num?)?.toDouble() ?? 0,
+    kickCentsSource: m['kickCentsSource'] as String? ?? 'harmony',
+    kickTuneSaturated: (m['kickTuneSaturated'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -2270,17 +2402,7 @@ class ZaagService extends ChangeNotifier {
         editsNote =
             'Your changes did not fit this version of the song and were reset.';
       }
-      _log.info(
-        'zaagified "$input": song ${r.songBpm.toStringAsFixed(1)} BPM, '
-        'kicks ${r.kickBpm.toStringAsFixed(1)} BPM (speed '
-        '${r.speed.toStringAsFixed(3)} = atempo '
-        '${r.atempo.toStringAsFixed(3)} + ${r.songSemitones.toStringAsFixed(1)} st, '
-        '${r.ratioLabel}), key ${r.key}, '
-        'kick ${r.kickName} ${r.kickSemitones >= 0 ? '+' : ''}${r.kickSemitones.toStringAsFixed(1)} st, '
-        '${r.sections} kick sections, ${r.drops} drops, ${r.pauses} pauses, '
-        'limiter ${r.stats.maxReductionDb.toStringAsFixed(1)} dB, '
-        '${r.seconds.toStringAsFixed(1)} s',
-      );
+      _log.info(zaagLogLine(r));
     } catch (e) {
       if (_cancelled) {
         _log.info('zaagify cancelled: "$input"');

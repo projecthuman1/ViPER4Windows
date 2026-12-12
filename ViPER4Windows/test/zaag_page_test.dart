@@ -290,6 +290,123 @@ void main() {
     await t.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('the result card says how the kicks were tuned', (t) async {
+    final z = ZaagService.instance;
+    final before = (z.options, z.result);
+    addTearDown(() {
+      z.options = before.$1;
+      z.result = before.$2;
+    });
+    z.options = ZaagOptions();
+    const pool = [
+      KickTuneInfo('Slow Kick 04 G', 2),
+      KickTuneInfo('Slow Kick 02 A#', -1),
+      KickTuneInfo('Slow Kick 03 F#', 3),
+    ];
+    z.result = _fakeResult(
+      z.options,
+      kickName: 'Slow Kick 04 G / Slow Kick 02 A# / Slow Kick 03 F#',
+      kickNotes: 3,
+      kickTunings: pool,
+      kickCents: -37,
+    );
+    t.view.physicalSize = const Size(560, 4200);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      FluentApp(theme: FluentThemeData.dark(), home: const ZaagPage()),
+    );
+    await t.pump();
+    // Each kick moves by its own semitones (not the first kick's "+2").
+    expect(
+      find.text(
+        'Kicks: Slow Kick 04 G / Slow Kick 02 A# / Slow Kick 03 F#, each '
+        'kick tuned to the chords (-37 cents), playing 3 notes with the '
+        'chords.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('tuned +2 semitones'), findsNothing);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  test('the kick tuning words and log line', () {
+    final o = ZaagOptions();
+    // One kick on one note: its semitones (and the cents, when any).
+    String label(List<KickTuneInfo> k, [double c = 0, int notes = 1]) =>
+        kickTuneLabel(
+          _fakeResult(o, kickTunings: k, kickCents: c, kickNotes: notes),
+        );
+    expect(label(const [KickTuneInfo('Kick 01', 2)]), 'tuned +2 semitones');
+    expect(
+      label(const [KickTuneInfo('Kick 01', -3)], -36),
+      'tuned -3 semitones (-36 cents)',
+    );
+    expect(label(const [KickTuneInfo('Kick 01', 0)]), 'already in key');
+    expect(
+      label(const [KickTuneInfo('Kick 01', null)]),
+      'played as it is (no note found)',
+    );
+    expect(
+      label(const [KickTuneInfo('Kick 01', 2)], 12, 3),
+      'each kick tuned to the chords (+12 cents)',
+    );
+    // A result from before: kickSemitones.
+    expect(label(const []), 'already in key');
+
+    final r = zaagResultFromMap(
+      zaagResultToMap(
+        _fakeResult(
+          o,
+          kickName: 'Slow Kick 04 G / Slow Kick 02 A# / Slow Kick 03 F#',
+          kickTunings: const [
+            KickTuneInfo('Slow Kick 04 G', 2),
+            KickTuneInfo('Slow Kick 02 A#', -1),
+            KickTuneInfo('Slow Kick 03 F#', 3),
+          ],
+          kickCents: -37,
+        ),
+      ),
+    );
+    expect(
+      kickTuningSummary(r),
+      'Slow Kick 04 G +2 / Slow Kick 02 A# -1 / Slow Kick 03 F# +3 st, '
+      '-37 c (harmony)',
+    );
+    final line = zaagLogLine(r);
+    expect(
+      line,
+      contains(
+        'kick Slow Kick 04 G +2 / Slow Kick 02 A# -1 / Slow Kick 03 F# +3 '
+        'st, -37 c (harmony),',
+      ),
+    );
+    // No file names or paths in the log.
+    expect(line, isNot(contains(r.input)));
+    expect(line, isNot(contains(Directory.systemTemp.path)));
+    expect(line, isNot(contains('Song')));
+    // Bass cents, a kick with no note, and kicks at the correction limit.
+    final m = zaagResultToMap(r)
+      ..['kickTunings'] = [
+        {'name': 'Tekk Kick 03', 'semis': null},
+      ]
+      ..['kickCentsSource'] = 'bass'
+      ..['kickTuneSaturated'] = 1;
+    expect(
+      kickTuningSummary(zaagResultFromMap(m)),
+      'Tekk Kick 03 untuned, -37 c (bass), 1 at the tail-correction limit',
+    );
+    // Results saved before: the first kick's semitones, no cents.
+    final old = zaagResultToMap(_fakeResult(o))
+      ..remove('kickTunings')
+      ..remove('kickCents')
+      ..remove('kickCentsSource')
+      ..remove('kickTuneSaturated');
+    expect(kickTuningSummary(zaagResultFromMap(old)), 'Kick 01 +0 st');
+  });
+
   test('the summary names the arrangement choices', () {
     // Each option's words, by the Fine-tune summary's rules.
     final cases = <String, void Function(ZaagOptions)>{
@@ -887,6 +1004,10 @@ ZaagResult _fakeResult(
   ZaagOptions o, {
   double beatLock = 0,
   List<String> notes = const [],
+  String kickName = 'Kick 01',
+  int kickNotes = 1,
+  List<KickTuneInfo> kickTunings = const [],
+  double kickCents = 0,
 }) {
   const bpm = 150.0;
   final barDb = [
@@ -913,7 +1034,7 @@ ZaagResult _fakeResult(
     speed: 1,
     kicksPerBeat: 1,
     key: 'Am',
-    kickName: 'Kick 01',
+    kickName: kickName,
     kickSemitones: 0,
     sections: 2,
     drops: 2,
@@ -924,6 +1045,9 @@ ZaagResult _fakeResult(
     options: o.toJson(),
     beatLock: beatLock,
     notes: notes,
+    kickNotes: kickNotes,
+    kickTunings: kickTunings,
+    kickCents: kickCents,
     envelope: [
       for (var i = 0; i < a.duration / 0.05; i++) -30 + 20 * ((i ~/ 40) % 2),
     ],

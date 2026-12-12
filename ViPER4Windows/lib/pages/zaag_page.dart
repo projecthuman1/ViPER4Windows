@@ -1258,10 +1258,7 @@ class _ZaagPageState extends State<ZaagPage> {
         ? ''
         : ', ${up.abs().toStringAsFixed(up == up.roundToDouble() ? 0 : 1)} '
               'semitone${up.abs() == 1 ? '' : 's'} ${up > 0 ? 'higher' : 'lower'}';
-    final st = r.kickSemitones.abs() < 0.05
-        ? 'already in key'
-        : 'tuned ${r.kickSemitones > 0 ? '+' : ''}'
-              '${r.kickSemitones.toStringAsFixed(r.kickSemitones == r.kickSemitones.roundToDouble() ? 0 : 1)} semitones';
+    final st = kickTuneLabel(r);
     final lines = [
       if (r.style.isNotEmpty) 'Style: ${r.style}',
       // What this take did with the structure (read from its plan).

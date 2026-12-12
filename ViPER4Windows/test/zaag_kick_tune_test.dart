@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart'
-    show detectKickKey, kickTailHz, prepareKick;
+    show detectKickKey, kickTailHz, kickTuning, prepareKick;
+import 'package:viper4windows/services/zaag/zaag_service.dart'
+    show kickPoolDistance;
 
 const _sr = 44100;
 
@@ -181,6 +183,65 @@ void main() {
       expect(heardKickPc(click, _sr, beat, 4), 4);
       expect(heardSemis((s) => prepareKick(click, s), _sr, beat, 4, 2.5), 2.5);
     });
+
+    test('a kick that moves less than it is pitched gets a third pass', () {
+      // Its tail rings 50 cents sharp at +3 and follows only half of each
+      // move (a glide that slows as it drops): 2 passes stopped 12 cents
+      // off, the 3rd brings it to 6.
+      Float32List at(double s) {
+        final midi = 45 + 3.5 + 0.5 * (s - 3);
+        return prepareKick(
+          _glide(440 * math.pow(2, (midi - 69) / 12).toDouble()),
+          0,
+        );
+      }
+
+      final r = heardSemisCheck(at, _sr, beat, 9, 3);
+      expect(r.semis, closeTo(2.12, 0.03));
+      expect(r.saturated, isFalse);
+      final c3 = 440 * math.pow(2, (48 - 69) / 12).toDouble();
+      final hz = heardTailHz(at(r.semis), _sr, beat)!;
+      expect(_cents(hz, c3).abs(), lessThan(8));
+    });
+
+    test('a correction past a semitone is capped and flagged', () {
+      // Rings 150 cents sharp of its A: moved a semitone down at most.
+      final k = _glide(55 * math.pow(2, 150 / 1200).toDouble());
+      final r = heardSemisCheck((s) => prepareKick(k, s), _sr, beat, 9, 3);
+      expect(r.semis, 2);
+      expect(r.saturated, isTrue);
+      expect(heardSemis((s) => prepareKick(k, s), _sr, beat, 9, 3), 2);
+      // Within reach, or no tail: not flagged.
+      final near = _glide(tail);
+      expect(
+        heardSemisCheck((s) => prepareKick(near, s), _sr, beat, 9, 3).saturated,
+        isFalse,
+      );
+      final click = _kick(bodySec: 0.05);
+      expect(heardSemisCheck((s) => prepareKick(click, s), _sr, beat, 4, 2.5), (
+        semis: 2.5,
+        saturated: false,
+      ));
+    });
+  });
+
+  test('the pool picks kicks moved 6 down after the rest', () {
+    // Song in A: an A kick plays as it is, a G kick 2 up, a C kick 3 down
+    // (an octave up: under D1 it only rattles).
+    expect(kickPoolDistance(9, 9), 0);
+    expect(kickPoolDistance(7, 9), 2);
+    expect(kickTuning(0, 9), 9);
+    expect(kickPoolDistance(0, 9), 9);
+    // Song in D#: an A kick moves 6 down (8), after a G# kick 5 down (5).
+    expect(kickTuning(9, 3), -6);
+    expect(kickPoolDistance(9, 3), 8);
+    expect(kickTuning(8, 3), -5);
+    expect(kickPoolDistance(8, 3), 5);
+    // A pitch shift that takes it under 6 down: no extra.
+    expect(kickTuning(9, 3, 0.5), -5.5);
+    expect(kickPoolDistance(9, 3, 0.5), 6);
+    // No note: 7.
+    expect(kickPoolDistance(null, 9), 7);
   });
 }
 

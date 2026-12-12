@@ -120,32 +120,54 @@ int? heardKickPc(Float32List raw, int sr, double kickBeatSec, int? namePc) {
 /// cents, before [heardSemis] corrects it.
 const kHeardTailTolCents = 5.0;
 
+/// How many times [heardSemis] measures and moves a kick at most: moved,
+/// a gliding tail is heard a little further along its glide.
+const kHeardPasses = 3;
+
 /// [semis] (a kick of note [kickPc] moved by [semis] by [prepareKick])
 /// corrected by where its tail is heard at [kickBeatSec]: the kick from
 /// [prepare] at [semis] is measured ([heardTailHz]) against the pitch it
 /// should play (kickPc + semis, the nearest octave); more than
-/// [kHeardTailTolCents] off moves it by that, measured again once (at
-/// most a semitone in all, on a 2 cent grid). A kick's tail glides and
-/// its name is only the nearest note: tuned by the name, some played
-/// 30-80 cents off every chord.
-/// [semis] as it is when no tail reads.
+/// [kHeardTailTolCents] off moves it by that, measured again (up to
+/// [kHeardPasses] in all, at most a semitone in all, on a 2 cent grid).
+/// A kick's tail glides and its name is only the nearest note: tuned by
+/// the name, some played 30-80 cents off every chord.
+/// [semis] as it is when no tail reads. See [heardSemisCheck] for whether
+/// the semitone limit was reached.
 double heardSemis(
   Float32List Function(double semis) prepare,
   int sr,
   double kickBeatSec,
   int kickPc,
   double semis,
+) => heardSemisCheck(prepare, sr, kickBeatSec, kickPc, semis).semis;
+
+/// [heardSemis], and whether its correction hit the one-semitone limit
+/// with the tail still more than [kHeardTailTolCents] off ([saturated]: a
+/// kick moved far down whose glide no longer reads as the note; the
+/// planner picks such kicks last, and the log counts them).
+({double semis, bool saturated}) heardSemisCheck(
+  Float32List Function(double semis) prepare,
+  int sr,
+  double kickBeatSec,
+  int kickPc,
+  double semis,
 ) {
-  // Twice at most: moved, a gliding tail is heard a little further along
-  // its glide.
   var s = semis;
-  for (var pass = 0; pass < 2; pass++) {
+  var clamped = false;
+  for (var pass = 0; pass < kHeardPasses; pass++) {
     final hz = heardTailHz(prepare(s), sr, kickBeatSec);
-    if (hz == null) return s;
+    if (hz == null) return (semis: s, saturated: false);
     final off = 100 * _fold(_midi(hz) - (kickPc + semis));
-    if (off.abs() <= kHeardTailTolCents) return s;
-    final fixed = (s - off / 100).clamp(semis - 1, semis + 1);
+    if (off.abs() <= kHeardTailTolCents) return (semis: s, saturated: false);
+    final want = s - off / 100;
+    final fixed = want.clamp(semis - 1, semis + 1);
+    clamped = fixed != want;
     s = (fixed * 50).round() / 50;
   }
-  return s;
+  return (semis: s, saturated: clamped);
 }
+
+/// From this many semitones down a kick counts as moved far (the pool
+/// picks nearer kicks first, see heardSemisCheck).
+const kFarDownSemis = 6.0;
