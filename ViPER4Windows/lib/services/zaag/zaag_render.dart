@@ -6717,6 +6717,39 @@ void brightenSpan(
   }
 }
 
+/// [x] (interleaved stereo, in place) dipped around 1.9 kHz (1.2-3 kHz
+/// wide) under each snare at [times] (seconds from [x]'s start): minus
+/// [k] times its band-pass there (20·log10(1 - [k]) dB at 1.9 kHz), 5 ms
+/// in before the hit, held 70 ms, back over 60 ms. The song and kicks make
+/// room for a drop's snare in its band (see [kSnareDipMaxDb]).
+void snareDip(Float32List x, int sr, List<double> times, double k) {
+  final frames = x.length ~/ 2;
+  if (k <= 0 || times.isEmpty || frames == 0) return;
+  final env = Float32List(frames);
+  for (final t in times) {
+    final a = ((t - 0.005) * sr).floor(), b = ((t + 0.13) * sr).ceil();
+    for (var i = math.max(0, a); i < math.min(frames, b); i++) {
+      final d = i / sr - t;
+      final w = d < 0
+          ? 1 + d / 0.005
+          : d < 0.07
+          ? 1.0
+          : 1 - (d - 0.07) / 0.06;
+      env[i] = math.max(env[i], k * w.clamp(0.0, 1.0));
+    }
+  }
+  for (var c = 0; c < 2; c++) {
+    final bp = _Biquad.bandpass(1900, 0.7, sr);
+    for (var i = 0; i < frames; i++) {
+      final y = bp.run(0, x[2 * i + c]);
+      x[2 * i + c] -= env[i] * y;
+    }
+  }
+}
+
+/// The deepest [snareDip]: 10 dB at 1.9 kHz.
+const kSnareDipMaxK = 0.684;
+
 /// Mixes the kicks into [music] (interleaved stereo at [sr]), in place.
 ///
 /// [adaptiveMix] (on in the app) fits the mix to the song: the high-pass
@@ -7060,6 +7093,19 @@ RenderStats renderZaag(
   // pumps mostly the low end, so the voice doesn't dip with every kick.
   final vocalLift = math.pow(10, o.vocalDb / 20).toDouble() - 1;
   final highDuck = o.vocalDb > 0 ? math.max(0.3, 1 - o.vocalDb / 9) : 1.0;
+  // Under the held duck ([Pump.hold], [ZaagPlan.holdSpans]) the song's top
+  // ducks as deep as its low end: the reference's whole song breathes with
+  // the kicks (about 9 dB down at 60 ms in its mids). The percussion keeps
+  // the shallower duck.
+  var holdAt = 0;
+  double musicHighDuck(double t) {
+    final hs = plan.holdSpans;
+    while (holdAt < hs.length && hs[holdAt].end <= t) {
+      holdAt++;
+    }
+    return holdAt < hs.length && t >= hs[holdAt].start ? 1.0 : highDuck;
+  }
+
   final split = _Biquad.lowpass(250, 0.707, sr);
   final vHp = _Biquad.highpass(300, 0.707, sr);
   final vLp = _Biquad.lowpass(5000, 0.707, sr);
@@ -7101,7 +7147,7 @@ RenderStats renderZaag(
         lv *
         gate(t, false);
     final gLow = base * dk;
-    final gHigh = base * (1 - (1 - dk) * highDuck);
+    final gHigh = base * (1 - (1 - dk) * musicHighDuck(t));
     if (percEnv != null) {
       percEnv[i] =
           stop(t) *
@@ -7567,31 +7613,62 @@ RenderStats renderZaag(
     // Each drop's snare stands out of what plays around it: the song and
     // the kicks at 1.2-3 kHz on the snare's steps can mask a snare at the
     // kick rule (a bright song, a kick with a gritty top; the song is
-    // often 5-9 dB over it there). It goes up toward [kSnareOverBed] over
-    // them there, by at most [kSnareLiftMaxDb] (see [snareLiftDb]), its
-    // peaks at most [kSnarePeakOverKickDb] over the kicks'; the rest, it
-    // gets as a presence boost in that band. Not over a song with its own
-    // dembow snare (that one is meant to lead).
+    // often 5-9 dB over it there). Toward [kSnareOverBed] over them there,
+    // in this order: a presence boost in that band (up to
+    // [kSnareBrightMaxDb], see [snareBright]), a lift (up to
+    // [kSnareLiftMaxDb], see [snareLiftDb]), then a dip of the song and
+    // kicks in that band under each snare (up to [kSnareDipMaxDb]). The
+    // boost and the lift never take the snare's first 60 ms past
+    // [kSnareUnderKickDb] under a kick's, nor its peaks (its accents
+    // included) past [kSnarePeakOverKickDb] over the kicks' (louder, the
+    // snare is harsh and the limiter ducks the whole mix on every snare).
+    // All of it is set as if [ZaagOptions.percDb] were 0: the user's level
+    // goes on top. Not over a song with its own dembow snare (that one is
+    // meant to lead).
     var heard = percHits;
     final bright = <Section, double>{};
+    final dip = <Section, double>{};
     if (!songDembow) {
+      final pg0 = pg / math.pow(10, o.percDb / 20);
       final settle = (0.02 * sr).round();
       // Over a whole 16th from each hit (the snare and its ring against
       // what else sounds in that step).
       final win = (plan.barSec / 16 * sr).round();
       List<_Biquad> snareBand() => _band(1200, 3000, sr);
       final snareBandDb =
-          _spansDb(snareSound, [(0, win)], snareBand, mid: true) + db(pg);
+          _spansDb(snareSound, [(0, win)], snareBand, mid: true) + db(pg0);
       var snarePeak = 0.0, kickPeak = 0.0;
       for (final v in snareSound) {
-        snarePeak = math.max(snarePeak, v.abs() * pg);
+        snarePeak = math.max(snarePeak, v.abs() * pg0);
       }
       for (final v in kickTrack) {
         kickPeak = math.max(kickPeak, v.abs() * kickGain);
       }
-      final peakRoom = snarePeak > 0 && kickPeak > 0
-          ? db(kickPeak / snarePeak) + kSnarePeakOverKickDb
-          : 0.0;
+      // The boosts the snare may get, [tryDb] of presence: its band's
+      // gain, its first 60 ms' gain and its peak (at the rule's level).
+      final boosts = <({double band, double body, double peak})>[
+        (band: 0, body: 0, peak: snarePeak),
+        for (var tryDb = 1.0; tryDb <= kSnareBrightMaxDb + 1e-9; tryDb++)
+          () {
+            final b = snareBright(
+              snareSound,
+              math.pow(10, tryDb / 20).toDouble() - 1,
+              sr,
+            );
+            var pk = 0.0;
+            for (final v in b) {
+              pk = math.max(pk, v.abs() * pg0);
+            }
+            return (
+              band:
+                  _spansDb(b, [(0, win)], snareBand, mid: true) +
+                  db(pg0) -
+                  snareBandDb,
+              body: percHitDb(b, sr) - snare60,
+              peak: pk,
+            );
+          }(),
+      ];
       final lift = <Section, double>{};
       for (final s in plan.kickSections) {
         final sn = [
@@ -7603,40 +7680,102 @@ RenderStats renderZaag(
           for (final h in sn) ((h.t * sr).round(), (h.t * sr).round() + win),
         ];
         final bedDb = _spansDb(music, at, snareBand, mid: true, pre: settle);
-        var g2 = 0.0;
+        // The hits' gains as they play (accents, the duck under them).
+        var g2 = 0.0, gMax = 0.0;
         for (final h in sn) {
           final i = ((h.t + 0.02) * sr).round().clamp(0, frames - 1);
           final g = h.gain * percEnv[i];
           g2 += g * g;
+          // (Its peak: the loudest the duck lets it be over its first 30 ms.)
+          final i0 = (h.t * sr).round();
+          var e = 0.0;
+          for (
+            var j = math.max(0, i0);
+            j < math.min(frames, i0 + (0.03 * sr).round());
+            j++
+          ) {
+            e = math.max(e, percEnv[j]);
+          }
+          gMax = math.max(gMax, h.gain * e);
         }
         if (g2 <= 0) continue;
-        final snDb = snareBandDb + 10 * math.log(g2 / sn.length) / math.ln10;
-        // What the lift leaves short, the snare gets in its band: a
-        // presence boost around 1.9 kHz, 1 dB at a time up to
-        // [kSnareBrightMaxDb], while its peaks keep within that too.
-        var k = 0.0;
-        var up = math.min(snareLiftDb(snDb, bedDb), math.max(0.0, peakRoom));
-        for (var tryDb = 1.0; tryDb <= kSnareBrightMaxDb + 1e-9; tryDb++) {
-          if (snDb + up >= bedDb + kSnareOverBed) break;
-          final kk = math.pow(10, tryDb / 20).toDouble() - 1;
-          final b = snareBright(snareSound, kk, sr);
-          final gainDb =
-              _spansDb(b, [(0, win)], snareBand, mid: true) +
-              db(pg) -
-              snareBandDb;
-          var pk = 0.0;
-          for (final v in b) {
-            pk = math.max(pk, v.abs() * pg);
-          }
-          final room = pk > 0 ? db(kickPeak / pk) + kSnarePeakOverKickDb : 0.0;
-          if (room < 0) break;
-          final upK = math.min(snareLiftDb(snDb + gainDb, bedDb), room);
-          k = kk;
-          up = upK;
-          if (snDb + gainDb + upK >= bedDb + kSnareOverBed) break;
+        final gDb = 10 * math.log(g2 / sn.length) / math.ln10;
+        final snDb = snareBandDb + gDb;
+        if (snDb >= bedDb + kSnareOverBed) continue;
+        // The room left over the rule: its first 60 ms (kick - 15 dB at
+        // the rule) and its loudest hit's peak.
+        final bodyRoom = 15 - kSnareUnderKickDb - gDb;
+        double peakRoom(double pk) => pk > 0 && kickPeak > 0
+            ? db(kickPeak / (pk * gMax)) + kSnarePeakOverKickDb
+            : 0.0;
+        // The most presence that fits (each dB more only while short), then
+        // the most lift that fits with it.
+        var bi = 0;
+        for (var i = 1; i < boosts.length; i++) {
+          final b = boosts[i];
+          if (b.body > bodyRoom || peakRoom(b.peak) < 0) break;
+          if (snDb + boosts[bi].band >= bedDb + kSnareOverBed) break;
+          bi = i;
         }
-        if (k > 0) bright[s] = k;
+        final b = boosts[bi];
+        final up = math.max(
+          0.0,
+          math.min(
+            snareLiftDb(snDb + b.band, bedDb),
+            math.min(bodyRoom - b.body, peakRoom(b.peak)),
+          ),
+        );
+        final short = bedDb + kSnareOverBed - (snDb + b.band + up);
+        if (bi > 0) bright[s] = math.pow(10, bi / 20).toDouble() - 1;
         if (up > 0) lift[s] = up;
+        if (short > 0) {
+          // The dip that takes the bed down by what is still short (at
+          // most [kSnareDipMaxDb]), as measured over the snares' 16ths.
+          final times = [for (final h in sn) h.t];
+          const pre = 1024;
+          double bedAfter(double k) {
+            var p = 0.0;
+            for (final (a, _) in at) {
+              final a0 = math.max(0, a - pre);
+              final b0 = math.min(frames, a + win);
+              if (b0 <= a) continue; // (a snare past the end)
+              final seg = Float32List.sublistView(music, 2 * a0, 2 * b0);
+              final x = Float32List.fromList(seg);
+              snareDip(x, sr, [for (final t in times) t - a0 / sr], k);
+              p +=
+                  math.pow(
+                    10,
+                    _spansDb(
+                          x,
+                          [(a - a0, b0 - a0)],
+                          snareBand,
+                          mid: true,
+                          pre: settle,
+                        ) /
+                        10,
+                  ) *
+                  (b0 - a);
+            }
+            return p;
+          }
+
+          final p0 = bedAfter(0);
+          final want = math.min(short, kSnareDipMaxDb);
+          var lo = 0.0, hi = kSnareDipMaxK;
+          if (10 * math.log(p0 / bedAfter(hi)) / math.ln10 <= want) {
+            lo = hi;
+          } else {
+            for (var it = 0; it < 7; it++) {
+              final mid = (lo + hi) / 2;
+              if (10 * math.log(p0 / bedAfter(mid)) / math.ln10 < want) {
+                lo = mid;
+              } else {
+                hi = mid;
+              }
+            }
+          }
+          if (lo > 0) dip[s] = lo;
+        }
       }
       if (lift.isNotEmpty) {
         heard = [
@@ -7652,6 +7791,20 @@ RenderStats renderZaag(
               return h;
             }(),
         ];
+      }
+      // The dip under the drops' snares that need it (over the drop and a
+      // little after: its last snares ring on).
+      for (final e in dip.entries) {
+        final a = math.max(0, ((e.key.start - 0.05) * sr).floor());
+        final b = math.min(frames, ((e.key.end + 0.2) * sr).ceil());
+        if (b <= a) continue;
+        snareDip(Float32List.sublistView(music, 2 * a, 2 * b), sr, [
+          for (final h in percHits)
+            if (h.voice == PercVoice.snare &&
+                h.t >= e.key.start &&
+                h.t < e.key.end)
+              h.t - a / sr,
+        ], e.value);
       }
     }
     final track = buildPercTrack(

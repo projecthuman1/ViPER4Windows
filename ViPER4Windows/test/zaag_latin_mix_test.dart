@@ -363,8 +363,8 @@ void main() {
       for (final pump in Pump.values) {
         final o = preset('Latin zaag')
           ..perc = Percussion.off
-          // (The whole song ducks: no vocal lift holding its mids up.)
-          ..vocalDb = 0
+          // (The preset's vocal lift on: the held duck still takes the
+          // mids all the way down.)
           ..pump = pump;
         final plan = planFor(a, o);
         final x = Float32List.fromList(tone);
@@ -396,8 +396,8 @@ void main() {
       expect(quick[1], greaterThan(hold[1] + 2), reason: '$quick / $hold');
     });
 
-    test('the snare stands over a bright song: lifted and brightened, its '
-        'peaks never far past the kicks\'', () {
+    test('the snare stands over a bright song (brightened, lifted, the song '
+        'dipped under it), but the limiter never rides it', () {
       final o = preset('Slowtempo')
         ..setKickTempo(110)
         ..perc = Percussion.dembow;
@@ -436,7 +436,34 @@ void main() {
       final pw = band(x, 1200, 3000), pk = band(kicks, 1200, 3000);
       // The snare's steps over the same steps without it.
       final up = dbOver(pw, snares, 0, 0.06) - dbOver(pk, snares, 0, 0.06);
-      expect(up, greaterThan(4), reason: '$up');
+      expect(up, greaterThan(2), reason: '$up');
+      // The kicks' sub right after the snares between the kicks, against
+      // right before them: as it falls without the snare (a snare past the
+      // kicks' peaks would have the limiter duck the whole mix on it).
+      final off = [
+        for (final t in snares)
+          if (!plan.hits.any((h) => (h.t - t).abs() < 0.08)) t,
+      ];
+      expect(off.length, greaterThan(8));
+      double fall(Float64List p) =>
+          dbOver(p, off, 0.005, 0.02) - dbOver(p, off, -0.025, 0.02);
+      final dip = fall(band(x, 30, 90)) - fall(band(kicks, 30, 90));
+      expect(dip, greaterThan(-0.5), reason: '$dip');
+      // The user's percussion level still goes on top (the lift never
+      // makes up for a snare turned down).
+      final quiet = Float32List.fromList(song);
+      renderZaag(
+        quiet,
+        sr,
+        plan,
+        (_) => kick(),
+        ZaagOptions.fromJson(o.toJson())..percDb = -6,
+        percFor: percKit(sr: sr),
+      );
+      final upQuiet =
+          dbOver(band(quiet, 1200, 3000), snares, 0, 0.06) -
+          dbOver(pk, snares, 0, 0.06);
+      expect(upQuiet, lessThan(up - 1.5), reason: '$upQuiet / $up');
     });
   });
 

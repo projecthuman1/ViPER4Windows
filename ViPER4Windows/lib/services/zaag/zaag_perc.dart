@@ -1066,13 +1066,24 @@ double snareLiftDb(double snareDb, double bedDb) =>
 /// over the bar's other 16ths (the reference: 6.3 to 7 dB)...
 const kSnareOverBed = 4.5;
 
-/// ...lifted at most this much over the kick rule (15 dB under a kick).
+/// ...presence boosted (1.2-3 kHz, see [snareBright]) at most this much
+/// (more sounds harsh)...
+const kSnareBrightMaxDb = 6.0;
+
+/// ...lifted at most this much over the kick rule (15 dB under a kick)...
 const kSnareLiftMaxDb = 6.0;
 
-/// ...and what that leaves short, the snare gets as a presence boost
-/// (1.2-3 kHz, see [snareBright]) of at most this much.
-const kSnareBrightMaxDb = 10.0;
+/// ...and what those leave short, the song and kicks dip in that band
+/// under each snare (see [snareDip]), by at most this much over the
+/// snares' 16ths.
+const kSnareDipMaxDb = 6.0;
 
-/// A lifted snare's peaks stay at most this far over the kicks' (the
-/// limiter takes a little off a snare's sharp front, not more).
-const kSnarePeakOverKickDb = 3.0;
+/// The boost and the lift keep a snare's first 60 ms at least this far
+/// under a kick hit's (the reference's snare sits 14-18 dB under; at 3-7
+/// dB under it is harsh and leads the beat)...
+const kSnareUnderKickDb = 8.0;
+
+/// ...and its peaks, its accents included, this far over the kicks' (under
+/// them: past the kicks' peaks the limiter ducks the whole mix by a dB or
+/// two on every snare).
+const kSnarePeakOverKickDb = 0.0;
