@@ -11,6 +11,7 @@ import 'package:viper4windows/services/soundboard/safe_volume.dart';
 import 'package:viper4windows/services/soundboard/voice_fx_dsp.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_sfx_fx.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
 
 class ZaagSfxPreview {
@@ -128,7 +129,7 @@ class ZaagSfxPreview {
   }) {
     if (raw.length < 2) throw const FormatException('no audio');
     var f = fx;
-    if (fx.on && bpm != null && bpm > 0) f = _syncEcho(fx, 60 / bpm);
+    if (fx.on && bpm != null && bpm > 0) f = syncEchoToTempo(fx, 60 / bpm);
     final wet = f.on ? renderVoiceFx(raw, f) : raw;
     final a = measureLoudness(wet);
     if (a.lufs <= kSilenceLufs + 1) throw const FormatException('silent');
@@ -139,25 +140,6 @@ class ZaagSfxPreview {
       scaled[i] = wet[i] * g;
     }
     return limitPeaks(scaled, ceilingDb: ceilingDb);
-  }
-
-  /// [fx] with its echo delay on the nearest musical division of a beat of
-  /// [beatSec] (at most 1 s); [fx] itself when the echo is off.
-  static VoiceFxSettings _syncEcho(VoiceFxSettings fx, double beatSec) {
-    if (fx.echoMs <= 0) return fx;
-    const divisions = [0.25, 0.375, 0.5, 0.75, 1.0, 1.5, 2.0];
-    double? best;
-    for (final d in divisions) {
-      final ms = d * beatSec * 1000;
-      if (ms > 1000) continue;
-      if (best == null || (ms - fx.echoMs).abs() < (best - fx.echoMs).abs()) {
-        best = ms;
-      }
-    }
-    if (best == null) return fx;
-    return VoiceFxSettings()
-      ..load(fx.toJson())
-      ..echoMs = best;
   }
 
   /// Whether the engine took [method] (false without one, as in tests).
