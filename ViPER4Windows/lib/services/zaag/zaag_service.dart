@@ -793,7 +793,11 @@ Future<List<T>> cleanKicksFirst<T>(
     }
     return clean.length >= math.min(2, want) ? clean : [...clean, ...rest];
   }
-  final (yes, no) = await _splitFitting(clean, fits);
+  // (A kick whose top rubs is no fitting one: [poolCandidates] drops it.)
+  final (yes, no) = await _splitFitting(
+    clean,
+    (k) async => !(await rubs?.call(k) ?? false) && await fits(k),
+  );
   for (final k in wider) {
     if (yes.length >= want) break;
     if (await ok(k) && await fits(k)) yes.add(k);

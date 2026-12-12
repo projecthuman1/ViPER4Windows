@@ -184,17 +184,25 @@ void main() {
 
     test('cleanKicksFirst tops fitting ones up from the wider kicks', () async {
       // The Latin pool on Claim it (Am): near 02 A#, 04 G, 03 F# (clean),
-      // 12 G# (gritty); wider 10 F (clean, fits), 06 F (rubs).
+      // 07 G# and 08 F# (clean, top fits but rubs), 12 G# (gritty); wider
+      // 10 F (clean, fits), 06 F (rubs). A rubbing kick is no fitting one
+      // (poolCandidates drops it): 10 F tops 04 G up.
       Future<bool> gritty(String k) async => k == '12';
       final got = await cleanKicksFirst(
-        ['02', '04', '12', '03'],
+        ['02', '07', '04', '12', '08', '03'],
         gritty,
         poolSize: 3,
         wider: ['06', '10'],
-        rubs: inSet({'06'}),
-        fits: inSet({'04', '10', '12'}),
+        rubs: inSet({'06', '07', '08'}),
+        fits: inSet({'04', '07', '08', '10', '12'}),
       );
-      expect(got, ['04', '10', '02', '03']);
+      expect(got, ['04', '10', '02', '07', '08', '03']);
+      expect(await poolCandidates(got, inSet({'07', '08'}), poolSize: 3), [
+        '04',
+        '10',
+        '02',
+        '03',
+      ]);
       // Without fits: as before (the near clean ones fill the pool).
       expect(
         await cleanKicksFirst(
