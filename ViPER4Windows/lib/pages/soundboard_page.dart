@@ -672,7 +672,8 @@ class _SoundTileState extends State<_SoundTile> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
-          onTap: s.missing ? null : (playing ? widget.onStop : widget.onPlay),
+          // Like its shortcut: "Pressing a playing sound" decides.
+          onTap: s.missing ? null : widget.onPlay,
           onSecondaryTapUp: (d) => _showMenu(d.globalPosition),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
@@ -894,7 +895,8 @@ class _EditSoundDialogState extends State<_EditSoundDialog> {
                 Tooltip(
                   message: safe
                       ? 'With safe volume, more than 100% plays at 100%.'
-                      : '',
+                      : 'Up to 200%. Safe volume is off: loud files can '
+                            'peak.',
                   child: LabeledSlider(
                     label: 'Volume',
                     value: s.volume * 100,
