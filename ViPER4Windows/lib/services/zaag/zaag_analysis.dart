@@ -6,6 +6,11 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'zaag_key.dart';
+
+export 'zaag_key.dart'
+    show keyCode, keyCodeRoot, keyCodeMinor, keyCodeName, scaleSetOf;
+
 // ---------------------------------------------------------------- FFT
 
 /// In-place radix-2 complex FFT (n a power of two).
@@ -147,6 +152,38 @@ class Analysis {
   final List<double> barBassClarity;
   final List<int> barBassPc;
 
+  /// The song's tuning in cents from A440 (A=431 Hz is about -37), 0 when
+  /// it is within 12 cents of A440 or unclear (see [estimateTuning]). The
+  /// chroma, the bass notes and the key are read against it, and the kicks
+  /// and percussion are tuned to it.
+  final double tuningCents;
+
+  /// Per bar: the bass note in Hz (the median of the strongest 30-130 Hz
+  /// peak, 0 = none) and the share of the bar's frames within 30 cents of
+  /// it (1 = one steady note). Unlike [barBassClarity] this does not
+  /// depend on the note grid, so a bass between two notes still reads as
+  /// stable. A pitch shift moves it by whole semitones, like the key.
+  /// Empty when not measured.
+  final List<double> barBassHz;
+  final List<double> barBassStable;
+
+  /// Per bar: the key in force (root + 12 for minor, see [keyCode]) and
+  /// how sure the key analyzer is of it there (0..1). Empty when not
+  /// measured (then every bar is in [key]).
+  final List<int> barKey;
+  final List<double> barKeyConf;
+
+  /// Per bar: how sure the chord root in [barRoots] is (0..1; see
+  /// [chordRoot]). Empty when not measured (every root counts as sure).
+  final List<double> barRootConf;
+
+  /// How sure the key analyzer is of [key] (0..1; 0 = not measured, then
+  /// [SongKey.confidence] is all there is), the next best key (a key code,
+  /// -1 = none) and how much worse that one fits.
+  final double keySure;
+  final int keyRunnerUp;
+  final double keyMargin;
+
   const Analysis({
     required this.bpm,
     required this.beats,
@@ -165,60 +202,139 @@ class Analysis {
     this.bassClarity = 0,
     this.barBassClarity = const [],
     this.barBassPc = const [],
+    this.tuningCents = 0,
+    this.barBassHz = const [],
+    this.barBassStable = const [],
+    this.barKey = const [],
+    this.barKeyConf = const [],
+    this.barRootConf = const [],
+    this.keySure = 0,
+    this.keyRunnerUp = -1,
+    this.keyMargin = 0,
   });
 
   double get beatSec => 60 / bpm;
+
+  /// The key in force in [bar] (the song's [key] when not measured).
+  SongKey keyAt(int bar) {
+    if (barKey.isEmpty) return key;
+    final c = barKey[bar.clamp(0, barKey.length - 1)];
+    final root = keyCodeRoot(c), minor = keyCodeMinor(c);
+    if (root == key.root && minor == key.minor) return key;
+    return SongKey(root, minor, key.confidence);
+  }
+
+  /// The stable bass note of [bar] as a pitch class against the song's
+  /// tuning, or null when the bar has no bass that holds one note (at
+  /// least [stable] of its frames within 30 cents of the median).
+  int? stableBassPc(int bar, {double stable = 0.6}) {
+    if (barBassHz.isEmpty || barBassStable.isEmpty) return null;
+    final b = bar.clamp(0, barBassHz.length - 1);
+    final hz = barBassHz[b];
+    if (hz <= 0 || barBassStable[b] < stable) return null;
+    final midi = 12 * math.log(hz / 440) / math.ln2 + 69 - tuningCents / 100;
+    return (midi.round() % 12 + 12) % 12;
+  }
+
+  /// "A minor · A=431 Hz · 81%": the key, the song's tuning and how sure
+  /// the analyzer is ([SongKey.confidence] for older results).
+  String get keySummary => '$keyName · $keyDetails';
+
+  /// "A minor".
+  String get keyName =>
+      '${noteNames[key.root]} ${key.minor ? 'minor' : 'major'}';
+
+  /// "A=431 Hz · 81%" (the tuning only when measured).
+  String get keyDetails {
+    final sure = keySure > 0 ? keySure : key.confidence.clamp(0.0, 1.0);
+    final a = 440 * math.pow(2, tuningCents / 1200);
+    return [
+      if (keySure > 0 || tuningCents != 0) 'A=${a.round()} Hz',
+      '${(sure * 100).round()}%',
+    ].join(' · ');
+  }
+
+  /// The key was hard to tell: the analyzer is less than half sure (or,
+  /// for older results, the profile fits under 0.5).
+  bool get keyUnsure => keySure > 0 ? keySure < 0.5 : key.confidence < 0.5;
   int get bars => barDb.length;
   double barStart(int bar) => beats[downbeat + bar * 4];
   int downbeatIndex(int bar) => downbeat + bar * 4;
 
   /// The same analysis with every beat moved by [seconds].
-  Analysis shifted(double seconds) => Analysis(
-    bpm: bpm,
-    beats: [for (final t in beats) t + seconds],
+  Analysis shifted(double seconds) =>
+      _copy(beats: [for (final t in beats) t + seconds]);
+
+  Analysis _copy({
+    double? bpm,
+    List<double>? beats,
+    SongKey? key,
+    List<int>? barRoots,
+    double? duration,
+    double? tempoDrift,
+    double? bassHz,
+    double? bassHzQ75,
+    List<int>? barBassPc,
+    List<double>? barBassHz,
+    List<int>? barKey,
+    int? keyRunnerUp,
+  }) => Analysis(
+    bpm: bpm ?? this.bpm,
+    beats: beats ?? this.beats,
     downbeat: downbeat,
-    key: key,
+    key: key ?? this.key,
     barDb: barDb,
     barLowDb: barLowDb,
-    barRoots: barRoots,
-    duration: duration,
+    barRoots: barRoots ?? this.barRoots,
+    duration: duration ?? this.duration,
     steady: steady,
-    tempoDrift: tempoDrift,
+    tempoDrift: tempoDrift ?? this.tempoDrift,
     beatLock: beatLock,
     lockOnHalf: lockOnHalf,
-    bassHz: bassHz,
-    bassHzQ75: bassHzQ75,
+    bassHz: bassHz ?? this.bassHz,
+    bassHzQ75: bassHzQ75 ?? this.bassHzQ75,
     bassClarity: bassClarity,
     barBassClarity: barBassClarity,
-    barBassPc: barBassPc,
+    barBassPc: barBassPc ?? this.barBassPc,
+    tuningCents: tuningCents,
+    barBassHz: barBassHz ?? this.barBassHz,
+    barBassStable: barBassStable,
+    barKey: barKey ?? this.barKey,
+    barKeyConf: barKeyConf,
+    barRootConf: barRootConf,
+    keySure: keySure,
+    keyRunnerUp: keyRunnerUp ?? this.keyRunnerUp,
+    keyMargin: keyMargin,
   );
 
   /// The same song played [speed] times faster, moved by [semitones].
   /// Speed changes keep timing exact, so the beats just scale (and the
   /// beat lock, a timing ratio, stays). The bass frequency follows the
   /// pitch: [pitchRatio] when given (pitch moving with the speed, which
-  /// may be a fraction of a semitone), else exactly [semitones].
+  /// may be a fraction of a semitone), else exactly [semitones]. The notes
+  /// (key, roots, bar keys, the bar bass in Hz) move by whole [semitones]
+  /// and the tuning stays the song's own: a fraction of a semitone is the
+  /// caller's to add (the kicks and percussion add it).
   Analysis scaled(double speed, {int semitones = 0, double? pitchRatio}) {
     final pitch = pitchRatio ?? math.pow(2, semitones / 12).toDouble();
+    final whole = math.pow(2, semitones / 12).toDouble();
     int up(int pc) => (pc + semitones % 12 + 12) % 12;
-    return Analysis(
+    int upKey(int code) => code < 0
+        ? code
+        : keyCode(keyCodeRoot(code) + semitones, keyCodeMinor(code));
+    return _copy(
       bpm: bpm * speed,
       beats: [for (final t in beats) t / speed],
-      downbeat: downbeat,
       key: SongKey((key.root + semitones) % 12, key.minor, key.confidence),
-      barDb: barDb,
-      barLowDb: barLowDb,
       barRoots: [for (final r in barRoots) up(r)],
       duration: duration / speed,
-      steady: steady,
       tempoDrift: tempoDrift * speed,
-      beatLock: beatLock,
-      lockOnHalf: lockOnHalf,
       bassHz: bassHz * pitch,
       bassHzQ75: bassHzQ75 * pitch,
-      bassClarity: bassClarity,
-      barBassClarity: barBassClarity,
       barBassPc: [for (final p in barBassPc) up(p)],
+      barBassHz: [for (final h in barBassHz) h * whole],
+      barKey: [for (final k in barKey) upKey(k)],
+      keyRunnerUp: upKey(keyRunnerUp),
     );
   }
 
@@ -243,13 +359,37 @@ class Analysis {
     'bassClarity': bassClarity,
     'barBassClarity': barBassClarity,
     'barBassPc': barBassPc,
+    'tuningCents': tuningCents,
+    'barBassHz': barBassHz,
+    'barBassStable': barBassStable,
+    'barKey': barKey,
+    'barKeyConf': barKeyConf,
+    'barRootConf': barRootConf,
+    'keySure': keySure,
+    'keyRunnerUp': keyRunnerUp,
+    'keyMargin': keyMargin,
   };
 
+  /// Reads [toJson]'s map. Fields an older version did not write read as
+  /// not measured, and the planner then works as it did then.
   factory Analysis.fromJson(Map j) {
     List<double> d(String k) => [
       for (final v in (j[k] as List? ?? const [])) (v as num).toDouble(),
     ];
+    List<int> ints(String k) => [
+      for (final v in (j[k] as List? ?? const [])) (v as num).toInt(),
+    ];
+    double n(String k) => (j[k] as num?)?.toDouble() ?? 0;
     return Analysis(
+      tuningCents: n('tuningCents'),
+      barBassHz: d('barBassHz'),
+      barBassStable: d('barBassStable'),
+      barKey: ints('barKey'),
+      barKeyConf: d('barKeyConf'),
+      barRootConf: d('barRootConf'),
+      keySure: n('keySure'),
+      keyRunnerUp: (j['keyRunnerUp'] as num?)?.toInt() ?? -1,
+      keyMargin: n('keyMargin'),
       bpm: (j['bpm'] as num).toDouble(),
       beats: d('beats'),
       downbeat: j['downbeat'] as int,
@@ -284,35 +424,9 @@ class Analysis {
 const _win = 1024;
 const _hop = 256;
 
-/// Krumhansl-Kessler key profiles.
-const _major = [
-  6.35,
-  2.23,
-  3.48,
-  2.33,
-  4.38,
-  4.09,
-  2.52,
-  5.19,
-  2.39,
-  3.66,
-  2.29,
-  2.88,
-];
-const _minor = [
-  6.33,
-  2.68,
-  3.52,
-  5.38,
-  2.60,
-  3.53,
-  2.54,
-  4.75,
-  3.98,
-  2.69,
-  3.34,
-  3.17,
-];
+/// Krumhansl-Kessler key profiles (see zaag_key.dart).
+const _major = kkMajor;
+const _minor = kkMinor;
 
 class _Features {
   final Float64List onset; // spectral flux per frame
@@ -326,11 +440,92 @@ class _Features {
 const _cWin = 4096;
 const _cHop = 1024;
 
-/// Chroma (12 pitch classes, then 12 more for bass notes below 260 Hz)
+/// Least tuning offset (cents) the analysis applies: nearer A440 than this
+/// the notes already sit within the chroma's 35-cent gate, and leaving the
+/// tuning at 0 keeps such songs exactly as they were read before.
+const tuningMinCents = 12.0;
+
+/// Least strength (0..1, see [estimateTuning]) for the tuning to count.
+const tuningMinStrength = 0.35;
+
+/// The song's tuning from A440: the circular mean of where its spectral
+/// peaks (150-2000 Hz, at least a fifth of the frame's loudest) sit
+/// between the A440 notes, weighted by their energy. Returns the offset in
+/// cents (-50..50) and its strength (0..1: 1 = every peak at the same
+/// offset, near 0 = spread evenly, as drums and noise are). A song tuned
+/// to A=431 Hz gives about -37 cents at a strength of about 0.5; weighting
+/// by the square root of the size instead lets the many small noise peaks
+/// pull the strength down to about 0.13.
+({double cents, double strength}) estimateTuning(Float32List x, int sr) {
+  var n = 1024;
+  while (n < sr * 0.35) {
+    n *= 2;
+  }
+  if (x.length < n) return (cents: 0, strength: 0);
+  // At most about 600 frames, at least half a window apart.
+  final hop = math.max(n ~/ 2, (x.length - n) ~/ 600);
+  final fft = Fft(n);
+  final hann = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    hann[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / n);
+  }
+  final re = Float64List(n), im = Float64List(n);
+  final binHz = sr / n;
+  final lo = math.max(2, (150 / binHz).floor());
+  final hi = math.min(n ~/ 2 - 2, (2000 / binHz).ceil());
+  final mag = Float64List(hi + 2);
+  var s = 0.0, c = 0.0, w = 0.0;
+  for (var o = 0; o + n <= x.length; o += hop) {
+    for (var i = 0; i < n; i++) {
+      re[i] = x[o + i] * hann[i];
+      im[i] = 0;
+    }
+    fft.run(re, im);
+    var top = 0.0;
+    for (var b = lo - 1; b <= hi + 1; b++) {
+      mag[b] = math.sqrt(re[b] * re[b] + im[b] * im[b]);
+      if (b >= lo && b <= hi && mag[b] > top) top = mag[b];
+    }
+    if (top <= 1e-9) continue;
+    for (var b = lo; b <= hi; b++) {
+      final m = mag[b];
+      if (m < 0.2 * top || m <= mag[b - 1] || m < mag[b + 1]) continue;
+      final a = math.log(mag[b - 1] + 1e-12);
+      final cc = math.log(m + 1e-12);
+      final d = math.log(mag[b + 1] + 1e-12);
+      final den = a - 2 * cc + d;
+      final delta = den < 0 ? 0.5 * (a - d) / den : 0.0;
+      final midi = 12 * math.log((b + delta) * binHz / 440) / math.ln2;
+      final ang = 2 * math.pi * (midi - midi.roundToDouble());
+      final wt = m * m;
+      s += wt * math.sin(ang);
+      c += wt * math.cos(ang);
+      w += wt;
+    }
+  }
+  if (w <= 0) return (cents: 0, strength: 0);
+  return (
+    cents: math.atan2(s, c) / (2 * math.pi) * 100,
+    strength: math.sqrt(s * s + c * c) / w,
+  );
+}
+
+/// The tuning [analyze] applies: [estimateTuning]'s offset when it is at
+/// least [tuningMinCents] from A440 and at least [tuningMinStrength]
+/// strong, else 0 (the A440 grid, as before).
+double usableTuning(({double cents, double strength}) t) =>
+    t.cents.abs() >= tuningMinCents && t.strength >= tuningMinStrength
+    ? t.cents
+    : 0;
+
+/// Chroma (36 bins: 12 pitch classes, 12 more for bass notes below
+/// 260 Hz, and 12 for the key analyzer: 130 Hz to 2 kHz by energy, see
+/// [readKey])
 /// every [_cHop] samples from spectral peaks only,
 /// each peak's frequency refined between bins, so bass notes are not
-/// smeared into their neighbours.
-List<Float64List> _chroma(Float32List x, int sr) {
+/// smeared into their neighbours. Notes are read against [tuningCents]
+/// (0: the A440 grid).
+List<Float64List> _chroma(Float32List x, int sr, [double tuningCents = 0]) {
   final frames = math.max(0, (x.length - _cWin) ~/ _cHop + 1);
   final fft = Fft(_cWin);
   final hann = Float64List(_cWin);
@@ -356,7 +551,9 @@ List<Float64List> _chroma(Float32List x, int sr) {
       mag[b] = math.sqrt(re[b] * re[b] + im[b] * im[b]);
       if (mag[b] > maxMag) maxMag = mag[b];
     }
-    final ch = Float64List(24); // 0-11 all notes, 12-23 bass notes only
+    // 0-11 all notes, 12-23 bass notes only, 24-35 the key chroma: the
+    // notes from 130 Hz to 2 kHz by energy (see [readKey]).
+    final ch = Float64List(36);
     final floor = maxMag * 0.01;
     for (var b = math.max(1, lo); b <= hi; b++) {
       final m = mag[b];
@@ -367,12 +564,14 @@ List<Float64List> _chroma(Float32List x, int sr) {
       final den = a - 2 * c + d;
       final delta = den < 0 ? 0.5 * (a - d) / den : 0.0;
       final freq = (b + delta) * binHz;
-      final midi = 12 * math.log(freq / 440) / math.ln2 + 69;
+      var midi = 12 * math.log(freq / 440) / math.ln2 + 69;
+      if (tuningCents != 0) midi -= tuningCents / 100;
       final near = midi.round();
       // Skip peaks far between notes (noise, drums).
       if ((midi - near).abs() > 0.35) continue;
       ch[near % 12] += math.sqrt(m);
       if (freq < 260) ch[12 + near % 12] += math.sqrt(m);
+      if (freq >= 130 && freq <= 2000) ch[24 + near % 12] += m * m;
     }
     out.add(ch);
   }
@@ -1047,15 +1246,17 @@ bool _trackedIsBetter(
   double clarity,
   List<double> barClarity,
   List<int> barPc,
+  List<double> barHz,
+  List<double> barStable,
 })
 _bassAnalysis(
   Float32List mono,
   int sr,
   List<double> beats,
   int downbeat,
-  List<int> barRoots,
-) {
-  final bars = barRoots.length;
+  int bars, {
+  double tuningCents = 0,
+}) {
   // Down to 4 kHz: first a plain average over f samples (its nulls fall
   // exactly where higher frequencies would fold back onto the bass band),
   // then a straight-line resample, which is exact enough this far below
@@ -1134,7 +1335,8 @@ _bassAnalysis(
         peakMag = m;
         peakHz = hz;
       }
-      final midi = 12 * math.log(hz / 440) / math.ln2 + 69;
+      var midi = 12 * math.log(hz / 440) / math.ln2 + 69;
+      if (tuningCents != 0) midi -= tuningCents / 100;
       final near = midi.round();
       // Only peaks on a note: drums and noise fall between notes.
       if ((midi - near).abs() > 0.35) continue;
@@ -1147,10 +1349,35 @@ _bassAnalysis(
       frameHz.add(peakHz);
     }
   }
+  // The bass note in Hz per bar (grid-free): the median of the frames'
+  // strongest peak, and the share of frames within 30 cents of it.
+  final perBar = [for (var b = 0; b < bars; b++) <double>[]];
+  for (var i = 0; i < frameHz.length; i++) {
+    perBar[frameBar[i]].add(frameHz[i]);
+  }
+  final barHz = <double>[];
+  final barStable = <double>[];
+  for (final v in perBar) {
+    if (v.isEmpty) {
+      barHz.add(0);
+      barStable.add(0);
+      continue;
+    }
+    final s = [...v]..sort();
+    final med = s[(s.length - 1) ~/ 2];
+    var near = 0;
+    for (final h in v) {
+      if ((1200 * math.log(h / med) / math.ln2).abs() <= 30) near++;
+    }
+    barHz.add(med);
+    barStable.add(near / v.length);
+  }
+
   final barClarity = <double>[];
   final barPc = <int>[];
   for (var b = 0; b < bars; b++) {
-    var sum = 0.0, best = 0.0, pc = barRoots[b];
+    // (-1: no bass note at all; the caller puts the chord root there.)
+    var sum = 0.0, best = 0.0, pc = -1;
     for (var k = 0; k < 12; k++) {
       sum += chroma[b][k];
       if (chroma[b][k] > best) {
@@ -1190,6 +1417,9 @@ _bassAnalysis(
     ], 0.5),
     barClarity: barClarity,
     barPc: barPc,
+    barHz: barHz,
+    // (A bar without audible bass holds no bass note.)
+    barStable: [for (var b = 0; b < bars; b++) audible[b] ? barStable[b] : 0.0],
   );
 }
 
@@ -1336,8 +1566,10 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     useTracked();
   }
 
-  // Downbeat: chords change and low drums hit on beat 1.
-  final chroma = _chroma(mono, sr);
+  // Downbeat: chords change and low drums hit on beat 1. The notes are
+  // read against the song's own tuning (0 near A440: read as before).
+  final tuning = usableTuning(estimateTuning(mono, sr));
+  final chroma = _chroma(mono, sr, tuning);
   final cSec = _cHop / sr;
   final cOff = _cWin / 2 / sr;
   final beatChroma = <Float64List>[];
@@ -1405,7 +1637,9 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
       total[k] += c[k];
     }
   }
-  final key = detectKey(total);
+  // The profile key: kept when the song is at A440 and it fits well (the
+  // key analyzer below then only adds key changes); else the analyzer's.
+  final profileKey = detectKey(total);
 
   // Loudness per bar, overall and in the kick/bass band (< 150 Hz, two
   // one-pole low-passes): breakdowns lose their kick and bass.
@@ -1432,21 +1666,125 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     barLowDb.add(10 * math.log(sl / n + 1e-18) / math.ln10);
   }
 
-  // Chord root per bar, so the kick can follow the bassline.
-  final barRoots = <int>[];
+  // Chroma per bar (all notes, then the bass notes).
+  final barChroma = <Float64List>[];
   for (var i = downbeat; i + 4 < beats.length; i += 4) {
     final ca = math.max(0, ((beats[i] - cOff) / cSec).ceil());
     final cb = math.min(chroma.length, ((beats[i + 4] - cOff) / cSec).ceil());
-    final c = Float64List(24);
+    final c = Float64List(36);
     for (var fr = ca; fr < cb; fr++) {
-      for (var k = 0; k < 24; k++) {
+      for (var k = 0; k < 36; k++) {
         c[k] += chroma[fr][k];
       }
     }
-    barRoots.add(chordRoot(c, key));
+    barChroma.add(c);
+  }
+  final nBars = barChroma.length;
+  final bass = _bassAnalysis(
+    mono,
+    sr,
+    beats,
+    downbeat,
+    nBars,
+    tuningCents: tuning,
+  );
+  int? bassPcOf(int b) {
+    final hz = bass.barHz[b];
+    if (hz <= 0 || bass.barStable[b] < stableBass) return null;
+    final midi = 12 * math.log(hz / 440) / math.ln2 + 69 - tuning / 100;
+    return (midi.round() % 12 + 12) % 12;
   }
 
-  final bass = _bassAnalysis(mono, sr, beats, downbeat, barRoots);
+  final barBass = [for (var b = 0; b < nBars; b++) bassPcOf(b) ?? -1];
+
+  // The key analyzer's reading (see [readKey]) on the key chroma.
+  final keyChroma = [for (final c in barChroma) c.sublist(24, 36)];
+  final keyTotal = Float64List(12);
+  for (final c in keyChroma) {
+    for (var k = 0; k < 12; k++) {
+      keyTotal[k] += c[k];
+    }
+  }
+  List<int> rootsFor(int set) => [
+    for (final c in barChroma) rawChordRoot(c, SongKey(set, false, 0)),
+  ];
+  final song = readKey(
+    barChroma: keyChroma,
+    rootsFor: rootsFor,
+    barBass: barBass,
+  );
+  // The song's key: the profile key when it is trusted (an A440 song
+  // whose profile fits well: kept as before), with one correction: when
+  // the analyzer is sure the scale is the other mode on the same root (a
+  // G minor song the profile calls G major), the mode follows it (the
+  // root, and with it every kick note, stays); and a song that changes
+  // key, whose sum the profile reads as a third key, gets the analyzer's
+  // (its first key's). Else the analyzer's key.
+  final keepKey = tuning == 0 && profileKey.confidence >= trustedKeyFit;
+  SongKey analyzed(int code) {
+    final root = keyCodeRoot(code), minor = keyCodeMinor(code);
+    return SongKey(root, minor, keyFit(keyTotal, root, minor));
+  }
+
+  final SongKey key;
+  if (!keepKey) {
+    key = analyzed(song.key);
+  } else {
+    final set = scaleSetOf(song.key);
+    final flipped = keyCode(profileKey.root, !profileKey.minor);
+    final profileSet = scaleSetOf(keyCode(profileKey.root, profileKey.minor));
+    // The profile's scale where the song's parts clearly name others, and
+    // never it (a song in C, then in D: the sum reads G major).
+    final clearParts = song.votes.fold(0.0, (x, y) => x + y);
+    final unplayed =
+        clearParts >= 0.5 && song.votes[profileSet] < 0.1 * clearParts;
+    key = song.sure >= 0.5 && profileSet != set && scaleSetOf(flipped) == set
+        ? analyzed(flipped)
+        : profileSet != set && (song.changesKey || unplayed)
+        ? analyzed(song.key)
+        : profileKey;
+  }
+  // How sure the song's key is: the analyzer's sureness, and a kept
+  // profile key at least as sure as its profile fit.
+  final keySure = math.max(
+    song.sureOf(keyCode(key.root, key.minor)),
+    identical(key, profileKey) ? profileKey.confidence : 1e-3,
+  );
+  // Per bar, the key in force, with the song's key on its own scale (and
+  // its bars as sure as the song's key).
+  final reading = readKey(
+    barChroma: keyChroma,
+    rootsFor: rootsFor,
+    barBass: barBass,
+    home: keyCode(key.root, key.minor),
+    homeSure: keySure,
+  );
+  SongKey keyOf(int code) {
+    final root = keyCodeRoot(code), minor = keyCodeMinor(code);
+    return root == key.root && minor == key.minor
+        ? key
+        : SongKey(root, minor, key.confidence);
+  }
+
+  // Chord root per bar (in the bar's key), so the kick can follow the
+  // bassline, and how sure it is: the score's lead over the next root,
+  // raised to the bass's steadiness where a stable bass plays that root,
+  // and cut where a stable bass plays another note (the kick is the
+  // bass: over C/G it plays G), the steadier the bass the more.
+  final barRoots = <int>[];
+  final barRootConf = <double>[];
+  for (var b = 0; b < nBars; b++) {
+    final r = chordRoot(barChroma[b], keyOf(reading.barKey[b]));
+    var conf = r.conf;
+    final p = barBass[b];
+    if (p >= 0) {
+      conf = p == r.root
+          ? math.max(conf, bass.barStable[b])
+          : conf * (1 - bass.barStable[b]);
+    }
+    barRoots.add(r.root);
+    barRootConf.add(conf);
+  }
   final bpm = steady
       ? 60 / beatSec
       : 60 * (beats.length - 1) / (beats.last - beats.first);
@@ -1473,58 +1811,81 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     bassHzQ75: bass.hzQ75,
     bassClarity: bass.clarity,
     barBassClarity: bass.barClarity,
-    barBassPc: bass.barPc,
+    barBassPc: [
+      for (var b = 0; b < nBars; b++)
+        bass.barPc[b] < 0 ? barRoots[b] : bass.barPc[b],
+    ],
+    tuningCents: tuning,
+    barBassHz: bass.barHz,
+    barBassStable: bass.barStable,
+    barKey: reading.barKey,
+    barKeyConf: reading.barSure,
+    barRootConf: barRootConf,
+    keySure: keySure,
+    keyRunnerUp: reading.runnerUp,
+    keyMargin: reading.margin,
   );
 }
 
-SongKey detectKey(Float64List chroma) {
-  double corr(List<double> prof, int root) {
-    var mx = 0.0, my = 0.0;
-    for (var k = 0; k < 12; k++) {
-      mx += chroma[k];
-      my += prof[k];
-    }
-    mx /= 12;
-    my /= 12;
-    var sxy = 0.0, sxx = 0.0, syy = 0.0;
-    for (var k = 0; k < 12; k++) {
-      final x = chroma[(k + root) % 12] - mx;
-      final y = prof[k] - my;
-      sxy += x * y;
-      sxx += x * x;
-      syy += y * y;
-    }
-    return (sxx == 0 || syy == 0) ? 0 : sxy / math.sqrt(sxx * syy);
-  }
+/// Share of a bar's bass frames on one note (see [Analysis.barBassStable])
+/// from which the bar's bass counts as a stable note.
+const stableBass = 0.6;
 
+/// The profile fit (see [detectKey]) from which an A440 song keeps its
+/// profile key (the app has called keys under 0.5 unsure all along).
+const trustedKeyFit = 0.5;
+
+/// How well key [root] / [minor] fits [chroma] (the Krumhansl-Kessler
+/// correlation, as [detectKey] scores it).
+double keyFit(Float64List chroma, int root, bool minor) =>
+    _corr(chroma, minor ? _minor : _major, root);
+
+double _corr(Float64List chroma, List<double> prof, int root) {
+  var mx = 0.0, my = 0.0;
+  for (var k = 0; k < 12; k++) {
+    mx += chroma[k];
+    my += prof[k];
+  }
+  mx /= 12;
+  my /= 12;
+  var sxy = 0.0, sxx = 0.0, syy = 0.0;
+  for (var k = 0; k < 12; k++) {
+    final x = chroma[(k + root) % 12] - mx;
+    final y = prof[k] - my;
+    sxy += x * y;
+    sxx += x * x;
+    syy += y * y;
+  }
+  return (sxx == 0 || syy == 0) ? 0 : sxy / math.sqrt(sxx * syy);
+}
+
+SongKey detectKey(Float64List chroma) {
   var best = const SongKey(0, false, -1);
   for (var r = 0; r < 12; r++) {
-    final maj = corr(_major, r);
-    final min = corr(_minor, r);
+    final maj = _corr(chroma, _major, r);
+    final min = _corr(chroma, _minor, r);
     if (maj > best.confidence) best = SongKey(r, false, maj);
     if (min > best.confidence) best = SongKey(r, true, min);
   }
   return best;
 }
 
-const _majorScale = [0, 2, 4, 5, 7, 9, 11];
-const _minorScale = [0, 2, 3, 5, 7, 8, 10];
+const _majorScale = majorSteps;
+const _minorScale = minorSteps;
 
-/// The chord root (pitch class) of one bar from its chroma (0-11 all notes,
-/// 12-23 bass notes). Scores each root by the bass note plus how well a
-/// major or minor triad on it fits, with a small bonus for chords in [key].
-/// Ambiguous bars return the song's root, so a wrong guess can't put the
-/// kick out of tune.
-int chordRoot(Float64List c, SongKey key) {
+/// Each root's score in one bar ([chordRoot]): the bass note plus how
+/// well a major or minor triad on it fits, with a small bonus for chords
+/// in [key]. Null for a bar without notes.
+List<double>? _rootScores(Float64List c, SongKey key) {
   var fullSum = 0.0, bassSum = 0.0;
   for (var k = 0; k < 12; k++) {
     fullSum += c[k];
     bassSum += c[12 + k];
   }
-  if (fullSum <= 0) return key.root;
+  if (fullSum <= 0) return null;
   final scale = key.minor ? _minorScale : _majorScale;
+  final full = c.sublist(0, 12);
   double score(int r) {
-    final full = c.sublist(0, 12);
     final third = math.max(full[(r + 3) % 12], full[(r + 4) % 12]);
     final triad = (full[r] + full[(r + 7) % 12] + 0.7 * third) / fullSum;
     final bass = bassSum > 0 ? c[12 + r] / bassSum : 0.0;
@@ -1532,16 +1893,50 @@ int chordRoot(Float64List c, SongKey key) {
     return triad + 1.2 * bass + inKey;
   }
 
+  return [for (var r = 0; r < 12; r++) score(r)];
+}
+
+/// The root that scores best in one bar (see [chordRoot]), without the
+/// pull to the home note; -1 for a bar without notes.
+int rawChordRoot(Float64List c, SongKey key) {
+  final s = _rootScores(c, key);
+  if (s == null) return -1;
+  var best = 0;
+  for (var r = 1; r < 12; r++) {
+    if (s[r] > s[best]) best = r;
+  }
+  return best;
+}
+
+/// Relative score lead (see [chordRoot]) that reads as fully sure.
+const rootLeadFull = 0.25;
+
+/// The chord root (pitch class) of one bar from its chroma (0-11 all notes,
+/// 12-23 bass notes), and how sure it is (0..1). Scores each root by the
+/// bass note plus how well a major or minor triad on it fits, with a small
+/// bonus for chords in [key] (the bar's key). Ambiguous bars return the
+/// key's root, so a wrong guess can't put the kick out of tune. The
+/// sureness is the root's score lead over the best other root, relative
+/// to its score ([rootLeadFull] = 1); 0 when the key's root was kept over
+/// a root that scored better, and for a bar without notes.
+({int root, double conf}) chordRoot(Float64List c, SongKey key) {
+  final s = _rootScores(c, key);
+  if (s == null) return (root: key.root, conf: 0.0);
   var best = key.root;
-  var bestScore = score(key.root);
+  var bestScore = s[key.root];
   final home = bestScore;
   for (var r = 0; r < 12; r++) {
-    final s = score(r);
-    if (s > bestScore) {
-      bestScore = s;
+    if (s[r] > bestScore) {
+      bestScore = s[r];
       best = r;
     }
   }
   // Leave the tonic only when another root clearly wins.
-  return bestScore > home * 1.15 ? best : key.root;
+  final root = bestScore > home * 1.15 ? best : key.root;
+  var other = 0.0;
+  for (var r = 0; r < 12; r++) {
+    if (r != root) other = math.max(other, s[r]);
+  }
+  final lead = s[root] > 0 ? (s[root] - other) / s[root] : 0.0;
+  return (root: root, conf: (lead / rootLeadFull).clamp(0.0, 1.0).toDouble());
 }

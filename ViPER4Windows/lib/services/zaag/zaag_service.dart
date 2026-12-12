@@ -271,6 +271,18 @@ List<String> explainTempo(ZaagResult r) {
   return lines;
 }
 
+/// Share of the bars where the analysis is unsure of the chord or the key
+/// ([Analysis.barRootConf], [Analysis.barKeyConf]; 0 when not measured).
+double _unsureShare(Analysis a) {
+  final n = math.min(a.barRootConf.length, a.barKeyConf.length);
+  if (n == 0) return 0;
+  var k = 0;
+  for (var b = 0; b < n; b++) {
+    if (a.barRootConf[b] < rootSureMin || a.barKeyConf[b] < keySureMin) k++;
+  }
+  return k / n;
+}
+
 /// What may have gone wrong in the analysis, worded with "may" (it is a
 /// guess); empty when it all looked clear.
 List<String> analysisWarnings(ZaagResult r) {
@@ -279,8 +291,13 @@ List<String> analysisWarnings(ZaagResult r) {
     if (r.beatLock > 0 && r.beatLock < 0.6)
       'The beat was hard to find: the kicks may not line up with the song '
           'everywhere. If they sound off, try "Wrong tempo?" below.',
-    if (a != null && a.key.confidence < 0.5)
-      'The key was hard to tell: the kicks may sound out of tune in places.',
+    if (a != null && a.keyUnsure)
+      'The key was hard to tell (${a.keySummary}): the kicks may sound out '
+          'of tune in places.',
+    if (a != null && !a.keyUnsure && _unsureShare(a) >= 0.25)
+      'The chords or the key were unclear in '
+          '${(_unsureShare(a) * 100).round()}% of the bars: the kicks keep to '
+          'safe notes there (the bass note, the root or the fifth).',
     if (!r.steadyTempo)
       'The tempo drifts (a live recording?): the kicks follow it, but may '
           'wander off the beat in places.',
@@ -823,12 +840,13 @@ Future<ZaagResult> runZaagify({
   Float32List kickFor(KickHit h) {
     final k = chosen[h.bank % chosen.length];
     final note = (a0.key.root + h.step + 12) % 12;
-    final semis = kickSemis(
-      kickPc: k.$3,
-      notePc: note,
-      pitchShift: pitchShift,
-      h: h,
-    );
+    // Fine tuning (see [fineKickCents]): the bar's stable bass, else the
+    // song's tuning; whole semitones as before when that is under 10
+    // cents.
+    final cents = fineKickCents(a0, barAt(a, h.t), note);
+    final semis =
+        kickSemis(kickPc: k.$3, notePc: note, pitchShift: pitchShift, h: h) +
+        cents / 100;
     return cache.putIfAbsent(
       '${h.bank % chosen.length}:${semis.toStringAsFixed(3)}',
       () => prepareKick(k.$2, semis),
