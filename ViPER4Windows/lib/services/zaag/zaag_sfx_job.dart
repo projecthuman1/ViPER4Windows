@@ -122,16 +122,18 @@ Future<SfxRun?> prepareSfx({
     if (dry.length > 2 * cap) {
       dry = fitHit(dry, keepFrames: cap, fadeFrames: (0.05 * sr).round());
     }
+    var fx = VoiceFxSettings()..load(s.fx);
     if (s.tuneToKey) {
-      final p = sfxPitch(dry, sr);
+      var p = sfxPitch(dry, sr);
       if (p == null) {
         notes.add('Sound FX: "${s.name}" not tuned (no clear pitch)');
       } else {
+        // Tuned for the note it plays at: after its effect's pitch shift.
+        if (fx.on && fx.pitch.abs() > 0.01) p = sfxShiftPitch(p, fx.pitch);
         final semis = sfxTuneSemitones(p, a.key, a.tuningCents + a.shiftCents);
         if (semis.abs() > 0.05) dry = resampleSemis(dry, semis);
       }
     }
-    var fx = VoiceFxSettings()..load(s.fx);
     if (fx.on && s.syncEcho) fx = syncEchoToTempo(fx, a.beatSec);
     final wet = renderSfxFx(dry, fx, rate: sr);
     final info = measureSfx(

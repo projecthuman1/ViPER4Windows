@@ -3,12 +3,13 @@
 // clips carry their own tag, so the Zaagify player, text to speech and the
 // soundboard keep playing.
 import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:viper4windows/services/soundboard/safe_volume.dart';
-import 'package:viper4windows/services/soundboard/voice_fx_dsp.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_fx.dart';
@@ -27,6 +28,9 @@ class ZaagSfxPreview {
   })?
   decode; // tests
 
+  /// The effect runs on a background isolate (widget tests turn it off).
+  bool renderInIsolate = true;
+
   static const tag = 'zaag:sfx';
   static const rate = 48000;
 
@@ -40,10 +44,23 @@ class ZaagSfxPreview {
   int _gen = 0;
   Timer? _poll;
 
+  /// The decode in flight (it has the sound's file open), and its ffmpeg.
+  Future<void>? _decoding;
+  int? _decodePid;
+
+  /// The tempo (BPM) the edit syncs a sound's echo to: the song's beat
+  /// after its speed change in [r], the last result (not its kicks: with 3
+  /// kicks to 2 beats those run faster); without one, [targetBpm] (the
+  /// style's kick tempo, the song's beat at one kick a beat).
+  static double echoBpm(ZaagResult? r, double targetBpm) {
+    final bpm = r != null ? r.songBpm * r.speed : targetBpm;
+    return bpm > 0 ? bpm : 150;
+  }
+
   /// Plays [s] (trimmed, tuned off, with its effect and tempo-synced echo
-  /// at [bpm]) on the speakers at about -16 LUFS (own K meter at 48 kHz;
-  /// peak <= -1 dBFS). A newer play or [stop] cancels it. Throws an
-  /// [SfxException] when the sound can't be played.
+  /// at [bpm], see [echoBpm]) on the speakers at about -16 LUFS (own K
+  /// meter at 48 kHz; peak <= -1 dBFS). A newer play or [stop] cancels it.
+  /// Throws an [SfxException] when the sound can't be played.
   Future<void> play(
     SfxSound s, {
     required String sfxDir,
@@ -72,17 +89,36 @@ class ZaagSfxPreview {
             sr: sr,
             channels: channels,
             filter: filter,
+            onPid: (pid, running) {
+              if (running) {
+                _decodePid = pid;
+              } else if (_decodePid == pid) {
+                _decodePid = null;
+              }
+            },
           );
-      final raw = await dec(
+      final job = dec(
         s.fileIn(sfxDir).path,
         sr: rate,
         channels: 2,
         filter: sfxDecodeFilter(s.trimStart, s.trimEnd),
       );
+      late final Future<void> decoding;
+      decoding = job.then<void>((_) {}, onError: (_) {}).whenComplete(() {
+        if (identical(_decoding, decoding)) _decoding = null;
+      });
+      _decoding = decoding;
+      final raw = await job;
       if (gen != _gen) return;
-      pcm = previewPcm(raw, s.fx, bpm: s.syncEcho ? bpm : null);
+      final fx = s.fx;
+      final at = s.syncEcho ? bpm : null;
+      pcm = renderInIsolate
+          ? await _renderOff(raw, fx.toJson(), at)
+          : previewPcm(raw, fx, bpm: at);
     } catch (_) {
-      if (gen == _gen) playingId.value = null;
+      // Stopped (its decode killed) or replaced: nothing to report.
+      if (gen != _gen) return;
+      playingId.value = null;
       throw const SfxException("The sound can't be played.");
     }
     if (gen != _gen) return;
@@ -111,15 +147,35 @@ class ZaagSfxPreview {
     });
   }
 
+  /// Stops the preview. A decode still reading the sound's file is ended
+  /// and waited for, so the file can be deleted when this completes.
   Future<void> stop() async {
     _gen++;
     _poll?.cancel();
     _poll = null;
     playingId.value = null;
+    final pid = _decodePid;
+    if (pid != null) {
+      try {
+        Process.killPid(pid);
+      } catch (_) {}
+    }
+    final decoding = _decoding;
+    if (decoding != null) await decoding;
     await _send('stopClips', {'tag': tag});
   }
 
-  /// What the preview plays for decoded [raw] (48 kHz stereo): [fx] (its
+  /// [previewPcm] on a background isolate (the effect over a 20 s sound
+  /// takes about half a second); [fx] as [VoiceFxSettings.toJson].
+  static Future<Float32List> _renderOff(
+    Float32List raw,
+    Map<String, dynamic> fx,
+    double? bpm,
+  ) =>
+      Isolate.run(() => previewPcm(raw, VoiceFxSettings()..load(fx), bpm: bpm));
+
+  /// What the preview plays for decoded [raw] (48 kHz stereo): [fx] as
+  /// the edit runs it ([renderSfxFx]: a stereo sound stays stereo; its
   /// echo snapped to the beat at [bpm] when given), then brought to
   /// [targetLufs] with the peaks under [ceilingDb]. Throws when silent.
   static Float32List previewPcm(
@@ -130,7 +186,7 @@ class ZaagSfxPreview {
     if (raw.length < 2) throw const FormatException('no audio');
     var f = fx;
     if (fx.on && bpm != null && bpm > 0) f = syncEchoToTempo(fx, 60 / bpm);
-    final wet = f.on ? renderVoiceFx(raw, f) : raw;
+    final wet = renderSfxFx(raw, f, rate: rate);
     final a = measureLoudness(wet);
     if (a.lufs <= kSilenceLufs + 1) throw const FormatException('silent');
     final gainDb = (targetLufs - a.lufs).clamp(-40.0, 12.0);

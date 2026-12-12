@@ -496,6 +496,17 @@ Float32List fitHit(
   return (pc: (r % 12 + 12) % 12, cents: (midi - r) * 100);
 }
 
+/// Pitch [p] moved by [semis] semitones (what an effect's pitch shift
+/// makes of it), as a pitch class and cents off the A440 grid.
+({int pc, double cents}) sfxShiftPitch(
+  ({int pc, double cents}) p,
+  double semis,
+) {
+  final x = p.pc + p.cents / 100 + semis;
+  final r = x.round();
+  return (pc: (r % 12 + 12) % 12, cents: (x - r) * 100);
+}
+
 /// Semitones (-6..+6) that move a sound of pitch [p] onto the nearest note
 /// of [key]'s scale in the song's tuning ([tuningCents] off A440): its root
 /// or fifth when one is within 2 semitones, else the nearest scale note.

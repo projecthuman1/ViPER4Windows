@@ -11,10 +11,12 @@ import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/soundboard/soundboard_service.dart';
+import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_library.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_preview.dart';
+import 'package:viper4windows/widgets/voice_fx_editor.dart';
 
 import 'zaag_plan_checks.dart' show zaagTempDir;
 import 'zaag_sfx_fakes.dart';
@@ -63,7 +65,8 @@ void main() {
     clips = FakeClipChannel()..install();
     preview = ZaagSfxPreview()
       ..channel = clips.channel
-      ..decode = fakeSfxDecode;
+      ..decode = fakeSfxDecode
+      ..renderInIsolate = false;
     online = SfxFakeMyInstants();
     picks = [];
   });
@@ -421,6 +424,50 @@ void main() {
     expect(clips.tags.last, ZaagSfxPreview.tag);
     expect(preview.playingId.value, isNull);
     expect(find.text('Preview'), findsOneWidget);
+    await unmount(t);
+  });
+
+  testWidgets('turning sound effects off stops a preview', (t) async {
+    final horn = stored('Horn');
+    z.sfx
+      ..on = true
+      ..sounds = [horn];
+    await pumpCard(t);
+    await t.tap(find.text('Preview'));
+    await t.pump();
+    await t.pump();
+    expect(preview.playingId.value, horn.id);
+    await t.tap(find.text('Add sound effects'));
+    await t.pump();
+    expect(z.sfx.on, isFalse);
+    expect(preview.playingId.value, isNull);
+    expect(clips.calls.last, 'stopClips');
+    await unmount(t);
+  });
+
+  testWidgets('changing an effect turns it on; the effect has no Level of '
+      'its own', (t) async {
+    final horn = stored('Horn');
+    z.sfx
+      ..on = true
+      ..sounds = [horn];
+    await pumpCard(t);
+    await t.tap(find.text('Horn'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Effects'));
+    await t.pumpAndSettle();
+    final ed = t.widget<VoiceFxEditor>(find.byType(VoiceFxEditor));
+    expect(ed.showLevel, isFalse);
+    expect(z.sfx.sounds.single.fx.on, isFalse);
+    // Reset (nothing to play) leaves it off.
+    ed.onChanged(VoiceFxSettings());
+    await t.pump();
+    expect(z.sfx.sounds.single.fx.on, isFalse);
+    ed.onChanged(VoiceFxSettings()..reverb = 0.8);
+    await t.pump();
+    expect(z.sfx.sounds.single.fx.on, isTrue);
+    expect(z.sfx.sounds.single.fx.reverb, 0.8);
+    expect(t.takeException(), isNull);
     await unmount(t);
   });
 

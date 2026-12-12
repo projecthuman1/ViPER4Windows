@@ -12,6 +12,7 @@ class VoiceFxEditor extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.compact = false,
+    this.showLevel = true,
   });
 
   final VoiceFxSettings value;
@@ -19,6 +20,9 @@ class VoiceFxEditor extends StatelessWidget {
 
   /// Less room around the presets (in a dialog).
   final bool compact;
+
+  /// The effect's own Level slider (off where a level is set elsewhere).
+  final bool showLevel;
 
   /// A copy of [value] changed by [fn]; [custom] forgets the preset name.
   void _change(void Function(VoiceFxSettings f) fn, {bool custom = true}) {
@@ -225,15 +229,16 @@ class VoiceFxEditor extends StatelessWidget {
                 decimals: 2,
                 fmt: pct,
               ),
-              slider(
-                'Level',
-                fx.gain,
-                -24,
-                24,
-                (f, v) => f.gain = v,
-                decimals: 1,
-                unit: ' dB',
-              ),
+              if (showLevel)
+                slider(
+                  'Level',
+                  fx.gain,
+                  -24,
+                  24,
+                  (f, v) => f.gain = v,
+                  decimals: 1,
+                  unit: ' dB',
+                ),
             ],
           ),
         ),

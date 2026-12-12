@@ -392,4 +392,72 @@ void main() {
     expect(sfxAmountRule(SfxAmount.once, 9).count, 1);
     expect(sfxAmountRule(SfxAmount.lots, 9).count, 16);
   });
+
+  test('Signature plays the intro (or the first pre-drop) when the song '
+      'starts on its first downbeat', () {
+    // 8 quiet bars from 0 s: the intro's first slot (bar 0) has no room for
+    // any pre-roll.
+    final song = steadySong(128, [
+      for (var b = 0; b < 8; b++) -34.0,
+      for (var d = 0; d < 3; d++) ...[
+        for (var b = 0; b < 24; b++) -10.0,
+        for (var b = 0; b < 12; b++) -30.0,
+      ],
+      for (var b = 0; b < 8; b++) -34.0,
+    ]);
+    for (final name in ['Hardstyle', 'Uptempo']) {
+      final o = preset(name);
+      final a = _scaled(song, o);
+      final plan = planFor(song, o);
+      final first = sfxDrops(plan).first;
+      final set = [_s(0, _phrase, p: SfxPlacementPreset.signature)];
+      final out = placeSfx(plan, a, o, set, take: 0);
+      _expectSane(plan, a, o, set, out, name);
+      expect(
+        out.any(
+          (p) =>
+              p.kind == SfxSlotKind.intro ||
+              (p.kind == SfxSlotKind.preDrop && p.drop == 1),
+        ),
+        isTrue,
+        reason: '$name (first drop $first): $out',
+      );
+    }
+  });
+
+  test('a hit whose transient is up to 0.25 s in still fits the gap before '
+      'the drop', () {
+    const beat = 60 / 150, bar = 4 * beat;
+    final song = steadySong(150, [
+      for (var b = 0; b < 16; b++) -34.0,
+      for (var b = 0; b < 32; b++) -10.0,
+      for (var b = 0; b < 16; b++) -30.0,
+      for (var b = 0; b < 32; b++) -10.0,
+    ]);
+    final o = preset('Uptempo');
+    final a = _scaled(song, o);
+    final d1 = 16 * bar, d2 = 64 * bar;
+    final plan = ZaagPlan(
+      const [],
+      [Section(d1, 48 * bar), Section(d2, 96 * bar)],
+      [d1, d2],
+      beat,
+      barSec: bar,
+      pauses: [Pause(d2 - 2 * beat, d2)],
+    );
+    const soft = SfxSoundInfo(
+      bodySec: 0.5,
+      onsetSec: 0.15,
+      peakSec: 0.2,
+      shape: SfxShape.hit,
+      loudEndSec: 0.4,
+    );
+    final set = [_s(0, soft, p: SfxPlacementPreset.buildPeak)];
+    final out = placeSfx(plan, a, o, set, take: 0);
+    _expectSane(plan, a, o, set, out, 'gap');
+    final gap = out.where((p) => p.kind == SfxSlotKind.gap).toList();
+    expect(gap, hasLength(1), reason: '$out');
+    expect(gap.single.anchor, closeTo(d2 - 2 * beat, 1e-9));
+    expect(gap.single.start, closeTo(d2 - 2 * beat - 0.15, 1e-9));
+  });
 }

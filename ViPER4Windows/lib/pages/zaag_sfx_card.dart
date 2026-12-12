@@ -214,19 +214,21 @@ class _ZaagSfxCardState extends State<ZaagSfxCard> {
     }
   }
 
-  void _remove(SfxSound s) {
-    if (_preview.playingId.value == s.id) _preview.stop();
-    _z.updateSfx((x) {
-      x.sounds.removeWhere((o) => o.id == s.id);
-      ZaagSfxLibrary.deleteUnused(s, x, _z.sfxDir);
-    });
+  Future<void> _remove(SfxSound s) async {
+    // Its preview may still be reading the file: stopped (and waited for)
+    // before the file goes, else Windows keeps it.
+    final stopping = _preview.playingId.value == s.id ? _preview.stop() : null;
+    _z.updateSfx((x) => x.sounds.removeWhere((o) => o.id == s.id));
+    if (stopping != null) await stopping;
+    ZaagSfxLibrary.deleteUnused(s, _z.sfx, _z.sfxDir);
   }
 
   Future<void> _play(SfxSound s) async {
     setState(() => _error = null);
-    final bpm = _z.result?.kickBpm ?? _z.options.targetBpm;
+    // The edit syncs the echo to the song's beat (not the kicks').
+    final bpm = ZaagSfxPreview.echoBpm(_z.result, _z.options.targetBpm);
     try {
-      await _preview.play(s, sfxDir: _z.sfxDir, bpm: bpm > 0 ? bpm : 150);
+      await _preview.play(s, sfxDir: _z.sfxDir, bpm: bpm);
     } on SfxException catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
@@ -247,7 +249,15 @@ class _ZaagSfxCardState extends State<ZaagSfxCard> {
         children: [
           ToggleSwitch(
             checked: sfx.on,
-            onChanged: busy ? null : (v) => _z.updateSfx((x) => x.on = v),
+            onChanged: busy
+                ? null
+                : (v) {
+                    // The list (and its Stop) goes away with it.
+                    if (!v && _preview.playingId.value != null) {
+                      _preview.stop();
+                    }
+                    _z.updateSfx((x) => x.on = v);
+                  },
             content: const Text(
               'Add sound effects',
               style: TextStyle(fontSize: 12),
@@ -489,11 +499,12 @@ class _ZaagSfxCardState extends State<ZaagSfxCard> {
               child: VoiceFxEditor(
                 value: s.fx,
                 compact: true,
+                // The sound's own Level sets its level in the edit (the
+                // effect's would be measured away).
+                showLevel: false,
                 onChanged: (f) => _edit(id, (x) {
-                  // Picking a preset turns the effect on.
-                  if (f.preset.isNotEmpty && f.preset != x.fx.preset) {
-                    f.on = true;
-                  }
+                  // Picking a preset or changing an effect turns it on.
+                  if (!x.fx.on && _hasEffect(f)) f.on = true;
                   x.fx = f;
                 }),
               ),
@@ -502,6 +513,17 @@ class _ZaagSfxCardState extends State<ZaagSfxCard> {
         ],
       ),
     );
+  }
+
+  /// Whether [f] does anything when on (not every effect at neutral).
+  static bool _hasEffect(VoiceFxSettings f) {
+    final a = f.toJson()
+      ..remove('on')
+      ..remove('preset');
+    final b = (VoiceFxSettings()..clearEffects()).toJson()
+      ..remove('on')
+      ..remove('preset');
+    return a.entries.any((e) => b[e.key] != e.value) || f.preset.isNotEmpty;
   }
 
   static String _db(double v) {

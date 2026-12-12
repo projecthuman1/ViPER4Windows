@@ -382,7 +382,8 @@ List<SfxPlacement> placeSfx(
           _Slot(
             SfxSlotKind.gap,
             p.start,
-            winStart: math.max(0, p.start - 0.05),
+            // A pre-roll of up to 0.25 s plays over the music before it.
+            winStart: math.max(0, p.start - 0.25),
             winEnd: d,
             drop: n,
             importance: imp - 0.05,
@@ -833,19 +834,32 @@ List<SfxPlacement> placeSfx(
         return c.isEmpty ? null : c.first;
       }
 
-      final recipe = <_Slot?>[
-        find(SfxSlotKind.intro) ?? find(SfxSlotKind.preDrop, drop: 1),
-        find(SfxSlotKind.onDrop, drop: 1),
-        if (drops.length > 1) find(SfxSlotKind.onDrop, drop: drops.length),
+      // Each step takes its first candidate that fits (an intro slot at
+      // the song's very start has no room for the sound's pre-roll).
+      final recipe = <List<_Slot>>[
+        [
+          for (final s in slots)
+            if (s.kind == SfxSlotKind.intro) s,
+          for (final s in slots)
+            if (s.kind == SfxSlotKind.preDrop && s.drop == 1) s,
+        ],
+        [?find(SfxSlotKind.onDrop, drop: 1)],
+        if (drops.length > 1) [?find(SfxSlotKind.onDrop, drop: drops.length)],
       ];
-      for (final c in recipe) {
-        if (mine.length >= target || c == null) continue;
-        final p = fit(c);
-        if (p != null && allowed(p, spaced: false)) accept(p);
+      for (final step in recipe) {
+        for (final c in step) {
+          if (mine.length >= target) break;
+          final p = fit(c);
+          if (p != null && allowed(p, spaced: false)) {
+            accept(p);
+            break;
+          }
+        }
       }
       greedy([
         for (final c in slots)
-          if (c.kind == SfxSlotKind.onDrop && !recipe.contains(c)) c,
+          if (c.kind == SfxSlotKind.onDrop && !recipe.any((l) => l.contains(c)))
+            c,
       ], spread: false);
     } else {
       greedy(of(kinds), spread: spread);

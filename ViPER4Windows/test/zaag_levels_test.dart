@@ -328,13 +328,7 @@ void main() {
         spikes: (b) => b < 8,
       );
       final input = Float32List.fromList(song);
-      renderZaag(
-        song,
-        _sr,
-        _partsPlan(drops),
-        (_) => _kick(),
-        uptempo(),
-      );
+      renderZaag(song, _sr, _partsPlan(drops), (_) => _kick(), uptempo());
       final (_, p95, max) = _limited(input, song, _bt(1), _bt(7));
       expect(p95, lessThanOrEqualTo(1.5));
       expect(max, lessThanOrEqualTo(3.5));
@@ -363,27 +357,58 @@ void main() {
       expect(s.restSpanCorrDb[1], greaterThan(s.restSpanCorrDb[0] + 3));
     });
 
-    test('loud breaks alone are still set: about 1.5 LU under the reference '
-        'gap', () {
+    test('loud breaks alone are still set: 1.5 LU under the reference gap, '
+        '2.5 to 5 LU under the drops', () {
       // Kicks from the start to the end but for one loud break (12 s).
+      for (final name in ['Uptempo', 'Raw uptempo', 'Hard']) {
+        final o = _style(name)..ending = Ending.natural;
+        final ref = mixRefFor(o);
+        final song = _partsSong((b) => b >= 24 && b < 32 ? -12.5 : -12);
+        final s = renderZaag(
+          song,
+          _sr,
+          _partsPlan(
+            [(0, 24), (32, 80)],
+            loudBreaks: [Section(_bt(24), _bt(32))],
+          ),
+          (_) => _kick(),
+          o,
+        );
+        expect(s.restSpanCorrDb, hasLength(1), reason: name);
+        expect(s.restSpanCorrDb[0], lessThan(0), reason: name);
+        // Within the 0.5 LU it is left alone in (and the limiter's give):
+        // Raw uptempo's own gap (-0.14) would leave it 1.6 LU under.
+        final want = (ref.restGapLu - 1.5).clamp(-4.25, -3.25);
+        expect(s.restGapLu, closeTo(want, 0.75), reason: name);
+        expect(s.restGapLu, inInclusiveRange(-5.0, -2.5), reason: name);
+      }
+    });
+
+    test('a loud break too short to measure is never raised', () {
+      // A 2-bar loud break (3 s) between quiet ordinary parts that are
+      // lifted, and a spiky break the limiter trial brings down: the
+      // second look added its give-back to the loud break too.
+      const drops = [(8, 24), (26, 48), (56, 72)];
       final o = uptempo();
-      final ref = mixRefFor(o);
-      final song = _partsSong((b) => b >= 24 && b < 32 ? -12.5 : -12);
+      final song = _partsSong(
+        (b) => b >= 24 && b < 26
+            ? -12.5
+            : drops.any((d) => b >= d.$1 && b < d.$2)
+            ? -12
+            : b >= 48 && b < 56
+            ? -10
+            : -19,
+        spikes: (b) => b >= 48 && b < 56,
+      );
       final s = renderZaag(
         song,
         _sr,
-        _partsPlan(
-          [(0, 24), (32, 80)],
-          loudBreaks: [Section(_bt(24), _bt(32))],
-        ),
+        _partsPlan(drops, loudBreaks: [Section(_bt(24), _bt(26))]),
         (_) => _kick(),
         o,
       );
-      expect(s.restSpanCorrDb, hasLength(1));
-      expect(s.restSpanCorrDb[0], lessThan(0));
-      expect(s.restGapLu, isNot(0));
-      // Within the 0.75 LU it is left alone in (and the limiter's give).
-      expect(s.restGapLu, closeTo(ref.restGapLu - 1.5, 1.0));
+      expect(s.restCorrDb, greaterThan(2), reason: 'the others go up');
+      expect(s.restSpanCorrDb[0], lessThanOrEqualTo(0));
     });
   });
 }

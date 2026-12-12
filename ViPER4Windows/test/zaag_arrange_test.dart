@@ -123,6 +123,37 @@ void main() {
       expect(arrangeBlocks(short, score, built).on[12], isTrue);
     });
 
+    test('a lift makes a break at most breakLen + 1, once per drop', () {
+      // A 2-block break (8-9), then a steady climb over three blocks: the
+      // rule may take the drop's first block (a 3-block break), not two.
+      const s = StructureShape(
+        intro: 2,
+        maxDrop: 8,
+        minDrop: 4,
+        breakLen: 2,
+        outro: 0,
+        whole: false,
+      );
+      final score = <double>[
+        for (var i = 0; i < 8; i++) 20,
+        10,
+        10,
+        12.5,
+        15,
+        17.5,
+        for (var i = 13; i < 22; i++) 20,
+      ];
+      final input = [for (var i = 0; i < score.length; i++) i < 8 || i > 9];
+      final on = arrangeBlocks(input, score, s).on;
+      var run = 0, longest = 0;
+      for (var i = on.indexOf(true); i < on.length; i++) {
+        run = on[i] ? 0 : run + 1;
+        longest = math.max(longest, run);
+      }
+      expect(longest, lessThanOrEqualTo(s.breakLen + 1), reason: pattern(on));
+      expect(on[11], isTrue, reason: pattern(on));
+    });
+
     test('a pinned block never moves for a lift', () {
       final score = [
         for (var i = 0; i < 24; i++)

@@ -1,5 +1,6 @@
 // Sound FX settings, the job contract, the SFX library (copies, checks,
 // Soundboard picks) and the preview, with fake decodes and temp folders.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -10,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/soundboard/safe_volume.dart';
 import 'package:viper4windows/services/soundboard/soundboard_models.dart';
 import 'package:viper4windows/services/voice_service.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_library.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
@@ -365,8 +367,9 @@ void main() {
       expect(z.sfx.on, isFalse);
       expect(z.sfx.sounds, isEmpty);
       // A broken 'sfx' too.
-      File(z.settingsPath)
-          .writeAsStringSync(jsonEncode({'options': {}, 'sfx': 'broken'}));
+      File(
+        z.settingsPath,
+      ).writeAsStringSync(jsonEncode({'options': {}, 'sfx': 'broken'}));
       z.load(force: true);
       expect(z.sfx.on, isFalse);
     });
@@ -635,6 +638,73 @@ void main() {
         p.play(s, sfxDir: dir.path),
         throwsA(isA<SfxException>()),
       );
+      expect(p.playingId.value, isNull);
+      expect(calls.where((c) => c.method == 'playClip'), isEmpty);
+    });
+
+    test('a stereo sound keeps its width through the effect', () {
+      // Left and right apart (different notes).
+      final x = Float32List(48000 * 2);
+      for (var i = 0; i < 48000; i++) {
+        x[2 * i] = 0.3 * math.sin(2 * math.pi * 300 * i / 48000);
+        x[2 * i + 1] = 0.3 * math.sin(2 * math.pi * 470 * i / 48000);
+      }
+      final out = ZaagSfxPreview.previewPcm(
+        x,
+        VoiceFxSettings()
+          ..on = true
+          ..reverb = 0.3,
+      );
+      var diff = 0.0, all = 0.0;
+      for (var i = 0; i < 48000; i++) {
+        final d = out[2 * i] - out[2 * i + 1];
+        diff += d * d;
+        all += out[2 * i] * out[2 * i];
+      }
+      expect(diff, greaterThan(0.5 * all));
+    });
+
+    test('the echo follows the song beat, not the kicks', () {
+      // 3 kicks to 2 beats: a 100 BPM song (sped to 104) with 156 BPM
+      // kicks. The edit syncs to the song's beat after the speed change.
+      final r = ZaagResult(
+        output: '',
+        songBpm: 100,
+        kickBpm: 156,
+        speed: 1.04,
+        kicksPerBeat: 1,
+        perBar: 6,
+        key: '',
+        kickName: '',
+        kickSemitones: 0,
+        sections: 1,
+        drops: 1,
+        seconds: 0,
+        stats: const RenderStats(0, 0, 0, 0, 0),
+      );
+      expect(ZaagSfxPreview.echoBpm(r, 200), closeTo(104, 1e-9));
+      expect(r.kickRatio, 1.5);
+      expect(ZaagSfxPreview.echoBpm(null, 200), 200);
+      expect(ZaagSfxPreview.echoBpm(null, 0), 150);
+    });
+
+    test('a stop while the sound is read waits for the read and plays '
+        'nothing', () async {
+      File('${dir.path}\\horn.mp3').writeAsBytesSync([1]);
+      final s = _sound('cccccccccccc', file: 'horn.mp3')..trimStart = 0.2;
+      final read = Completer<Float32List>();
+      p.decode = (path, {required sr, required channels, filter}) =>
+          read.future;
+      final playing = p.play(s, sfxDir: dir.path);
+      await Future<void>.delayed(Duration.zero);
+      var stopped = false;
+      final stop = p.stop().then((_) => stopped = true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(stopped, isFalse, reason: 'the read still has the file');
+      // Ended (as a killed ffmpeg ends): no error for the card.
+      read.completeError(StateError('killed'));
+      await stop;
+      await playing;
       expect(p.playingId.value, isNull);
       expect(calls.where((c) => c.method == 'playClip'), isEmpty);
     });

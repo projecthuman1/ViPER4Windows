@@ -16,6 +16,7 @@ import 'package:viper4windows/services/zaag/zaag_key.dart'
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 // --- Sound FX (zaag_sfx) ---
 import 'package:viper4windows/services/zaag/zaag_sfx_mix.dart';
+
 // --- end Sound FX ---
 
 enum KickAmount {
@@ -2581,7 +2582,8 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
   // A later drop that starts a block before a lift (2 and up into its
   // first block, 2.5 and up into its second) starts with the lift: its
   // first block goes to the break (the build's), if a full drop still
-  // follows and the break without it is at most `breakLen + 1`.
+  // follows and the break with it is at most `breakLen + 1`. Once per
+  // drop: the block after it is not looked at again.
   final f1 = on.indexOf(true);
   for (var r = f1 + 1; f1 >= 0 && r + 1 < n; r++) {
     if (!on[r] || on[r - 1] || fixed(r)) continue;
@@ -2590,7 +2592,10 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
     while (!on[r - 1 - gap]) {
       gap++;
     }
-    if (gap <= s.breakLen + 1 && runFrom(r + 1) >= s.minDrop) on[r] = false;
+    if (gap + 1 <= s.breakLen + 1 && runFrom(r + 1) >= s.minDrop) {
+      on[r] = false;
+      r++;
+    }
   }
 
   // 3. Outro: the song finishes without kicks (if the last drop stays long
@@ -3938,6 +3943,7 @@ ZaagPlan planKicks(
     final b = bar.clamp(0, a.barRoots.length - 1);
     return noteOf(b).pc != a.barRoots[b];
   }
+
   int plainRise(int chord, int rise) {
     final r = (rise % 12 + 12) % 12;
     final to = switch (r) {
@@ -8481,8 +8487,9 @@ RenderStats renderZaag(
   //   and short breaks get.
   // - Each break with at least 4 s of such parts on its own: an ordinary
   //   one to the reference's gap, but never more than the global
-  //   correction; a loud one (the build needs the room) 1.5 LU under that,
-  //   left alone within 0.75 LU of it.
+  //   correction; a loud one (the build needs the room) 1.5 LU under that
+  //   but 3.25 to 4.25 LU under the drops either side, left alone within
+  //   0.5 LU of it (2.75 to 4.75 LU under them).
   // - No ordinary break (with 1 s of such parts) within 1.5 LU of the drop
   //   after it.
   // - Then a trial of the limiter: a part it would squash (the song's own
@@ -8618,27 +8625,51 @@ RenderStats renderZaag(
           }
           double t;
           if (breakLoud[k] && n >= 4 * sr) {
-            // 1.5 LU under the reference's gap, without its build (with
-            // it, if that leaves under 2 s), and no higher later.
+            // 1.5 LU under the reference's gap and 3.25 to 4.25 LU under the
+            // drops either side of it (the part before it and the first 8
+            // bars after it; all the drops when those have under 1 s),
+            // without its build (with it, if that leaves under 2 s), and no
+            // higher later.
             final noBuild = plain >= 2 * sr;
+            final prev = secOrder.lastWhere(
+              (s) => s.end <= breaks[k].start + 1e-6,
+              orElse: () => breaks[k],
+            );
+            final from = math.min(a, math.max(0, (prev.start * sr).round()));
+            final to = math.min(frames, b + dropLen);
+            var nearN = 0;
+            for (var i = from; i < to; i++) {
+              if (part[i] == 1) nearN++;
+            }
+            final nearLu = nearN >= sr
+                ? _gatedDb(
+                    Float32List.sublistView(kp, from, to),
+                    sr,
+                    (i) => part[from + i] == 1,
+                  )
+                : kicksLu;
             final own =
                 _gatedDb(
                   Float32List.sublistView(kp, a, b),
                   sr,
                   (i) => part[a + i] >= 2 && (!noBuild || skip[a + i] == 0),
                 ) -
-                kicksLu;
-            // Left alone within 0.75 LU of that: it already leaves room.
-            final want = ref.restGapLu - 1.5;
-            t = own > want + 0.75
-                ? want + 0.75 - own
-                : own < want - 0.75
-                ? want - 0.75 - own
+                nearLu;
+            // Left alone within 0.5 LU of that: it already leaves room
+            // (2.75 to 4.75 LU under the drops).
+            final want = (ref.restGapLu - 1.5).clamp(-4.25, -3.25);
+            t = own > want + 0.5
+                ? want + 0.5 - own
+                : own < want - 0.5
+                ? want - 0.5 - own
                 : 0.0;
             t = t.clamp(-6.0, 4.0);
             most[k] = t;
           } else if (breakLoud[k] || n < sr) {
             t = breakLoud[k] ? math.min(0.0, c) : c;
+            // A loud break too short to measure never goes up (in the
+            // second look either).
+            if (breakLoud[k]) most[k] = math.min(most[k], 0.0);
           } else {
             final ownAbs = _gatedDb(
               Float32List.sublistView(kp, a, b),

@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_sfx_fx.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_job.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
@@ -194,6 +195,32 @@ void main() {
       expect(r.notes.any((n) => n.contains('"horn" not tuned')), isFalse);
     },
   );
+
+  test('tuning counts the effect\'s pitch shift: the hit plays on a note of '
+      'the key', () async {
+    final r = (await run([
+      const SfxJobSound(
+        path: 'horn.wav',
+        name: 'horn',
+        tuneToKey: true,
+        fx: {'on': true, 'pitch': 2.5},
+      ),
+    ]))!;
+    expect(r.hits, isNotEmpty);
+    final p = sfxPitch(r.layer.hits.first.pcm, _sr)!;
+    final scale = a.key.minor
+        ? const [0, 2, 3, 5, 7, 8, 10]
+        : const [0, 2, 4, 5, 7, 9, 11];
+    final x = p.pc + p.cents / 100 - (a.tuningCents + a.shiftCents) / 100;
+    var best = 12.0;
+    for (final d in scale) {
+      var e = (x - a.key.root - d) % 12;
+      if (e > 6) e -= 12;
+      best = math.min(best, e.abs());
+    }
+    // Without the shift counted it was 50 cents off every note.
+    expect(best * 100, lessThan(10));
+  });
 
   test(
     'a cancel while reading stops the job; an empty job does nothing',
