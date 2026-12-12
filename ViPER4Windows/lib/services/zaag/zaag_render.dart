@@ -1279,30 +1279,88 @@ int? keyFromName(String name) {
   return pc % 12;
 }
 
-/// Fundamental pitch class of a kick's tail (where the "zaag" note rings).
+/// How alike a kick's low-passed tail must be to itself one period later
+/// (the normalised autocorrelation, 0..1) for [detectKickKey] to name its
+/// note.
+const kickKeyMinCorr = 0.5;
+
+/// The most (semitones) a kick's low end may glide between the two halves
+/// of [detectKickKey]'s window for it to name a note.
+const kickKeyMaxGlide = 3.0;
+
+/// Fundamental pitch class of a kick's tail (where the "zaag" note rings),
+/// for a kick whose name has no note: the period its low end (under about
+/// 150 Hz: a distorted kick's strongest full-band period is often its
+/// grit, not its sub) repeats at from 0.12 s on, when it clearly repeats
+/// (at least [kickKeyMinCorr]); else the tail as it plays ([kickTailHz]
+/// of the kick from [prepareKick]). Null when neither reads, and for a
+/// tail that glides on through the window (more than [kickKeyMaxGlide]
+/// between its halves): such a kick plays untuned and is picked last (a
+/// wrong guess tuned it a few semitones off every chord).
 int? detectKickKey(Float32List stereo, int sr) {
+  int pcOf(double hz) =>
+      ((12 * math.log(hz / 440) / math.ln2).round() + 69) % 12;
+  int? tail() {
+    final hz = kickTailHz(prepareKick(stereo, 0), sr);
+    return hz == null ? null : pcOf(hz);
+  }
+
   final a = (0.12 * sr).round();
   final b = math.min(stereo.length ~/ 2, (0.5 * sr).round());
-  if (b - a < sr ~/ 10) return null;
+  if (b - a < sr ~/ 10) return tail();
+  final lp = [for (var i = 0; i < 4; i++) _Biquad.lowpass(150, 0.707, sr)];
   final x = Float64List(b - a);
-  for (var i = a; i < b; i++) {
-    x[i - a] = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
-  }
-  var bestLag = 0;
-  var best = 0.0;
-  for (var lag = (sr / 200).floor(); lag <= (sr / 35).ceil(); lag++) {
-    var s = 0.0;
-    for (var i = lag; i < x.length; i++) {
-      s += x[i] * x[i - lag];
+  for (var i = 0; i < b; i++) {
+    var v = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
+    for (final f in lp) {
+      v = f.run(0, v);
     }
-    if (s > best) {
-      best = s;
-      bestLag = lag;
-    }
+    if (i >= a) x[i - a] = v;
   }
-  if (bestLag == 0) return null;
-  final f = sr / bestLag;
-  return ((12 * math.log(f / 440) / math.ln2).round() + 69) % 12;
+  final lo = (sr / 160).floor(), hi = (sr / 30).ceil();
+  // The period x[from..to) repeats at (Hz), when it clearly repeats.
+  double? period(int from, int to) {
+    if (to - from <= hi + sr ~/ 50) return null;
+    final r = Float64List(hi + 1);
+    for (var lag = lo; lag <= hi; lag++) {
+      var s = 0.0, e0 = 0.0, e1 = 0.0;
+      for (var i = from + lag; i < to; i++) {
+        s += x[i] * x[i - lag];
+        e0 += x[i] * x[i];
+        e1 += x[i - lag] * x[i - lag];
+      }
+      r[lag] = e0 > 0 && e1 > 0 ? s / math.sqrt(e0 * e1) : 0;
+    }
+    var best = lo;
+    for (var lag = lo; lag <= hi; lag++) {
+      if (r[lag] > r[best]) best = lag;
+    }
+    if (r[best] < kickKeyMinCorr) return null;
+    // The shortest period nearly as alike (a decaying tail repeats a
+    // little less at twice its period: that is an octave under the note).
+    for (var lag = lo + 1; lag < best; lag++) {
+      if (r[lag] >= 0.9 * r[best] &&
+          r[lag] >= r[lag - 1] &&
+          r[lag] >= r[lag + 1]) {
+        best = lag;
+        break;
+      }
+    }
+    return sr / best;
+  }
+
+  final whole = period(0, x.length);
+  if (whole == null) return tail();
+  // A tail that glides on through the window (130 Hz down to 50: some
+  // tekk and oldschool kicks) has no note to name.
+  final mid = x.length ~/ 2;
+  final h1 = period(0, mid), h2 = period(mid, x.length);
+  if (h1 != null &&
+      h2 != null &&
+      (12 * math.log(h1 / h2) / math.ln2).abs() > kickKeyMaxGlide) {
+    return null;
+  }
+  return pcOf(whole);
 }
 
 /// A kick's sub balance: the 40-120 Hz RMS (4th-order band) minus the full

@@ -3,7 +3,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
-import 'package:viper4windows/services/zaag/zaag_render.dart' show prepareKick;
+import 'package:viper4windows/services/zaag/zaag_render.dart'
+    show detectKickKey, kickTailHz, prepareKick;
 
 const _sr = 44100;
 
@@ -30,6 +31,57 @@ Float32List _kick({
 }
 
 void main() {
+  group('detectKickKey', () {
+    // [f(t)] (seconds) per frame, 0.5 s, stereo.
+    Float32List tone(double Function(double t) f) {
+      final n = (0.5 * _sr).round();
+      final out = Float32List(2 * n);
+      for (var i = 0; i < n; i++) {
+        out[2 * i] = out[2 * i + 1] = f(i / _sr);
+      }
+      return out;
+    }
+
+    test('a distorted kick: its sub, not its strongest full-band period', () {
+      // An A1 sub (55 Hz) under a louder 400 Hz grit tone: the full band
+      // read an A# (and the tail reading, YIN under 300 Hz, 57 Hz).
+      final k = tone(
+        (t) =>
+            0.3 * math.sin(2 * math.pi * 55 * t) +
+            0.9 * math.sin(2 * math.pi * 400 * t),
+      );
+      expect(detectKickKey(k, _sr), 9);
+      // Grit and noise loud enough that the tail reading gives up: the
+      // low-passed period still names the sub.
+      final rnd = math.Random(3);
+      final noisy = tone(
+        (t) =>
+            0.3 * math.sin(2 * math.pi * 55 * t) +
+            2 * (rnd.nextDouble() * 2 - 1) +
+            0.9 * math.sin(2 * math.pi * 1500 * t),
+      );
+      expect(kickTailHz(prepareKick(noisy, 0), _sr), isNull);
+      expect(detectKickKey(noisy, _sr), 9);
+      // A clean tail reads as before.
+      final e = tone((t) => 0.8 * math.sin(2 * math.pi * 82.41 * t));
+      expect(detectKickKey(e, _sr), 4);
+    });
+
+    test('a tail that glides through the window, or noise, has no note', () {
+      // 130 Hz falling to 45 Hz over the kick (Tekk Kick 03's shape).
+      var ph = 0.0;
+      final glide = tone((t) {
+        final hz = 130 * math.pow(45 / 130, t / 0.5).toDouble();
+        ph += 2 * math.pi * hz / _sr;
+        return 0.8 * math.sin(ph);
+      });
+      expect(detectKickKey(glide, _sr), isNull);
+      final rnd = math.Random(7);
+      final noise = tone((_) => rnd.nextDouble() * 2 - 1);
+      expect(detectKickKey(noise, _sr), isNull);
+    });
+  });
+
   group('trimKickHold', () {
     test('cuts a long hold at full scale where it starts, fading out', () {
       final k = _kick(thenSec: 0.3, then: (_) => 1.0);

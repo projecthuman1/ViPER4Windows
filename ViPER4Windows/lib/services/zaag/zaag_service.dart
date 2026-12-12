@@ -780,6 +780,8 @@ Future<ZaagResult> runZaagify({
   for (final k in kicks.take(400)) {
     keyed.add((k, k.keyPc ?? detectKickKey(await raw(k), zaagSampleRate)));
   }
+  // A kick with no note (unnamed and unreadable, see [detectKickKey]: it
+  // plays untuned) comes last.
   int dist((ZaagKick, int?) k) => k.$2 == null
       ? 7
       : kickTuning(k.$2!, a0.key.root, pitchShift).abs().round();
