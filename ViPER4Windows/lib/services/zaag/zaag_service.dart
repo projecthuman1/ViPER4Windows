@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
@@ -748,14 +749,19 @@ Future<ZaagResult> runZaagify({
   final poolSize = o.variety == KickVariety.one ? 1 : 3;
   final keyed = <(ZaagKick, int?)>[];
   final decoded = <String, Float32List>{};
-  Future<Float32List> raw(ZaagKick k) async =>
-      decoded[k.path] ??= await decodeFile(
-        ffmpeg,
-        k.path,
-        sr: zaagSampleRate,
-        channels: 2,
-        onPid: onPid,
-      );
+  // Without a long DC hold at the end (see [trimKickHold]): everything
+  // below (key, rub and sub checks, the prepared hits, a last kick left
+  // ringing) sees the kick as it plays.
+  Future<Float32List> raw(ZaagKick k) async => decoded[k.path] ??= trimKickHold(
+    await decodeFile(
+      ffmpeg,
+      k.path,
+      sr: zaagSampleRate,
+      channels: 2,
+      onPid: onPid,
+    ),
+    zaagSampleRate,
+  );
   for (final k in kicks.take(400)) {
     keyed.add((k, k.keyPc ?? detectKickKey(await raw(k), zaagSampleRate)));
   }
