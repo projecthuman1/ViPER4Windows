@@ -551,7 +551,9 @@ class _ZaagEditorState extends State<ZaagEditor>
       name,
       'song ${_bpm(r.songBpm)} → kicks ${_bpm(r.kickBpm)} BPM '
           '(${r.ratioLabel})',
-      'key ${r.key}',
+      c.a.keySure > 0
+          ? 'key ${c.a.keyName} (${c.a.keyDetails.replaceAll(' \u00b7 ', ', ')})'
+          : 'key ${r.key}',
       'kicks ${_st(c.edits.pitch)}',
     ].join(' · ');
     return Focus(
@@ -799,7 +801,7 @@ class _ZaagEditorState extends State<ZaagEditor>
         if (c.bars.any((b) => b.loose))
           item(
             const Color(0xFFB0B0B0),
-            'No clear bass (fills keep to root/fifth)',
+            'Unsure bass, chord or key (fills keep to root/fifth)',
             outline: true,
           ),
       ],
@@ -1965,8 +1967,9 @@ class TimelinePainter extends CustomPainter {
       }
     }
 
-    // Chords: the root the kicks follow in each bar; grey hatching where
-    // the bass is unclear (fills keep to root and fifth there).
+    // Chords: the note the kicks follow in each bar; grey hatching where
+    // the bass, chord or key is unsure (fills keep to root and fifth
+    // there); where the key changes, its name.
     final cell = Paint();
     final hatch = Paint()
       ..color = const Color(0x88B0B0B0)
@@ -1995,7 +1998,12 @@ class TimelinePainter extends CustomPainter {
       if (r.width >= 18) {
         _text(
           canvas,
-          noteNames[b.rootPc % 12],
+          b.bar > 0 &&
+                  b.bar - 1 < bars.length &&
+                  bars[b.bar - 1].key.toString() != b.key.toString() &&
+                  r.width >= 40
+              ? '${noteNames[b.rootPc % 12]} (key ${b.key})'
+              : noteNames[b.rootPc % 12],
           Offset(r.left + 3, r.top + 2),
           10,
           const Color(0xDDFFFFFF),

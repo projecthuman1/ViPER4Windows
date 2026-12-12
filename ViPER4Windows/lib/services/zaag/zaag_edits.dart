@@ -392,33 +392,42 @@ int blockAt(List<double> starts, double t) {
   return lo;
 }
 
-/// One bar of the song as the planner reads it: the chord root the kicks
-/// follow, and how clearly the bass plays one note there.
+/// One bar of the song as the planner reads it: the note the kicks follow
+/// (the chord root, or a safe note where the chord is unsure), how clearly
+/// the bass plays one note there, and the key in force.
 class BarInfo {
   final int bar;
   final double start, end; // seconds
   final int rootPc; // pitch class
   final double clarity; // see [Analysis.barBassClarity]; 0 = not measured
 
-  /// No clear bass note: fills keep to root, fifth and octave here (the
-  /// planner's looseBass rule).
+  /// No clear bass note, or an unsure chord or key: fills keep to root,
+  /// fifth and octave here (the planner's [unsureBar] rule).
   final bool loose;
+
+  /// The key in force and how sure the analysis is of it and of the
+  /// chord (0..1; 1 when not measured).
+  final SongKey key;
+  final double keyConf;
+  final double rootConf;
   const BarInfo(
     this.bar,
     this.start,
     this.end,
     this.rootPc,
     this.clarity,
-    this.loose,
-  );
+    this.loose, {
+    this.key = const SongKey(0, false, 0),
+    this.keyConf = 1,
+    this.rootConf = 1,
+  });
 }
 
 List<BarInfo> barInfos(Analysis a) {
   final n = a.bars;
-  final roots = a.barRoots, cl = a.barBassClarity;
-  // As planKicks' looseBass: only in a song whose bass is unclear overall.
-  final muddy =
-      a.bassClarity > 0 && a.bassClarity < looseBassThreshold && cl.isNotEmpty;
+  final cl = a.barBassClarity;
+  double conf(List<double> v, int b) =>
+      v.isEmpty ? 1.0 : v[b.clamp(0, v.length - 1)];
   double at(int bar) {
     final i = a.downbeat + 4 * bar;
     if (i < a.beats.length) return a.beats[i];
@@ -436,9 +445,12 @@ List<BarInfo> barInfos(Analysis a) {
           b,
           at(b),
           math.min(a.duration, at(b + 1)),
-          roots.isEmpty ? a.key.root : roots[b.clamp(0, roots.length - 1)],
+          safeRoot(a, b),
           c,
-          muddy && c < looseBassThreshold,
+          unsureBar(a, b),
+          key: a.keyAt(b),
+          keyConf: conf(a.barKeyConf, b),
+          rootConf: conf(a.barRootConf, b),
         );
       }(),
   ];

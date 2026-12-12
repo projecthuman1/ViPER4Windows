@@ -1398,7 +1398,12 @@ class _ZaagPageState extends State<ZaagPage> {
       ),
       (
         'Key',
-        '$keyText${a != null && a.key.confidence < 0.5 ? ' (unsure)' : ''}',
+        // "A minor · A=431 Hz · 81%" for the song (older results: the key
+        // and "(unsure)").
+        a != null && a.keySure > 0
+            ? '${r.songKey.isEmpty || r.songKey == r.key ? a.keyName : '${r.songKey} (the song) → ${a.keyName} (played)'}'
+                  ' · ${a.keyDetails}${a.keyUnsure ? ' (unsure)' : ''}'
+            : '$keyText${a != null && a.key.confidence < 0.5 ? ' (unsure)' : ''}',
       ),
       ('Bass', bass),
       (

@@ -416,9 +416,11 @@ Float32List Function(PercHit h) percKit({
 
 // --------------------------------------------------------------- tuning
 
-/// Frequency of pitch class [pc] (0 = C) in [lo, 2 * lo).
-double pcHz(int pc, double lo) {
+/// Frequency of pitch class [pc] (0 = C) in [lo, 2 * lo), [cents] off the
+/// A440 grid (the song's tuning, see [Analysis.tuningCents]).
+double pcHz(int pc, double lo, [double cents = 0]) {
   var f = 440 * math.pow(2, (((pc % 12) + 12) % 12 - 9) / 12).toDouble();
+  if (cents != 0) f *= math.pow(2, cents / 1200).toDouble();
   while (f >= 2 * lo) {
     f /= 2;
   }
@@ -429,9 +431,10 @@ double pcHz(int pc, double lo) {
 }
 
 /// The snare's body note: the song key's root or fifth, whichever lands
-/// nearest the measured 195 Hz (it stays a key note on every chord).
-double snarePitch(int keyRoot) {
-  double near(int pc) => pcHz(pc, 195 / math.sqrt2);
+/// nearest the measured 195 Hz (it stays a key note on every chord), in
+/// the song's tuning ([cents] off A440).
+double snarePitch(int keyRoot, [double cents = 0]) {
+  double near(int pc) => pcHz(pc, 195 / math.sqrt2, cents);
   final root = near(keyRoot), fifth = near(keyRoot + 7);
   double dist(double f) => (math.log(f / 195)).abs();
   return dist(root) <= dist(fifth) ? root : fifth;
@@ -561,7 +564,9 @@ List<(double, int)> percPositions(List<int> steps, int bar, int perBar) => [
 ///
 /// [beatTime]: the time of a (fractional) song beat; [chordAt]: semitones
 /// from the song's root to the chord at a song beat; [randomized]: the
-/// take draws its structure (not take 0, not Randomize off).
+/// take draws its structure (not take 0, not Randomize off); [keyRootAt]:
+/// the root of the key in force at a song beat (the song's [keyRoot] when
+/// null), the snare's note in each part; [cents]: the song's tuning.
 PercPlan planPerc({
   required List<PercPart> parts,
   required List<KickHit> kicks,
@@ -572,12 +577,17 @@ PercPlan planPerc({
   required int Function(double pos) chordAt,
   required int keyRoot,
   required bool randomized,
+  int Function(double pos)? keyRootAt,
+  double cents = 0,
 }) {
-  final snareHz = snarePitch(keyRoot);
   final out = <({PercHit h, PercPart part})>[];
   final bars = <Section>[];
   for (final part in parts) {
     if (part.mode == Percussion.off) continue;
+    final snareHz = snarePitch(
+      keyRootAt?.call(part.b0.toDouble()) ?? keyRoot,
+      cents,
+    );
     // The part's dice: who plays (rim, shaker), then the take's script.
     var s = part.seed & 0x7fffffff;
     double u() {
@@ -630,7 +640,7 @@ PercPlan planPerc({
       }
       if (r == 3 && !last && _chops(part, barBeat, kicks, beatTime)) {
         final chord = chordAt(barBeat.toDouble());
-        final root = pcHz(keyRoot + chord, 160);
+        final root = pcHz(keyRoot + chord, 160, cents);
         for (final (p, st) in percPositions(_congaSteps, bar, part.perBar)) {
           final note = _congaNotes[_congaSteps.indexOf(st)];
           final hz = root * math.pow(2, note / 12).toDouble();

@@ -11,6 +11,8 @@ import 'dart:typed_data';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
+import 'package:viper4windows/services/zaag/zaag_key.dart'
+    show majorSteps, minorSteps;
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 
 enum KickAmount {
@@ -169,6 +171,71 @@ const kCutBarHz = 300.0;
 /// Bars with bar clarity under this (in a song whose bassClarity is in
 /// (0, this)) play only root / fifth / octave passing notes.
 const looseBassThreshold = 0.35;
+
+/// A bar's chord root counts as sure from this [Analysis.barRootConf] on.
+const rootSureMin = 0.3;
+
+/// A bar's key counts as sure from this [Analysis.barKeyConf] on.
+const keySureMin = 0.3;
+
+/// The bass's unclear-bar rule ([looseBassThreshold]): in a song whose bass
+/// is unclear overall, a bar without a clear bass note.
+bool looseBassBar(Analysis a, int bar) =>
+    a.bassClarity > 0 &&
+    a.bassClarity < looseBassThreshold &&
+    a.barBassClarity.isNotEmpty &&
+    a.barBassClarity[bar.clamp(0, a.barBassClarity.length - 1)] <
+        looseBassThreshold;
+
+/// Where the analysis is unsure of [bar]'s notes: a loose bass (see
+/// [looseBassBar]), a chord root under [rootSureMin] or a key under
+/// [keySureMin]. Fills there keep to root, fifth and octave. Analyses
+/// without these measures (older results) only have the loose bass.
+bool unsureBar(Analysis a, int bar) {
+  if (looseBassBar(a, bar)) return true;
+  final rc = a.barRootConf, kc = a.barKeyConf;
+  if (rc.isNotEmpty && rc[bar.clamp(0, rc.length - 1)] < rootSureMin) {
+    return true;
+  }
+  return kc.isNotEmpty && kc[bar.clamp(0, kc.length - 1)] < keySureMin;
+}
+
+bool _clashes(int a, int b) =>
+    const {1, 6, 11}.contains(((a - b) % 12 + 12) % 12);
+
+/// The note (pitch class) the kicks play in [bar], by the safe-note
+/// ladder: the chord root when it is sure (at least [rootSureMin]) and in
+/// the bar's key, or on its stable bass, or very sure (0.6); else the
+/// stable bass note; else the last sure root up to 2 bars back (not
+/// across a [split], where the planner's sections change); else the bar
+/// key's tonic, or its fifth when the tonic rubs (a semitone, tritone or
+/// major 7th) against the bar's bass. Analyses without root sureness
+/// (older results) play the chord root, as they always did.
+int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) {
+  final roots = a.barRoots;
+  if (roots.isEmpty) return a.key.root;
+  final b = bar.clamp(0, roots.length - 1);
+  if (a.barRootConf.isEmpty) return roots[b];
+  bool sure(int i) {
+    final conf = a.barRootConf[i.clamp(0, a.barRootConf.length - 1)];
+    if (conf < rootSureMin) return false;
+    if (conf >= 0.6 || a.stableBassPc(i) == roots[i]) return true;
+    final k = a.keyAt(i);
+    final steps = k.minor ? minorSteps : majorSteps;
+    return steps.contains(((roots[i] - k.root) % 12 + 12) % 12);
+  }
+
+  if (sure(b)) return roots[b];
+  final bass = a.stableBassPc(b);
+  if (bass != null) return bass;
+  for (var p = b - 1; p >= math.max(0, b - 2); p--) {
+    if (split?.call(p, b) ?? false) break;
+    if (sure(p)) return roots[p];
+  }
+  final tonic = a.keyAt(b).root;
+  final low = a.stableBassPc(b, stable: 0.4);
+  return low != null && _clashes(tonic, low) ? (tonic + 7) % 12 : tonic;
+}
 
 /// The kick's colour: a low-pass on every kick of the kick line.
 enum KickTone {
@@ -3464,21 +3531,55 @@ ZaagPlan planKicks(
     return best;
   }
 
-  // Semitones from the song root to bar [bar]'s chord root, in -6..+5.
+  // Whether a section of the plan starts or ends between bars [from] and
+  // [to] (the safe-note ladder holds a root only inside a section).
+  bool splitBetween(int from, int to) {
+    if (a.beats.isEmpty) return false;
+    double at(int bar) =>
+        a.beats[a.downbeatIndex(bar).clamp(0, a.beats.length - 1)];
+    final t0 = at(from), t1 = at(to);
+    return sections.any(
+      (s) =>
+          (s.start > t0 + 1e-3 && s.start <= t1 + 1e-3) ||
+          (s.end > t0 + 1e-3 && s.end <= t1 + 1e-3),
+    );
+  }
+
+  // Semitones from the song root to bar [bar]'s note, in -6..+5: the chord
+  // root, or where the analysis is unsure of it, the safe note (see
+  // [safeRoot]).
+  final safeRoots = <int, int>{};
   int chordStep(int bar) {
     if (!o.followChords || a.barRoots.isEmpty) return 0;
-    final r = a.barRoots[bar.clamp(0, a.barRoots.length - 1)];
+    final b = bar.clamp(0, a.barRoots.length - 1);
+    final r = a.barRootConf.isEmpty
+        ? a.barRoots[b]
+        : safeRoots[b] ??= safeRoot(a, b, split: splitBetween);
     return ((r - a.key.root + 6) % 12 + 12) % 12 - 6;
   }
 
   int barOfBeat(double pos) => ((pos - a.downbeat) / 4).floor();
 
   // The song's scale from its root (major, or natural minor). The rolling
-  // notes, pitched fills and dives keep to it so they never clash.
+  // notes, pitched fills and dives keep to it so they never clash. Where
+  // the song changes key (see [Analysis.barKey]) a fill that knows its bar
+  // keeps to that bar's key; everywhere else (and for analyses without bar
+  // keys) the song's.
   final scale = a.key.minor
       ? const [0, 2, 3, 5, 7, 8, 10]
       : const [0, 2, 4, 5, 7, 9, 11];
-  bool inKey(int fromRoot) => scale.contains((fromRoot % 12 + 12) % 12);
+  List<int> scaleAt(int? bar) {
+    if (bar == null || a.barKey.isEmpty) return scale;
+    final k = a.keyAt(bar);
+    if (k.root == a.key.root && k.minor == a.key.minor) return scale;
+    return [
+      for (final s in k.minor ? minorSteps : majorSteps)
+        ((k.root + s - a.key.root) % 12 + 12) % 12,
+    ];
+  }
+
+  bool inKey(int fromRoot, [int? bar]) =>
+      scaleAt(bar).contains((fromRoot % 12 + 12) % 12);
   // The kick tail's note over [chord] in semitones above C1 (D1..C#2, see
   // [kickTuning]); nothing goes under D1 (it would be clamped onto D).
   int tailOf(int chord) {
@@ -3495,16 +3596,16 @@ ZaagPlan planKicks(
   // borrowed from outside the key), so only the other notes move to the
   // nearest note of the key (down first); a fifth that isn't in the key
   // (over the diminished chord) becomes the root.
-  int keyRise(int chord, int rise) {
+  int keyRise(int chord, int rise, {int? bar}) {
     final r = (rise % 12 + 12) % 12;
     if (r == 0 ||
-        inKey(chord + rise) ||
-        (!inKey(chord) && (r == 5 || r == 7))) {
+        inKey(chord + rise, bar) ||
+        (!inKey(chord, bar) && (r == 5 || r == 7))) {
       return aboveD1(chord, rise);
     }
     if (r == 7) return aboveD1(chord, rise - 7);
     for (final d in const [-1, 1, -2, 2]) {
-      if (inKey(chord + rise + d)) return aboveD1(chord, rise + d);
+      if (inKey(chord + rise + d, bar)) return aboveD1(chord, rise + d);
     }
     return aboveD1(chord, rise);
   }
@@ -3513,12 +3614,22 @@ ZaagPlan planKicks(
   // [drop] plays the drop's chord [target], unless that would rub against
   // the bar it sounds in (a semitone, tritone or major 7th from the bar's
   // own chord): then it plays the bar's chord. The last kick beat before
-  // the drop ([lastKick] song beats) always leads into the drop's note.
+  // the drop ([lastKick] song beats) leads into the drop's note; with a
+  // measured root sureness (see [Analysis.barRootConf]) a rub is checked
+  // there too: over a bar whose chord is sure only the final 8th leads in
+  // (16ths on the drop's G# over a sure G bar rub), over an unsure one the
+  // whole beat does.
   int buildStep(int target, double pos, double drop, double lastKick) {
-    if (pos >= drop - lastKick - 1e-9) return target;
-    final c = chordStep(barOfBeat(pos));
+    final last = pos >= drop - lastKick - 1e-9;
+    if (last && a.barRootConf.isEmpty) return target;
+    final bar = barOfBeat(pos);
+    final c = chordStep(bar);
     final d = ((target - c) % 12 + 12) % 12;
-    return d == 1 || d == 6 || d == 11 ? c : target;
+    if (d != 1 && d != 6 && d != 11) return target;
+    if (!last) return c;
+    if (pos >= drop - 0.5 - 1e-9) return target;
+    final rc = a.barRootConf[bar.clamp(0, a.barRootConf.length - 1)];
+    return rc >= rootSureMin ? c : target;
   }
 
   // A song whose bass rarely holds one clear note (a wide synth, a rumble,
@@ -3526,13 +3637,9 @@ ZaagPlan planKicks(
   // without a clear bass note, a fill's passing notes (2nds, 6ths, 7ths)
   // could rub against what really plays low, so they move to the nearest
   // safe note: root, fifth or octave. Chord tones (and thirds) stay. A song
-  // with a clear bass keeps every note.
-  bool looseBass(int bar) =>
-      a.bassClarity > 0 &&
-      a.bassClarity < looseBassThreshold &&
-      a.barBassClarity.isNotEmpty &&
-      a.barBassClarity[bar.clamp(0, a.barBassClarity.length - 1)] <
-          looseBassThreshold;
+  // with a clear bass keeps every note. The same goes for the bars where
+  // the analysis is unsure of the chord or the key (see [unsureBar]).
+  bool unsure(int bar) => unsureBar(a, bar);
   int plainRise(int chord, int rise) {
     final r = (rise % 12 + 12) % 12;
     final to = switch (r) {
@@ -3545,12 +3652,12 @@ ZaagPlan planKicks(
   }
 
   // The chord's third in the key: major if the key has it, else minor.
-  int thirdOver(int chord) => inKey(chord + 4) ? 4 : 3;
+  int thirdOver(int chord, {int? bar}) => inKey(chord + 4, bar) ? 4 : 3;
 
   // The next note of the key above [rise] over [chord].
-  int stepUp(int chord, int rise) {
+  int stepUp(int chord, int rise, {int? bar}) {
     for (var d = 1; d <= 3; d++) {
-      if (inKey(chord + rise + d)) return rise + d;
+      if (inKey(chord + rise + d, bar)) return rise + d;
     }
     return rise + 2;
   }
@@ -3558,7 +3665,13 @@ ZaagPlan planKicks(
   // [count] notes walking down the key from [top] over [chord] to the
   // chord's root (always, in the key or not), or one step under it with
   // [under] when that stays above D1.
-  List<int> keyFall(int chord, int top, int count, {bool under = false}) {
+  List<int> keyFall(
+    int chord,
+    int top,
+    int count, {
+    bool under = false,
+    int? bar,
+  }) {
     final tones = <int>[];
     for (var t = top; t >= -4; t--) {
       if (t == 0) {
@@ -3566,7 +3679,7 @@ ZaagPlan planKicks(
         if (!under) break;
         continue;
       }
-      if (!inKey(chord + t)) continue;
+      if (!inKey(chord + t, bar)) continue;
       if (t < 0) {
         if (tailOf(chord) + t >= 2) tones.add(t);
         break;
@@ -3809,7 +3922,7 @@ ZaagPlan planKicks(
           userGap: userGap,
           loudBreak: isDrop && loud.any((s) => s.g1 == db),
           loudBuild: db >= 1 && blockDb[db - 1] >= hi - 3,
-          looseBuild: isDrop && looseBass(barOfBeat(b0 - 1.0)),
+          looseBuild: isDrop && unsure(barOfBeat(b0 - 1.0)),
           o: po,
           edit: run.edit,
         );
@@ -4375,7 +4488,12 @@ ZaagPlan planKicks(
         // octave down and breaks the line).
         final climb = buildKind == BuildStyle.climb;
         final climbNotes = climb
-            ? keyFall(target, 5, rollBars).reversed.toList()
+            ? keyFall(
+                target,
+                5,
+                rollBars,
+                bar: barOfBeat(b0.toDouble()),
+              ).reversed.toList()
             : const <int>[];
         for (var q = 0.0; !dive && q < playBeats - 1e-9;) {
           final f = q / rollLen;
@@ -4388,8 +4506,12 @@ ZaagPlan planKicks(
             final step = buildStep(target, pos, b0.toDouble(), 1 / k);
             var rise = (-(rollBars >= 8 ? 7 : 5) * (1 - u)).round();
             if (climb) {
-              rise = keyRise(step, climbNotes[(q ~/ 4).clamp(0, rollBars - 1)]);
-              if (looseBass(barOfBeat(pos))) rise = plainRise(step, rise);
+              rise = keyRise(
+                step,
+                climbNotes[(q ~/ 4).clamp(0, rollBars - 1)],
+                bar: barOfBeat(pos),
+              );
+              if (unsure(barOfBeat(pos))) rise = plainRise(step, rise);
             }
             final double gain, hp, lp;
             if (soft) {
@@ -5169,14 +5291,19 @@ ZaagPlan planKicks(
             };
           case 8: // run: 8ths walking down the key to the bar's note
             final run = [for (var p = 0.5; p < 1 - 1e-9; p += step / 2) p];
-            final notes = keyFall(barChord, 5, run.length);
+            final notes = keyFall(
+              barChord,
+              5,
+              run.length,
+              bar: barOfBeat(barBeat.toDouble()),
+            );
             pos = [...half, ...run];
             extraRise = {for (var n = 0; n < run.length; n++) run[n]: notes[n]};
             extraGain = {for (final p in run) p: 0.9};
           case 9: // trill: 16ths between the third and the next note up
             final tr = [for (var p = 0.5; p < 0.875 - 1e-9; p += step / 4) p];
-            final lo = thirdOver(barChord);
-            final hi = stepUp(barChord, lo);
+            final lo = thirdOver(barChord, bar: barOfBeat(barBeat.toDouble()));
+            final hi = stepUp(barChord, lo, bar: barOfBeat(barBeat.toDouble()));
             pos = [...half, ...tr, 0.875];
             extraRise = {
               for (var n = 0; n < tr.length; n++) tr[n]: n.isEven ? lo : hi,
@@ -5184,7 +5311,7 @@ ZaagPlan planKicks(
             extraGain = {for (final p in tr) p: 0.85};
           case 10: // third pickups: 8ths up the chord's third, then home
             final up = [for (var p = 0.5; p < 0.875 - 1e-9; p += step / 2) p];
-            final th = thirdOver(barChord);
+            final th = thirdOver(barChord, bar: barOfBeat(barBeat.toDouble()));
             pos = [...half, ...up, 0.875];
             extraRise = {for (final p in up) p: th};
             extraGain = {for (final p in up) p: 0.9};
@@ -5219,7 +5346,10 @@ ZaagPlan planKicks(
         final barChord = chordStep(barOfBeat(barBeat.toDouble()));
         final tail = tailOf(barChord);
         final upRise = const [12, 7, -5, 5].firstWhere(
-          (r) => tail + r >= 2 && tail + r <= 19 && keyRise(barChord, r) == r,
+          (r) =>
+              tail + r >= 2 &&
+              tail + r <= 19 &&
+              keyRise(barChord, r, bar: barOfBeat(barBeat.toDouble())) == r,
           orElse: () => 0,
         );
         pos = lk.pos;
@@ -5268,6 +5398,7 @@ ZaagPlan planKicks(
             : keyRise(
                 chord,
                 riff[(bar * perBar + (p * perBar + 1e-6).floor()) % 4],
+                bar: barOfBeat(barBeat.toDouble()),
               );
         final fake = mutedEnd != null && t < mutedEnd - 1e-6;
         // Rolling: the 16th inside the kick beat sets accent and note.
@@ -5292,13 +5423,23 @@ ZaagPlan planKicks(
             (cell == null ? s16 != 0 : !inCell) &&
             pos.any((q) => (q - prev).abs() < 1e-9);
         var rise =
-            (extraRise[p] == null ? null : keyRise(chord, extraRise[p]!)) ??
+            (extraRise[p] == null
+                ? null
+                : keyRise(
+                    chord,
+                    extraRise[p]!,
+                    bar: barOfBeat(barBeat.toDouble()),
+                  )) ??
             (rollNote
                 ? (rollPair[s16 < 2 ? 0 : 1] == third
-                      ? thirdOver(chord)
-                      : keyRise(chord, rollPair[s16 < 2 ? 0 : 1]))
+                      ? thirdOver(chord, bar: barOfBeat(barBeat.toDouble()))
+                      : keyRise(
+                          chord,
+                          rollPair[s16 < 2 ? 0 : 1],
+                          bar: barOfBeat(barBeat.toDouble()),
+                        ))
                 : riffStep);
-        if (looseBass(barOfBeat(barBeat.toDouble()))) {
+        if (unsure(barOfBeat(barBeat.toDouble()))) {
           rise = plainRise(chord, rise);
         }
         // The program's ghost 16ths barely move the song.
@@ -5780,6 +5921,10 @@ ZaagPlan planKicks(
           chordAt: (pos) => chordStep(barOfBeat(pos)),
           keyRoot: a.key.root,
           randomized: dice.on,
+          // The snare on the root (or fifth) of the key in force, all of it
+          // in the song's own tuning.
+          keyRootAt: (pos) => a.keyAt(barOfBeat(pos)).root,
+          cents: a.tuningCents,
         );
   // The kicks of the parts whose style asks for them: from a part's first
   // kick (its build or tease) to the next part's first one (the last part
@@ -5849,6 +5994,48 @@ ZaagPlan planKicks(
           ),
     ],
   );
+}
+
+/// Least fine tuning (cents) a kick gets: nearer than this the whole
+/// semitones play, as they always did.
+const fineKickMinCents = 10.0;
+
+/// The bar of [a] that time [t] (seconds) falls in (0 before the first).
+int barAt(Analysis a, double t) {
+  var lo = 0, hi = a.bars - 1;
+  if (hi < 0) return 0;
+  double at(int b) => a.beats[a.downbeatIndex(b).clamp(0, a.beats.length - 1)];
+  while (lo < hi) {
+    final mid = (lo + hi + 1) ~/ 2;
+    if (at(mid) <= t + 1e-6) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo;
+}
+
+/// Cents (off the A440 grid) a kick playing [notePc] in [bar] is tuned by,
+/// on top of its whole semitones, so it sits with the song: the bar's
+/// bass where it holds a stable note within 50 cents of [notePc] in the
+/// song's tuning (the kick is the bass: a bass 24 cents under the song's
+/// A gets a kick there too), else the song's tuning
+/// ([Analysis.tuningCents]). 0 under [fineKickMinCents], and for analyses
+/// without these measures.
+double fineKickCents(Analysis a, int bar, int notePc) {
+  var cents = a.tuningCents;
+  if (a.barBassHz.isNotEmpty && a.barBassStable.isNotEmpty) {
+    final b = bar.clamp(0, a.barBassHz.length - 1);
+    final hz = a.barBassHz[b];
+    if (hz > 0 && a.barBassStable[b] >= stableBass) {
+      final midi = 12 * math.log(hz / 440) / math.ln2 + 69;
+      // Semitones from the note (any octave), in -6..6.
+      final d = ((midi - notePc) % 12 + 18) % 12 - 6;
+      if ((d * 100 - a.tuningCents).abs() <= 50) cents = d * 100;
+    }
+  }
+  return cents.abs() >= fineKickMinCents ? cents : 0;
 }
 
 /// Semitones to play hit [h] of a kick whose tail is [kickPc] (null:
