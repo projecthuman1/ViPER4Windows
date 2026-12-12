@@ -1413,16 +1413,21 @@ double? kickTailHz(Float32List stereo, int sr) {
 /// sine at full level within about 17 ms.
 ///
 /// The kick's own low end (under 1.5 times its tail note, zero phase) is
-/// followed to the first cycle that rings within 1.5 dB of its loudest
-/// ([t_x], an upward zero crossing). Before it, that low end is replaced
-/// by a sine at the level of that cycle: from about 1.6 times the note,
-/// falling onto it in 10-20 ms (the reference's attack: one cycle near
-/// 70 Hz, then the note), timed so it lands in phase with the kick's own
-/// cycle at [t_x] and starts on a zero crossing (no click). Over that
-/// cycle it crossfades into the kick's own low end, which plays on as it
-/// is (its pitch, its fall, its gate). The kick's top (its click and body)
-/// is left as it is. A kick whose low end is full from the start, or that
-/// has no ringing tail, comes back as it is.
+/// followed to the first cycle that rings within 1.5 dB of its loudest,
+/// and from there to the first that is also on its note, within 20 cents
+/// of the tail ([kickTailHz]): [t_x], an upward zero crossing. (A swelling
+/// sub's first full swings run long: up to two semitones under the note.)
+/// Before it, that low end is replaced
+/// by a sine at the level of that cycle, on the tail's note: from about
+/// 1.6 times the note, falling onto it in a few ms (the reference's attack:
+/// one cycle near 70 Hz, then the note) and on it from 30 ms at the
+/// latest, timed so it lands in phase with the kick's own cycle at [t_x]
+/// and starts on a zero crossing (no click). When no such fall lands it,
+/// the sine starts up to a cycle late (the kick's own low end plays until
+/// then). Over that cycle it crossfades into the kick's own low end, which
+/// plays on as it is (its pitch, its fall, its gate). The kick's top (its
+/// click and body) is left as it is. A kick whose low end is full from
+/// the start, or that has no ringing tail, comes back as it is.
 Float32List kickSubLayer(Float32List stereo, int sr) {
   final frames = stereo.length ~/ 2;
   final f0 = kickTailHz(stereo, sr);
@@ -1469,33 +1474,60 @@ Float32List kickSubLayer(Float32List stereo, int sr) {
   ];
   if (early.isEmpty) return stereo;
   final full = early.map((c) => c.amp).reduce(math.max);
-  final x = early.firstWhere((c) => c.amp >= full * 0.84); // -1.5 dB
-  // Full from the start (within a cycle and a bit): nothing to fill.
-  if (x.z < 1.2 * period) return stereo;
+  // The first cycle at full level (-1.5 dB): a kick whose low end is full
+  // from the start (within a cycle and a bit) has nothing to fill.
+  final first = early.firstWhere((c) => c.amp >= full * 0.84);
+  if (first.z < 1.2 * period) return stereo;
+  // The handover: from there on, the first cycle at full level on the
+  // note; failing that, the first on the note at -4.5 dB, then that first
+  // full one.
+  bool onNote(({double z, double p, double amp}) c) =>
+      c.z >= first.z && (1200 * math.log(period / c.p) / math.ln2).abs() <= 20;
+  final x =
+      early.where((c) => c.amp >= full * 0.84 && onNote(c)).firstOrNull ??
+      early.where((c) => c.amp >= full * 0.6 && onNote(c)).firstOrNull ??
+      first;
   final tx = x.z / sr;
-  final fx = sr / x.p;
-  // The fall onto the note: f(t) = fx (1 + b e^(-t / tau)). Its phase over
-  // [0, tx] must come to a whole number of half cycles, so the sine starts
+  // The sine: f(t) = f0 (1 + b e^(-(t - ts) / tau)) from ts on. Its phase
+  // over [ts, tx] must come to a whole number of half cycles, so it starts
   // on a zero crossing and meets the kick's cycle at tx rising through 0:
-  // a whole number of cycles when the kick's own low end starts upward, a
-  // half more when it starts downward, so the sine pushes the same way as
-  // the attack it replaces (the other way, the two cancel in the first
-  // 20 ms). The shape closest to b 0.6, tau 10 ms that does it.
-  var lobe = 0.0;
-  for (var i = 0; i < math.min(frames, (0.25 * period).round()); i++) {
-    lobe += lp[i];
+  // a whole number of cycles when the kick's own low end starts upward at
+  // ts, a half more when it starts downward, so the sine pushes the same
+  // way as the low end it replaces (the other way, the two cancel in the
+  // first 20 ms). It's on the note from 30 ms (the fall within 0.8 %, 14
+  // cents, there). The shape closest to b 0.6, tau 6 ms, ts 0 that does
+  // it.
+  final quarter = math.max(1, (0.25 * period).round());
+  double lobe(int i0) {
+    var s = 0.0;
+    for (var i = i0; i < math.min(frames, i0 + quarter); i++) {
+      s += lp[i];
+    }
+    return s;
   }
-  final half = lobe < 0 ? 0.5 : 0.0;
-  var best = (b: 0.6, tau: 0.01, cost: double.infinity);
-  for (var b = 0.3; b <= 1.2 + 1e-9; b += 0.02) {
-    for (var tau = 0.004; tau <= 0.025 + 1e-9; tau += 0.0005) {
-      final cycles = fx * (tx + b * tau * (1 - math.exp(-tx / tau))) - half;
-      final miss = (cycles - cycles.round()).abs();
-      final cost = miss * 100 + (b - 0.6).abs() * 0.5 + (tau - 0.01).abs() * 20;
-      if (cost < best.cost) best = (b: b, tau: tau, cost: cost);
+
+  final maxTs = math.min(period, 0.6 * x.z) / sr;
+  var best = (b: 0.6, tau: 0.006, ts: 0.0, half: 0.0, cost: double.infinity);
+  for (var ts = 0.0; ts <= maxTs + 1e-9; ts += 0.0001) {
+    final half = lobe((ts * sr).round()) < 0 ? 0.5 : 0.0;
+    final d = tx - ts;
+    for (var b = 0.0; b <= 1.2 + 1e-9; b += 0.05) {
+      for (var tau = 0.003; tau <= 0.008 + 1e-9; tau += 0.00025) {
+        if (b * math.exp(-(0.03 - ts) / tau) > 0.008) continue;
+        final cycles = f0 * (d + b * tau * (1 - math.exp(-d / tau))) - half;
+        final miss = (cycles - cycles.round()).abs();
+        final cost =
+            miss * 100 +
+            (b - 0.6).abs() * 0.5 +
+            (tau - 0.006).abs() * 20 +
+            ts * 30;
+        if (cost < best.cost) {
+          best = (b: b, tau: tau, ts: ts, half: half, cost: cost);
+        }
+      }
     }
   }
-  final b = best.b, tau = best.tau;
+  final b = best.b, tau = best.tau, ts = best.ts;
   // The sine's level: the kick's own low end at [tx] counts its second
   // harmonic too (an octave up, still sub), which a lone sine lacks: the
   // sine gets the power of both (up to 3 dB more than the fundamental's).
@@ -1518,22 +1550,25 @@ Float32List kickSubLayer(Float32List stereo, int sr) {
   final level = eFund > 0
       ? x.amp * math.sqrt(eBand / eFund).clamp(1.0, math.sqrt2)
       : x.amp;
-  final total = fx * (tx + b * tau * (1 - math.exp(-tx / tau)));
+  double cyclesTo(double t) =>
+      f0 * ((t - ts) + b * tau * (1 - math.exp(-(t - ts) / tau)));
+  final total = cyclesTo(tx);
   // The sine's phase in cycles: 0 at tx (where the kick's cycle starts).
-  double phaseAt(double t) =>
-      fx * (t + b * tau * (1 - math.exp(-t / tau))) - total;
+  double phaseAt(double t) => cyclesTo(t) - total;
+  final i0 = (ts * sr).round();
   final fadeIn = math.max(1, (0.001 * sr).round());
   final xEnd = math.min(frames.toDouble(), x.z + x.p);
   final next = cyc.indexOf(x) + 1 < cyc.length ? cyc[cyc.indexOf(x) + 1] : x;
   final out = Float32List.fromList(stereo);
-  for (var i = 0; i < xEnd.ceil() && i < frames; i++) {
+  for (var i = i0; i < xEnd.ceil() && i < frames; i++) {
     double sine;
     double keep; // how much of the kick's own low end stays
     if (i < x.z) {
-      final t = i / sr;
-      sine = level * math.sin(2 * math.pi * phaseAt(t));
-      if (i < fadeIn) sine *= 0.5 - 0.5 * math.cos(math.pi * i / fadeIn);
-      keep = 0;
+      // From ts the sine fades in as the kick's own low end fades out.
+      final u = math.min(1.0, (i - i0) / fadeIn);
+      final g = 0.5 - 0.5 * math.cos(math.pi * u);
+      sine = g * level * math.sin(2 * math.pi * phaseAt(i / sr));
+      keep = 1 - g;
     } else {
       // The kick's own cycle, in phase: crossfade into it.
       final u = (i - x.z) / x.p;

@@ -12,6 +12,7 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
+import 'package:viper4windows/services/zaag/zaag_stretch.dart';
 
 const _log = AppLogger('Zaag');
 const zaagSampleRate = 44100;
@@ -449,7 +450,27 @@ Float32List _monoHalf(Float32List stereo) {
 /// time-stretch (atempo) for whatever speed is left. A pure resample has no
 /// atempo stage, and an unchanged song gets none at all.
 String speedFilter(double speed, [double semitones = 0]) {
-  final parts = <String>[];
+  final (pitch, stretch) = _speedParts(speed, semitones);
+  final parts = [
+    if (pitch.isNotEmpty) pitch,
+    if (stretch != null) 'atempo=${stretch.toStringAsFixed(5)}',
+  ];
+  return parts.isEmpty ? 'anull' : parts.join(',');
+}
+
+/// The ffmpeg filter for the low end of a stretched song (see
+/// [lowStretchFilter]): the same resampling as [speedFilter], then the
+/// stretch with a long window, so the sub bass keeps its note. Null when
+/// [speedFilter] has no stretch (a resample keeps every note).
+String? lowSpeedFilter(double speed, [double semitones = 0]) {
+  final (pitch, stretch) = _speedParts(speed, semitones);
+  return stretch == null ? null : lowStretchFilter(pitch, stretch);
+}
+
+/// [speedFilter]'s two stages: the resampling for [semitones] ('' for none)
+/// and the atempo ratio left for the stretch (null for none).
+(String, double?) _speedParts(double speed, double semitones) {
+  var pitch = '';
   var rest = speed;
   // The plan decides on the exact ratio; the filter follows it, so a tiny
   // rate-rounding error never adds a stretch the plan doesn't align for.
@@ -457,14 +478,45 @@ String speedFilter(double speed, [double semitones = 0]) {
   if (semitones != 0) {
     final rate = (zaagSampleRate * math.pow(2, semitones / 12)).round();
     // Resample first: asetrate scales whatever rate comes in.
-    parts.add(
-      'aresample=$zaagSampleRate,asetrate=$rate,aresample=$zaagSampleRate',
-    );
+    pitch =
+        'aresample=$zaagSampleRate,asetrate=$rate,aresample=$zaagSampleRate';
     // The rounded rate is the real speed-up of this stage.
     rest = speed * zaagSampleRate / rate;
   }
-  if (stretch) parts.add('atempo=${rest.toStringAsFixed(5)}');
-  return parts.isEmpty ? 'anull' : parts.join(',');
+  return (pitch, stretch ? rest : null);
+}
+
+/// The song at [speed] with its pitch moved by [semitones] (see
+/// [speedFilter]), interleaved stereo at [zaagSampleRate]. A stretched song
+/// is decoded a second time for its low end ([lowSpeedFilter]) and the two
+/// are joined ([joinStretch]): plain atempo would play its sub bass up to a
+/// semitone off.
+Future<Float32List> decodeSong(
+  String ffmpeg,
+  String path, {
+  required double speed,
+  double semitones = 0,
+  PidReport? onPid,
+}) async {
+  final a = await decodeFile(
+    ffmpeg,
+    path,
+    sr: zaagSampleRate,
+    channels: 2,
+    filter: speedFilter(speed, semitones),
+    onPid: onPid,
+  );
+  final low = lowSpeedFilter(speed, semitones);
+  if (low == null) return a;
+  final b = await decodeFile(
+    ffmpeg,
+    path,
+    sr: kLowStretchRate,
+    channels: 2,
+    filter: low,
+    onPid: onPid,
+  );
+  return joinStretch(a, zaagSampleRate, b, kLowStretchRate);
 }
 
 /// Puts the finished `[output].part.mp3` in [output]'s place in one step: a
@@ -624,17 +676,19 @@ Future<ZaagResult> runZaagify({
   );
 
   step(tp.speed == 1 ? 'Preparing the song' : 'Changing the speed', 0.3);
-  final music = await decodeFile(
+  final music = await decodeSong(
     ffmpeg,
     input,
-    sr: zaagSampleRate,
-    channels: 2,
-    filter: speedFilter(tp.speed, tp.semitones),
+    speed: tp.speed,
+    semitones: tp.semitones,
     onPid: onPid,
   );
 
-  // atempo moves hits by ~20 ms; find and undo that shift (resampling alone
-  // keeps them in place).
+  // atempo moves hits by up to ~20 ms; find and undo that shift (resampling
+  // alone keeps them in place). The low end joined back in (decodeSong)
+  // leaves the shift as it was: on a click track with a held bass at
+  // 0.8-1.25, the offset found is the same as plain atempo's to within a
+  // millisecond (the clicks and most of each hit stay in A).
   var shiftMs = 0.0;
   if (tp.stretches) {
     step('Lining up the beat', 0.5);
