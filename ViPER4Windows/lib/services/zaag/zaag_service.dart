@@ -13,6 +13,9 @@ import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
+// --- Sound FX (zaag_sfx) ---
+import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
+// --- end Sound FX ---
 import 'package:viper4windows/services/zaag/zaag_stretch.dart';
 
 const _log = AppLogger('Zaag');
@@ -1465,6 +1468,24 @@ class ZaagService extends ChangeNotifier {
       '${Platform.environment['APPDATA']}\\ViPER4Windows\\zaag.json';
   File get _file => File(settingsPath);
 
+  // --- Sound FX (zaag_sfx) ---
+  /// The sound FX the user added (saved under 'sfx', apart from the style
+  /// options).
+  SfxSettings sfx = SfxSettings();
+
+  /// Zaagify's own copies of the sound FX files (tests point it at a temp
+  /// folder).
+  String sfxDir =
+      '${Platform.environment['APPDATA']}\\ViPER4Windows\\Zaagify SFX';
+
+  /// Changes the sound FX with [fn], then saves and tells the page.
+  void updateSfx(void Function(SfxSettings s) fn) {
+    fn(sfx);
+    save();
+    notifyListeners();
+  }
+  // --- end Sound FX ---
+
   /// Reads the settings once ([force]: again, for tests).
   void load({bool force = false}) {
     if (_loaded && !force) return;
@@ -1473,6 +1494,9 @@ class ZaagService extends ChangeNotifier {
       if (_file.existsSync()) {
         final j =
             jsonDecode(_file.readAsStringSync().replaceFirst('﻿', '')) as Map;
+        // --- Sound FX (zaag_sfx) ---
+        sfx = SfxSettings.fromJson(j['sfx']);
+        // --- end Sound FX ---
         options = ZaagOptions.fromJson(j['options'] as Map? ?? const {});
         kickChoice = j['kick'] as String? ?? 'auto';
         useBuiltIn = j['useBuiltIn'] as bool? ?? true;
@@ -1540,6 +1564,9 @@ class ZaagService extends ChangeNotifier {
           'bpmHints': bpmHints,
           'userStyles': [for (final u in userStyles) u.toJson()],
           'userStyle': userStyle,
+          // --- Sound FX (zaag_sfx) ---
+          'sfx': sfx.toJson(),
+          // --- end Sound FX ---
         }),
       );
     } catch (e) {
