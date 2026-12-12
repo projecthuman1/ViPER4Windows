@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart' show prepareKick;
 
 const _sr = 44100;
 
@@ -87,4 +88,65 @@ void main() {
       expect(identical(trimKickHold(k, _sr), k), isTrue);
     });
   });
+
+  group('heard tail tuning', () {
+    // A1 (55 Hz) 40 cents sharp.
+    final tail = 55 * math.pow(2, 40 / 1200).toDouble();
+    const beat = 0.35; // a kick beat at 171 BPM
+
+    test('reads a gliding kick at the pitch it rings at', () {
+      final k = _glide(tail);
+      final hz = heardTailHz(prepareKick(k, 0), _sr, beat)!;
+      expect(_cents(hz, tail).abs(), lessThan(3));
+      // Too fast for the tail to ring: no reading.
+      expect(heardTailHz(prepareKick(k, 0), _sr, 0.15), isNull);
+    });
+
+    test('a kick 40 cents off its note comes back within 5 cents', () {
+      final k = _glide(tail);
+      // Named A: within 50 cents, the name stays.
+      expect(heardKickPc(k, _sr, beat, 9), 9);
+      // Played as C (A + 3).
+      final s = heardSemis((s) => prepareKick(k, s), _sr, beat, 9, 3);
+      expect(s, closeTo(2.6, 0.06));
+      final hz = heardTailHz(prepareKick(k, s), _sr, beat)!;
+      final c2 = 440 * math.pow(2, (36 - 69) / 12).toDouble();
+      expect(_cents(hz, c2).abs(), lessThan(5));
+      // In tune already: unchanged.
+      final inTune = _glide(55);
+      expect(heardSemis((s) => prepareKick(inTune, s), _sr, beat, 9, 3), 3);
+    });
+
+    test('a kick named a semitone off its tail plays its tail\'s note', () {
+      // Named G#, rings at A + 40 cents.
+      expect(heardKickPc(_glide(tail), _sr, beat, 8), 9);
+      // A kick with no note stays untuned.
+      expect(heardKickPc(_glide(tail), _sr, beat, null), isNull);
+    });
+
+    test('no ringing tail: as before', () {
+      final click = _kick(bodySec: 0.05);
+      expect(heardKickPc(click, _sr, beat, 4), 4);
+      expect(heardSemis((s) => prepareKick(click, s), _sr, beat, 4, 2.5), 2.5);
+    });
+  });
+}
+
+/// Cents from [ref] to [hz].
+double _cents(double hz, double ref) => 1200 * math.log(hz / ref) / math.ln2;
+
+/// A stereo zaag kick ringing at [tailHz]: a sine gliding down from four
+/// times that (12 ms time constant), decaying over 0.5 s, 0.6 s long.
+Float32List _glide(double tailHz) {
+  final n = (0.6 * _sr).round();
+  final out = Float32List(2 * n);
+  var ph = 0.0;
+  for (var i = 0; i < n; i++) {
+    final t = i / _sr;
+    ph += 2 * math.pi * tailHz * (1 + 3 * math.exp(-t / 0.012)) / _sr;
+    final v = 0.9 * math.exp(-t / 0.5) * math.sin(ph);
+    out[2 * i] = v;
+    out[2 * i + 1] = v;
+  }
+  return out;
 }

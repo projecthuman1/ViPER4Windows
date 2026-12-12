@@ -852,18 +852,30 @@ Future<ZaagResult> runZaagify({
       if (styleLib[name] case final s? when s.kickKind != o.kickKind)
         s.kickKind: await pick(s.kickKind),
   };
+  // The kick beat the tails are heard over (the next hit chokes them).
+  final kickBeat = a.beatSec / tp.kickRatio;
+  // Each chosen kick tuned by the note its tail is heard at, where that
+  // is more than 50 cents off its name's (see [heardKickPc]); the pools
+  // were picked by the names.
   final chosen = <(ZaagKick, Float32List, int?)>[
     for (final k in [...mainPool, ...otherPools.values.expand((p) => p)])
-      (k.$1, await raw(k.$1), k.$2),
+      (
+        k.$1,
+        await raw(k.$1),
+        heardKickPc(await raw(k.$1), zaagSampleRate, kickBeat, k.$2),
+      ),
   ];
 
   // One prepared copy per kick and pitch, made on first use. Each hit plays
   // its bar's chord root (song root + step), kept in the range where the
   // tail sounds as a note (see [kickTuning]), plus any riff / roll climb;
-  // "sped up" mode adds its fractional shift.
+  // "sped up" mode adds its fractional shift. Then corrected by where its
+  // tail is heard (see [heardSemis]).
   final cache = <String, Float32List>{};
+  final heard = <String, double>{};
   Float32List kickFor(KickHit h) {
-    final k = chosen[h.bank % chosen.length];
+    final bank = h.bank % chosen.length;
+    final k = chosen[bank];
     final note = (a0.key.root + h.step + 12) % 12;
     // Fine tuning (see [fineKickCents]): the bar's stable bass, else the
     // song's tuning; whole semitones as before when that is under 10
@@ -872,9 +884,17 @@ Future<ZaagResult> runZaagify({
     final semis =
         kickSemis(kickPc: k.$3, notePc: note, pitchShift: pitchShift, h: h) +
         cents / 100;
-    return cache.putIfAbsent(
-      '${h.bank % chosen.length}:${semis.toStringAsFixed(3)}',
-      () => prepareKick(k.$2, semis),
+    Float32List prepared(double s) => cache.putIfAbsent(
+      '$bank:${s.toStringAsFixed(3)}',
+      () => prepareKick(k.$2, s),
+    );
+    final pc = k.$3;
+    if (pc == null) return prepared(semis);
+    return prepared(
+      heard.putIfAbsent(
+        '$bank:${semis.toStringAsFixed(3)}',
+        () => heardSemis(prepared, zaagSampleRate, kickBeat, pc, semis),
+      ),
     );
   }
 

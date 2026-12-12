@@ -3,6 +3,9 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:viper4windows/services/zaag/zaag_render.dart'
+    show kickTailHz, prepareKick;
+
 /// The shortest flat stretch [trimKickHold] treats as the end of a kick, in
 /// seconds. Hard-clipped kicks hold each half-cycle of their tail flat for
 /// 5-8 ms (Hardstyle Kick 16 and 39, Tekk Kick 01): that is their tone and
@@ -64,4 +67,85 @@ Float32List _cut(Float32List stereo, int end, int sr) {
     out[2 * f + 1] *= g;
   }
   return out;
+}
+
+/// The latest a kick's tail is heard, in seconds ([heardTailHz]): the
+/// next kick chokes it sooner at fast tempos.
+const kHeardTailMaxSec = 0.45;
+
+/// The frequency (Hz) of [prepared]'s tail as it is heard at a kick beat
+/// of [kickBeatSec] (a kick from [prepareKick]): [kickTailHz] over
+/// [max(0.12, 0.35 L), L] with L = min([kHeardTailMaxSec], 0.95 kick
+/// beats), where the next hit cuts it. A gliding tail sounds at the pitch
+/// it has there, not where the file's name says nor where it ends.
+/// Null when it doesn't ring there.
+double? heardTailHz(Float32List prepared, int sr, double kickBeatSec) {
+  final frames = prepared.length ~/ 2;
+  final end = math.min(
+    frames,
+    (math.min(kHeardTailMaxSec, 0.95 * kickBeatSec) * sr).round(),
+  );
+  final from = (math.max(0.12, 0.35 * end / sr) * sr).round();
+  if (end - from < (0.08 * sr).round()) return null;
+  // kickTailHz reads from 0.12 s or a quarter of what it gets, whichever
+  // is less (here always the quarter): a slice from (4 from - end) / 3
+  // puts that quarter at [from].
+  final s0 = ((4 * from - end) / 3).round().clamp(0, from);
+  return kickTailHz(Float32List.sublistView(prepared, 2 * s0, 2 * end), sr);
+}
+
+/// [hz] as a pitch on the A440 grid, in semitones (MIDI note numbers).
+double _midi(double hz) => 69 + 12 * math.log(hz / 440) / math.ln2;
+
+/// [semis] wrapped into -6..6 (the nearest octave).
+double _fold(double semis) => ((semis % 12) + 18) % 12 - 6;
+
+/// The pitch class to tune a kick by: [namePc] (its file name's note, or
+/// the one found on loading), unless the tail heard at [kickBeatSec]
+/// ([heardTailHz] of the kick as [prepareKick] plays it untuned) is more
+/// than 50 cents off it, then that tail's nearest note: a kick named a
+/// semitone off its real tail played every note a semitone wrong. A kick
+/// with no note (null: played untuned) and null readings stay as they
+/// are.
+int? heardKickPc(Float32List raw, int sr, double kickBeatSec, int? namePc) {
+  if (namePc == null) return null;
+  final hz = heardTailHz(prepareKick(raw, 0), sr, kickBeatSec);
+  if (hz == null) return namePc;
+  final m = _midi(hz);
+  if (_fold(m - namePc).abs() <= 0.5) return namePc;
+  return (m.round() % 12 + 12) % 12;
+}
+
+/// The most a kick's heard tail may be off the note it should play, in
+/// cents, before [heardSemis] corrects it.
+const kHeardTailTolCents = 5.0;
+
+/// [semis] (a kick of note [kickPc] moved by [semis] by [prepareKick])
+/// corrected by where its tail is heard at [kickBeatSec]: the kick from
+/// [prepare] at [semis] is measured ([heardTailHz]) against the pitch it
+/// should play (kickPc + semis, the nearest octave); more than
+/// [kHeardTailTolCents] off moves it by that, measured again once (at
+/// most a semitone in all, on a 2 cent grid). A kick's tail glides and
+/// its name is only the nearest note: tuned by the name, some played
+/// 30-80 cents off every chord.
+/// [semis] as it is when no tail reads.
+double heardSemis(
+  Float32List Function(double semis) prepare,
+  int sr,
+  double kickBeatSec,
+  int kickPc,
+  double semis,
+) {
+  // Twice at most: moved, a gliding tail is heard a little further along
+  // its glide.
+  var s = semis;
+  for (var pass = 0; pass < 2; pass++) {
+    final hz = heardTailHz(prepare(s), sr, kickBeatSec);
+    if (hz == null) return s;
+    final off = 100 * _fold(_midi(hz) - (kickPc + semis));
+    if (off.abs() <= kHeardTailTolCents) return s;
+    final fixed = (s - off / 100).clamp(semis - 1, semis + 1);
+    s = (fixed * 50).round() / 50;
+  }
+  return s;
 }
