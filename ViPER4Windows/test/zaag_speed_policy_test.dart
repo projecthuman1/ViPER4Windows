@@ -104,11 +104,28 @@ void main() {
           expect(p.semitones.isFinite, isTrue, reason: why);
           expect(p.atempo.isFinite, isTrue, reason: why);
           expect(p.kicksPerBeat, anyOf(1, 2), reason: why);
-          // Styles are classic: no 3:2 unless asked for.
+          // Styles are classic: no 3:2 unless one or two kicks per beat
+          // can't stay within the stretch limits; then 3:2 at the song's
+          // own speed, in range.
+          if (p.perBar == 6) {
+            expect(anyLimitedPlan(bpm, o), isFalse, reason: why);
+            expect(o.pitchWithSpeed, isFalse, reason: why);
+            expect(p.speed, 1, reason: why);
+            expect(p.semitones, 0, reason: why);
+            expect(
+              p.kickBpm(bpm),
+              inInclusiveRange(o.minBpm - 1e-6, o.maxBpm + 1e-6),
+              reason: why,
+            );
+            continue;
+          }
           expect(p.perBar, 4 * p.kicksPerBeat, reason: why);
           if (o.pitchWithSpeed) {
-            expect(p.stretches, isFalse, reason: why);
+            // At most 5 semitones up; a stretch only on top of the full 5,
+            // within the limit.
             expect(p.semitones, lessThanOrEqualTo(maxPitchUp + 1e-9));
+            expect(p.atempo, inInclusiveRange(1 - 1e-9, maxAtempo + 1e-9));
+            if (p.stretches) expect(p.semitones, maxPitchUp, reason: why);
             continue;
           }
           // Pitch-kept: whole semitones, at most two, only up.
@@ -150,16 +167,45 @@ void main() {
       final o = style('Sped up');
       for (var bpm = 60.0; bpm <= 220; bpm += 0.5) {
         final p = tempoPlanFor(bpm, o);
-        expect(12 * log2(p.speed), lessThanOrEqualTo(5.0 + 1e-9));
-        expect(p.semitones, closeTo(12 * log2(p.speed), 1e-9));
-        // It is a sped-up edit: one kick per beat, and a song slower than
-        // the target is never slowed down.
+        final why = '$bpm: $p';
+        expect(p.semitones, lessThanOrEqualTo(5.0 + 1e-9), reason: why);
+        expect(p.semitones, closeTo(12 * log2(p.speed / p.atempo), 1e-9));
+        // Past 5 semitones, the rest is a stretch within the limit, and
+        // the kicks stay in range.
+        expect(p.atempo, inInclusiveRange(1, maxAtempo + 1e-9), reason: why);
+        if (p.stretches) expect(p.semitones, closeTo(5, 1e-9), reason: why);
+        expect(
+          p.kickBpm(bpm),
+          inInclusiveRange(o.minBpm - 1e-6, o.maxBpm + 1e-6),
+          reason: why,
+        );
+        // It is a sped-up edit: a song slower than the target is never
+        // slowed down, and it plays one kick per beat unless that can't
+        // reach the range.
         if (bpm <= o.targetBpm) expect(p.speed, greaterThanOrEqualTo(1));
-        expect(p.kicksPerBeat, 1);
+        final cap = math.pow(2, maxPitchUp / 12);
+        if (bpm * cap * maxAtempo >= o.minBpm) {
+          expect(p.kicksPerBeat, 1, reason: why);
+        }
       }
       // Within the cap the speed still goes straight to the target.
       final p = tempoPlanFor(165, o);
       expect(p.kickBpm(165), closeTo(200, 1e-9));
+    });
+
+    test('Happy hardcore stays in its range from 80 to 180 BPM', () {
+      final o = style('Happy hardcore');
+      for (var bpm = 80.0; bpm <= 180; bpm += 0.5) {
+        final p = tempoPlanFor(bpm, o);
+        final why = '$bpm: $p';
+        expect(
+          p.kickBpm(bpm),
+          inInclusiveRange(o.minBpm - 1e-6, o.maxBpm + 1e-6),
+          reason: why,
+        );
+        expect(p.semitones, lessThanOrEqualTo(maxPitchUp + 1e-9));
+        expect(p.atempo, lessThanOrEqualTo(maxAtempo + 1e-9), reason: why);
+      }
     });
 
     test('feel: full is one kick per beat, half-time two, keep no change', () {
@@ -167,9 +213,14 @@ void main() {
         for (final pitch in [false, true]) {
           TempoPlan plan(TempoFeel f) =>
               chooseTempo(bpm, 160, feel: f, pitchWithSpeed: pitch);
-          expect(plan(TempoFeel.full).kicksPerBeat, 1);
+          // Sped up: two per beat only when one can't reach the range.
+          final full = plan(TempoFeel.full);
+          final one =
+              !pitch ||
+              bpm * math.pow(2, maxPitchUp / 12) * maxAtempo >= 160 * 0.94;
+          expect(full.kicksPerBeat, one ? 1 : anyOf(1, 2));
           expect(plan(TempoFeel.half).kicksPerBeat, 2);
-          expect(plan(TempoFeel.full).perBar, 4);
+          expect(full.perBar, 4 * full.kicksPerBeat);
           expect(plan(TempoFeel.half).perBar, 8);
           final keep = plan(TempoFeel.keep);
           expect(keep.perBar, anyOf(4, 8));

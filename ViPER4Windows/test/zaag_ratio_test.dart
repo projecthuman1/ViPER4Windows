@@ -12,14 +12,42 @@ import 'zaag_plan_checks.dart';
 
 void main() {
   group('tempo', () {
-    test('every preset stays at one or two kicks per beat', () {
+    test('every preset stays at one or two kicks per beat, or 3:2 at the '
+        'song\'s own speed when those would stretch past the limits', () {
       for (final p in zaagPresets) {
         final o = ZaagOptions();
         p.apply(o);
         expect(o.ratio, TempoRatio.classic, reason: p.name);
         for (var bpm = 60.0; bpm <= 220; bpm += 0.5) {
           final plan = tempoPlanFor(bpm, o);
-          expect(plan.perBar, anyOf(4, 8), reason: '${p.name} at $bpm');
+          final why = '${p.name} at $bpm';
+          if (plan.perBar == 6) {
+            expect(plan.speed, 1, reason: why);
+            expect(plan.kickBpm(bpm), inInclusiveRange(o.minBpm, o.maxBpm));
+            final classic = chooseTempo(
+              bpm,
+              o.targetBpm,
+              minBpm: o.minBpm,
+              maxBpm: o.maxBpm,
+              feel: TempoFeel.full,
+            );
+            final double = chooseTempo(
+              bpm,
+              o.targetBpm,
+              minBpm: o.minBpm,
+              maxBpm: o.maxBpm,
+              feel: TempoFeel.half,
+            );
+            for (final c in [classic, double]) {
+              expect(
+                c.atempo > maxAtempo + 1e-9 || c.atempo < minAtempo - 1e-9,
+                isTrue,
+                reason: '$why: $c',
+              );
+            }
+            continue;
+          }
+          expect(plan.perBar, anyOf(4, 8), reason: why);
           expect(plan.perBar, 4 * plan.kicksPerBeat);
         }
       }
@@ -120,10 +148,25 @@ void main() {
       expect(t.perBar, 6);
     });
 
+    test('classic plays 3:2 at the song\'s own speed rather than stretch '
+        'past the limits', () {
+      // Rawstyle at 104 BPM: one kick per beat needs about 1.49.
+      final p = tempoPlanFor(104, preset('Rawstyle'));
+      expect(p.perBar, 6);
+      expect(p.speed, 1);
+      expect(p.kickBpm(104), 156);
+      // Within the limits it stays classic.
+      expect(tempoPlanFor(128, preset('Rawstyle')).perBar, 4);
+      // An explicit full speed keeps one kick per beat.
+      final full = preset('Rawstyle')..feel = TempoFeel.full;
+      expect(tempoPlanFor(104, full).perBar, 4);
+    });
+
     test('sped up never plays 3:2', () {
       final o = preset('Sped up')..ratio = TempoRatio.triplet;
       for (var bpm = 60.0; bpm <= 220; bpm += 5) {
-        expect(tempoPlanFor(bpm, o).perBar, 4);
+        final p = tempoPlanFor(bpm, o);
+        expect(p.perBar, 4 * p.kicksPerBeat);
       }
     });
   });

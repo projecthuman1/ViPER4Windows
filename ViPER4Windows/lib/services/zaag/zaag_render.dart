@@ -924,7 +924,9 @@ const ratioCost = 4.0;
 /// most [maxPitchUp] semitones up). [ratio]: [TempoRatio.related] also
 /// plays three kicks per two song beats when that lets the song keep its
 /// speed for less (plus [ratioCost]); [TempoRatio.triplet] always does.
-/// "Sped up" mode always plays one or two kicks per beat.
+/// "Sped up" mode always plays one or two kicks per beat. Classic auto
+/// plays 3:2 at the song's own speed when one or two kicks per beat would
+/// need a stretch outside [minAtempo]..[maxAtempo] and 3:2 is in range.
 TempoPlan chooseTempo(
   double songBpm,
   double target, {
@@ -987,7 +989,19 @@ TempoPlan chooseTempo(
       if (found == null || cost < found.$2 - 1e-9) return triplets;
     }
   }
-  return found?.$1 ?? _plainTempo(songBpm, target, feel);
+  // Classic in auto, but no plan stays within the stretch limits (one or
+  // two kicks per beat would stretch the song past [maxAtempo] or under
+  // [minAtempo]): three kicks per two song beats at its own speed, when
+  // that is in range, rather than a stretch that breaks the song up. (An
+  // explicit full or half-time keeps its kicks per beat.)
+  final p = found?.$1 ?? _plainTempo(songBpm, target, feel);
+  if (ratio == TempoRatio.classic &&
+      auto &&
+      (p.atempo > maxAtempo + 1e-9 || p.atempo < minAtempo - 1e-9)) {
+    final own = songBpm * 1.5;
+    if (own >= lo - 1e-9 && own <= hi + 1e-9) return triplets;
+  }
+  return p;
 }
 
 /// Searches kick tempos in [lo]..[hi] (0.5 BPM steps, plus the ends, the
@@ -1059,9 +1073,13 @@ TempoPlan chooseTempo(
 
 /// "Sped up" mode: the pitch moves with the speed, so there is no
 /// time-stretch to weigh; the plan goes straight to the target, but never
-/// more than [maxPitchUp] semitones up. Past that, the kick tempo comes
-/// down (within the range, if it can) or, in auto, the kicks go two per
-/// song beat; the song is never slowed down instead.
+/// more than [maxPitchUp] semitones up. Past that, a song too slow for the
+/// range gets the rest as a time-stretch on top (at most [maxAtempo]), to
+/// the kick tempo in range that costs least; if one kick per beat can't
+/// reach it, two per beat are tried too (not with half feel). A song just
+/// too fast for the range comes down to its top (at most a semitone). The
+/// cheapest plan in range wins (stretch damage plus the kick tempo's
+/// distance from the target); with none, the closest pitch-only one.
 TempoPlan _pitchedTempo(
   double songBpm,
   double target,
@@ -1075,19 +1093,67 @@ TempoPlan _pitchedTempo(
   final p = _plainTempo(songBpm, target, feel);
   final cap = math.pow(2, maxPitchUp / 12).toDouble();
   if (p.speed <= cap) return pitched(p.speed, p.kicksPerBeat);
-  var best = pitched(cap, ks.first);
+  bool inRange(double kick) => kick >= lo - 1e-9 && kick <= hi + 1e-9;
+  TempoPlan? best;
   var bestCost = double.infinity;
+  void consider(TempoPlan tp, double kick) {
+    final cost =
+        stretchDamageDb(tp.atempo) +
+        kickFlexCost * math.log(kick / target).abs();
+    if (cost < bestCost - 1e-9) {
+      bestCost = cost;
+      best = tp;
+    }
+  }
+
+  void tryK(int k) {
+    final s = (target / (songBpm * k)).clamp(1.0, cap);
+    final kick = songBpm * s * k;
+    if (inRange(kick)) {
+      consider(pitched(s, k), kick);
+    } else if (kick < lo && s >= cap) {
+      // Capped under the range: stretch the rest, to the kick tempo in
+      // range that costs least.
+      final steps = ((hi - lo) * 2).floor();
+      for (final want in {
+        target,
+        lo,
+        hi,
+        for (var i = 0; i <= steps; i++) (lo * 2).ceilToDouble() / 2 + i * 0.5,
+      }) {
+        if (!inRange(want)) continue;
+        final r = want / (songBpm * cap * k);
+        if (r < 1 || r > maxAtempo + 1e-9) continue;
+        consider(TempoPlan(cap * r, k, maxPitchUp), want);
+      }
+    }
+  }
+
+  for (final k in ks) {
+    tryK(k);
+  }
+  if (best == null && !ks.contains(2) && feel != TempoFeel.half) tryK(2);
+  if (best != null) return best!;
+  // Still nothing: a song just too fast for the range at its own speed
+  // comes down to the top of it, at most a semitone.
+  for (final k in {...ks, if (feel != TempoFeel.half) 2}) {
+    final s = hi / (songBpm * k);
+    if (s < 1 && s >= math.pow(2, -1 / 12)) consider(pitched(s, k), hi);
+  }
+  if (best != null) return best!;
+  // Nothing in range: the closest pitch-only plan, as before.
+  var closest = pitched(cap, ks.first);
+  var closestCost = double.infinity;
   for (final k in ks) {
     final s = (target / (songBpm * k)).clamp(1.0, cap);
     final kick = songBpm * s * k;
-    final outside = kick < lo - 1e-9 || kick > hi + 1e-9;
-    final cost = (outside ? 100 : 0) + math.log(kick / target).abs();
-    if (cost < bestCost) {
-      bestCost = cost;
-      best = pitched(s, k);
+    final cost = (inRange(kick) ? 0 : 100) + math.log(kick / target).abs();
+    if (cost < closestCost) {
+      closestCost = cost;
+      closest = pitched(s, k);
     }
   }
-  return best;
+  return closest;
 }
 
 /// The plan straight to [target] (the planner before kick ranges): used by
