@@ -14,6 +14,9 @@ import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_key.dart'
     show majorSteps, minorSteps;
 import 'package:viper4windows/services/zaag/zaag_script.dart';
+// --- Sound FX (zaag_sfx) ---
+import 'package:viper4windows/services/zaag/zaag_sfx_mix.dart';
+// --- end Sound FX ---
 
 enum KickAmount {
   drops('Drops only'),
@@ -7269,6 +7272,10 @@ const kSnareDipMaxK = 0.684;
 /// [percFor] gives the sound of each of the plan's percussion hits (see
 /// [percKit]); null leaves the layer out (and the edit exactly as without
 /// one).
+///
+/// [sfx] holds the sound FX hits, summed after the level corrections and
+/// before the limiter (see [mixSfxLayer]); null or empty leaves the edit
+/// exactly as without them. Its report is set.
 RenderStats renderZaag(
   Float32List music,
   int sr,
@@ -7277,6 +7284,9 @@ RenderStats renderZaag(
   ZaagOptions o, {
   bool adaptiveMix = true,
   Float32List Function(PercHit h)? percFor,
+  // --- Sound FX (zaag_sfx) ---
+  SfxLayer? sfx,
+  // --- end Sound FX ---
 }) {
   final frames = music.length ~/ 2;
   // The percussion layer: does the song already play a dembow snare in the
@@ -7295,6 +7305,10 @@ RenderStats renderZaag(
   // percussion (it sits in the music: silent where the music is, quiet with
   // a quiet intro, ducked like its top end).
   final percEnv = percOn ? Float32List(frames) : null;
+  // --- Sound FX (zaag_sfx) ---
+  // The music's duck per frame, for the sound FX.
+  final sfxDuck = sfx == null || sfx.isEmpty ? null : Float32List(frames);
+  // --- end Sound FX ---
   final sections = plan.kickSections.isEmpty
       ? [Section(0, frames / sr)]
       : plan.kickSections;
@@ -7681,6 +7695,9 @@ RenderStats renderZaag(
           lv *
           (1 - (1 - dk) * highDuck);
     }
+    // --- Sound FX (zaag_sfx) ---
+    if (sfxDuck != null) sfxDuck[i] = dk;
+    // --- end Sound FX ---
     final fc = sweepHz(t);
     // The high-pass under the kicks (not where the song keeps its bass).
     final wb = plan.ownBass.isEmpty ? w : w * (1 - ownBass(t));
@@ -8721,6 +8738,23 @@ RenderStats renderZaag(
     breakCorr.setAll(0, corr.sublist(0, nb));
   }
   trial = null;
+  // --- Sound FX (zaag_sfx) ---
+  // After the level corrections (nothing above heard them), before the
+  // limiter (it catches their peaks with the rest).
+  if (sfxDuck != null) {
+    sfx!.report = mixSfxLayer(
+      music,
+      sr,
+      sfx,
+      duck: sfxDuck,
+      sections: sections,
+      pauses: plan.pauses,
+      kickTrack: kickTrack,
+      kickGain: kickGain,
+      percTrack: percTrack,
+    );
+  }
+  // --- end Sound FX ---
 
   final gains = Float32List(frames);
   final maxRed = _limit(music, sr, master, ceiling, gains: gains);
