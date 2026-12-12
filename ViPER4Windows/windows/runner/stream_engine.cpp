@@ -317,69 +317,172 @@ struct MicLeveler {
 };
 
 // ---------------------------------------------------------------------------
-// Clips (2.10 text to speech): finished audio queued per output, mixed on top
-// of the app streams. 48 kHz stereo float.
+// Clips: finished audio mixed per output on top of the app streams, 48 kHz
+// stereo float. Text to speech (2.10), the Zaagify player and the
+// soundboard each tag their clips, so stopping one leaves the others
+// playing. Each sink plays several voices at once; an untagged clip queues
+// after the previous untagged one, as before tags existed.
 // ---------------------------------------------------------------------------
+enum class ClipMode {
+  Queue,    // append to the newest voice with this tag (or start one)
+  Replace,  // stop this tag's voices on the sink, then start a new one
+  Layer,    // always start a new voice
+};
+
 class ClipStore {
  public:
-  void Add(const std::wstring &sink, const float *pcm, size_t frames, float gain) {
+  static constexpr size_t kMaxVoices = 16;  // per sink; the oldest is dropped
+
+  void Add(const std::wstring &sink, const std::string &tag, const float *pcm,
+           size_t frames, float gain, ClipMode mode, bool limit) {
     std::lock_guard<std::mutex> g(lock_);
-    auto &q = queues_[sink];
-    const size_t at = q.data.size();
-    q.data.resize(at + frames * kChannels);
-    for (size_t i = 0; i < frames * kChannels; ++i) q.data[at + i] = pcm[i] * gain;
+    auto &s = sinks_[sink];
+    ClipVoice *v = nullptr;
+    if (mode == ClipMode::Queue) {
+      for (auto it = s.voices.rbegin(); it != s.voices.rend(); ++it) {
+        if (it->tag == tag && it->limit == limit) {
+          v = &*it;
+          break;
+        }
+      }
+    } else if (mode == ClipMode::Replace) {
+      s.voices.erase(std::remove_if(s.voices.begin(), s.voices.end(),
+                                    [&](const ClipVoice &c) { return c.tag == tag; }),
+                     s.voices.end());
+    }
+    if (!v) {
+      if (s.voices.size() >= kMaxVoices) s.voices.erase(s.voices.begin());
+      s.voices.emplace_back();
+      v = &s.voices.back();
+      v->tag = tag;
+      v->limit = limit;
+    } else if (v->pos > 0) {
+      // Drop what was already played, so a re-queued loop doesn't grow.
+      v->data.erase(v->data.begin(), v->data.begin() + v->pos);
+      v->pos = 0;
+    }
+    const size_t at = v->data.size();
+    v->data.resize(at + frames * kChannels);
+    for (size_t i = 0; i < frames * kChannels; ++i) v->data[at + i] = pcm[i] * gain;
   }
 
+  // Everything (the untagged stopClips call).
   void Clear() {
     std::lock_guard<std::mutex> g(lock_);
-    queues_.clear();
+    sinks_.clear();
   }
 
-  // Adds up to n frames of `sink`'s clips into mix.
+  void ClearTag(const std::string &tag) {
+    RemoveIf([&](const ClipVoice &c) { return c.tag == tag; });
+  }
+
+  void ClearPrefix(const std::string &prefix) {
+    RemoveIf([&](const ClipVoice &c) { return c.tag.rfind(prefix, 0) == 0; });
+  }
+
+  // Adds up to n frames of `sink`'s clips into mix. Voices played with
+  // `limit` are summed apart and go through one limiter (ceiling 0.9), so
+  // overlapping sounds never clip; the others add straight in.
   void MixInto(const std::wstring &sink, std::vector<float> &mix, UINT32 n) {
     std::lock_guard<std::mutex> g(lock_);
-    auto it = queues_.find(sink);
-    if (it == queues_.end()) return;
-    auto &q = it->second;
-    const size_t have = (q.data.size() - q.pos) / kChannels;
-    const size_t take = std::min<size_t>(n, have);
-    for (size_t i = 0; i < take * kChannels; ++i) mix[i] += q.data[q.pos + i];
-    q.pos += take * kChannels;
-    if (q.pos >= q.data.size()) queues_.erase(it);
+    auto it = sinks_.find(sink);
+    if (it == sinks_.end()) return;
+    auto &s = it->second;
+    bool limited = false;
+    for (auto &v : s.voices) {
+      if (v.limit && !limited) {
+        s.scratch.assign(static_cast<size_t>(n) * kChannels, 0.0f);
+        limited = true;
+      }
+      auto &dst = v.limit ? s.scratch : mix;
+      const size_t have = (v.data.size() - v.pos) / kChannels;
+      const size_t take = std::min<size_t>(n, have);
+      for (size_t i = 0; i < take * kChannels; ++i) dst[i] += v.data[v.pos + i];
+      v.pos += take * kChannels;
+    }
+    if (limited) {
+      s.limiter.Process(s.scratch.data(), n, /*agc=*/false);
+      for (size_t i = 0; i < static_cast<size_t>(n) * kChannels; ++i) mix[i] += s.scratch[i];
+    }
+    s.voices.erase(std::remove_if(s.voices.begin(), s.voices.end(),
+                                  [](const ClipVoice &c) { return c.pos >= c.data.size(); }),
+                   s.voices.end());
+    if (s.voices.empty()) sinks_.erase(it);
   }
 
+  // Sinks with a voice playing.
   std::vector<std::wstring> Pending() {
     std::lock_guard<std::mutex> g(lock_);
     std::vector<std::wstring> v;
-    for (auto &[k, q] : queues_) v.push_back(k);
+    for (auto &[k, s] : sinks_) v.push_back(k);
     return v;
   }
 
   void Drop(const std::wstring &sink) {
     std::lock_guard<std::mutex> g(lock_);
-    queues_.erase(sink);
+    sinks_.erase(sink);
   }
 
   bool Has(const std::wstring &sink) {
     std::lock_guard<std::mutex> g(lock_);
-    return queues_.count(sink) != 0;
+    return sinks_.count(sink) != 0;
   }
 
-  // Seconds left, longest queue.
-  double Remaining() {
+  // Seconds left in the longest voice (with this tag / tag prefix if given).
+  double Remaining(const std::string *tag, const std::string *prefix) {
     std::lock_guard<std::mutex> g(lock_);
     size_t m = 0;
-    for (auto &[k, q] : queues_) m = std::max(m, (q.data.size() - q.pos) / kChannels);
+    for (auto &[k, s] : sinks_) {
+      for (auto &v : s.voices) {
+        if (tag && v.tag != *tag) continue;
+        if (prefix && v.tag.rfind(*prefix, 0) != 0) continue;
+        m = std::max(m, (v.data.size() - v.pos) / kChannels);
+      }
+    }
     return static_cast<double>(m) / kRate;
   }
 
+  // Tag -> seconds left, for the tags starting with `prefix`.
+  std::map<std::string, double> Status(const std::string &prefix) {
+    std::lock_guard<std::mutex> g(lock_);
+    std::map<std::string, double> out;
+    for (auto &[k, s] : sinks_) {
+      for (auto &v : s.voices) {
+        if (v.tag.rfind(prefix, 0) != 0) continue;
+        const double left =
+            static_cast<double>((v.data.size() - v.pos) / kChannels) / kRate;
+        auto &o = out[v.tag];
+        o = std::max(o, left);
+      }
+    }
+    return out;
+  }
+
  private:
-  struct Queue {
+  struct ClipVoice {
+    std::string tag;
     std::vector<float> data;
     size_t pos = 0;
+    bool limit = false;
   };
+  struct SinkClips {
+    std::vector<ClipVoice> voices;
+    MicLeveler limiter;
+    std::vector<float> scratch;
+  };
+
+  template <typename Pred>
+  void RemoveIf(Pred pred) {
+    std::lock_guard<std::mutex> g(lock_);
+    for (auto it = sinks_.begin(); it != sinks_.end();) {
+      auto &v = it->second.voices;
+      v.erase(std::remove_if(v.begin(), v.end(), pred), v.end());
+      it = v.empty() ? sinks_.erase(it) : std::next(it);
+    }
+  }
+
   std::mutex lock_;
-  std::map<std::wstring, Queue> queues_;
+  std::map<std::wstring, SinkClips> sinks_;
 };
 ClipStore g_clips;
 
@@ -824,6 +927,13 @@ class Engine {
   EncodableValue status_ = EncodableValue(EncodableList{});
 };
 
+// A string argument of a method call's map, or null.
+const std::string *StringArg(const EncodableMap *args, const char *key) {
+  if (!args) return nullptr;
+  auto it = args->find(EncodableValue(key));
+  return it == args->end() ? nullptr : std::get_if<std::string>(&it->second);
+}
+
 void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
                       std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
   const auto &method = call.method_name();
@@ -833,10 +943,12 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
   }
   if (method == "playClip") {
     // { pcm: Float32List (48 kHz stereo), sinks: ["mic:", "default:"|id],
-    //   gains: [double per sink] }
+    //   gains: [double per sink], tag?: str = "",
+    //   mode?: "queue"|"replace"|"layer" = "queue", limit?: bool = false }
     const auto *args = std::get_if<EncodableMap>(call.arguments());
     const std::vector<float> *pcm = nullptr;
     const EncodableList *sinks = nullptr, *gains = nullptr;
+    bool limit = false;
     if (args) {
       auto p = args->find(EncodableValue("pcm"));
       if (p != args->end()) pcm = std::get_if<std::vector<float>>(&p->second);
@@ -844,10 +956,21 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
       if (s != args->end()) sinks = std::get_if<EncodableList>(&s->second);
       auto g = args->find(EncodableValue("gains"));
       if (g != args->end()) gains = std::get_if<EncodableList>(&g->second);
+      auto l = args->find(EncodableValue("limit"));
+      if (l != args->end()) {
+        if (auto *b = std::get_if<bool>(&l->second)) limit = *b;
+      }
     }
     if (!pcm || !sinks) {
       result->Error("ArgError", "pcm and sinks required");
       return;
+    }
+    const auto *tag_arg = StringArg(args, "tag");
+    const std::string tag = tag_arg ? *tag_arg : std::string();
+    ClipMode mode = ClipMode::Queue;
+    if (const auto *m = StringArg(args, "mode")) {
+      if (*m == "replace") mode = ClipMode::Replace;
+      else if (*m == "layer") mode = ClipMode::Layer;
     }
     const size_t frames = pcm->size() / kChannels;
     for (size_t i = 0; i < sinks->size(); ++i) {
@@ -857,20 +980,38 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
       if (gains && i < gains->size()) {
         if (auto *d = std::get_if<double>(&(*gains)[i])) gain = static_cast<float>(*d);
       }
-      g_clips.Add(Widen(*id), pcm->data(), frames, gain);
+      g_clips.Add(Widen(*id), tag, pcm->data(), frames, gain, mode, limit);
     }
     Engine::Get().Kick();
     result->Success(EncodableValue(true));
     return;
   }
   if (method == "stopClips") {
-    g_clips.Clear();
+    // No arguments: everything. { tag } or { prefix }: only those clips.
+    const auto *args = std::get_if<EncodableMap>(call.arguments());
+    if (const auto *tag = StringArg(args, "tag")) g_clips.ClearTag(*tag);
+    else if (const auto *prefix = StringArg(args, "prefix")) g_clips.ClearPrefix(*prefix);
+    else g_clips.Clear();
     Engine::Get().Kick();
     result->Success(EncodableValue(true));
     return;
   }
   if (method == "clipRemaining") {
-    result->Success(EncodableValue(g_clips.Remaining()));
+    // Seconds left in the longest clip; { tag } or { prefix } narrows it.
+    const auto *args = std::get_if<EncodableMap>(call.arguments());
+    result->Success(EncodableValue(
+        g_clips.Remaining(StringArg(args, "tag"), StringArg(args, "prefix"))));
+    return;
+  }
+  if (method == "clipStatus") {
+    // { prefix } -> { tag: seconds left } of the clips playing.
+    const auto *args = std::get_if<EncodableMap>(call.arguments());
+    const auto *prefix = StringArg(args, "prefix");
+    EncodableMap out;
+    for (auto &[tag, left] : g_clips.Status(prefix ? *prefix : std::string())) {
+      out[EncodableValue(tag)] = EncodableValue(left);
+    }
+    result->Success(EncodableValue(out));
     return;
   }
   if (method == "setConfig") {

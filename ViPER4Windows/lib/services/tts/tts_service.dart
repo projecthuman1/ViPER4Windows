@@ -55,6 +55,10 @@ class TtsService extends ChangeNotifier {
   static const maxRecent = 20;
   static const maxChars = 1000;
 
+  /// Speech clips carry this tag, so stopping speech leaves the soundboard
+  /// and Zaagify playing.
+  static const clipTag = 'tts';
+
   final settings = TtsSettings();
   List<TtsVoice> windowsVoices = const [];
   List<TtsVoice> piperVoices = const [];
@@ -176,6 +180,7 @@ class TtsService extends ChangeNotifier {
         'pcm': pcm,
         'sinks': ['mic:', if (settings.hearIt) 'default:'],
         'gains': [settings.micVolume, settings.hearVolume],
+        'tag': clipTag,
       });
       speaking = true;
       _remember(text);
@@ -211,7 +216,7 @@ class TtsService extends ChangeNotifier {
   Future<void> stop() async {
     _generation++;
     try {
-      await _stream.invokeMethod('stopClips');
+      await _stream.invokeMethod('stopClips', {'tag': clipTag});
     } on MissingPluginException {
       // tests
     }
@@ -223,7 +228,11 @@ class TtsService extends ChangeNotifier {
     _poll?.cancel();
     _poll = Timer.periodic(const Duration(milliseconds: 250), (_) async {
       try {
-        final left = await _stream.invokeMethod<double>('clipRemaining') ?? 0;
+        final left =
+            await _stream.invokeMethod<double>('clipRemaining', {
+              'tag': clipTag,
+            }) ??
+            0;
         if (left <= 0) {
           _poll?.cancel();
           speaking = false;

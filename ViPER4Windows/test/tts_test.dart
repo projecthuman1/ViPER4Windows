@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/tts/tts_engines.dart';
@@ -53,6 +54,23 @@ void main() {
   test('text to speech hotkeys have defaults', () {
     final names = HotkeyAction.values.map((a) => a.name).toList();
     expect(names, containsAll(['ttsOpen', 'ttsRepeat', 'ttsStop']));
+  });
+
+  test('stopping speech only stops the speech clips', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('v4w/stream');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (c) async {
+      calls.add(c);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await TtsService.instance.stop();
+    expect(calls.single.method, 'stopClips');
+    expect(calls.single.arguments, {'tag': TtsService.clipTag});
+    expect(TtsService.clipTag, 'tts');
   });
 }
 

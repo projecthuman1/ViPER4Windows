@@ -287,4 +287,17 @@ void main() {
     await p.playLoop(0, 1);
     expect(calls, isEmpty);
   });
+
+  test('its clips are tagged, so stopping leaves TTS and sounds on', () async {
+    final p = ZaagPlayer();
+    p.debugSetPcm('a.mp3', constant(3, 0.25));
+    await p.load('ffmpeg', 'a.mp3');
+    await p.play(from: 0);
+    await p.stop();
+    expect(calls, isNotEmpty);
+    for (final c in calls) {
+      expect((c.arguments as Map)['tag'], 'zaag', reason: c.method);
+    }
+    p.dispose();
+  });
 }

@@ -145,14 +145,14 @@ class ZaagPlayer extends ChangeNotifier {
       final was = playing;
       _from = duration;
       _halt();
-      if (was) await _send('stopClips');
+      if (was) await _send('stopClips', _tag);
       return;
     }
     // Not playing yet: the position is where this clip starts.
     if (!_playing) _from = start;
     _sending++;
     try {
-      await _send('stopClips');
+      await _send('stopClips', _tag);
       // A pause (or a newer clip) came meanwhile: this one is not sent.
       if (_superseded(req)) return;
       await _send('playClip', _clip(_floats(frame, _frames)));
@@ -232,7 +232,7 @@ class ZaagPlayer extends ChangeNotifier {
     if (!_playing) _from = l.$1 + (whole ? 0 : offset);
     _sending++;
     try {
-      await _send('stopClips');
+      await _send('stopClips', _tag);
       if (_superseded(req)) return; // see [_playStraight]
       await _send(
         'playClip',
@@ -281,7 +281,7 @@ class ZaagPlayer extends ChangeNotifier {
     _from = position;
     _endLoop();
     _halt();
-    await _send('stopClips');
+    await _send('stopClips', _tag);
   }
 
   /// Moves the playhead; keeps playing if it was (and keeps looping when
@@ -304,7 +304,7 @@ class ZaagPlayer extends ChangeNotifier {
     _endLoop();
     _halt();
     _from = 0;
-    if (was) await _send('stopClips');
+    if (was) await _send('stopClips', _tag);
   }
 
   void _endLoop() {
@@ -324,7 +324,7 @@ class ZaagPlayer extends ChangeNotifier {
     final gen = ++_gen;
     _poll = Timer.periodic(const Duration(milliseconds: 250), (_) async {
       if (_sending > 0) return;
-      final left = await _send<double>('clipRemaining') ?? 0;
+      final left = await _send<double>('clipRemaining', _tag) ?? 0;
       // A clip sent meanwhile (or being sent) is not the one measured.
       if (gen != _gen || _sending > 0) return;
       if (!_playing || _clock.elapsedMilliseconds <= 500) return;
@@ -382,10 +382,15 @@ class ZaagPlayer extends ChangeNotifier {
     return out;
   }
 
+  /// The player's clips carry this tag, so stopping them leaves text to
+  /// speech and the soundboard playing.
+  static const _tag = {'tag': 'zaag'};
+
   static Map<String, Object> _clip(Float32List pcm) => {
     'pcm': pcm,
     'sinks': ['default:'],
     'gains': [1.0],
+    ..._tag,
   };
 
   Future<T?> _send<T>(String method, [Object? args]) async {
@@ -402,7 +407,7 @@ class ZaagPlayer extends ChangeNotifier {
   void dispose() {
     _poll?.cancel();
     _resend?.cancel();
-    if (playing) _send('stopClips');
+    if (playing) _send('stopClips', _tag);
     // A decode or clip still on its way ends here: nothing can stop a
     // player nobody holds any more, so it never plays (see [load]).
     _disposed = true;
