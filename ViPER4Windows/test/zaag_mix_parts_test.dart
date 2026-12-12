@@ -141,15 +141,16 @@ ZaagOptions _uptempo() => preset('Uptempo')..ending = Ending.natural;
 // Measured on the Step 0 commit (3c218e4, the 2.14 mix), Uptempo, [_plan]:
 /// The loud break's output RMS (bars 25-31) in `_song(breakDb: -12.5)`.
 const _loudBreakDb214 = -10.085;
-// ... and in [_song] (the break as quiet as the rest):
+// Measured with the kick level by ear moving the kicks by up to 3 dB
+// (50370b8), Uptempo, [_plan], in [_song] (the break as quiet as the rest):
 /// The breakdown's output RMS (bars 49-55).
-const _breakdownDb214 = -13.479;
+const _breakdownDb = -13.077;
 
 /// The intro's output RMS (bars 1-7).
-const _introDb214 = -13.450;
+const _introDb = -13.048;
 
 /// The global rest correction.
-const _restCorr214 = 2.459;
+const _restCorr = 2.198;
 
 /// Renders [song] (in place, returned) with [plan] and plain kicks
 /// (bank 1: [kick1] when given; [kickFor] instead when given).
@@ -177,17 +178,22 @@ void main() {
   final loudSpan = Section(_t(24), _t(32));
 
   group('rest lift and correction per break', () {
-    test('a loud break gets no lift and is only cut; a quiet breakdown and '
-        "the intro keep today's level", () {
+    test('a loud break gets no lift and sits 1.5 LU under the other breaks; '
+        'a quiet breakdown and the intro keep their level', () {
       final (s, out) = _render(
         _song(breakDb: -12.5),
         _plan(loudBreaks: [loudSpan]),
       );
-      expect(_rms(out, _t(25), _t(31)), lessThan(_loudBreakDb214 - 2));
+      final loud = _rms(out, _t(25), _t(31));
+      expect(loud, lessThan(_loudBreakDb214 - 2));
+      // The same music as the breakdown (noise), so RMS follows loudness:
+      // 1.5 LU under it, give or take the 0.75 LU it is left alone in.
+      final breakdown = _rms(out, _t(49), _t(55));
+      expect(loud, inInclusiveRange(breakdown - 2.5, breakdown - 0.5));
       expect(s.restSpanCorrDb, hasLength(2));
       expect(s.restSpanCorrDb[0], lessThanOrEqualTo(0));
-      expect(_rms(out, _t(49), _t(55)), closeTo(_breakdownDb214, 0.3));
-      expect(_rms(out, _t(1), _t(7)), closeTo(_introDb214, 0.2));
+      expect(_rms(out, _t(49), _t(55)), closeTo(_breakdownDb, 0.3));
+      expect(_rms(out, _t(1), _t(7)), closeTo(_introDb, 0.2));
     });
 
     test('the global correction leaves a loud break out', () {
@@ -198,9 +204,9 @@ void main() {
       final (quiet, out) = _render(_song(), _plan());
       expect(loud.restCorrDb, closeTo(quiet.restCorrDb, 0.1));
       // The song without a loud break comes out as it did.
-      expect(quiet.restCorrDb, closeTo(_restCorr214, 0.1));
-      expect(_rms(out, _t(25), _t(31)), closeTo(_breakdownDb214, 0.3));
-      expect(_rms(out, _t(49), _t(55)), closeTo(_breakdownDb214, 0.3));
+      expect(quiet.restCorrDb, closeTo(_restCorr, 0.1));
+      expect(_rms(out, _t(25), _t(31)), closeTo(_breakdownDb, 0.3));
+      expect(_rms(out, _t(49), _t(55)), closeTo(_breakdownDb, 0.3));
       expect(quiet.restSpanCorrDb, hasLength(2));
       for (final c in quiet.restSpanCorrDb) {
         expect(c, lessThanOrEqualTo(quiet.restCorrDb + 1e-9));
@@ -213,6 +219,9 @@ void main() {
       // 0.5 dB under the drops: no lift (today +3 dB).
       expect(_rms(out, _t(25), _t(31)), lessThan(_loudBreakDb214 - 1.5));
       expect(s.restSpanCorrDb, hasLength(2));
+      // Not raised with the other parts: the drop after it stays 1.5 LU
+      // over it.
+      expect(s.restSpanCorrDb[0], lessThan(s.restCorrDb - 1));
     });
   });
 

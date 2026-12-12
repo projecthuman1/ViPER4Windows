@@ -7173,22 +7173,34 @@ RenderStats renderZaag(
   // add a lot of level to the drops; a quiet breakdown would fall away
   // after mastering, a loud one already holds up.
   const lift3 = 0.41;
+  double liftFor(Section s) {
+    final db = 3 * ((musicDb - _rmsDb(music, [s], sr) - 1) / 3).clamp(0.0, 1.0);
+    return lift3 * (math.pow(10, db / 20) - 1) / (math.pow(10, 3 / 20) - 1);
+  }
+
   final breakLift = [
     for (var k = 0; k < breaks.length; k++)
-      breakLoud[k]
-          ? 0.0
-          : () {
-              final db =
-                  3 *
-                  ((musicDb - _rmsDb(music, [breaks[k]], sr) - 1) / 3).clamp(
-                    0.0,
-                    1.0,
-                  );
-              return lift3 *
-                  (math.pow(10, db / 20) - 1) /
-                  (math.pow(10, 3 / 20) - 1);
-            }(),
+      breakLoud[k] ? 0.0 : liftFor(breaks[k]),
   ];
+  // The intro and the outro by the same rule, each on its own: an intro
+  // as loud as the drops lifted by 3 dB only feeds the limiter. (Under
+  // half a second, or no kicks at all: the plain +3 dB.)
+  double edgeLift(double a, double b) =>
+      b - a < 0.5 ? lift3 : liftFor(Section(a, b));
+  final introLift = secOrder.isEmpty
+      ? lift3
+      : edgeLift(0, secOrder.first.start);
+  final outroLift = secOrder.isEmpty
+      ? lift3
+      : edgeLift(secOrder.last.end, frames / sr);
+  // Which of the two a frame outside the breaks takes: before the middle of
+  // the first kick section, the intro's.
+  final introUntil = secOrder.isEmpty
+      ? 0.0
+      : (secOrder.first.start + secOrder.first.end) / 2;
+  final outroFrom = secOrder.isEmpty
+      ? double.infinity
+      : math.max(introUntil, (secOrder.last.start + secOrder.last.end) / 2);
   // Drop openings, mid-drop breakdowns and kick teases play the kicks (or
   // the song) differently on purpose: they stay out of the level
   // measurements, as the kick stops do.
@@ -7471,15 +7483,19 @@ RenderStats renderZaag(
       // Fully in from 0 dB, out by -3 dB, so the rule never makes a step.
       rest[i] = (1 - w) * ((lv - 0.7) / 0.3).clamp(0.0, 1.0);
     }
-    // Parts without kicks get +3 dB so breakdowns don't fall away after
-    // mastering (the kicks add a lot of level to the drops); a break gets
-    // its own lift (see [breakLift]). A frame in a section's ramp zone
-    // belongs to the break next to it.
+    // Parts without kicks get up to +3 dB so breakdowns don't fall away
+    // after mastering (the kicks add a lot of level to the drops); a break,
+    // the intro and the outro each get their own lift (see [breakLift]). A
+    // frame in a section's ramp zone belongs to the part next to it.
     while (bi < breaks.length && t >= breaks[bi].end) {
       bi++;
     }
     final lift = bi < breaks.length && t >= breaks[bi].start
         ? breakLift[bi]
+        : t < introUntil
+        ? introLift
+        : t >= outroFrom
+        ? outroLift
         : lift3;
     final base =
         musicGain *
@@ -8257,6 +8273,7 @@ RenderStats renderZaag(
         math.min(frames, (b.end * sr).round()),
       ),
   ];
+  var loudFrames = 0;
   for (var k = 0; k < breaks.length; k++) {
     if (!breakLoud[k]) continue;
     final (a, b) = breakSpans[k];
@@ -8264,6 +8281,7 @@ RenderStats renderZaag(
       if (part[i] == 2) {
         part[i] = 3;
         restFrames--;
+        loudFrames++;
       }
     }
   }
@@ -8271,86 +8289,71 @@ RenderStats renderZaag(
       _gatedDb(p, sr, (i) => part[i] == 2) -
       _gatedDb(p, sr, (i) => part[i] == 1);
 
-  // Breakdown level: the fixed +3 dB in step 2 leaves the parts without
-  // kicks 0.7 to 3.3 LU under the drops on different songs, depending on
-  // how much the kicks add (and the master trim above widens it). Set the
-  // gap to the reference's (with at least 8 s of such parts), before the
-  // final limiter so raised peaks are caught. A second look catches what
-  // the limiter takes back from a loud breakdown.
-  // The intro, the outro and short breaks get that global correction.
-  // Each break with at least 4 s of such parts is measured on its own and
-  // gets what brings it to the reference's gap, but never more than the
-  // global correction, and a loud break never more than 0 dB. The second
-  // look adds its change to every part.
+  // Breakdown level: the step 2 lift leaves the parts without kicks 0.7 to
+  // 3.3 LU under the drops on different songs, depending on how much the
+  // kicks add (and the master trim above widens it). With at least 8 s of
+  // parts without kicks, set them before the final limiter, so raised
+  // peaks are caught:
+  // - The ordinary ones (with at least 4 s of them) to the reference's gap,
+  //   measured together: the global correction, which the intro, the outro
+  //   and short breaks get.
+  // - Each break with at least 4 s of such parts on its own: an ordinary
+  //   one to the reference's gap, but never more than the global
+  //   correction; a loud one (the build needs the room) 1.5 LU under that,
+  //   left alone within 0.75 LU of it.
+  // - No ordinary break (with 1 s of such parts) within 1.5 LU of the drop
+  //   after it.
+  // - Then a trial of the limiter: a part it would squash (the song's own
+  //   loud parts, lifted) comes down until it would barely touch it.
+  // - A second look adds what the limiter takes back to every part it did
+  //   not bring down.
   var rawGap = 0.0;
   var restCorr = 0.0;
   final breakCorr = List<double>.filled(breaks.length, 0);
   final beatSec = plan.barSec / 4;
-  if (ref != null && rest != null && restFrames >= 8 * sr) {
-    for (var round = 0; round < 2; round++) {
-      if (round > 0 || trial == null || trialMaster != master) {
-        trial = Float32List.fromList(music);
-        _limit(trial, sr, master, ceiling);
-      }
-      final kp = _kPower(trial, sr);
-      final gap = gapLu(kp);
-      if (round == 0) rawGap = gap;
-      final c = (ref.restGapLu - gap).clamp(-3.0 - restCorr, 4.0 - restCorr);
-      if (round > 0 && c.abs() < 0.2) break;
-      restCorr += c;
-      final target = <double>[];
-      final kicksLu = round == 0 ? _gatedDb(kp, sr, (i) => part[i] == 1) : 0.0;
-      for (var k = 0; k < breaks.length; k++) {
-        double t;
-        if (round == 0) {
-          final (a, b) = breakSpans[k];
-          var n = 0;
-          for (var i = a; i < b; i++) {
-            if (part[i] >= 2) n++;
-          }
-          if (n >= 4 * sr) {
-            final own =
-                _gatedDb(
-                  Float32List.sublistView(kp, a, b),
-                  sr,
-                  (i) => part[a + i] >= 2,
-                ) -
-                kicksLu;
-            t = (ref.restGapLu - own).clamp(-6.0, restCorr);
-          } else {
-            t = restCorr;
-          }
-        } else {
-          t = (breakCorr[k] + c).clamp(-6.0, 4.0);
-        }
-        target.add(breakLoud[k] ? math.min(0.0, t) : t);
-      }
-      // The music only: the kicks already in it (build rolls and pickups
-      // sit outside the kick sections) keep their level. Inside a break the
-      // change ramps in and out over a beat at its edges.
-      final g = math.pow(10, c / 20).toDouble() - 1;
-      final gb = [
-        for (var k = 0; k < breaks.length; k++)
-          math.pow(10, (target[k] - breakCorr[k]) / 20).toDouble() - 1,
+  final nb = breaks.length;
+  if (ref != null && rest != null && restFrames + loudFrames >= 8 * sr) {
+    // The parts as regions: the breaks, then the intro, the outro and the
+    // rest (short gaps between kick sections, ramps), and what each has
+    // got so far and may get at most (dB).
+    final introAt = nb, outroAt = nb + 1, otherAt = nb + 2;
+    final corr = List<double>.filled(nb + 3, 0);
+    final most = List<double>.filled(nb + 3, 4);
+    int regionAt(double t, int bk) => bk < nb && t >= breaks[bk].start
+        ? bk
+        : t < introUntil
+        ? introAt
+        : t >= outroFrom
+        ? outroAt
+        : otherAt;
+    // Brings every region from what it has to [target] (the music only:
+    // the kicks already in it, build rolls and pickups, keep their level;
+    // inside a break the change ramps in and out over a beat at its edges).
+    void apply(List<double> target) {
+      final g = [
+        for (var r = 0; r < target.length; r++)
+          math.pow(10, (target[r] - corr[r]) / 20).toDouble() - 1,
       ];
+      if (g.every((x) => x == 0)) return;
       var bk = 0;
       for (var i = 0; i < frames; i++) {
         final r = rest[i];
         if (r == 0) continue;
         final t = i / sr;
-        while (bk < breaks.length && t >= breaks[bk].end) {
+        while (bk < nb && t >= breaks[bk].end) {
           bk++;
         }
+        final at = regionAt(t, bk);
         double m;
-        if (bk < breaks.length && t >= breaks[bk].start) {
-          final b = breaks[bk];
+        if (at < nb) {
+          final b = breaks[at];
           final edge = math.min(
             1.0,
             math.min(t - b.start, b.end - t) / beatSec,
           );
-          m = 1 + gb[bk] * r * edge;
+          m = 1 + g[at] * r * edge;
         } else {
-          m = 1 + g * r;
+          m = 1 + g[at] * r;
         }
         if (m == 1) continue;
         final kg = kickGain * (m - 1);
@@ -8362,8 +8365,195 @@ RenderStats renderZaag(
           music[2 * i + 1] -= percTrack[2 * i + 1] * (m - 1);
         }
       }
-      breakCorr.setAll(0, target);
+      corr.setAll(0, target);
     }
+
+    // Builds and the cut-music pauses: left out of a loud break's own
+    // level (its build is loud on purpose) and of the limiter trial.
+    final skip = Uint8List(frames);
+    for (final s in [...plan.builds, ...plan.pauses]) {
+      skip.fillRange(
+        math.max(0, (s.start * sr).round()),
+        math.min(frames, (s.end * sr).round()),
+        1,
+      );
+    }
+    // Parts the limiter trial brought down: left out of the second look
+    // (which would only raise everything else to make up for them).
+    final capped = List<bool>.filled(nb + 3, false);
+    final globalOn = restFrames >= 4 * sr;
+    for (var round = 0; round < 2; round++) {
+      if (round > 0 || trial == null || trialMaster != master) {
+        trial = Float32List.fromList(music);
+        _limit(trial, sr, master, ceiling);
+      }
+      final kp = _kPower(trial, sr);
+      var on = globalOn;
+      double gap;
+      if (round == 0 || !capped.contains(true)) {
+        gap = globalOn
+            ? gapLu(kp)
+            : _gatedDb(kp, sr, (i) => part[i] >= 2) -
+                  _gatedDb(kp, sr, (i) => part[i] == 1);
+      } else {
+        final keep = Uint8List(frames);
+        var left = 0, bk = 0;
+        for (var i = 0; i < frames; i++) {
+          if (part[i] != 2) continue;
+          final t = i / sr;
+          while (bk < nb && t >= breaks[bk].end) {
+            bk++;
+          }
+          if (!capped[regionAt(t, bk)]) {
+            keep[i] = 1;
+            left++;
+          }
+        }
+        on = globalOn && left >= 4 * sr;
+        gap =
+            _gatedDb(kp, sr, (i) => keep[i] == 1) -
+            _gatedDb(kp, sr, (i) => part[i] == 1);
+      }
+      if (round == 0) rawGap = gap;
+      final c = on
+          ? (ref.restGapLu - gap).clamp(-3.0 - restCorr, 4.0 - restCorr)
+          : 0.0;
+      if (round > 0 && c.abs() < 0.2) break;
+      restCorr += c;
+      final target = List<double>.filled(nb + 3, 0);
+      if (round == 0) {
+        target[introAt] = target[outroAt] = target[otherAt] = c;
+        final kicksLu = _gatedDb(kp, sr, (i) => part[i] == 1);
+        final dropLen = (8 * plan.barSec * sr).round();
+        for (var k = 0; k < nb; k++) {
+          final (a, b) = breakSpans[k];
+          var n = 0, plain = 0;
+          for (var i = a; i < b; i++) {
+            if (part[i] >= 2) {
+              n++;
+              if (skip[i] == 0) plain++;
+            }
+          }
+          double t;
+          if (breakLoud[k] && n >= 4 * sr) {
+            // 1.5 LU under the reference's gap, without its build (with
+            // it, if that leaves under 2 s), and no higher later.
+            final noBuild = plain >= 2 * sr;
+            final own =
+                _gatedDb(
+                  Float32List.sublistView(kp, a, b),
+                  sr,
+                  (i) => part[a + i] >= 2 && (!noBuild || skip[a + i] == 0),
+                ) -
+                kicksLu;
+            // Left alone within 0.75 LU of that: it already leaves room.
+            final want = ref.restGapLu - 1.5;
+            t = own > want + 0.75
+                ? want + 0.75 - own
+                : own < want - 0.75
+                ? want - 0.75 - own
+                : 0.0;
+            t = t.clamp(-6.0, 4.0);
+            most[k] = t;
+          } else if (breakLoud[k] || n < sr) {
+            t = breakLoud[k] ? math.min(0.0, c) : c;
+          } else {
+            final ownAbs = _gatedDb(
+              Float32List.sublistView(kp, a, b),
+              sr,
+              (i) => part[a + i] >= 2,
+            );
+            // With 4 s, to the reference's gap on its own; shorter, the
+            // global correction.
+            t = n >= 4 * sr
+                ? (ref.restGapLu - (ownAbs - kicksLu)).clamp(-6.0, restCorr)
+                : c;
+            // The drop after it stays 1.5 LU over it: its first 8 bars, and
+            // all of it.
+            final e = math.min(frames, b + dropLen);
+            final next = secOrder.firstWhere(
+              (s) => s.start >= breaks[k].end - 1e-6,
+              orElse: () => secOrder.last,
+            );
+            final whole = math.min(frames, (next.end * sr).round());
+            var d = 0;
+            for (var i = b; i < e; i++) {
+              if (part[i] == 1) d++;
+            }
+            if (d >= sr) {
+              final dropAbs = math.min(
+                _gatedDb(
+                  Float32List.sublistView(kp, b, e),
+                  sr,
+                  (i) => part[b + i] == 1,
+                ),
+                _gatedDb(
+                  Float32List.sublistView(kp, b, math.max(b, whole)),
+                  sr,
+                  (i) => part[b + i] == 1,
+                ),
+              );
+              // The break as heard (without its build, which a filter or a
+              // roll makes quieter or louder), if 2 s of it are left.
+              final body = plain >= 2 * sr
+                  ? _gatedDb(
+                      Float32List.sublistView(kp, a, b),
+                      sr,
+                      (i) => part[a + i] >= 2 && skip[a + i] == 0,
+                    )
+                  : ownAbs;
+              most[k] = math.max(-6.0, dropAbs - 1.5 - body);
+              t = math.min(t, most[k]);
+            }
+          }
+          target[k] = t;
+        }
+        apply(target);
+
+        // The limiter trial: each part without kicks (outside its builds
+        // and the cut-music pauses) may get 1.5 dB of reduction most of the
+        // time (95 %) and 3 dB at its peak; a part over that comes down by
+        // the difference, and stays at most there.
+        final gains = Float32List(frames);
+        trial = Float32List.fromList(music);
+        _limit(trial, sr, master, ceiling, gains: gains);
+        final red = [for (var r = 0; r < nb + 2; r++) <double>[]];
+        var bk = 0;
+        for (var i = 0; i < frames; i++) {
+          if (i >= restEnd || part[i] == 1 || rest[i] < 0.5 || skip[i] == 1) {
+            continue;
+          }
+          final t = i / sr;
+          while (bk < nb && t >= breaks[bk].end) {
+            bk++;
+          }
+          final at = regionAt(t, bk);
+          if (at < nb + 2) red[at].add(-db(gains[i]));
+        }
+        final lower = List<double>.of(corr);
+        for (var r = 0; r < nb + 2; r++) {
+          final v = red[r];
+          if (v.length < sr) continue;
+          v.sort();
+          final p95 = v[((v.length - 1) * 0.95).round()];
+          final cut = math.max(0.0, math.max(p95 - 1.5, v.last - 3));
+          if (cut < 0.1) continue;
+          lower[r] = math.max(-9.0, corr[r] - cut);
+          most[r] = math.min(most[r], lower[r]);
+          capped[r] = true;
+        }
+        if (capped.contains(true)) apply(lower);
+      } else {
+        for (var r = 0; r < nb + 3; r++) {
+          target[r] = math.min(
+            most[r],
+            (corr[r] + c).clamp(math.min(-6.0, corr[r]), 4.0),
+          );
+        }
+        apply(target);
+      }
+    }
+    breakCorr.setAll(0, corr.sublist(0, nb));
   }
   trial = null;
 
@@ -8373,7 +8563,13 @@ RenderStats renderZaag(
   // The balance as it came out (for the stats).
   final limOnHit = enough ? onHitRed(gains) : 0.0;
   final outK = _kPower(music, sr);
-  final restGap = restFrames >= 8 * sr ? gapLu(outK) : 0.0;
+  // The ordinary parts without kicks, or with too few of them all of them.
+  final restGap = restFrames >= 8 * sr
+      ? gapLu(outK)
+      : restFrames + loudFrames >= 8 * sr
+      ? _gatedDb(outK, sr, (i) => part[i] >= 2) -
+            _gatedDb(outK, sr, (i) => part[i] == 1)
+      : 0.0;
   var punch = 0.0;
   if (enough) {
     final ducks = [

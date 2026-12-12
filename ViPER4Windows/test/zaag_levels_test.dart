@@ -1,5 +1,6 @@
 // Levels and endings in renderZaag on synthetic songs: the natural
-// ending of a source that stops dead, the kick level by ear.
+// ending of a source that stops dead, the kick level by ear, the level of
+// the parts without kicks.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -101,6 +102,87 @@ ZaagOptions _style(String name) {
     ..fills = Fills.off
     ..pauses = Pauses.off
     ..structure = Structure.off;
+}
+
+// Hand-made edits for the parts without kicks: 160 BPM, a kick on every
+// beat of [drops] (bars), noise music whose RMS in each bar is set by
+// [barDb] (with [spikes]: a short burst on every beat, 12 dB over the bar).
+const _pBeat = 60 / 160;
+const _pBar = 4 * _pBeat;
+double _bt(num bar) => bar * _pBar;
+
+Float32List _partsSong(
+  double Function(int bar) barDb, {
+  int bars = 80,
+  bool Function(int bar)? spikes,
+}) {
+  final n = (bars * _pBar * _sr).round();
+  final x = Float32List(n * 2);
+  final rnd = math.Random(4);
+  var lp = 0.0;
+  for (var i = 0; i < n; i++) {
+    final t = i / _sr;
+    final w = rnd.nextDouble() * 2 - 1;
+    lp += 0.2 * (w - lp);
+    x[2 * i] = x[2 * i + 1] =
+        0.15 * w + 0.4 * lp + 0.3 * math.sin(2 * math.pi * 50 * t);
+  }
+  var ss = 0.0;
+  for (final v in x) {
+    ss += v * v;
+  }
+  final baseDb = 10 * math.log(ss / x.length) / math.ln10;
+  final spike = (0.004 * _sr).round();
+  for (var i = 0; i < n; i++) {
+    final t = i / _sr;
+    final b = (t / _pBar).floor().clamp(0, bars - 1);
+    var g = math.pow(10, (barDb(b) - baseDb) / 20).toDouble();
+    if (spikes?.call(b) ?? false) {
+      if (i % (_pBeat * _sr).round() < spike) g *= 4;
+    }
+    x[2 * i] *= g;
+    x[2 * i + 1] *= g;
+  }
+  return x;
+}
+
+ZaagPlan _partsPlan(
+  List<(int, int)> drops, {
+  List<Section> loudBreaks = const [],
+}) => ZaagPlan(
+  [
+    for (final (a, b) in drops)
+      for (var i = a * 4; i < b * 4; i++) KickHit(i * _pBeat, 1, _pBeat, 0.55),
+  ],
+  [for (final (a, b) in drops) Section(_bt(a), _bt(b))],
+  const [],
+  _pBeat,
+  barSec: _pBar,
+  loudBreaks: loudBreaks,
+);
+
+/// What the limiter took in [a, b) seconds: the output over the input
+/// (both untouched by kicks there) per 5 ms, in dB under its median, as
+/// (the median gain, 95th percentile, max).
+(double, double, double) _limited(
+  Float32List input,
+  Float32List out,
+  double a,
+  double b,
+) {
+  final w = (0.005 * _sr).round();
+  final g = <double>[];
+  for (var i = (a * _sr).round(); i + w <= (b * _sr).round(); i += w) {
+    var si = 0.0, so = 0.0;
+    for (var j = i; j < i + w; j++) {
+      si += input[2 * j] * input[2 * j];
+      so += out[2 * j] * out[2 * j];
+    }
+    if (si > 1e-12) g.add(10 * math.log(so / si) / math.ln10);
+  }
+  g.sort();
+  final med = g[g.length ~/ 2];
+  return (med, med - g[(g.length * 0.05).floor()], med - g.first);
 }
 
 void main() {
@@ -230,6 +312,78 @@ void main() {
       );
       expect(ref.hitK - s.rawHitK, greaterThan(3));
       expect(s.kickCorrDb, closeTo(3, 1e-9));
+    });
+  });
+
+  group('parts without kicks', () {
+    // Drops at -12 dB in bars 8-24, 32-48 and 56-72.
+    const drops = [(8, 24), (32, 48), (56, 72)];
+    double dropOr(int b, double other) =>
+        drops.any((d) => b >= d.$1 && b < d.$2) ? -12 : other;
+    ZaagOptions uptempo() => _style('Uptempo')..ending = Ending.natural;
+
+    test('an intro as loud as the drops is not lifted into the limiter', () {
+      final song = _partsSong(
+        (b) => dropOr(b, b < 8 ? -12 : -18),
+        spikes: (b) => b < 8,
+      );
+      final input = Float32List.fromList(song);
+      renderZaag(
+        song,
+        _sr,
+        _partsPlan(drops),
+        (_) => _kick(),
+        uptempo(),
+      );
+      final (_, p95, max) = _limited(input, song, _bt(1), _bt(7));
+      expect(p95, lessThanOrEqualTo(1.5));
+      expect(max, lessThanOrEqualTo(3.5));
+    });
+
+    test('a spiky break is brought down until the limiter barely touches '
+        'it', () {
+      final song = _partsSong(
+        (b) => dropOr(b, -18),
+        spikes: (b) => b >= 24 && b < 32,
+      );
+      final input = Float32List.fromList(song);
+      final s = renderZaag(
+        song,
+        _sr,
+        _partsPlan(drops),
+        (_) => _kick(),
+        uptempo(),
+      );
+      final (_, p95, max) = _limited(input, song, _bt(25), _bt(31));
+      expect(s.restSpanCorrDb[0], lessThan(s.restCorrDb - 1));
+      expect(p95, lessThanOrEqualTo(1.5));
+      expect(max, lessThanOrEqualTo(3.5));
+      // The other break is not pulled down with it.
+      expect(s.restSpanCorrDb[1], lessThanOrEqualTo(s.restCorrDb));
+      expect(s.restSpanCorrDb[1], greaterThan(s.restSpanCorrDb[0] + 3));
+    });
+
+    test('loud breaks alone are still set: about 1.5 LU under the reference '
+        'gap', () {
+      // Kicks from the start to the end but for one loud break (12 s).
+      final o = uptempo();
+      final ref = mixRefFor(o);
+      final song = _partsSong((b) => b >= 24 && b < 32 ? -12.5 : -12);
+      final s = renderZaag(
+        song,
+        _sr,
+        _partsPlan(
+          [(0, 24), (32, 80)],
+          loudBreaks: [Section(_bt(24), _bt(32))],
+        ),
+        (_) => _kick(),
+        o,
+      );
+      expect(s.restSpanCorrDb, hasLength(1));
+      expect(s.restSpanCorrDb[0], lessThan(0));
+      expect(s.restGapLu, isNot(0));
+      // Within the 0.75 LU it is left alone in (and the limiter's give).
+      expect(s.restGapLu, closeTo(ref.restGapLu - 1.5, 1.0));
     });
   });
 }
