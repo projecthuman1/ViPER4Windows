@@ -207,9 +207,12 @@ bool _clashes(int a, int b) =>
 /// ladder: the chord root when it is sure (at least [rootSureMin]) and in
 /// the bar's key, or on its stable bass, or very sure (0.6); else the
 /// stable bass note; else the last sure root up to 2 bars back (not
-/// across a [split], where the planner's sections change); else the bar
-/// key's tonic, or its fifth when the tonic rubs (a semitone, tritone or
-/// major 7th) against the bar's bass. Analyses without root sureness
+/// across a [split], where the planner's sections change) when it fits
+/// this bar (in its key and not rubbing against a half-steady bass, or on
+/// that bass); else that half-steady bass when it is in the key; else the
+/// bar key's tonic, or its fifth (else third) when the tonic rubs (a
+/// semitone, tritone or major 7th) against the bar's bass. Analyses
+/// without root sureness
 /// (older results) play the chord root, as they always did.
 int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) {
   final roots = a.barRoots;
@@ -228,13 +231,33 @@ int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) {
   if (sure(b)) return roots[b];
   final bass = a.stableBassPc(b);
   if (bass != null) return bass;
+  final k = a.keyAt(b);
+  bool inKey(int pc) => (k.minor ? minorSteps : majorSteps).contains(
+    ((pc - k.root) % 12 + 12) % 12,
+  );
+  // A bass steady for part of the bar: too loose to play on its own, but a
+  // note the kick must not rub against.
+  final low = a.stableBassPc(b, stable: 0.4);
   for (var p = b - 1; p >= math.max(0, b - 2); p--) {
     if (split?.call(p, b) ?? false) break;
-    if (sure(p)) return roots[p];
+    if (!sure(p)) continue;
+    // The held root has to fit this bar too: on its bass, or in its key
+    // and not rubbing against the bass (a chord change the analysis
+    // missed must not leave the kick a semitone off the bass).
+    final r = roots[p];
+    if (r == low || (inKey(r) && (low == null || !_clashes(r, low)))) {
+      return r;
+    }
+    break;
   }
-  final tonic = a.keyAt(b).root;
-  final low = a.stableBassPc(b, stable: 0.4);
-  return low != null && _clashes(tonic, low) ? (tonic + 7) % 12 : tonic;
+  // The half-steady bass when it is in the key: the kick is the bass.
+  if (low != null && inKey(low)) return low;
+  // The tonic, or its fifth (else the third) when the tonic rubs.
+  final third = (k.root + (k.minor ? 3 : 4)) % 12;
+  for (final c in [k.root, (k.root + 7) % 12, third]) {
+    if (low == null || !_clashes(c, low)) return c;
+  }
+  return k.root;
 }
 
 /// The kick's colour: a low-pass on every kick of the kick line.

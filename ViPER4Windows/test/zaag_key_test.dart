@@ -531,6 +531,34 @@ void main() {
       expect(safeRoot(a, 0), 4);
     });
 
+    test('a held root must fit the bar: not out of its key, not a '
+        'semitone off a half-steady bass', () {
+      // F# major: a sure A (outside the key), then unsure bars over a
+      // half-steady G# bass (103.8 Hz), a loose bass, a sure G# bar, a
+      // bar without bass and one over a half-steady G (98 Hz).
+      final a = Analysis(
+        bpm: 120,
+        beats: [for (var i = 0; i < 25; i++) i * 0.5],
+        downbeat: 0,
+        key: const SongKey(6, false, 0.7),
+        barDb: List.filled(6, -12),
+        barRoots: const [9, 1, 6, 8, 6, 1],
+        duration: 12,
+        barRootConf: const [1, 0.05, 0, 0.9, 0.1, 0.1],
+        barKeyConf: List.filled(6, 1),
+        barKey: List.filled(6, keyCode(6, false)),
+        barBassHz: const [110, 103.83, 107, 103.83, 0, 98],
+        barBassStable: const [0.9, 0.5, 0.1, 0.9, 0, 0.45],
+      );
+      expect(safeRoot(a, 0), 9); // very sure, kept
+      expect(safeRoot(a, 1), 8); // A would rub on G#: the bass, in key
+      expect(safeRoot(a, 2), 6); // A is outside F# major: the tonic
+      expect(safeRoot(a, 4), 8); // holds bar 3's G# (in key, no bass)
+      // G is outside the key; the held G# rubs on it, and so do the
+      // tonic F# and its fifth C#: the third, A#.
+      expect(safeRoot(a, 5), 10);
+    });
+
     test('fine kick cents: the stable bass within 50 cents, else the '
         'tuning; nothing under 10', () {
       Analysis at(double tuning, double bassHz, double stable) => Analysis(
