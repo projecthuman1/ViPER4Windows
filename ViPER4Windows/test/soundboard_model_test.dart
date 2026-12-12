@@ -189,4 +189,56 @@ void main() {
       expect(sb.sounds.map((s) => s.missing), [false, true]);
     });
   });
+
+  test('a shortcut the dialog could not make is dropped', () {
+    HotkeyBinding? hotkey(Object? j) =>
+        Sound.fromJson({'file': 'a.mp3', 'hotkey': j})!.hotkey;
+    expect(hotkey({'mods': 0, 'vk': 0x41}), isNull); // plain A
+    expect(hotkey({'mods': modShift, 'vk': 0x41}), isNull); // Shift + A
+    expect(hotkey({'mods': 0x4000 | modCtrl, 'vk': 0x41}), isNull);
+    expect(hotkey({'mods': modCtrl, 'vk': 0}), isNull);
+    expect(hotkey({'mods': modCtrl, 'vk': 0x41})!.vk, 0x41);
+    expect(hotkey({'mods': 0, 'vk': 0x61})!.vk, 0x61); // Num 1 alone
+    expect(hotkey({'mods': 0, 'vk': 0x7C})!.vk, 0x7C); // F13 alone
+  });
+
+  test('a wrong value falls back alone, not the whole file', () {
+    final s = SoundboardSettings()
+      ..load({
+        'safeVolume': 'yes',
+        'playToMic': 1,
+        'hearIt': false,
+        'overlap': null,
+        'defaultFx': {'on': 'x', 'pitch': 'high'},
+        'sounds': [
+          {
+            'id': 'saaaaaaaaaa',
+            'file': 'a.mp3',
+            'fxCustom': {'pitch': 'x'},
+            'hotkey': {'mods': 2, 'vk': 65, 'enabled': 'no'},
+          },
+        ],
+      });
+    expect(s.safeVolume, isTrue);
+    expect(s.playToMic, isTrue);
+    expect(s.hearIt, isFalse);
+    expect(s.overlap, isTrue);
+    expect(s.defaultFx.on, isFalse);
+    expect(s.sounds.single.fxCustom.pitch, 0);
+    expect(s.sounds.single.hotkey!.enabled, isTrue);
+  });
+
+  test('a broken entry is still there after a save and a load', () {
+    final s = SoundboardSettings()
+      ..load({
+        'sounds': [
+          {'id': 'saaaaaaaaaa', 'name': 'A', 'file': r'C:\Windows\x.wav'},
+        ],
+      });
+    final again = SoundboardSettings()
+      ..load(jsonDecode(jsonEncode(s.toJson())) as Map);
+    expect(again.sounds.single.name, 'A');
+    expect(again.sounds.single.missing, isTrue);
+    expect(again.sounds.single.file, isEmpty);
+  });
 }

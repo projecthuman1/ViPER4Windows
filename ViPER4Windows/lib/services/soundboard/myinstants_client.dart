@@ -54,6 +54,7 @@ enum MyInstantsError {
   notAudio,
   badUrl,
   http,
+  cancelled,
 }
 
 class MyInstantsException implements Exception {
@@ -75,6 +76,9 @@ class MyHttpResponse {
   final int status;
   final String? contentType;
   final int? contentLength;
+
+  /// Where a redirect points (the Location header), if any.
+  final String? location;
   final Stream<List<int>> body;
   final Future<void> Function() cancel;
 
@@ -82,9 +86,23 @@ class MyHttpResponse {
     required this.status,
     this.contentType,
     this.contentLength,
+    this.location,
     required this.body,
     required this.cancel,
   });
+}
+
+/// Lets the caller give up on a request: its connection is closed and it
+/// throws a [MyInstantsException] of kind [MyInstantsError.cancelled].
+class MyInstantsCancel {
+  final _done = Completer<void>();
+
+  bool get isCancelled => _done.isCompleted;
+  Future<void> get whenCancelled => _done.future;
+
+  void cancel() {
+    if (!_done.isCompleted) _done.complete();
+  }
 }
 
 /// The HTTP layer, so tests can answer without the network.
@@ -119,6 +137,7 @@ class IoMyInstantsTransport implements MyInstantsTransport {
         status: res.statusCode,
         contentType: res.headers.contentType?.mimeType,
         contentLength: res.contentLength >= 0 ? res.contentLength : null,
+        location: res.headers.value(HttpHeaders.locationHeader),
         body: res,
         cancel: cancel,
       );
@@ -182,28 +201,46 @@ class MyInstantsClient {
     );
   }
 
-  Future<MyInstantsPage> search(String query, {int page = 1}) {
+  Future<MyInstantsPage> search(
+    String query, {
+    int page = 1,
+    MyInstantsCancel? cancel,
+  }) {
     final q = query.trim();
     if (q.isEmpty) {
       return Future.value(MyInstantsPage(const [], page: page, hasMore: false));
     }
-    return _listing('search\n$q\n$page', searchUri(q, page: page), page);
+    return _listing(
+      'search\n$q\n$page',
+      searchUri(q, page: page),
+      page,
+      cancel,
+    );
   }
 
-  Future<MyInstantsPage> trending({String country = 'us', int page = 1}) {
+  Future<MyInstantsPage> trending({
+    String country = 'us',
+    int page = 1,
+    MyInstantsCancel? cancel,
+  }) {
     final url = trendingUri(country: country, page: page);
-    return _listing('trending\n${url.path}\n$page', url, page);
+    return _listing('trending\n${url.path}\n$page', url, page, cancel);
   }
 
-  Future<MyInstantsPage> _listing(String key, Uri url, int page) async {
+  Future<MyInstantsPage> _listing(
+    String key,
+    Uri url,
+    int page,
+    MyInstantsCancel? cancel,
+  ) async {
     final cached = _cache[key];
     if (cached != null) return cached;
-    final (status, html) = await _fetchPage(url);
+    final (status, html) = await _fetchPage(url, cancel);
     if (status == 403 || status == 429 || status == 503 || _isChallenge(html)) {
       throw _blocked;
     }
     if (status != 200 && status != 404) throw _httpError(status);
-    final items = parseMyInstantsListing(html);
+    final (items, buttons) = _parseListing(html);
     if (status == 200 && items.isEmpty && !_noResults.hasMatch(html)) {
       throw const MyInstantsException(
         MyInstantsError.layoutChanged,
@@ -212,29 +249,60 @@ class MyInstantsClient {
       );
     }
     // A 404 is how the site says "no results" (and past the last page).
+    // A full page counts the buttons on it, also those left out here
+    // (repeats, odd links): there may be more after it.
     final result = MyInstantsPage(
       items,
       page: page,
-      hasMore: status == 200 && items.length >= pageSize,
+      hasMore: status == 200 && buttons >= pageSize,
     );
     _cache[key] = result;
     return result;
   }
 
-  Future<(int, String)> _fetchPage(Uri url) => _request(url, (res) async {
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in res.body) {
-      bytes.add(chunk);
-      if (bytes.length > maxPageBytes) {
+  /// Redirects a listing may follow (each one checked).
+  static const maxRedirects = 3;
+
+  /// GETs a listing page. Redirects are followed by hand, and only to
+  /// https on myinstants.com: a query is never sent anywhere else.
+  Future<(int, String)> _fetchPage(Uri url, MyInstantsCancel? cancel) async {
+    var at = url;
+    for (var hops = 0; ; hops++) {
+      final (status, html, location) = await _request(
+        at,
+        followRedirects: false,
+        cancel: cancel,
+        (res) async {
+          if (res.status >= 300 && res.status < 400) {
+            return (res.status, '', res.location);
+          }
+          final bytes = BytesBuilder(copy: false);
+          await for (final chunk in res.body) {
+            bytes.add(chunk);
+            if (bytes.length > maxPageBytes) {
+              throw const MyInstantsException(
+                MyInstantsError.layoutChanged,
+                'The page from myinstants.com is too big to read here. Open '
+                'it in your browser instead.',
+              );
+            }
+          }
+          final text = utf8.decode(bytes.takeBytes(), allowMalformed: true);
+          return (res.status, text, null);
+        },
+      );
+      if (status < 300 || status >= 400) return (status, html);
+      final next = safeMyInstantsRedirect(at, location);
+      if (next == null || hops >= maxRedirects) {
         throw const MyInstantsException(
-          MyInstantsError.layoutChanged,
-          'The page from myinstants.com is too big to read here. Open it '
-          'in your browser instead.',
+          MyInstantsError.http,
+          'myinstants.com sent the request somewhere else. Open it in your '
+          'browser instead.',
         );
       }
+      at = next;
     }
-    return (res.status, utf8.decode(bytes.takeBytes(), allowMalformed: true));
-  });
+  }
 
   /// Downloads [item]'s sound file into [dir] and returns it. Checks the
   /// link, the type and the size before reading the body, and the file's
@@ -243,6 +311,7 @@ class MyInstantsClient {
     MyInstant item,
     Directory dir, {
     void Function(int received, int? total)? onProgress,
+    MyInstantsCancel? cancel,
   }) async {
     final url = safeMyInstantsSoundUrl(item.soundUrl.toString());
     if (url == null) {
@@ -258,7 +327,7 @@ class MyInstantsClient {
     final part = File('$base.part');
     final target = File('$base$ext');
     try {
-      await _request(url, followRedirects: false, (res) async {
+      await _request(url, followRedirects: false, cancel: cancel, (res) async {
         _checkSoundResponse(res);
         await dir.create(recursive: true);
         final sink = part.openWrite();
@@ -314,48 +383,78 @@ class MyInstantsClient {
 
   /// GETs [url] and hands the response to [read], all within [timeout]:
   /// past it the connection is closed and the request counts as offline.
-  /// Network failures become [MyInstantsError.offline].
+  /// Network failures become [MyInstantsError.offline]; [cancel] ends it
+  /// at once with [MyInstantsError.cancelled].
   Future<T> _request<T>(
     Uri url,
     Future<T> Function(MyHttpResponse res) read, {
     bool followRedirects = true,
+    MyInstantsCancel? cancel,
   }) async {
+    if (cancel?.isCancelled ?? false) throw _cancelled;
     final clock = Stopwatch()..start();
     MyHttpResponse? res;
     Timer? deadline;
     var timedOut = false;
+    var cancelled = false;
+    final got = _transport.get(url, followRedirects: followRedirects);
     try {
-      res = await _transport
-          .get(url, followRedirects: followRedirects)
-          .timeout(timeout);
+      res = await Future.any<MyHttpResponse>([
+        got,
+        if (cancel != null)
+          cancel.whenCancelled.then<MyHttpResponse>((_) => throw _cancelled),
+      ]).timeout(timeout);
       final open = res;
       final left = timeout - clock.elapsed;
       deadline = Timer(left.isNegative ? Duration.zero : left, () {
         timedOut = true;
         open.cancel();
       });
+      if (cancel != null) {
+        unawaited(
+          cancel.whenCancelled.then((_) {
+            cancelled = true;
+            open.cancel();
+          }),
+        );
+      }
       final value = await read(open);
+      if (cancelled) throw _cancelled;
       if (timedOut) throw _offline;
       return value;
-    } on MyInstantsException {
-      rethrow;
-    } on SocketException {
-      throw _offline;
-    } on HandshakeException {
-      throw _offline;
-    } on TimeoutException {
-      throw _offline;
-    } on HttpException {
-      throw _offline;
-    } catch (_) {
-      // The deadline closed the connection under the reader.
-      if (timedOut) throw _offline;
+    } catch (e) {
+      // (The deadline or a cancel may have closed the connection under
+      // the reader.)
+      if (cancelled || (cancel?.isCancelled ?? false)) throw _cancelled;
+      if (e is MyInstantsException) rethrow;
+      if (timedOut ||
+          e is SocketException ||
+          e is HandshakeException ||
+          e is TimeoutException ||
+          e is HttpException) {
+        throw _offline;
+      }
       rethrow;
     } finally {
       deadline?.cancel();
-      await res?.cancel();
+      final open = res;
+      if (open != null) {
+        await open.cancel();
+      } else {
+        // Given up before the answer came: close it when it does.
+        unawaited(
+          got.then<void>((r) {
+            r.cancel();
+          }, onError: (Object _) {}),
+        );
+      }
     }
   }
+
+  static const _cancelled = MyInstantsException(
+    MyInstantsError.cancelled,
+    'Cancelled.',
+  );
 
   MyInstantsException get _tooLarge => MyInstantsException(
     MyInstantsError.tooLarge,
@@ -461,6 +560,23 @@ Uri? safeMyInstantsSoundUrl(String path) {
   return url;
 }
 
+/// Where a redirect from [from] to [location] goes, or null unless it is
+/// https on myinstants.com (port 443, no user info).
+Uri? safeMyInstantsRedirect(Uri from, String? location) {
+  final raw = location?.trim() ?? '';
+  if (raw.isEmpty || raw.contains('\\')) return null;
+  final Uri url;
+  try {
+    url = from.resolve(raw);
+  } on FormatException {
+    return null;
+  }
+  if (url.scheme != 'https') return null;
+  if (url.host != _host && url.host != 'myinstants.com') return null;
+  if (url.userInfo.isNotEmpty || (url.hasPort && url.port != 443)) return null;
+  return url.removeFragment();
+}
+
 /// Decodes the HTML entities myinstants uses in titles: numeric ones and
 /// `&quot; &lt; &gt; &apos; &amp;`.
 String decodeHtmlEntities(String s) {
@@ -499,7 +615,11 @@ final _color = RegExp(
 
 /// The sound buttons on a myinstants listing page (search, trending,
 /// category), in page order, without duplicates or unsafe links.
-List<MyInstant> parseMyInstantsListing(String html) {
+List<MyInstant> parseMyInstantsListing(String html) => _parseListing(html).$1;
+
+/// [parseMyInstantsListing], and how many play buttons the page has (also
+/// those left out: repeats, odd links), to tell whether it was full.
+(List<MyInstant>, int) _parseListing(String html) {
   final starts = _block.allMatches(html).map((m) => m.start).toList();
   final chunks = <String>[
     for (var i = 0; i < starts.length; i++)
@@ -508,10 +628,12 @@ List<MyInstant> parseMyInstantsListing(String html) {
         i + 1 < starts.length ? starts[i + 1] : html.length,
       ),
   ];
+  var buttons = 0;
   final out = <MyInstant>[];
   final seen = <String>{};
   if (chunks.isNotEmpty) {
     for (final chunk in chunks) {
+      if (chunk.contains(_onPlay)) buttons++;
       final p = _play.firstMatch(chunk);
       if (p == null) continue;
       final item = _instant(chunk, p);
@@ -519,6 +641,7 @@ List<MyInstant> parseMyInstantsListing(String html) {
     }
   } else {
     // Unknown wrapper markup: take every play button in the page.
+    buttons = _onPlay.allMatches(html).length;
     for (final p in _play.allMatches(html)) {
       final end = html.indexOf('onclick="play(', p.end);
       final chunk = html.substring(p.start, end < 0 ? html.length : end);
@@ -526,8 +649,10 @@ List<MyInstant> parseMyInstantsListing(String html) {
       if (item != null && seen.add(item.soundUrl.path)) out.add(item);
     }
   }
-  return out;
+  return (out, buttons);
 }
+
+const _onPlay = 'onclick="play(';
 
 MyInstant? _instant(String chunk, Match p) {
   final sound = safeMyInstantsSoundUrl(p[1]!);

@@ -185,4 +185,72 @@ void main() {
     expect(isPlainHotkeyKey(0x70), isFalse); // F1
     expect(isPlainHotkeyKey(0x41), isFalse); // A
   });
+
+  test('while a shortcut is picked, none is registered or fires', () async {
+    final pressed = <HotkeyAction>[];
+    hk.onAction = pressed.add;
+    await hk.suspend();
+    expect(calls.map((c) => c.method), ['unregisterAll']);
+    expect(hk.suspended, isTrue);
+    hk.pressed(HotkeyAction.toggleEffects.index + 1);
+    expect(pressed, isEmpty);
+    // A refresh meanwhile keeps them off.
+    calls.clear();
+    await hk.refresh();
+    expect(registeredIds(), isEmpty);
+    calls.clear();
+    await hk.resume();
+    expect(hk.suspended, isFalse);
+    expect(registeredIds(), isNotEmpty);
+    hk.pressed(HotkeyAction.toggleEffects.index + 1);
+    expect(pressed, [HotkeyAction.toggleEffects]);
+  });
+
+  test('turning on an action whose keys a sound has is refused', () async {
+    final open = hk.bindings[HotkeyAction.soundboardOpen]!;
+    expect(open.enabled, isFalse);
+    hk.soundHotkeys = () => [
+      SoundHotkey('s1', 'Airhorn', open.copyWith(enabled: true)),
+    ];
+    await hk.refresh();
+    final who = await hk.setEnabled(HotkeyAction.soundboardOpen, true);
+    expect(who, 'Soundboard: Airhorn');
+    expect(hk.bindings[HotkeyAction.soundboardOpen]!.enabled, isFalse);
+    expect(hk.soundConflicts, isEmpty);
+    // Off is always fine.
+    expect(await hk.setEnabled(HotkeyAction.toggleEffects, false), isNull);
+    expect(hk.bindings[HotkeyAction.toggleEffects]!.enabled, isFalse);
+  });
+
+  test('a sound with an action\'s keys says which action has them', () async {
+    final stop = hk.bindings[HotkeyAction.soundboardStop]!;
+    hk.soundHotkeys = () => [
+      SoundHotkey('s1', 'Airhorn', stop),
+      SoundHotkey('s2', 'Bruh', const HotkeyBinding(modCtrl, 0x61)),
+    ];
+    refused.add(HotkeyService.soundIdBase + 1);
+    await hk.refresh();
+    expect(
+      hk.soundConflictText('s1'),
+      contains(HotkeyAction.soundboardStop.label),
+    );
+    // (Not handed to Windows at all.)
+    expect(
+      calls.where(
+        (c) =>
+            c.method == 'register' &&
+            (c.arguments as Map)['vk'] == stop.vk &&
+            (c.arguments as Map)['id'] as int >= HotkeyService.soundIdBase,
+      ),
+      isEmpty,
+    );
+    expect(hk.soundConflictText('s2'), isNull);
+  });
+
+  test('a wrong "enabled" value in a file does not throw', () {
+    expect(
+      HotkeyBinding.fromJson({'mods': 2, 'vk': 65, 'enabled': 'yes'})!.enabled,
+      isTrue,
+    );
+  });
 }

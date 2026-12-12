@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/backup_service.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/soundboard/soundboard_models.dart';
 import 'package:viper4windows/services/soundboard/soundboard_service.dart';
@@ -34,6 +36,8 @@ void main() {
   var mic = true;
   var decodes = 0;
   var decodeSeconds = 1.0;
+  Completer<void>? gate; // holds every decode until completed
+  var filters = <String?>[];
   late Directory dir;
   late File src;
 
@@ -45,6 +49,8 @@ void main() {
     mic = true;
     decodes = 0;
     decodeSeconds = 1.0;
+    gate = null;
+    filters = [];
     sb
       ..settingsPath = '${dir.path}\\soundboard.json'
       ..soundsDir = '${dir.path}\\Soundboard'
@@ -54,6 +60,11 @@ void main() {
       ..micReady = (() => mic)
       ..decode = (path, {filter}) async {
         decodes++;
+        filters.add(filter);
+        if (gate != null) await gate!.future;
+        if (filter != null && filter.contains('start=30.000')) {
+          return Float32List(0); // ffmpeg: nothing past the end
+        }
         if (!File(path).existsSync()) throw StateError('no file');
         if (File(path).readAsStringSync().startsWith('BAD')) {
           throw StateError('not audio');
@@ -340,5 +351,278 @@ void main() {
     await sb.reload();
     expect(sb.sounds.single.name, 'Secret name');
     expect(sb.sounds.single.missing, isFalse);
+  });
+
+  group('review fixes', () {
+    /// Lets the waiting decodes go on, then lets everything settle.
+    Future<void> release() async {
+      gate!.complete();
+      gate = null;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    test('a render keeps the effect it started with', () async {
+      final s = await sb.importFile(src);
+      sb.update(
+        (x) => x
+          ..defaultFx.on = true
+          ..defaultFx.pitch = -5,
+      );
+      gate = Completer();
+      final playing = sb.play(s.id);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      // The effect goes off while it decodes.
+      sb.update((x) => x.defaultFx.on = false);
+      await release();
+      await playing;
+      // Back on: the render made for "off" must not be taken for "on".
+      sb.update((x) => x.defaultFx.on = true);
+      final before = decodes;
+      await sb.play(s.id);
+      expect(decodes, before + 1, reason: 'rendered again, not a cache hit');
+      expect(s.analysis!.key, isNot(isEmpty));
+    });
+
+    test('safe volume ticked while a file is added is not skipped', () async {
+      sb.update((x) => x.safeVolume = false);
+      gate = Completer();
+      final adding = sb.importFile(src);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      sb.update((x) => x.safeVolume = true);
+      await release();
+      final s = await adding;
+      final before = decodes;
+      await sb.play(s.id);
+      expect(decodes, before + 1, reason: 'the full-scale render is not used');
+    });
+
+    test('safe volume ticked during the render is not skipped', () async {
+      sb
+        ..update((x) => x.safeVolume = false)
+        ..renderInIsolate = true;
+      decodeSeconds = 10;
+      gate = Completer();
+      final adding = sb.importFile(src);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      gate!.complete(); // the render starts on its isolate now
+      gate = null;
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+      sb.update((x) => x.safeVolume = true);
+      final s = await adding;
+      sb.renderInIsolate = false;
+      final before = decodes;
+      await sb.play(s.id);
+      expect(decodes, before + 1, reason: 'the full-scale render is not used');
+    });
+
+    test('two files added at once never share a name', () async {
+      final both = await Future.wait([
+        sb.importFile(src, name: 'Bruh'),
+        sb.importFile(src, name: 'bruh'),
+        sb.importFile(src, name: 'Bruh'),
+      ]);
+      final names = both.map((s) => s.file.toLowerCase()).toSet();
+      expect(names, hasLength(3));
+      for (final s in both) {
+        expect(
+          File('${sb.soundsDir}\\${s.file}').readAsStringSync(),
+          'fake mp3',
+        );
+      }
+    });
+
+    test('stop and stop all cancel a sound still loading', () async {
+      final s = await sb.importFile(src);
+      await sb.updateSound(s.id, (x) => x.trimStart = 0.1); // not cached
+      gate = Completer();
+      final a = sb.play(s.id);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await sb.stopAll();
+      await release();
+      await a;
+      expect(sent('playClip'), isEmpty);
+      expect(sb.playing, isEmpty);
+
+      await sb.updateSound(s.id, (x) => x.trimStart = 0.2);
+      gate = Completer();
+      final b = sb.play(s.id);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await sb.stop(s.id);
+      await release();
+      await b;
+      expect(sent('playClip'), isEmpty);
+    });
+
+    test('a sound removed while loading never plays', () async {
+      final s = await sb.importFile(src);
+      await sb.updateSound(s.id, (x) => x.trimStart = 0.1);
+      // (A decode that doesn't need the file, which Remove deletes.)
+      sb.decode = (path, {filter}) async {
+        decodes++;
+        if (gate != null) await gate!.future;
+        return _sine(1);
+      };
+      gate = Completer();
+      final a = sb.play(s.id);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final removing = sb.removeSound(s.id);
+      await release();
+      await Future.wait([a, removing]);
+      expect(sent('playClip'), isEmpty);
+      expect(sb.playing, isEmpty);
+    });
+
+    test('Stop cancels a preview still loading', () async {
+      gate = Completer();
+      final p = sb.previewFile(src);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await sb.stopPreview();
+      await release();
+      await p;
+      expect(sent('playClip'), isEmpty);
+      expect(sb.previewPlaying.value, isFalse);
+    });
+
+    test('a failed preview is not a board error', () async {
+      final bad = File('${dir.path}\\in\\bad.mp3')..writeAsStringSync('BAD');
+      await expectLater(
+        sb.previewFile(bad),
+        throwsA(isA<SoundboardException>()),
+      );
+      expect(sb.lastError, isNull);
+    });
+
+    test('a second press while it loads does not layer a copy', () async {
+      final s = await sb.importFile(src);
+      await sb.updateSound(s.id, (x) => x.trimStart = 0.1);
+      // "Restarts it": one copy plays.
+      gate = Completer();
+      final a = sb.play(s.id);
+      final b = sb.play(s.id);
+      await release();
+      await Future.wait([a, b]);
+      expect(sent('playClip'), hasLength(1));
+      await sb.stopAll();
+      calls.clear();
+
+      // "Stops it": the second press stops the first.
+      sb.update((x) => x.repress = RepressAction.stop);
+      await sb.updateSound(s.id, (x) => x.trimStart = 0.2);
+      gate = Completer();
+      final c = sb.play(s.id);
+      final d = sb.play(s.id);
+      await release();
+      await Future.wait([c, d]);
+      expect(sent('playClip'), isEmpty);
+      // And a press after that plays again.
+      await sb.play(s.id);
+      expect(sent('playClip'), hasLength(1));
+    });
+
+    test('a loop turned off is not sent again', () async {
+      final s = await sb.importFile(src);
+      await sb.updateSound(s.id, (x) => x.loop = true);
+      await sb.play(s.id);
+      await sb.updateSound(s.id, (x) => x.loop = false);
+      status = {'sb:${s.id}': 0.3};
+      calls.clear();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(sent('playClip'), isEmpty);
+    });
+
+    test('a loop plays its next pass at the new volume', () async {
+      final s = await sb.importFile(src);
+      await sb.updateSound(s.id, (x) => x.loop = true);
+      await sb.play(s.id);
+      await sb.updateSound(s.id, (x) => x.volume = 0.5);
+      status = {'sb:${s.id}': 0.3};
+      calls.clear();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(args(sent('playClip').first)['gains'][0], 0.5);
+      await sb.stop(s.id);
+    });
+
+    test('no overlap: another sound\'s loop is not sent again', () async {
+      final a = await sb.importFile(src, name: 'a');
+      final b = await sb.importFile(src, name: 'b');
+      await sb.updateSound(a.id, (x) => x.loop = true);
+      await sb.play(a.id);
+      sb.update((x) => x.overlap = false);
+      await sb.play(b.id);
+      // A status from before the stop still shows the loop.
+      status = {'sb:${a.id}': 0.3, 'sb:${b.id}': 1};
+      calls.clear();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(
+        sent('playClip').where((c) => args(c)['tag'] == 'sb:${a.id}'),
+        isEmpty,
+      );
+    });
+
+    test('changes are saved at once on quit or before a backup', () async {
+      final s = await sb.importFile(src);
+      await sb.flush();
+      sb.update((x) => x.masterVolume = 0.3); // saved 500 ms later
+      sb.flushPending();
+      expect(File(sb.settingsPath).readAsStringSync(), contains('0.3'));
+      // Nothing waiting: nothing written.
+      File(sb.settingsPath).deleteSync();
+      sb.flushPending();
+      expect(File(sb.settingsPath).existsSync(), isFalse);
+      // Adding and removing are saved at once.
+      await sb.removeSound(s.id);
+      expect(File(sb.settingsPath).readAsStringSync(), isNot(contains(s.id)));
+    });
+
+    test('a start past the end says so and caches nothing', () async {
+      final s = await sb.importFile(src);
+      await sb.updateSound(s.id, (x) => x.trimStart = 30);
+      await sb.play(s.id);
+      expect(sent('playClip'), isEmpty);
+      expect(sb.lastError, contains('past the end'));
+      final before = decodes;
+      await sb.play(s.id);
+      expect(decodes, before + 1);
+    });
+
+    test('a file put back plays again', () async {
+      final s = await sb.importFile(src);
+      final f = File('${sb.soundsDir}\\${s.file}');
+      final bytes = f.readAsBytesSync();
+      f.deleteSync();
+      await sb.play(s.id);
+      expect(s.missing, isTrue);
+      f.writeAsBytesSync(bytes);
+      sb.recheckFiles();
+      expect(s.missing, isFalse);
+      expect(sb.lastError, isNull);
+      await sb.play(s.id);
+      expect(sent('playClip'), hasLength(1));
+    });
+
+    test('safe volume: at most 4 sounds at once, the oldest stops', () async {
+      final ids = <String>[];
+      for (var i = 0; i < 5; i++) {
+        ids.add((await sb.importFile(src, name: 'n$i')).id);
+      }
+      for (final id in ids.take(4)) {
+        await sb.play(id);
+        status = {...status, 'sb:$id': 1.0};
+      }
+      calls.clear();
+      await sb.play(ids[4]);
+      expect(args(sent('stopClips').single), {'tag': 'sb:${ids[0]}'});
+      expect(sent('playClip'), hasLength(1));
+      // Without safe volume more may play.
+      sb.update((x) => x.safeVolume = false);
+      status = {for (final id in ids.take(4)) 'sb:$id': 1.0};
+      calls.clear();
+      await sb.play(ids[4]);
+      expect(sent('stopClips'), isEmpty);
+    });
+
+    test('start hands the backup a way to save first', () {
+      expect(BackupService.instance.beforeCollect, isNotNull);
+    });
   });
 }

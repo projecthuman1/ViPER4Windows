@@ -143,6 +143,7 @@ class _ShellState extends State<_Shell> with WindowListener {
     _quitting = true;
     _log.info('Quit requested');
     context.read<ViperState>().saveIfDirty();
+    SoundboardService.instance.flushPending();
     FileLogger.shared.flush();
     await _systemTray.destroy();
     // windowManager.destroy() crashed flutter_windows.dll (0xc0000005) when

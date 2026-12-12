@@ -10,8 +10,8 @@ import 'package:viper4windows/theme/app_colors.dart';
 const _red = Color(0xFFFF5252);
 
 /// Search myinstants.com from the soundboard: preview a sound on your
-/// speakers and add it to the board. Nothing goes online until the user
-/// types a search or asks for what's trending.
+/// speakers, add it to the board, or save its file. Nothing goes online
+/// until the user types a search or asks for what's trending.
 ///
 /// Sound files are downloaded into [downloadDir] when the user previews or
 /// adds one, reused for both, and deleted when this widget goes away (so
@@ -23,6 +23,7 @@ class MyInstantsBrowser extends StatefulWidget {
     required this.onPreview,
     required this.onStopPreview,
     required this.onAdd,
+    this.onSave,
     this.isAdded,
     this.previewPlaying,
     this.client,
@@ -38,6 +39,10 @@ class MyInstantsBrowser extends StatefulWidget {
 
   /// Adds [file] to the board: null when added, else the error to show.
   final Future<String?> Function(File file, MyInstant item) onAdd;
+
+  /// Saves a copy of [file] where the user picks (a "Save" button per
+  /// result): null when saved or cancelled, else the error to show.
+  final Future<String?> Function(File file, MyInstant item)? onSave;
 
   /// Whether [item] is already on the board ("Added" instead of Add).
   final bool Function(MyInstant item)? isAdded;
@@ -70,11 +75,10 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
   final _query = TextEditingController();
   Timer? _debounce;
 
-  // Listing. One request at a time: a newer one waits in [_queued], and a
-  // result for anything but the latest request ([_seq]) is dropped.
+  // Listing. A newer request cancels the one on its way, and a result for
+  // anything but the latest request ([_seq]) is dropped.
   int _seq = 0;
-  bool _inFlight = false;
-  _Request? _queued;
+  MyInstantsCancel? _listingCancel;
   _Source? _source;
   String _shownQuery = '';
   List<MyInstant> _items = const [];
@@ -91,6 +95,11 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
   final _busy = <Uri>{}; // downloading or adding
   final _added = <Uri>{};
   Uri? _previewing;
+  int _previewToken = 0;
+
+  /// The preview being started (downloaded, decoded): until it plays, the
+  /// end of an earlier one doesn't reset its Stop button.
+  int? _startingPreview;
   String? _actionError;
 
   @override
@@ -111,6 +120,7 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _listingCancel?.cancel();
     _query.dispose();
     widget.previewPlaying?.removeListener(_onPreviewPlaying);
     _created.forEach(_deleteQuietly);
@@ -127,7 +137,9 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
   }
 
   void _onPreviewPlaying() {
-    if (widget.previewPlaying?.value == false && _previewing != null) {
+    if (widget.previewPlaying?.value == false &&
+        _previewing != null &&
+        _startingPreview == null) {
       setState(() => _previewing = null);
     }
   }
@@ -140,6 +152,7 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
     if (q.length < 2) {
       if (_source == _Source.search) {
         _seq++; // drop a search still on its way
+        _listingCancel?.cancel();
         setState(() {
           _source = null;
           _items = const [];
@@ -190,54 +203,55 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
       _error = null;
       _errorUrl = null;
     });
-    _queued = (seq: seq, source: source, query: query, page: page);
-    _pump();
+    _listingCancel?.cancel(); // (a stuck request doesn't hold this one up)
+    final cancel = _listingCancel = MyInstantsCancel();
+    unawaited(
+      _fetch((seq: seq, source: source, query: query, page: page), cancel),
+    );
   }
 
-  Future<void> _pump() async {
-    if (_inFlight) return;
-    _inFlight = true;
+  Future<void> _fetch(_Request r, MyInstantsCancel cancel) async {
+    MyInstantsPage? result;
+    String? error;
     try {
-      while (_queued != null && mounted) {
-        final r = _queued!;
-        _queued = null;
-        MyInstantsPage? result;
-        String? error;
-        try {
-          result = switch (r.source) {
-            _Source.search => await _client.search(r.query, page: r.page),
-            _Source.trending => await _client.trending(page: r.page),
-          };
-        } on MyInstantsException catch (e) {
-          error = e.message;
-        } catch (_) {
-          error = "Couldn't load sounds from myinstants.com.";
-        }
-        if (!mounted || r.seq != _seq) continue;
-        setState(() {
-          _loading = false;
-          _loadingMore = false;
-          if (result != null) {
-            final more = r.page > 1;
-            final seen = {
-              if (more)
-                for (final i in _items) i.soundUrl,
-            };
-            _items = [
-              if (more) ..._items,
-              ...result.items.where((i) => seen.add(i.soundUrl)),
-            ];
-            _page = r.page;
-            _hasMore = result.hasMore;
-          } else {
-            _error = error;
-            _errorUrl = _uriOf(r.source, r.query, r.page);
-          }
-        });
-      }
-    } finally {
-      _inFlight = false;
+      result = switch (r.source) {
+        _Source.search => await _client.search(
+          r.query,
+          page: r.page,
+          cancel: cancel,
+        ),
+        _Source.trending => await _client.trending(
+          page: r.page,
+          cancel: cancel,
+        ),
+      };
+    } on MyInstantsException catch (e) {
+      if (e.kind == MyInstantsError.cancelled) return;
+      error = e.message;
+    } catch (_) {
+      error = "Couldn't load sounds from myinstants.com.";
     }
+    if (!mounted || r.seq != _seq) return;
+    setState(() {
+      _loading = false;
+      _loadingMore = false;
+      if (result != null) {
+        final more = r.page > 1;
+        final seen = {
+          if (more)
+            for (final i in _items) i.soundUrl,
+        };
+        _items = [
+          if (more) ..._items,
+          ...result.items.where((i) => seen.add(i.soundUrl)),
+        ];
+        _page = r.page;
+        _hasMore = result.hasMore;
+      } else {
+        _error = error;
+        _errorUrl = _uriOf(r.source, r.query, r.page);
+      }
+    });
   }
 
   void _open(Uri url) {
@@ -251,8 +265,10 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
 
   // --- Sounds --------------------------------------------------------------
 
+  /// The board's answer when there is one (so a sound removed from the
+  /// board can be added again), else what was added here.
   bool _isAdded(MyInstant it) =>
-      _added.contains(it.soundUrl) || (widget.isAdded?.call(it) ?? false);
+      widget.isAdded?.call(it) ?? _added.contains(it.soundUrl);
 
   /// [it]'s sound file, downloaded on first use. Null when the widget went
   /// away meanwhile.
@@ -277,20 +293,51 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
 
   Future<void> _preview(MyInstant it) async {
     if (_previewing == it.soundUrl) {
+      // Stop (also while it is still loading: it then doesn't start).
+      _previewToken++;
+      _startingPreview = null;
       setState(() => _previewing = null);
       await widget.onStopPreview();
       return;
     }
+    final token = ++_previewToken;
+    _startingPreview = token;
+    // Stop shows at once, while it downloads and decodes.
+    setState(() {
+      _actionError = null;
+      _previewing = it.soundUrl;
+    });
+    try {
+      final f = await _fileFor(it);
+      if (f == null || !mounted || token != _previewToken) return;
+      await widget.onPreview(f, it);
+    } on MyInstantsException catch (e) {
+      if (token == _previewToken) _fail(e.message);
+    } catch (_) {
+      if (token == _previewToken) _fail("Couldn't play \"${it.title}\".");
+    } finally {
+      if (_startingPreview == token) _startingPreview = null;
+    }
+  }
+
+  /// Saves [it]'s sound file where the user picks.
+  Future<void> _save(MyInstant it) async {
+    final save = widget.onSave;
+    if (save == null) return;
+    final url = it.soundUrl;
     setState(() => _actionError = null);
     try {
       final f = await _fileFor(it);
       if (f == null || !mounted) return;
-      setState(() => _previewing = it.soundUrl);
-      await widget.onPreview(f, it);
+      setState(() => _busy.add(url));
+      final error = await save(f, it);
+      if (mounted && error != null) setState(() => _actionError = error);
     } on MyInstantsException catch (e) {
-      _fail(e.message);
+      _fail(e.message, keepPreview: true);
     } catch (_) {
-      _fail("Couldn't play \"${it.title}\".");
+      _fail("Couldn't save \"${it.title}\".", keepPreview: true);
+    } finally {
+      if (mounted) setState(() => _busy.remove(url));
     }
   }
 
@@ -311,18 +358,18 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
         }
       });
     } on MyInstantsException catch (e) {
-      _fail(e.message);
+      _fail(e.message, keepPreview: true);
     } catch (_) {
-      _fail("Couldn't add \"${it.title}\".");
+      _fail("Couldn't add \"${it.title}\".", keepPreview: true);
     } finally {
       if (mounted) setState(() => _busy.remove(url));
     }
   }
 
-  void _fail(String message) {
+  void _fail(String message, {bool keepPreview = false}) {
     if (mounted) {
       setState(() {
-        _previewing = null;
+        if (!keepPreview) _previewing = null;
         _actionError = message;
       });
     }
@@ -376,11 +423,15 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
         const SizedBox(height: 6),
         Row(
           children: [
-            const Expanded(
+            Expanded(
               child: Text(
                 'Preview plays on your speakers only. Add copies the sound to '
-                'your board.',
-                style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+                'your board.${widget.onSave != null ? ' Save keeps a copy of '
+                          'the file.' : ''}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.subtitleText,
+                ),
               ),
             ),
             HyperlinkButton(
@@ -542,6 +593,16 @@ class _MyInstantsBrowserState extends State<MyInstantsBrowser> {
               ),
             ),
           ),
+          if (widget.onSave != null) ...[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Save the sound file on this PC',
+              child: IconButton(
+                icon: const Icon(FluentIcons.download, size: 14),
+                onPressed: busy ? null : () => _save(it),
+              ),
+            ),
+          ],
           const SizedBox(width: 8),
           SizedBox(
             width: 76,

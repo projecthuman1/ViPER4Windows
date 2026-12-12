@@ -47,7 +47,8 @@ class HotkeyBinding {
     if (j is! Map) return null;
     final mods = j['mods'], vk = j['vk'];
     if (mods is! int || vk is! int) return null;
-    return HotkeyBinding(mods, vk, enabled: j['enabled'] as bool? ?? true);
+    final on = j['enabled'];
+    return HotkeyBinding(mods, vk, enabled: on is bool ? on : true);
   }
 
   String get text {
@@ -220,8 +221,37 @@ class HotkeyService extends ChangeNotifier {
     await reload();
   }
 
+  /// While a shortcut is being picked: every shortcut is unregistered (a
+  /// registered one would never reach the dialog, and would fire instead).
+  int _suspended = 0;
+  bool get suspended => _suspended > 0;
+
+  /// Turns every shortcut off until [resume] (calls nest).
+  Future<void> suspend() {
+    _suspended++;
+    return _apply();
+  }
+
+  Future<void> resume() {
+    if (_suspended > 0) _suspended--;
+    return _apply();
+  }
+
+  /// Sound id -> what in this app already has its shortcut.
+  final Map<String, String> _soundTakenBy = {};
+
+  /// Why [soundId]'s shortcut doesn't work, or null when it does.
+  String? soundConflictText(String soundId) {
+    if (!soundConflicts.contains(soundId)) return null;
+    final who = _soundTakenBy[soundId];
+    return who != null
+        ? 'Already used by "$who".'
+        : 'Windows refused it: another app uses this shortcut.';
+  }
+
   /// A shortcut with the id [id] was pressed.
   void pressed(int id) {
+    if (suspended) return;
     if (id >= 1 && id <= HotkeyAction.values.length) {
       final a = HotkeyAction.values[id - 1];
       _log.info('pressed: ${a.name}');
@@ -282,24 +312,53 @@ class HotkeyService extends ChangeNotifier {
   }
 
   Future<void> _applyNow() async {
+    if (suspended) {
+      try {
+        await _channel.invokeMethod('unregisterAll');
+      } on PlatformException catch (e) {
+        _log.error('unregister: ${e.message}');
+      } on MissingPluginException {
+        // Tests / platforms without the native side.
+      }
+      return;
+    }
     conflicts.clear();
     soundConflicts.clear();
+    _soundTakenBy.clear();
     _soundIds.clear();
     final sounds = soundHotkeys?.call() ?? const <SoundHotkey>[];
     try {
       await _channel.invokeMethod('unregisterAll');
+      // Which shortcut is ours already, so a sound with the same one is
+      // shown as taken by it (not by "another app").
+      final taken = <String, String>{};
+      String keyOf(HotkeyBinding b) => '${b.mods}:${b.vk}';
       for (final a in HotkeyAction.values) {
         final b = bindings[a]!;
         if (!b.enabled) continue;
-        if (!await _register(a.index + 1, b)) conflicts.add(a);
+        if (await _register(a.index + 1, b)) {
+          taken[keyOf(b)] = a.label;
+        } else {
+          conflicts.add(a);
+        }
       }
       var i = 0;
       for (final s in sounds) {
         if (!s.binding.enabled) continue;
         if (i >= maxSoundHotkeys) break;
+        final who = taken[keyOf(s.binding)];
+        if (who != null) {
+          soundConflicts.add(s.soundId);
+          _soundTakenBy[s.soundId] = who;
+          continue;
+        }
         final id = soundIdBase + i++;
         _soundIds[id] = s.soundId;
-        if (!await _register(id, s.binding)) soundConflicts.add(s.soundId);
+        if (await _register(id, s.binding)) {
+          taken[keyOf(s.binding)] = 'Soundboard: ${s.label}';
+        } else {
+          soundConflicts.add(s.soundId);
+        }
       }
     } on PlatformException catch (e) {
       _log.error('register: ${e.message}');
@@ -340,6 +399,18 @@ class HotkeyService extends ChangeNotifier {
         return 'Soundboard: ${s.label}';
       }
     }
+    return null;
+  }
+
+  /// Turns [a]'s shortcut on or off. Turning it on while something else
+  /// here uses the same keys leaves it off and returns what uses them.
+  Future<String?> setEnabled(HotkeyAction a, bool on) async {
+    final b = bindings[a]!;
+    if (on) {
+      final who = whoUses(b.mods, b.vk, ignoreAction: a);
+      if (who != null) return who;
+    }
+    await set(a, b.copyWith(enabled: on));
     return null;
   }
 

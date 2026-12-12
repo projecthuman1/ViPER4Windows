@@ -36,6 +36,7 @@ class FakeTransport implements MyInstantsTransport {
     String? contentType,
     int? contentLength,
     int chunk = 16,
+    String? location,
   }) {
     final data = bytes ?? utf8.encode(html ?? '');
     Stream<List<int>> body() async* {
@@ -52,6 +53,7 @@ class FakeTransport implements MyInstantsTransport {
       status: status,
       contentType: contentType ?? (html != null ? 'text/html' : 'audio/mpeg'),
       contentLength: contentLength,
+      location: location,
       body: body(),
       cancel: () async => cancels++,
     );
@@ -598,6 +600,103 @@ void main() {
         _fails(MyInstantsError.offline),
       );
       expect(names(), isEmpty);
+    });
+  });
+
+  group('review fixes', () {
+    test('listings follow redirects only on myinstants.com, by hand', () async {
+      late FakeTransport t;
+      t = FakeTransport((u) {
+        if (u.path == '/en/search/') {
+          return t.respond(302, html: '', location: '/en/search/x/?name=honk');
+        }
+        return t.respond(200, html: kMyInstantsSearchFixture);
+      });
+      final r = await MyInstantsClient(transport: t).search('honk');
+      expect(r.items, hasLength(3));
+      expect(t.requests.last.path, '/en/search/x/');
+      expect(t.redirectFlags, everyElement(isFalse));
+    });
+
+    for (final to in [
+      'https://evil.example/en/search/?name=honk',
+      'http://www.myinstants.com/en/search/?name=honk',
+      'https://user@www.myinstants.com/x/',
+      'https://www.myinstants.com:8443/x/',
+      null,
+    ]) {
+      test('a redirect to $to is refused', () async {
+        late FakeTransport t;
+        t = FakeTransport((u) => t.respond(302, html: '', location: to));
+        await expectLater(
+          MyInstantsClient(transport: t).search('honk'),
+          _fails(MyInstantsError.http),
+        );
+        expect(t.requests, hasLength(1), reason: 'never asked elsewhere');
+      });
+    }
+
+    test('endless redirects stop', () async {
+      late FakeTransport t;
+      t = FakeTransport(
+        (u) => t.respond(302, html: '', location: '/en/search/?name=x'),
+      );
+      await expectLater(
+        MyInstantsClient(transport: t).trending(),
+        _fails(MyInstantsError.http),
+      );
+      expect(t.requests.length, MyInstantsClient.maxRedirects + 1);
+    });
+
+    test('a full page with a repeat or an odd link still has more', () {
+      final html = myInstantsListing(36)
+          .replaceFirst(
+            '/media/sounds/gen-1.mp3',
+            '/media/sounds/gen-0.mp3', // a repeat
+          )
+          .replaceFirst('/media/sounds/gen-2.mp3', '/media/sounds/gen-2.m4a');
+      late FakeTransport t;
+      t = FakeTransport((_) => t.respond(200, html: html));
+      return MyInstantsClient(transport: t).search('gen').then((r) {
+        expect(r.items, hasLength(34));
+        expect(r.hasMore, isTrue);
+      });
+    });
+
+    test('a cancelled request ends at once and closes its answer', () async {
+      final answer = Completer<MyHttpResponse>();
+      late FakeTransport t;
+      t = FakeTransport((_) => answer.future);
+      final cancel = MyInstantsCancel();
+      final r = MyInstantsClient(transport: t).search('stuck', cancel: cancel);
+      cancel.cancel();
+      await expectLater(r, _fails(MyInstantsError.cancelled));
+      // The answer that comes later is closed.
+      answer.complete(t.respond(200, html: kMyInstantsSearchFixture));
+      await Future<void>.delayed(Duration.zero);
+      expect(t.cancels, 1);
+    });
+
+    test('a request cancelled while its body is read', () async {
+      late FakeTransport t;
+      final cancel = MyInstantsCancel();
+      t = FakeTransport(
+        (_) => MyHttpResponse(
+          status: 200,
+          contentType: 'text/html',
+          body: (() async* {
+            yield utf8.encode('<html>');
+            cancel.cancel();
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            yield utf8.encode(kMyInstantsSearchFixture);
+          })(),
+          cancel: () async => t.cancels++,
+        ),
+      );
+      await expectLater(
+        MyInstantsClient(transport: t).search('x', cancel: cancel),
+        _fails(MyInstantsError.cancelled),
+      );
     });
   });
 }

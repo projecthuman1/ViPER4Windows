@@ -23,9 +23,11 @@ class FakeClient extends MyInstantsClient {
   FakeClient() : super(transport: _NoNetwork());
 
   final requests = <String>[];
+  final cancels = <MyInstantsCancel?>[];
   var downloads = 0;
   Future<MyInstantsPage> Function(String query, int page)? onSearch;
   Object? downloadError;
+  Completer<void>? downloadGate;
 
   static MyInstantsPage fixturePage({int page = 1, bool hasMore = false}) =>
       MyInstantsPage(
@@ -35,13 +37,22 @@ class FakeClient extends MyInstantsClient {
       );
 
   @override
-  Future<MyInstantsPage> search(String query, {int page = 1}) {
+  Future<MyInstantsPage> search(
+    String query, {
+    int page = 1,
+    MyInstantsCancel? cancel,
+  }) {
+    cancels.add(cancel);
     requests.add('search:$query:$page');
     return onSearch?.call(query, page) ?? Future.value(fixturePage(page: page));
   }
 
   @override
-  Future<MyInstantsPage> trending({String country = 'us', int page = 1}) {
+  Future<MyInstantsPage> trending({
+    String country = 'us',
+    int page = 1,
+    MyInstantsCancel? cancel,
+  }) {
     requests.add('trending:$page');
     return Future.value(
       MyInstantsPage(
@@ -57,8 +68,10 @@ class FakeClient extends MyInstantsClient {
     MyInstant item,
     Directory dir, {
     void Function(int received, int? total)? onProgress,
+    MyInstantsCancel? cancel,
   }) async {
     downloads++;
+    if (downloadGate != null) await downloadGate!.future;
     if (downloadError != null) throw downloadError!;
     return File(
       '${dir.path}${Platform.pathSeparator}${item.slug}-${item.id}.mp3',
@@ -76,6 +89,7 @@ void main() {
   late List<Uri> opened;
   late Set<String> alreadyAdded;
   String? addError;
+  String? saveError;
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('myinstants_browser_');
@@ -87,6 +101,7 @@ void main() {
     opened = [];
     alreadyAdded = {};
     addError = null;
+    saveError = null;
   });
   tearDown(() {
     playing.dispose();
@@ -117,7 +132,13 @@ void main() {
             onAdd: (f, it) async {
               calls.add('add:${it.id}');
               addedFiles.add(f);
+              // (Like the board: what was added is on it.)
+              if (addError == null) alreadyAdded.add(it.id);
               return addError;
+            },
+            onSave: (f, it) async {
+              calls.add('save:${it.id}');
+              return saveError;
             },
             isAdded: (it) => alreadyAdded.contains(it.id),
             onOpenInBrowser: opened.add,
@@ -206,8 +227,11 @@ void main() {
     await t.pumpWidget(app());
     await search(t, 'first');
     await search(t, 'second');
-    // One request at a time: "second" waits for "first".
-    expect(client.requests, ['search:first:1']);
+    // "second" doesn't wait for "first" (which may be stuck): it goes at
+    // once, and "first" is cancelled.
+    expect(client.requests, ['search:first:1', 'search:second:1']);
+    expect(client.cancels[0]!.isCancelled, isTrue);
+    expect(client.cancels[1]!.isCancelled, isFalse);
     pending['first']!.complete(
       MyInstantsPage(
         parseMyInstantsListing(myInstantsListing(2)),
@@ -216,8 +240,8 @@ void main() {
       ),
     );
     await t.pump();
-    expect(client.requests, ['search:first:1', 'search:second:1']);
     expect(find.text('Generated 0'), findsNothing);
+    expect(find.text('Searching...'), findsOneWidget);
     pending['second']!.complete(FakeClient.fixturePage());
     await t.pump();
     expect(find.text('Test Honk'), findsOneWidget);
@@ -315,6 +339,81 @@ void main() {
     expect(dir.listSync(), hasLength(3));
     await unmount(t);
     expect(dir.listSync().map((e) => e.path), [other.path]);
+  });
+
+  testWidgets('removed from the board, it can be added again', (t) async {
+    await t.pumpWidget(app());
+    await search(t, 'honk');
+    await t.tap(rowButton('Test Honk', 'Add'));
+    await t.pump();
+    expect(rowButton('Test Honk', 'Added'), findsOneWidget);
+    alreadyAdded.remove('101'); // removed from its tile
+    await t.pumpWidget(app());
+    expect(rowButton('Test Honk', 'Add'), findsOneWidget);
+    await unmount(t);
+  });
+
+  testWidgets('Stop stays while a new preview loads and the old one ends', (
+    t,
+  ) async {
+    await t.pumpWidget(app());
+    await search(t, 'honk');
+    await t.tap(rowButton('Test Honk', 'Preview'));
+    await t.pump();
+    playing.value = true;
+    await t.pump();
+    client.downloadGate = Completer();
+    await t.tap(rowButton('SEÑAL de prueba', 'Preview'));
+    await t.pump();
+    expect(rowButton('SEÑAL de prueba', 'Stop'), findsOneWidget);
+    // The first preview ends while the second one loads.
+    playing.value = false;
+    await t.pump();
+    expect(rowButton('SEÑAL de prueba', 'Stop'), findsOneWidget);
+    client.downloadGate!.complete();
+    client.downloadGate = null;
+    await t.pump();
+    expect(calls, ['preview:101', 'preview:303']);
+    playing.value = true;
+    await t.pump();
+    expect(rowButton('SEÑAL de prueba', 'Stop'), findsOneWidget);
+    // Stop works on it.
+    await t.tap(rowButton('SEÑAL de prueba', 'Stop'));
+    await t.pump();
+    expect(calls.last, 'stop');
+    expect(rowButton('SEÑAL de prueba', 'Preview'), findsOneWidget);
+    await unmount(t);
+  });
+
+  testWidgets('Stop while it still loads: it never starts', (t) async {
+    await t.pumpWidget(app());
+    await search(t, 'honk');
+    client.downloadGate = Completer();
+    await t.tap(rowButton('Test Honk', 'Preview'));
+    await t.pump();
+    await t.tap(rowButton('Test Honk', 'Stop'));
+    await t.pump();
+    client.downloadGate!.complete();
+    client.downloadGate = null;
+    await t.pump();
+    expect(calls, ['stop']);
+    expect(rowButton('Test Honk', 'Preview'), findsOneWidget);
+    await unmount(t);
+  });
+
+  testWidgets('Save downloads the file and hands it over', (t) async {
+    await t.pumpWidget(app());
+    await search(t, 'honk');
+    await t.tap(find.byIcon(FluentIcons.download).first);
+    await t.pump();
+    expect(calls, ['save:101']);
+    expect(client.downloads, 1);
+    saveError = "Couldn't save the sound.";
+    await t.tap(find.byIcon(FluentIcons.download).first);
+    await t.pump();
+    expect(find.text("Couldn't save the sound."), findsOneWidget);
+    expect(client.downloads, 1, reason: 'the file is reused');
+    await unmount(t);
   });
 
   for (final width in [700.0, 1100.0]) {

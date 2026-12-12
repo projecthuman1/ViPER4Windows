@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
@@ -7,15 +9,31 @@ import 'package:viper4windows/theme/app_colors.dart';
 /// cancels). It needs Ctrl, Alt or Win, so it doesn't get in the way of
 /// typing. With [allowPlainKeys] (soundboard sounds), F13-F24 and the
 /// numpad keys also work alone, after a warning.
+///
+/// The app's own shortcuts are off while it is open: Windows would keep
+/// a registered combination from reaching the dialog and run it instead
+/// (play a sound into the call, stop everything...).
 Future<HotkeyBinding?> showHotkeyCaptureDialog(
   BuildContext context, {
   required String title,
   bool allowPlainKeys = false,
-}) => showDialog<HotkeyBinding>(
-  context: context,
-  builder: (ctx) =>
-      _CaptureDialog(title: title, allowPlainKeys: allowPlainKeys),
-);
+}) async {
+  final hk = HotkeyService.instance;
+  // (Not awaited: the flag stops presses at once; Windows lets the keys
+  // through as soon as they are unregistered.)
+  unawaited(hk.suspend());
+  try {
+    return await showDialog<HotkeyBinding>(
+      context: context,
+      builder: (ctx) =>
+          _CaptureDialog(title: title, allowPlainKeys: allowPlainKeys),
+    );
+  } finally {
+    // Not awaited: the caller registers the new shortcut right after,
+    // which queues behind this.
+    unawaited(hk.resume());
+  }
+}
 
 class _CaptureDialog extends StatefulWidget {
   const _CaptureDialog({required this.title, required this.allowPlainKeys});

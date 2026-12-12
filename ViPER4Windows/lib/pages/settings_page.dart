@@ -118,7 +118,16 @@ class _SettingsPageState extends State<SettingsPage> {
         children: [
           ToggleSwitch(
             checked: b.enabled,
-            onChanged: (v) => _hk.set(a, b.copyWith(enabled: v)),
+            onChanged: (v) async {
+              final who = await _hk.setEnabled(a, v);
+              if (who != null && mounted) {
+                _info(
+                  '${b.text} is already used for "$who". Change one of '
+                  'them first.',
+                  error: true,
+                );
+              }
+            },
           ),
           const SizedBox(width: 12),
           Expanded(

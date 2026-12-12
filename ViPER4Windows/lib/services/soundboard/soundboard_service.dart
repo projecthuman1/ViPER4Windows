@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:viper4windows/services/backup_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/hotkey_service.dart';
 import 'package:viper4windows/services/mixer_service.dart';
@@ -114,9 +115,26 @@ class SoundboardService extends ChangeNotifier {
   final _loops = <String, _Sent>{}; // tag -> looping sound
   final _sentTags = <String>{}; // for runners without clipStatus
 
+  // Cancelling plays still loading: Stop all (and a reload) bumps the
+  // board's number, Stop and Remove the sound's, a new preview or Stop the
+  // preview's. A play that finds its number changed doesn't start.
+  int _boardGen = 0;
+  final _soundGen = <String, int>{};
+  int _previewGen = 0;
+
+  /// Sounds being loaded by a press (id -> that press).
+  final _starting = <String, Object>{};
+
+  /// Bumped by everything sent or stopped (see [_tick]).
+  int _epoch = 0;
+
+  /// Sounds playing, the one started first first.
+  final _order = <String>[];
+
   // ---------------------------------------------------------------- setup
 
   Future<void> start() async {
+    BackupService.instance.beforeCollect = flushPending;
     _clearPreviewDir();
     _forgetRuntime();
     _load();
@@ -145,9 +163,18 @@ class SoundboardService extends ChangeNotifier {
     _cacheBytes = 0;
     _loops.clear();
     _sentTags.clear();
+    _starting.clear();
+    _order.clear();
+    _boardGen++;
     _playing = {};
     lastError = null;
     _lastErrorKind = null;
+  }
+
+  static void _deleteQuietly(File? f) {
+    try {
+      if (f != null && f.existsSync()) f.deleteSync();
+    } catch (_) {}
   }
 
   List<SoundHotkey> _soundHotkeys() => [
@@ -197,9 +224,18 @@ class SoundboardService extends ChangeNotifier {
     );
   }
 
-  /// Saves now (tests, and before a backup).
+  /// Saves now (tests).
   Future<void> flush() async {
     _saveTimer?.cancel();
+    _saveTimer = null;
+    _write();
+  }
+
+  /// Saves a change still waiting to be saved (before a backup and when
+  /// the app quits). Nothing is written when nothing changed.
+  void flushPending() {
+    if (_saveTimer == null) return;
+    _saveTimer!.cancel();
     _saveTimer = null;
     _write();
   }
@@ -252,12 +288,24 @@ class SoundboardService extends ChangeNotifier {
     s.trimStart = s.trimStart.clamp(0.0, Sound.maxTrim);
     s.trimEnd = s.trimEnd.clamp(0.0, Sound.maxTrim);
     if (s.trimEnd != 0 && s.trimEnd <= s.trimStart) s.trimEnd = 0;
-    _changed();
-    if (jsonEncode(s.hotkey?.toJson()) != hotkey) await _hk.refresh();
+    // A loop turned off plays to its end; one still on plays its next
+    // pass with the new settings (see _nextLoop).
+    if (!s.loop) _loops.remove('$tagPrefix$id');
+    final newKey = jsonEncode(s.hotkey?.toJson()) != hotkey;
+    _changed(saveNow: newKey);
+    if (newKey) await _hk.refresh();
   }
 
-  void _changed() {
-    _save();
+  /// Saved at once with [saveNow] (a sound added or removed, a new
+  /// shortcut), else shortly after (sliders).
+  void _changed({bool saveNow = false}) {
+    if (saveNow) {
+      _saveTimer?.cancel();
+      _saveTimer = null;
+      _write();
+    } else {
+      _save();
+    }
     _dropStale();
     notifyListeners();
     _scheduleWarm();
@@ -312,17 +360,7 @@ class SoundboardService extends ChangeNotifier {
       if (last >= 0xD800 && last <= 0xDBFF) cut--; // keep emoji whole
       display = display.substring(0, cut).trim();
     }
-    final File target;
-    try {
-      final dir = Directory(soundsDir)..createSync(recursive: true);
-      target = uniqueTarget(dir, sanitizeSoundFileName(display, ext));
-      await src.copy(target.path);
-    } on FileSystemException catch (e) {
-      _log.warning('import copy failed: ${e.osError?.errorCode}');
-      throw const SoundboardException(
-        "The file can't be copied into the soundboard folder.",
-      );
-    }
+    final target = await _copyIn(src, sanitizeSoundFileName(display, ext));
     final s = Sound(
       id: _newId(),
       name: display,
@@ -334,21 +372,24 @@ class SoundboardService extends ChangeNotifier {
     while (ids.contains(s.id)) {
       s.id = _newId();
     }
+    // Everything the render depends on, taken before the first wait: the
+    // settings may change while it decodes.
+    final fx = _fxOf(s);
+    final safe = settings.safeVolume;
+    final rk = _renderKeyOf(s);
     final SoundRender r;
     try {
       final decoded = await decode(target.path, filter: decodeFilter(0, 0));
       if (decoded.length < 2) throw const FormatException('no audio');
       r = await renderSound(
         decoded,
-        fx: effectiveFx(s),
-        safe: settings.safeVolume,
+        fx: fx,
+        safe: safe,
         inIsolate: renderInIsolate,
       );
     } catch (e) {
       _log.warning('import failed: ${e.runtimeType}');
-      try {
-        target.deleteSync();
-      } catch (_) {}
+      _deleteQuietly(target);
       throw const SoundboardException(
         "The file can't be read as audio (damaged, or not a sound).",
       );
@@ -356,17 +397,41 @@ class SoundboardService extends ChangeNotifier {
     if (r.shortened) {
       s.trimEnd = Sound.maxSeconds;
       s.shortened = true;
-    } else {
-      final key = _renderKeyOf(s);
-      if (key != null) {
-        s.analysis = r.analysis.withKey(key);
-        _put('$key|${settings.safeVolume}', r.pcm);
-      }
+    } else if (rk != null &&
+        _renderKeyOf(s) == rk &&
+        settings.safeVolume == safe) {
+      // (Only when nothing changed meanwhile, or the render would be
+      // kept under the wrong settings.)
+      s.analysis = r.analysis.withKey(rk);
+      _put('$rk|$safe', r.pcm);
     }
     sounds.add(s);
     _log.info('added ${s.id}${sourceUrl != null ? ' (online)' : ''}');
-    _changed();
+    _changed(saveNow: true);
     return s;
+  }
+
+  /// Copies run one at a time: each picks a free name and copies before the
+  /// next one looks, so two imports never get the same file name.
+  Future<void> _copies = Future.value();
+
+  Future<File> _copyIn(File src, String fileName) {
+    final done = _copies.then((_) async {
+      File? target;
+      try {
+        final dir = Directory(soundsDir)..createSync(recursive: true);
+        target = uniqueTarget(dir, fileName);
+        return await src.copy(target.path);
+      } on FileSystemException catch (e) {
+        _log.warning('import copy failed: ${e.osError?.errorCode}');
+        _deleteQuietly(target);
+        throw const SoundboardException(
+          "The file can't be copied into the soundboard folder.",
+        );
+      }
+    });
+    _copies = done.then((_) {}, onError: (Object _) {});
+    return done;
   }
 
   String _newId() => newSoundId();
@@ -376,7 +441,7 @@ class SoundboardService extends ChangeNotifier {
     final s = byId(id);
     if (s == null) return;
     await stop(id);
-    sounds.remove(s);
+    if (!sounds.remove(s)) return; // removed meanwhile
     final shared = sounds.any(
       (o) => o.file.toLowerCase() == s.file.toLowerCase(),
     );
@@ -389,7 +454,7 @@ class SoundboardService extends ChangeNotifier {
       }
     }
     _log.info('removed $id');
-    _changed();
+    _changed(saveNow: true);
     await _hk.refresh();
   }
 
@@ -398,6 +463,16 @@ class SoundboardService extends ChangeNotifier {
       sounds.any((s) => s.sourceUrl == soundUrl);
 
   // ------------------------------------------------------------ rendering
+
+  /// A copy of the effect [s] plays with, so a render keeps the effect it
+  /// started with whatever is changed meanwhile.
+  VoiceFxSettings? _fxOf(Sound s) {
+    final fx = effectiveFx(s);
+    if (fx == null) return null;
+    return VoiceFxSettings()
+      ..load(fx.toJson())
+      ..on = fx.on;
+  }
 
   String? _renderKeyOf(Sound s) {
     if (!isPlainSoundFileName(s.file)) return null;
@@ -416,49 +491,79 @@ class SoundboardService extends ChangeNotifier {
   /// [s] ready to play: from the cache, or rendered now. Null when it
   /// can't be (lastError says why).
   Future<Float32List?> _rendered(Sound s) {
+    // Everything the render depends on is taken now, before any wait.
+    final fx = _fxOf(s);
     final rk = _renderKeyOf(s);
     if (rk == null) {
       _markMissing(s);
       return Future.value();
     }
-    final key = '$rk|${settings.safeVolume}';
+    final safe = settings.safeVolume;
+    final key = '$rk|$safe';
     final hit = _cache.remove(key);
     if (hit != null) {
       _cache[key] = hit; // most recently used
       return Future.value(hit);
     }
+    final job = (
+      fx: fx,
+      safe: safe,
+      trimStart: s.trimStart,
+      trimEnd: s.trimEnd,
+    );
     // (A block: returning the removed future would make it wait on itself.)
-    return _inflight[key] ??= _render(s, rk, key).whenComplete(() {
+    return _inflight[key] ??= _render(s, rk, key, job).whenComplete(() {
       _inflight.remove(key);
     });
   }
 
-  Future<Float32List?> _render(Sound s, String rk, String key) async {
+  Future<Float32List?> _render(
+    Sound s,
+    String rk,
+    String key,
+    ({VoiceFxSettings? fx, bool safe, double trimStart, double trimEnd}) job,
+  ) async {
+    final Float32List decoded;
+    final SoundRender r;
     try {
-      final decoded = await decode(
+      decoded = await decode(
         _fileOf(s).path,
-        filter: decodeFilter(s.trimStart, s.trimEnd),
+        filter: decodeFilter(job.trimStart, job.trimEnd),
       );
-      final r = await renderSound(
+      if (decoded.length < 2) {
+        _log.warning('render ${s.id}: nothing left after the trim');
+        _setError(
+          'empty',
+          'Nothing to play: the start is past the end of the sound.',
+        );
+        return null;
+      }
+      r = await renderSound(
         decoded,
-        fx: effectiveFx(s),
-        safe: key.endsWith('|true'),
-        fadeStart: s.trimStart > 0,
-        fadeEnd: s.trimEnd > 0,
+        fx: job.fx,
+        safe: job.safe,
+        fadeStart: job.trimStart > 0,
+        fadeEnd: job.trimEnd > 0,
         inIsolate: renderInIsolate,
       );
+    } catch (e) {
+      _log.error('render ${s.id} failed: ${e.runtimeType}');
+      _setError('decode', "A sound file couldn't be read.");
+      return null;
+    }
+    // Kept only when the sound and the settings are still what it was
+    // rendered for; otherwise it plays this once.
+    if (sounds.contains(s) &&
+        _renderKeyOf(s) == rk &&
+        settings.safeVolume == job.safe) {
       _put(key, r.pcm);
       if (s.analysis?.key != rk) {
         s.analysis = r.analysis.withKey(rk);
         _save();
         notifyListeners();
       }
-      return r.pcm;
-    } catch (e) {
-      _log.error('render ${s.id} failed: ${e.runtimeType}');
-      _setError('decode', "A sound file couldn't be read.");
-      return null;
     }
+    return r.pcm;
   }
 
   void _put(String key, Float32List pcm) {
@@ -507,13 +612,43 @@ class SoundboardService extends ChangeNotifier {
         ];
         for (final s in order) {
           if (_warmAgain || _cacheBytes >= cacheCapBytes) break;
-          if (!sounds.contains(s) || s.missing) continue;
+          if (!sounds.contains(s) || !_fileReady(s)) continue;
           await _rendered(s);
         }
       } while (_warmAgain);
     } finally {
       _warming = false;
     }
+  }
+
+  /// Whether [s]'s file is there, and [Sound.missing] updated to match (a
+  /// file put back in the folder makes the sound play again).
+  bool _fileReady(Sound s) {
+    final ok = isPlainSoundFileName(s.file) && _fileOf(s).existsSync();
+    if (ok && s.missing) {
+      s.missing = false;
+      _log.info('file of ${s.id} is back');
+      if (_lastErrorKind == 'missing') {
+        lastError = null;
+        _lastErrorKind = null;
+      }
+      notifyListeners();
+    } else if (!ok && !s.missing) {
+      s.missing = true;
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  /// Looks again for every sound's file (the page calls it when it is
+  /// shown and when the app comes back to the front).
+  void recheckFiles() {
+    var back = false;
+    for (final s in sounds) {
+      final was = s.missing;
+      if (_fileReady(s) && was) back = true;
+    }
+    if (back) _scheduleWarm();
   }
 
   void _markMissing(Sound s) {
@@ -578,8 +713,33 @@ class SoundboardService extends ChangeNotifier {
   Future<void> _play(String id, {bool fromHotkey = false}) async {
     final s = byId(id);
     if (s == null) return;
+    if (_starting.containsKey(id)) {
+      // An earlier press is still loading it. "Stops it" (and a loop)
+      // stops that one; "Restarts it" lets it start from the top.
+      if (settings.repress == RepressAction.stop || s.loop) await stop(id);
+      return;
+    }
+    final token = Object();
+    _starting[id] = token;
+    try {
+      await _start(s, fromHotkey);
+    } finally {
+      if (identical(_starting[id], token)) _starting.remove(id);
+    }
+  }
+
+  Future<void> _start(Sound s, bool fromHotkey) async {
+    final id = s.id;
     final tag = '$tagPrefix$id';
+    // Stop, Stop all and Remove while it loads cancel it.
+    final board = _boardGen;
+    final gen = _soundGen[id] ?? 0;
+    bool cancelled() =>
+        board != _boardGen ||
+        gen != (_soundGen[id] ?? 0) ||
+        !sounds.contains(s);
     final status = await _status();
+    if (cancelled()) return;
     final isPlaying = (status[tag] ?? 0) > 0;
     if (isPlaying && (settings.repress == RepressAction.stop || s.loop)) {
       await stop(id);
@@ -599,76 +759,133 @@ class SoundboardService extends ChangeNotifier {
       );
       return;
     }
-    if (s.missing || !_fileOf(s).existsSync()) {
+    if (!_fileReady(s)) {
       _markMissing(s);
       return;
     }
     final pcm = await _rendered(s);
-    if (pcm == null) return;
-    final g = effectiveGain(s);
-    final sent = _Sent(pcm, sinks, [
-      if (toMic) g,
-      if (settings.hearIt) g * settings.hearVolume,
-    ]);
+    if (pcm == null || cancelled()) return;
+    final sent = _sentFor(s, pcm, sinks);
     if (!settings.overlap) {
+      _loops.clear(); // (so a tick can't send another one again)
+      _epoch++;
       await _invoke('stopClips', {'prefix': tagPrefix});
+      if (cancelled()) return;
+    } else if (!isPlaying) {
+      await _makeRoom(id, status);
+      if (cancelled()) return;
     }
     final mode = settings.overlap && !isPlaying ? 'layer' : 'replace';
-    await _invoke('playClip', sent.args(tag, mode));
+    // What plays is noted before it is sent: a stop that comes while it is
+    // being sent then forgets it again.
+    _epoch++;
     _sentTags.add(tag);
+    _order
+      ..remove(id)
+      ..add(id);
     if (s.loop) {
       _loops[tag] = sent;
     } else {
       _loops.remove(tag);
     }
-    lastError = null;
-    _lastErrorKind = null;
+    if (_lastErrorKind != null) {
+      lastError = null;
+      _lastErrorKind = null;
+    }
     _playing = {if (settings.overlap) ..._playing, id: sent.seconds};
     notifyListeners();
     _startPoll();
+    await _invoke('playClip', sent.args(tag, mode));
+  }
+
+  /// [pcm] of [s] on [sinks], at its volume now.
+  _Sent _sentFor(Sound s, Float32List pcm, List<String> sinks) {
+    final g = effectiveGain(s);
+    return _Sent(pcm, sinks, [
+      for (final k in sinks) k == 'default:' ? g * settings.hearVolume : g,
+    ]);
+  }
+
+  /// Most sounds playing at once: fewer with safe volume, since each one
+  /// adds to the loudness. (Below the 16 voices a sink can play, so the
+  /// soundboard never pushes out text to speech.)
+  static const maxLayers = 12;
+  static const maxSafeLayers = 4;
+
+  /// Stops the sounds that started first while too many play.
+  Future<void> _makeRoom(String id, Map<String, double> status) async {
+    final cap = settings.safeVolume ? maxSafeLayers : maxLayers;
+    final on = [
+      for (final e in status.entries)
+        if (e.value > 0 &&
+            e.key != previewTag &&
+            e.key != '$tagPrefix$id' &&
+            e.key.startsWith(tagPrefix))
+          e.key.substring(tagPrefix.length),
+    ];
+    if (on.length < cap) return;
+    on.sort((a, b) {
+      final ia = _order.indexOf(a), ib = _order.indexOf(b);
+      return ia.compareTo(ib); // unknown (-1) first
+    });
+    for (final old in on.take(on.length - cap + 1)) {
+      await stop(old);
+    }
   }
 
   Future<void> stop(String id) async {
     final tag = '$tagPrefix$id';
+    _soundGen[id] = (_soundGen[id] ?? 0) + 1;
+    _starting.remove(id);
+    _epoch++;
     _loops.remove(tag);
     _sentTags.remove(tag);
-    await _invoke('stopClips', {'tag': tag});
+    _order.remove(id);
     if (_playing.containsKey(id)) {
       _playing = {..._playing}..remove(id);
       notifyListeners();
     }
+    await _invoke('stopClips', {'tag': tag});
   }
 
   /// Stops every sound and the preview (text to speech and Zaagify play
   /// on).
   Future<void> stopAll() async {
+    _boardGen++;
+    _previewGen++;
+    _epoch++;
+    _starting.clear();
     _loops.clear();
     _sentTags.clear();
-    await _invoke('stopClips', {'prefix': tagPrefix});
+    _order.clear();
     _playing = {};
     previewPlaying.value = false;
     notifyListeners();
+    await _invoke('stopClips', {'prefix': tagPrefix});
   }
 
   /// Plays [f] on your speakers only (a sound before it's added). Throws a
   /// [SoundboardException] when [f] can't be played, so the caller can
-  /// reset its Stop button.
+  /// reset its Stop button. A newer preview, or Stop, cancels it.
   Future<void> previewFile(File f) async {
+    final gen = ++_previewGen;
+    final safe = settings.safeVolume;
     final Float32List pcm;
     try {
       final decoded = await decode(f.path, filter: decodeFilter(0, 0));
       if (decoded.length < 2) throw const FormatException('no audio');
       final r = await renderSound(
         decoded,
-        safe: settings.safeVolume,
+        safe: safe,
         inIsolate: renderInIsolate,
       );
       pcm = r.pcm;
     } catch (e) {
+      // (Shown by the caller; not a board error.)
       _log.warning('preview failed: ${e.runtimeType}');
-      _setError('preview', "The sound can't be played.");
       throw const SoundboardException("The sound can't be played.");
     }
+    if (gen != _previewGen) return;
     await _playPreview(pcm, settings.hearVolume);
   }
 
@@ -676,12 +893,17 @@ class SoundboardService extends ChangeNotifier {
   Future<void> previewSound(String id) async {
     final s = byId(id);
     if (s == null) return;
+    final gen = ++_previewGen;
     final pcm = await _rendered(s);
-    if (pcm == null) return;
+    if (pcm == null || gen != _previewGen || !sounds.contains(s)) return;
     await _playPreview(pcm, effectiveGain(s) * settings.hearVolume);
   }
 
   Future<void> _playPreview(Float32List pcm, double gain) async {
+    _epoch++;
+    _sentTags.add(previewTag);
+    previewPlaying.value = true;
+    _startPoll();
     await _invoke('playClip', {
       'pcm': pcm,
       'sinks': ['default:'],
@@ -690,42 +912,61 @@ class SoundboardService extends ChangeNotifier {
       'mode': 'replace',
       'limit': true,
     });
-    _sentTags.add(previewTag);
-    previewPlaying.value = true;
-    _startPoll();
   }
 
   Future<void> stopPreview() async {
+    _previewGen++;
+    _epoch++;
     _sentTags.remove(previewTag);
-    await _invoke('stopClips', {'tag': previewTag});
     previewPlaying.value = false;
+    await _invoke('stopClips', {'tag': previewTag});
   }
 
   void _startPoll() {
     _poll ??= Timer.periodic(const Duration(milliseconds: 100), (_) => _tick());
   }
 
+  /// The loop [tag] as it plays next: the sound's render now (if ready)
+  /// and its volume now.
+  _Sent _nextLoop(String tag, _Sent old) {
+    final s = byId(tag.substring(tagPrefix.length));
+    if (s == null) return old;
+    final rk = _renderKeyOf(s);
+    final pcm = rk == null ? null : _cache['$rk|${settings.safeVolume}'];
+    return _sentFor(s, pcm ?? old.pcm, old.sinks);
+  }
+
   Future<void> _tick() async {
     if (_ticking) return;
     _ticking = true;
     try {
+      // Anything sent or stopped while the status is on its way makes it
+      // out of date: then it is only used for the loops.
+      final epoch = _epoch;
       final st = await _status();
+      final fresh = epoch == _epoch;
       // Loops: send the sound again shortly before it ends.
       for (final e in _loops.entries.toList()) {
+        // (Stopped, or played again, meanwhile.)
+        if (!identical(_loops[e.key], e.value)) continue;
         final left = st[e.key];
         if (left == null) {
-          _loops.remove(e.key);
+          if (fresh) _loops.remove(e.key);
         } else if (left < 0.5) {
-          await _invoke('playClip', e.value.args(e.key, 'queue'));
-          st[e.key] = left + e.value.seconds;
+          final next = _nextLoop(e.key, e.value);
+          _loops[e.key] = next;
+          await _invoke('playClip', next.args(e.key, 'queue'));
+          st[e.key] = left + next.seconds;
         }
       }
+      if (!fresh || epoch != _epoch) return;
       final now = <String, double>{
         for (final e in st.entries)
           if (e.key != previewTag && e.key.startsWith(tagPrefix))
             e.key.substring(tagPrefix.length): e.value,
       };
       previewPlaying.value = st.containsKey(previewTag);
+      _order.removeWhere((id) => !now.containsKey(id));
       if (!mapEquals(now, _playing)) {
         _playing = now;
         notifyListeners();

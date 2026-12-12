@@ -27,7 +27,8 @@ class SoundboardPage extends StatefulWidget {
   State<SoundboardPage> createState() => _SoundboardPageState();
 }
 
-class _SoundboardPageState extends State<SoundboardPage> {
+class _SoundboardPageState extends State<SoundboardPage>
+    with WidgetsBindingObserver {
   final _sb = SoundboardService.instance;
   final _hk = HotkeyService.instance;
   final _filter = TextEditingController();
@@ -37,7 +38,23 @@ class _SoundboardPageState extends State<SoundboardPage> {
   final List<String> _addErrors = [];
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // A file put back in the folder plays again.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _sb.recheckFiles();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _sb.recheckFiles();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _filter.dispose();
     super.dispose();
   }
@@ -426,7 +443,7 @@ class _SoundboardPageState extends State<SoundboardPage> {
                     key: ValueKey(s.id),
                     sound: s,
                     left: _sb.playing[s.id],
-                    refused: _hk.soundConflicts.contains(s.id),
+                    refused: _hk.soundConflictText(s.id),
                     safe: _sb.settings.safeVolume,
                     fxOn: _sb.effectiveFx(s) != null,
                     onPlay: () => _play(s),
@@ -459,9 +476,7 @@ class _SoundboardPageState extends State<SoundboardPage> {
       err = 'Already used by $who';
     } else {
       await _sb.updateSound(s.id, (x) => x.hotkey = b);
-      if (_hk.soundConflicts.contains(s.id)) {
-        err = 'Windows refused it: another app uses this shortcut.';
-      }
+      err = _hk.soundConflictText(s.id);
     }
     if (err != null && infoBar && mounted) {
       _info(err, severity: InfoBarSeverity.error);
@@ -536,6 +551,22 @@ class _SoundboardPageState extends State<SoundboardPage> {
         return 'Could not add the sound: $e';
       }
     },
+    onSave: (f, it) async {
+      try {
+        final ext = soundExtension(f.path);
+        final path = await FilePicker.saveFile(
+          dialogTitle: 'Save the sound',
+          fileName: sanitizeSoundFileName(it.title, ext),
+          bytes: await f.readAsBytes(),
+          type: FileType.custom,
+          allowedExtensions: [ext.substring(1)],
+        );
+        if (path != null && mounted) _info('Sound saved.');
+        return null;
+      } catch (e) {
+        return "Couldn't save the sound.";
+      }
+    },
     isAdded: (it) => _sb.isFromSource('${it.soundUrl}'),
     previewPlaying: _sb.previewPlaying,
   );
@@ -561,7 +592,7 @@ class _SoundTile extends StatefulWidget {
 
   final Sound sound;
   final double? left; // seconds left while playing
-  final bool refused;
+  final String? refused; // why its shortcut doesn't work
   final bool safe;
   final bool fxOn;
   final VoidCallback onPlay;
@@ -757,13 +788,11 @@ class _SoundTileState extends State<_SoundTile> {
                           ),
                         ),
                       ),
-                    if (widget.refused && (hotkey?.enabled ?? false))
-                      const Padding(
-                        padding: EdgeInsets.only(left: 4),
+                    if (widget.refused != null && (hotkey?.enabled ?? false))
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4),
                         child: Tooltip(
-                          message:
-                              'Windows refused it: another app uses this '
-                              'shortcut.',
+                          message: widget.refused!,
                           child: Icon(
                             FluentIcons.warning,
                             size: 12,
@@ -868,7 +897,7 @@ class _EditSoundDialogState extends State<_EditSoundDialog> {
             : def.preset.isEmpty
             ? 'custom'
             : def.preset;
-        final refused = _hk.soundConflicts.contains(s.id);
+        final refused = _hk.soundConflictText(s.id);
         return ContentDialog(
           constraints: const BoxConstraints(maxWidth: 600, maxHeight: 720),
           title: const Text('Sound settings'),
@@ -940,13 +969,11 @@ class _EditSoundDialogState extends State<_EditSoundDialog> {
                         ),
                       ),
                     ),
-                    if (refused && s.hotkey != null)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 6),
+                    if (refused != null && s.hotkey != null)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
                         child: Tooltip(
-                          message:
-                              'Windows refused it: another app uses this '
-                              'shortcut.',
+                          message: refused,
                           child: Icon(
                             FluentIcons.warning,
                             size: 14,

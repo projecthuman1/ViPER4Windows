@@ -38,6 +38,10 @@ class BackupService extends ChangeNotifier {
   final _log = AppLogger('Backup');
   Timer? _timer;
 
+  /// Called before the files are read, so a change still waiting to be
+  /// saved (the soundboard saves shortly after a change) is in the backup.
+  void Function()? beforeCollect;
+
   String get _base => '${Platform.environment['APPDATA'] ?? ''}\\ViPER4Windows';
   Directory get backupDir => Directory('$_base\\Backups');
 
@@ -66,6 +70,11 @@ class BackupService extends ChangeNotifier {
 
   /// Collects all files into a map of relative path -> bytes.
   Map<String, Uint8List> _collect({required bool includeBigKernels}) {
+    try {
+      beforeCollect?.call();
+    } catch (e) {
+      _log.warning('save before backup: ${e.runtimeType}');
+    }
     final out = <String, Uint8List>{};
     for (final name in _rootFiles) {
       final f = File('$_base\\$name');

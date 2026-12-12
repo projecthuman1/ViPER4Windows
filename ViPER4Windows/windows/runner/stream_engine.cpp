@@ -331,7 +331,17 @@ enum class ClipMode {
 
 class ClipStore {
  public:
-  static constexpr size_t kMaxVoices = 16;  // per sink; the oldest is dropped
+  // Voices per sink. When full, a new clip pushes out the oldest voice of
+  // its own feature (same tag up to the first ':', e.g. "sb:"), never
+  // another feature's (soundboard sounds don't cut off text to speech);
+  // with none of its own to drop, the new clip is not played.
+  static constexpr size_t kMaxVoices = 16;
+
+  // The feature part of a tag: up to and with the first ':', or all of it.
+  static std::string Feature(const std::string &tag) {
+    const auto colon = tag.find(':');
+    return colon == std::string::npos ? tag : tag.substr(0, colon + 1);
+  }
 
   void Add(const std::wstring &sink, const std::string &tag, const float *pcm,
            size_t frames, float gain, ClipMode mode, bool limit) {
@@ -351,7 +361,13 @@ class ClipStore {
                      s.voices.end());
     }
     if (!v) {
-      if (s.voices.size() >= kMaxVoices) s.voices.erase(s.voices.begin());
+      if (s.voices.size() >= kMaxVoices) {
+        const std::string mine = Feature(tag);
+        auto old = std::find_if(s.voices.begin(), s.voices.end(),
+                                [&](const ClipVoice &c) { return Feature(c.tag) == mine; });
+        if (old == s.voices.end()) return;
+        s.voices.erase(old);
+      }
       s.voices.emplace_back();
       v = &s.voices.back();
       v->tag = tag;

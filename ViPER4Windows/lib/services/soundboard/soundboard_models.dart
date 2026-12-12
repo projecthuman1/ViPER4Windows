@@ -91,6 +91,17 @@ class SoundAnalysis {
   }
 }
 
+/// Effect settings from soundboard.json; the defaults when [j] isn't a map
+/// or has a value of the wrong type.
+VoiceFxSettings loadFx(Object? j) {
+  if (j is! Map) return VoiceFxSettings();
+  try {
+    return VoiceFxSettings()..load(j);
+  } on TypeError {
+    return VoiceFxSettings();
+  }
+}
+
 /// A new random sound id: "s" and 10 base-36 characters.
 String newSoundId([math.Random? random]) {
   final r = random ?? math.Random.secure();
@@ -164,15 +175,29 @@ class Sound {
     return n.clamp(lo, hi);
   }
 
-  /// The sound in [j], every value clamped; null when it has no file.
+  /// A shortcut from soundboard.json, or null unless the capture dialog
+  /// could have made it: Ctrl, Alt or Win with the key, or alone only for
+  /// F13-F24 and the numpad (a plain letter would be taken from every
+  /// app).
+  static HotkeyBinding? hotkeyFromJson(Object? j) {
+    final b = HotkeyBinding.fromJson(j);
+    if (b == null) return null;
+    const all = modAlt | modCtrl | modShift | modWin;
+    if (b.mods & ~all != 0 || b.vk <= 0 || b.vk > 0xFE) return null;
+    if (b.mods & (modAlt | modCtrl | modWin) != 0) return b;
+    return b.mods == 0 && isPlainHotkeyKey(b.vk) ? b : null;
+  }
+
+  /// The sound in [j], every value clamped; null when it has no file
+  /// entry at all. A file that isn't a plain name is never opened (nor
+  /// saved again): the entry stays, as missing, also after the next save
+  /// and load (its file is then '').
   static Sound? fromJson(Map j) {
     final file = j['file'];
-    if (file is! String || file.isEmpty) return null;
+    if (file is! String) return null;
     final id = j['id'];
     final name = j['name'];
-    final fx = VoiceFxSettings();
-    final fxJson = j['fxCustom'];
-    if (fxJson is Map) fx.load(fxJson);
+    final fx = loadFx(j['fxCustom']);
     final start = _d(j['trimStart'], 0, 0, maxTrim);
     var end = _d(j['trimEnd'], 0, 0, maxTrim);
     if (end != 0 && end <= start) end = 0;
@@ -188,7 +213,7 @@ class Sound {
       // A path or ".." is never opened: the entry stays, as missing.
       file: ok ? file : '',
       volume: _d(j['volume'], 1, 0, 2),
-      hotkey: HotkeyBinding.fromJson(j['hotkey']),
+      hotkey: hotkeyFromJson(j['hotkey']),
       fxMode: SoundFxMode.parse(j['fx']),
       fxCustom: fx,
       loop: j['loop'] == true,
@@ -233,16 +258,19 @@ class SoundboardSettings {
     return n.clamp(lo, hi);
   }
 
+  static bool _b(Object? v, bool def) => v is bool ? v : def;
+
+  /// Each value is checked on its own: a wrong one falls back to its
+  /// default instead of losing the whole file.
   void load(Map j) {
     masterVolume = _d(j['masterVolume'], masterVolume, 0, 1);
-    safeVolume = j['safeVolume'] as bool? ?? safeVolume;
-    playToMic = j['playToMic'] as bool? ?? playToMic;
-    hearIt = j['hearIt'] as bool? ?? hearIt;
+    safeVolume = _b(j['safeVolume'], safeVolume);
+    playToMic = _b(j['playToMic'], playToMic);
+    hearIt = _b(j['hearIt'], hearIt);
     hearVolume = _d(j['hearVolume'], hearVolume, 0, 1);
-    overlap = j['overlap'] as bool? ?? overlap;
+    overlap = _b(j['overlap'], overlap);
     if (j.containsKey('repress')) repress = RepressAction.parse(j['repress']);
-    final fx = j['defaultFx'];
-    if (fx is Map) defaultFx = VoiceFxSettings()..load(fx);
+    if (j['defaultFx'] is Map) defaultFx = loadFx(j['defaultFx']);
     final list = j['sounds'];
     if (list is List) {
       final ids = <String>{};
