@@ -1394,13 +1394,19 @@ double kickSubRatioDb(Float32List stereo, int sr) {
 }
 
 /// A kick's tonal top: the strongest partial from 150 Hz to 4 kHz over its
-/// first 0.3 s (the mid channel), as semitones above the tail note [kickPc]
+/// first [seconds] (the mid channel), as semitones above the tail note
+/// [kickPc]
 /// (mod 12) and its level against the kick's strongest bin from 25 Hz, dB.
-({double interval, double db}) kickTop(Float32List stereo, int sr, int kickPc) {
+({double interval, double db}) kickTop(
+  Float32List stereo,
+  int sr,
+  int kickPc, {
+  double seconds = 0.3,
+}) {
   const n = 16384;
   final re = Float64List(n), im = Float64List(n);
   final frames = stereo.length ~/ 2;
-  final len = math.min(n, (0.3 * sr).round());
+  final len = math.min(n, (seconds * sr).round());
   for (var i = 0; i < len && i < frames; i++) {
     final v = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
     re[i] = v * (0.5 - 0.5 * math.cos(2 * math.pi * i / len));
@@ -1526,6 +1532,32 @@ bool kickTopRubs(Float32List stereo, int sr, int? kickPc) {
   final r = t.interval.round() % 12;
   return t.db >= -12 && (r == 1 || r == 6 || r == 11);
 }
+
+/// Whether a kick's tonal top fits the key's chords (for the pool, see
+/// poolCandidates): no top within [kTopFitDb] of its body, over its first
+/// 0.3 s or its first 0.1 s (the attack, where a top sounds loudest), a
+/// whole step (a 2nd or 9th) above its tail, nor a major third in a minor
+/// key ([minor]) or a minor third in a major one. Of the installed slow
+/// kicks, in a minor key, 02 A# (a 9th) and 03 F# (a major third at 0 dB
+/// in the attack) do not. A kick with no note fits.
+bool kickTopFits(
+  Float32List stereo,
+  int sr,
+  int? kickPc, {
+  required bool minor,
+}) {
+  if (kickPc == null || stereo.length < 2 * (0.1 * sr).round()) return true;
+  for (final s in const [0.3, 0.1]) {
+    final t = kickTop(stereo, sr, kickPc, seconds: s);
+    if (!t.interval.isFinite || !t.db.isFinite || t.db < kTopFitDb) continue;
+    final r = t.interval.round() % 12;
+    if (r == 2 || r == (minor ? 4 : 3)) return false;
+  }
+  return true;
+}
+
+/// See [kickTopFits].
+const kTopFitDb = -6.0;
 
 /// Semitones to move a kick in [kickPc] to the song root, in -6..+5.
 int tuneSemitones(int kickPc, int songRoot) =>

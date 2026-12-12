@@ -41,8 +41,8 @@ Float32List _kick(
 
 /// A 0.8 s G1 kick at 44.1 kHz (a 49 Hz tail) with a tonal top of [f] Hz,
 /// [gDb] against the tail's start. The top dies 4 times as fast, so
-/// [kickTop] measures it about 10.5 dB below [gDb].
-Float32List _toppedKick(double f, double gDb) {
+/// [kickTop] measures it about 10.5 dB below [gDb] (with [topDecay] 12).
+Float32List _toppedKick(double f, double gDb, {double topDecay = 12}) {
   const sr = 44100;
   final n = (0.8 * sr).round();
   final x = Float32List(n * 2);
@@ -51,7 +51,7 @@ Float32List _toppedKick(double f, double gDb) {
     final t = i / sr;
     final v =
         math.exp(-3 * t) * math.sin(2 * math.pi * 49 * t) +
-        g * math.exp(-12 * t) * math.sin(2 * math.pi * f * t);
+        g * math.exp(-topDecay * t) * math.sin(2 * math.pi * f * t);
     x[2 * i] = x[2 * i + 1] = 0.5 * v;
   }
   return x;
@@ -122,6 +122,111 @@ void main() {
           expect(kickTopRubs(k, 44100, pc), isFalse, reason: '$f0 $fe $tau');
         }
       }
+    });
+  });
+
+  group('kickTopFits', () {
+    const sr = 44100;
+    test('a 9th never fits; a third only in its own mode', () {
+      // Over a G tail: A (a 9th), B (a major third), A# (a minor third).
+      for (final minor in [true, false]) {
+        expect(kickTopFits(_toppedKick(880, 6), sr, 7, minor: minor), isFalse);
+      }
+      expect(kickTopFits(_toppedKick(987.8, 6), sr, 7, minor: true), isFalse);
+      expect(kickTopFits(_toppedKick(987.8, 6), sr, 7, minor: false), isTrue);
+      expect(kickTopFits(_toppedKick(932.3, 6), sr, 7, minor: true), isTrue);
+      expect(kickTopFits(_toppedKick(932.3, 6), sr, 7, minor: false), isFalse);
+      // The fifth fits both; so does a faint 9th, or a kick with no note.
+      for (final minor in [true, false]) {
+        expect(kickTopFits(_toppedKick(587.3, 6), sr, 7, minor: minor), isTrue);
+        expect(kickTopFits(_toppedKick(880, -12), sr, 7, minor: minor), isTrue);
+        expect(
+          kickTopFits(_toppedKick(880, 6), sr, null, minor: minor),
+          isTrue,
+        );
+        expect(kickTopFits(Float32List(0), sr, 7, minor: minor), isTrue);
+      }
+    });
+
+    test('a top loud only in the attack counts', () {
+      // A 9th that dies within 50 ms: under -6 dB over 0.3 s, loud in the
+      // first 0.1 s.
+      final k = _toppedKick(880, 12, topDecay: 40);
+      expect(kickTop(k, sr, 7).db, lessThan(kTopFitDb));
+      expect(
+        kickTop(k, sr, 7, seconds: 0.1).db,
+        greaterThanOrEqualTo(kTopFitDb),
+      );
+      expect(kickTopFits(k, sr, 7, minor: true), isFalse);
+    });
+  });
+
+  group('fitting kicks first', () {
+    Future<bool> Function(String) inSet(Set<String> s) =>
+        (k) async => s.contains(k);
+    test('poolCandidates sorts the fitting ones first, drops none', () async {
+      final near = 'abcdef'.split('');
+      expect(
+        await poolCandidates(
+          near,
+          inSet({'b'}),
+          poolSize: 3,
+          fits: inSet({'c', 'e', 'f'}),
+        ),
+        ['c', 'e', 'f', 'a', 'd'],
+      );
+      // No fitting kick: the order as before.
+      expect(
+        await poolCandidates(near, inSet({}), poolSize: 3, fits: inSet({})),
+        near,
+      );
+    });
+
+    test('cleanKicksFirst tops fitting ones up from the wider kicks', () async {
+      // The Latin pool on Claim it (Am): near 02 A#, 04 G, 03 F# (clean),
+      // 12 G# (gritty); wider 10 F (clean, fits), 06 F (rubs).
+      Future<bool> gritty(String k) async => k == '12';
+      final got = await cleanKicksFirst(
+        ['02', '04', '12', '03'],
+        gritty,
+        poolSize: 3,
+        wider: ['06', '10'],
+        rubs: inSet({'06'}),
+        fits: inSet({'04', '10', '12'}),
+      );
+      expect(got, ['04', '10', '02', '03']);
+      // Without fits: as before (the near clean ones fill the pool).
+      expect(
+        await cleanKicksFirst(
+          ['02', '04', '12', '03'],
+          gritty,
+          poolSize: 3,
+          wider: ['06', '10'],
+          rubs: inSet({'06'}),
+        ),
+        ['02', '04', '03'],
+      );
+      // Too few clean ones, fitting or not: the wider misfits, then the
+      // gritty ones.
+      expect(
+        await cleanKicksFirst(
+          ['g1', 'c1'],
+          (k) async => k.startsWith('g'),
+          poolSize: 3,
+          wider: ['c9'],
+          fits: inSet({}),
+        ),
+        ['c1', 'c9'],
+      );
+      expect(
+        await cleanKicksFirst(
+          ['g1', 'c1'],
+          (k) async => k.startsWith('g'),
+          poolSize: 3,
+          fits: inSet({'c1'}),
+        ),
+        ['c1', 'g1'],
+      );
     });
   });
 

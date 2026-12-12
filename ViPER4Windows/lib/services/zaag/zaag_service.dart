@@ -726,12 +726,15 @@ List<int> balancedPool(
 /// than [poolSize] are clean, topped up with the rubbing ones in order (a
 /// single chosen kick, or a folder of only such kicks, still works).
 /// [rubs] is asked in order, only until [max] clean ones are found, so no
-/// more kicks are decoded than that takes.
+/// more kicks are decoded than that takes. With [fits] (see [kickTopFits];
+/// when the kicks follow the chords), the ones whose top fits the key come
+/// first, each group in order; none is left out.
 Future<List<T>> poolCandidates<T>(
   List<T> near,
   Future<bool> Function(T) rubs, {
   required int poolSize,
   int max = 6,
+  Future<bool> Function(T)? fits,
 }) async {
   final clean = <T>[], rubbing = <T>[];
   for (final k in near) {
@@ -741,7 +744,21 @@ Future<List<T>> poolCandidates<T>(
   if (clean.length < poolSize) {
     clean.addAll(rubbing.take(poolSize - clean.length));
   }
-  return clean;
+  if (fits == null) return clean;
+  final (yes, no) = await _splitFitting(clean, fits);
+  return [...yes, ...no];
+}
+
+/// [kicks] split into the ones [fits] and the others, each in order.
+Future<(List<T>, List<T>)> _splitFitting<T>(
+  List<T> kicks,
+  Future<bool> Function(T) fits,
+) async {
+  final yes = <T>[], no = <T>[];
+  for (final k in kicks) {
+    (await fits(k) ? yes : no).add(k);
+  }
+  return (yes, no);
 }
 
 /// The kicks a pool is picked from when its kicks should not be gritty
@@ -750,24 +767,44 @@ Future<List<T>> poolCandidates<T>(
 /// further from the song's key, nearest first, whose top does not rub,
 /// [rubs]). Two clean kicks (one for a one-kick pool) are enough; with
 /// fewer, the gritty ones of [near] follow in order (a song whose key only
-/// suits gritty kicks still gets a pool).
+/// suits gritty kicks still gets a pool). With [fits] (see [kickTopFits]),
+/// the clean ones whose top fits the key come first and are topped up from
+/// [wider] with fitting ones; the clean ones that do not fit follow (none
+/// is left out, see [poolCandidates]).
 Future<List<T>> cleanKicksFirst<T>(
   List<T> near,
   Future<bool> Function(T) gritty, {
   required int poolSize,
   List<T> wider = const [],
   Future<bool> Function(T)? rubs,
+  Future<bool> Function(T)? fits,
 }) async {
   final want = math.max(1, poolSize);
   final clean = <T>[], rest = <T>[];
   for (final k in near) {
     (await gritty(k) ? rest : clean).add(k);
   }
-  for (final k in wider) {
-    if (clean.length >= want) break;
-    if (!await gritty(k) && !(await rubs?.call(k) ?? false)) clean.add(k);
+  Future<bool> ok(T k) async =>
+      !await gritty(k) && !(await rubs?.call(k) ?? false);
+  if (fits == null) {
+    for (final k in wider) {
+      if (clean.length >= want) break;
+      if (await ok(k)) clean.add(k);
+    }
+    return clean.length >= math.min(2, want) ? clean : [...clean, ...rest];
   }
-  return clean.length >= math.min(2, want) ? clean : [...clean, ...rest];
+  final (yes, no) = await _splitFitting(clean, fits);
+  for (final k in wider) {
+    if (yes.length >= want) break;
+    if (await ok(k) && await fits(k)) yes.add(k);
+  }
+  // Too few, fitting or not: the wider clean ones that do not fit too.
+  for (final k in wider) {
+    if (yes.length + no.length >= want) break;
+    if (!yes.contains(k) && !no.contains(k) && await ok(k)) no.add(k);
+  }
+  final out = [...yes, ...no];
+  return out.length >= math.min(2, want) ? out : [...out, ...rest];
 }
 
 /// The whole job. [kicks] holds one kick, or several for "Auto" (the one
@@ -909,6 +946,23 @@ Future<ZaagResult> runZaagify({
     ])
       if (s.kickSub) s.kickKind,
   };
+  // A kind of kick that follows the chords puts the kicks whose tonal top
+  // fits the key first (see [kickTopFits]).
+  final chordKinds = {
+    for (final s in [
+      o,
+      ...mix,
+      for (final name in editStyleNames(ed)) ?styleLib[name],
+    ])
+      if (s.followChords) s.kickKind,
+  };
+  final fitCache = <ZaagKick, bool>{};
+  Future<bool> fits((ZaagKick, int?) k) async => fitCache[k.$1] ??= kickTopFits(
+    await raw(k.$1),
+    zaagSampleRate,
+    k.$2,
+    minor: a0.key.minor,
+  );
   Future<List<(ZaagKick, int?)>> pick(KickKind kind) async {
     // No kicks of that kind: the nearest kind that has some, else any.
     var from = <(ZaagKick, int?)>[];
@@ -943,6 +997,7 @@ Future<ZaagResult> runZaagify({
         poolSize: poolSize,
         wider: wider,
         rubs: (k) async => kickTopRubs(await raw(k.$1), zaagSampleRate, k.$2),
+        fits: chordKinds.contains(kind) ? fits : null,
       );
     }
     // A kick whose tonal top rubs against its own note clashes with every
@@ -950,6 +1005,7 @@ Future<ZaagResult> runZaagify({
     final candidates = await poolCandidates(
       near,
       (k) async => kickTopRubs(await raw(k.$1), zaagSampleRate, k.$2),
+      fits: chordKinds.contains(kind) ? fits : null,
       poolSize: poolSize,
     );
     final ratios = [
