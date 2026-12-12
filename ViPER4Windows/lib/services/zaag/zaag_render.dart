@@ -4858,15 +4858,23 @@ ZaagPlan planKicks(
         }
       }
       // How the drop starts: the editor's or the script's pick, else the
-      // planner's own (a muted-bass start on a first drop that fits it).
+      // planner's own (a muted-bass start on a first drop that fits it;
+      // never on a bright style, see [brightStyle], unless the editor or
+      // the option asks for it: the script hands that over as auto).
       final fits = fakeDropRule(
         mainO.kickKind,
         o,
         sec.end - sec.start,
         a.beatSec,
       );
+      final askedMuted =
+          scriptParts[si].edit.open == DropOpen.mutedBass ||
+          mainO.opener == DropOpen.mutedBass;
       openK = switch (ps.open) {
-        DropOpen.auto => si == 0 && fits ? DropOpen.mutedBass : DropOpen.full,
+        DropOpen.auto =>
+          si == 0 && fits && (askedMuted || !brightStyle(mainO))
+              ? DropOpen.mutedBass
+              : DropOpen.full,
         DropOpen.mutedBass =>
           partBars >= 16 ? DropOpen.mutedBass : DropOpen.full,
         DropOpen.halfTime =>

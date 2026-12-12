@@ -9,6 +9,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 import 'zaag_golden_test.dart' show goldenSongs, goldenPlan;
@@ -444,6 +445,55 @@ void main() {
       c.autoComplete();
       expect(c.plan.blockOn, moved);
       c.dispose();
+    });
+  });
+
+  group('bright styles never open with the bass muted', () {
+    // Their first drop comes in full (the brightStyle rule), on the
+    // planner's own path too: take 0, and any take with Randomize off.
+    final bright = [
+      for (final p in zaagPresets)
+        if (brightStyle(preset(p.name))) p.name,
+    ];
+
+    test('on every song and take, unless asked for', () {
+      expect(bright, isNotEmpty);
+      for (final name in bright) {
+        for (final s in goldenSongs.entries) {
+          for (var take = 0; take <= 3; take++) {
+            final o = preset(name);
+            final plan = planFor(s.value, o, take: take);
+            if (plan.kickSections.isEmpty) continue;
+            final first = plan.kickSections.first.start;
+            for (final op in plan.openers) {
+              if ((op.start - first).abs() > 1e-6) continue;
+              expect(
+                op.kind,
+                isNot(DropOpen.mutedBass),
+                reason: '$name on ${s.key}, take $take',
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('other styles keep their muted start, and the option still '
+        'gives one', () {
+      // The rule is about bright styles only: a plain style's first drop
+      // that fits still starts with the bass muted.
+      var plain = 0, asked = 0;
+      for (final s in goldenSongs.entries) {
+        final p = planFor(s.value, preset('Uptempo'));
+        if (p.openers.any((op) => op.kind == DropOpen.mutedBass)) plain++;
+        for (final name in bright) {
+          final o = preset(name)..opener = DropOpen.mutedBass;
+          final q = planFor(s.value, o);
+          if (q.openers.any((op) => op.kind == DropOpen.mutedBass)) asked++;
+        }
+      }
+      expect(plain, greaterThan(0));
+      expect(asked, greaterThan(0));
     });
   });
 }
