@@ -28,18 +28,25 @@
 //
 // The two are separate stretches, and their splices fall in different
 // places: near the split they hold no fixed phase (A itself is a few cents
-// off there). The split is a power-complementary pair, flat on noise and on
-// music; a lone steady tone right at the split beats slowly between the
-// two (a sweep through 80-160 Hz reads up to a few dB off at moments).
-// That's the price of a sub bass in tune.
+// off there: about 9 cents at 78 Hz at 0.9375, so a steady tone there
+// beats once every 2-3 s). The split is a steep power-complementary pair,
+// flat on noise and on music, at 150 Hz where A is nearly in tune; B is
+// moved onto A's phase there block by block ([_residualLag]), and the
+// handover from B to A before a hit keeps its level ([_handoverGain]). A
+// lone steady tone right at the split still beats a little between the
+// two (a 120 Hz tone within about 4 dB; with a 5th-order split at 120 Hz
+// it dipped by up to 34 dB). That's the price of a sub bass in tune.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 /// Where the two stretches meet, Hz. Plain atempo is near the note from
-/// about 65 Hz up; below the split its leak falls 30 dB per octave (35 dB
-/// down at 53 Hz).
-const kStretchSplitHz = 120.0;
+/// about 65 Hz up, but still a few cents off under 100 Hz: B (in tune)
+/// plays the bass up to here, and A's leak below falls 42 dB per octave.
+/// (Lower, at 78 Hz, the kick bodies of the song's own drums came from B
+/// and landed up to 60 ms off their clicks at 1.25; a steady tone at the
+/// split beat down to -30 dB.)
+const kStretchSplitHz = 150.0;
 
 /// The low stretch runs (and is decoded) at this rate.
 const kLowStretchRate = 11025;
@@ -205,7 +212,8 @@ const _toneLoHz = 28.0, _toneHiHz = 125.0;
 
 /// The splices line up on the low end up to here, Hz: where plain atempo
 /// plays the notes off (under about 60 Hz). Another partial in the band (a
-/// fifth above the sub, a pad) would pull them away from the sub's phase.
+/// fifth above the sub, a pad) would pull them away from the sub's phase
+/// (at 90 Hz a moving bass line under a 70 Hz tone came out 8 cents off).
 const _alignHiHz = 60.0;
 
 /// The periods a note may have, s (128 Hz down to 22 Hz): everything B
@@ -437,17 +445,22 @@ class _Section {
   }
 }
 
-/// A 5th-order Butterworth low- or high-pass at [f]. The two halves of an
-/// odd-order Butterworth pair add up in power (|L|^2 + |H|^2 = 1), which
-/// keeps the sum flat where A and B hold no fixed phase (an in-phase
-/// Linkwitz-Riley pair dips 3 dB there), and in amplitude to an all-pass
-/// ([_Section.allPass] at q 0.618: the factors of 1 + s^5 and of the
-/// Butterworth polynomial that don't cancel) where they do.
-List<_Section> _butter5(bool low, double f, int sr) => [
+/// A 7th-order Butterworth low- or high-pass at [f] (42 dB per octave: A
+/// and B are within 10 dB of each other only over 127-177 Hz at a 150 Hz
+/// split). The two halves of an odd-order Butterworth pair add up in
+/// power (|L|^2 + |H|^2 = 1), which keeps the sum flat where A and B hold
+/// no fixed phase (an in-phase Linkwitz-Riley pair dips 3 dB there), and
+/// in amplitude to an all-pass ([_butter7Undo]) where they do.
+List<_Section> _butter7(bool low, double f, int sr) => [
   _Section.first(low, f, sr),
-  for (final q in const [0.6180339887, 1.6180339887])
+  for (final q in const [0.5549581321, 0.8019377358, 2.2469796037])
     _Section.second(low, f, q, sr),
 ];
+
+/// The all-pass a [_butter7] pair adds up to, as [_Section.allPass] q's:
+/// the factors of 1 + s^7 and of the Butterworth polynomial that don't
+/// cancel ((s + 1) and s^2 + 1.247 s + 1 do).
+const _butter7Undo = [0.5549581321, 2.2469796037];
 
 /// Mono of interleaved stereo [s] (at [sr]), band-passed to 100-250 Hz
 /// (the band both stretches carry, and on its notes in both: under about
@@ -550,12 +563,13 @@ const kAtempoLead = 0.0196;
 /// The song stretched, its sub bass in tune: [a] (the plain stretch, see
 /// the top of this file, interleaved stereo at [sr]) above
 /// [kStretchSplitHz], [b] (the low stretch, interleaved stereo at [srB],
-/// lined up with A by [lag], else by [stretchAlign]; where [tone] (B's,
-/// see [lowStretch]) holds no note, A's own low end) below it. The split's
-/// all-pass is then undone by running it backwards over the sum (forward
-/// and back, its phase cancels): the bass keeps its timing (no crossover
-/// delay; it still sits on its beats) and the top is as it was. Written
-/// into [a], which is returned.
+/// lined up with A by [lag], else by [stretchAlign], and then block by
+/// block by [_residualLag]; where [tone] (B's, see [lowStretch]) holds no
+/// note, A's own low end, handed over at [_handoverGain]) below it. The
+/// split's all-pass is then undone by running it backwards over the sum
+/// (forward and back, its phase cancels): the bass keeps its timing (no
+/// crossover delay; it still sits on its beats) and the top is as it was.
+/// Written into [a], which is returned.
 Float32List joinStretch(
   Float32List a,
   int sr,
@@ -566,16 +580,39 @@ Float32List joinStretch(
 }) {
   final n = a.length ~/ 2, nb = b.length ~/ 2;
   lag ??= stretchAlign(a, sr, b, srB).lag;
-  final lo = [for (var c = 0; c < 2; c++) _butter5(true, kStretchSplitHz, sr)];
-  final hi = [for (var c = 0; c < 2; c++) _butter5(false, kStretchSplitHz, sr)];
+  final drift = _residualLag(a, sr, b, srB, lag);
+  final blk = _residualBlockSec * sr;
+  List<_Section> lowPass() => _butter7(true, kStretchSplitHz, sr);
+  final loA = [for (var c = 0; c < 2; c++) lowPass()];
+  final loB = [for (var c = 0; c < 2; c++) lowPass()];
+  final hi = [for (var c = 0; c < 2; c++) _butter7(false, kStretchSplitHz, sr)];
+  // How alike the two low ends are (see [_handoverGain]): powers and
+  // cross term, smoothed over [_handoverRhoSec].
+  final k = 1 - math.exp(-1 / (_handoverRhoSec * sr));
+  final pa = [0.0, 0.0], pb = [0.0, 0.0], pab = [0.0, 0.0];
   for (var i = 0; i < n; i++) {
-    // B at i / sr - lag (Catmull-Rom; B holds nothing over 250 Hz).
-    final pos = (i / sr - lag) * srB;
-    final k = pos.floor();
-    final f = pos - k;
+    // B at i / sr - lag - its drift (Catmull-Rom; B holds nothing over
+    // 250 Hz).
+    var d = 0.0;
+    if (drift.isNotEmpty) {
+      final u = i / blk - 0.5;
+      final k0 = u.floor().clamp(0, drift.length - 1);
+      final k1 = math.min(k0 + 1, drift.length - 1);
+      d = drift[k0] + (drift[k1] - drift[k0]) * (u - k0).clamp(0.0, 1.0);
+    }
+    final pos = (i / sr - lag - d) * srB;
+    final j = pos.floor();
+    final f = pos - j;
+    final w = tone == null
+        ? 1.0
+        : j < 0
+        ? 0.0
+        : j + 1 < tone.length
+        ? tone[j] + (tone[j + 1] - tone[j]) * f
+        : 0.0;
     for (var c = 0; c < 2; c++) {
-      double at(int j) => j < 0 || j >= nb ? 0.0 : b[2 * j + c];
-      final y0 = at(k - 1), y1 = at(k), y2 = at(k + 1), y3 = at(k + 2);
+      double at(int m) => m < 0 || m >= nb ? 0.0 : b[2 * m + c];
+      final y0 = at(j - 1), y1 = at(j), y2 = at(j + 1), y3 = at(j + 2);
       var vb =
           y1 +
           0.5 *
@@ -589,28 +626,140 @@ Float32List joinStretch(
                           y3 +
                           f * (3 * (y1 - y2) + y3 - y0)));
       var va = a[2 * i + c].toDouble();
-      if (tone != null) {
-        final w = k < 0
-            ? 0.0
-            : k + 1 < tone.length
-            ? tone[k] + (tone[k + 1] - tone[k]) * f
-            : 0.0;
-        vb = w * vb + (1 - w) * va;
-      }
-      for (final s in lo[c]) {
+      var la = va;
+      for (final s in loB[c]) {
         vb = s.run(vb);
+      }
+      for (final s in loA[c]) {
+        la = s.run(la);
       }
       for (final s in hi[c]) {
         va = s.run(va);
       }
-      a[2 * i + c] = va + vb;
+      pa[c] += k * (la * la - pa[c]);
+      pb[c] += k * (vb * vb - pb[c]);
+      pab[c] += k * (la * vb - pab[c]);
+      final low = w >= 1
+          ? vb
+          : w <= 0
+          ? la
+          : _handoverGain(w, pa[c], pb[c], pab[c]) * (w * vb + (1 - w) * la);
+      a[2 * i + c] = va + low;
     }
   }
   for (var c = 0; c < 2; c++) {
-    final ap = _Section.allPass(kStretchSplitHz, 0.6180339887, sr);
-    for (var i = n - 1; i >= 0; i--) {
-      a[2 * i + c] = ap.run(a[2 * i + c]);
+    for (final q in _butter7Undo) {
+      final ap = _Section.allPass(kStretchSplitHz, q, sr);
+      for (var i = n - 1; i >= 0; i--) {
+        a[2 * i + c] = ap.run(a[2 * i + c]);
+      }
     }
   }
   return a;
+}
+
+/// The window (s) [joinStretch] reads how alike A's and B's low ends are
+/// over, for [_handoverGain].
+const _handoverRhoSec = 0.02;
+
+/// The gain of a handover between B's low end and A's ([w]: B's share)
+/// that keeps its level: two low ends that are not in phase add up in
+/// power, not in amplitude, and a plain crossfade dipped 3 dB (more where
+/// they were out of phase) at its middle, right before a hit. [pa], [pb]:
+/// their powers, [pab]: their cross term (over [_handoverRhoSec]); the
+/// gain takes the crossfade's power to w pB + (1 - w) pA, counting their
+/// likeness (correlation) as -0.6 at the least (fully out of phase, no
+/// gain makes up for it), and stays within 1-2.
+double _handoverGain(double w, double pa, double pb, double pab) {
+  final want = w * pb + (1 - w) * pa;
+  final rho = pa > 0 && pb > 0
+      ? (pab / math.sqrt(pa * pb)).clamp(-0.6, 1.0)
+      : 0.0;
+  final got =
+      w * w * pb +
+      (1 - w) * (1 - w) * pa +
+      2 * w * (1 - w) * rho * math.sqrt(pa * pb);
+  if (got <= 1e-20 || want <= 0) return 1;
+  return math.sqrt(want / got).clamp(1.0, 2.0);
+}
+
+/// The hop (s) of the blocks [joinStretch] reads B's residual lag in (see
+/// [_residualLag]); each block reads twice that around its centre.
+const _residualBlockSec = 1.0;
+
+/// How far B lags A (s; a(t) ~ b(t - lag - d)) beyond [lag], every
+/// [_residualBlockSec] of A (block k centred at (k + 0.5) of them, read
+/// over two), on their 60-160 Hz band: within +-6 ms. The two stretches
+/// splice in different places, so near [kStretchSplitHz], where both
+/// play, their phases drift apart and back over seconds, and a steady
+/// note there beat down to silence; B moved onto A's phase there adds up
+/// with it. Blocks that correlate by less than 0.6 (no shared note, or a
+/// sub that A plays off) follow the nearest ones that did (in between, a
+/// straight line), or with none: 0.
+Float64List _residualLag(
+  Float32List a,
+  int sr,
+  Float32List b,
+  int srB,
+  double lag,
+) {
+  if (sr % _alignRate != 0 || srB % _alignRate != 0) return Float64List(0);
+  final xa = _bandMono(a, sr, sr ~/ _alignRate, lo: 60, hi: 160);
+  final xb = _bandMono(b, srB, srB ~/ _alignRate, lo: 60, hi: 160);
+  const blk = _alignRate * _residualBlockSec ~/ 1;
+  const maxL = _alignRate * 6 ~/ 1000;
+  final shift = lag * _alignRate;
+  final blocks = (xa.length / blk).ceil();
+  final got = List<double?>.filled(blocks, null);
+  for (var k = 0; k < blocks; k++) {
+    final s = ((k + 0.5) * blk - blk).round();
+    double corr(int l) {
+      var c = 0.0, ea = 0.0, eb = 0.0;
+      for (var i = math.max(0, s); i < math.min(xa.length, s + 2 * blk); i++) {
+        // B at i - shift - l (to the sample: the residual is the fine part).
+        final j = i - shift.round() - l;
+        final vb = j >= 0 && j < xb.length ? xb[j] : 0.0;
+        c += xa[i] * vb;
+        ea += xa[i] * xa[i];
+        eb += vb * vb;
+      }
+      return ea > 1e-9 && eb > 1e-9 ? c / math.sqrt(ea * eb) : 0;
+    }
+
+    final rs = [for (var l = -maxL - 1; l <= maxL + 1; l++) corr(l)];
+    var best = 1;
+    for (var i = 1; i < rs.length - 1; i++) {
+      if (rs[i] > rs[best]) best = i;
+    }
+    if (rs[best] < 0.6) continue;
+    final den = rs[best - 1] - 2 * rs[best] + rs[best + 1];
+    final off = den < 0
+        ? (0.5 * (rs[best - 1] - rs[best + 1]) / den).clamp(-0.5, 0.5)
+        : 0.0;
+    got[k] = (best - maxL - 1 + off + shift.round() - shift) / _alignRate;
+  }
+  final known = [
+    for (var k = 0; k < blocks; k++)
+      if (got[k] != null) k,
+  ];
+  final out = Float64List(known.isEmpty ? 0 : blocks);
+  for (var k = 0; k < out.length; k++) {
+    if (got[k] != null) {
+      out[k] = got[k]!;
+      continue;
+    }
+    var j = 0;
+    while (j < known.length && known[j] < k) {
+      j++;
+    }
+    if (j == 0) {
+      out[k] = got[known.first]!;
+    } else if (j == known.length) {
+      out[k] = got[known.last]!;
+    } else {
+      final k0 = known[j - 1], k1 = known[j];
+      out[k] = got[k0]! + (got[k1]! - got[k0]!) * (k - k0) / (k1 - k0);
+    }
+  }
+  return out;
 }

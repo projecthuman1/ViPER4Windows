@@ -380,6 +380,36 @@ void main() {
       }
       expect(10 * math.log(e / eIn) / math.ln10, lessThan(-30));
     });
+
+    test('a handover between two low ends not in phase keeps the level', () {
+      // A and B hold the same 50 Hz note a quarter cycle apart (no
+      // correlation); B's tone falls from 1 to 0 over the middle second.
+      const n = _sr * 4, nb = n ~/ 4, srB = _sr ~/ 4;
+      final a = Float32List(2 * n), b = Float32List(2 * nb);
+      for (var i = 0; i < n; i++) {
+        a[2 * i] = a[2 * i + 1] = 0.5 * math.sin(2 * math.pi * 50 * i / _sr);
+      }
+      for (var i = 0; i < nb; i++) {
+        b[2 * i] = b[2 * i + 1] = 0.5 * math.cos(2 * math.pi * 50 * i / srB);
+      }
+      final tone = Float32List(nb);
+      for (var i = 0; i < nb; i++) {
+        tone[i] = (2.5 - i / srB).clamp(0.0, 1.0);
+      }
+      final out = joinStretch(a, _sr, b, srB, lag: 0, tone: tone);
+      // 20 ms RMS through the handover, against the note's own.
+      double rmsDb(int from) {
+        var s = 0.0;
+        for (var i = from; i < from + _sr ~/ 50; i++) {
+          s += out[2 * i] * out[2 * i];
+        }
+        return 10 * math.log(s / (_sr ~/ 50) / 0.125) / math.ln10;
+      }
+
+      for (var t = 1.2; t < 2.8; t += 0.02) {
+        expect(rmsDb((t * _sr).round()).abs(), lessThan(1), reason: '$t s');
+      }
+    });
   });
 
   group('through ffmpeg', () {
