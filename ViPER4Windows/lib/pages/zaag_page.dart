@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -24,9 +25,13 @@ class ZaagPage extends StatefulWidget {
 /// Structure off (the take then has no script: the options do nothing),
 /// no build kind without builds and no stops without pauses or where every
 /// part plays the Latin chops ([latinChopsOnly], with the styles [mix]
-/// mixes in). Drop and break lengths are said as they come out (Tight's
-/// Auto is short), once.
-List<String> arrangementSummary(ZaagOptions o, [List<String> mix = const []]) {
+/// mixes in and the editor's [edited] parts). Drop and break lengths are
+/// said as they come out (Tight's Auto is short), once.
+List<String> arrangementSummary(
+  ZaagOptions o, [
+  List<String> mix = const [],
+  Iterable<BlockEdit> edited = const [],
+]) {
   if (o.structure == Structure.off) return const [];
   final tight = o.structure == Structure.tight;
   String? size(bool short, bool long) => short
@@ -42,7 +47,7 @@ List<String> arrangementSummary(ZaagOptions o, [List<String> mix = const []]) {
     o.breakLen == BreakLength.short || tight && o.breakLen == BreakLength.auto,
     o.breakLen == BreakLength.long,
   );
-  final stops = o.pauses != Pauses.off && !latinChopsOnly(o, mix);
+  final stops = o.pauses != Pauses.off && !latinChopsOnly(o, mix, edited);
   return [
     if (o.randomize == Randomize.some) 'a new structure each take',
     if (o.randomize == Randomize.lots) 'bold new structures each take',
@@ -81,20 +86,35 @@ List<String> arrangementSummary(ZaagOptions o, [List<String> mix = const []]) {
   ];
 }
 
-/// Whether every kick part plays the Latin chops program: the main style
-/// and each style [mix] mixes in (Switch-up off: its own parts play
-/// fills). Those parts chop every 4th bar themselves and take no stops, so
-/// Stops and chops has nothing to change.
-bool latinChopsOnly(ZaagOptions o, [List<String> mix = const []]) =>
-    o.fills == Fills.phrase &&
-    !o.switchUp &&
-    mix.every((n) {
-      final p = presetNamed(n);
-      if (p == null) return true;
-      final x = ZaagOptions();
-      p.apply(x);
-      return x.fills == Fills.phrase;
-    });
+/// Whether every kick part plays the Latin chops program: the main style,
+/// each style [mix] mixes in (Switch-up off: its own parts play fills) and
+/// each part the editor gives other fills or another style ([edited]: the
+/// editor's blocks; a style it can't tell counts as one with stops).
+/// Those parts chop every 4th bar themselves and take no stops, so Stops
+/// and chops has nothing to change.
+bool latinChopsOnly(
+  ZaagOptions o, [
+  List<String> mix = const [],
+  Iterable<BlockEdit> edited = const [],
+]) {
+  bool phrase(String name, {required bool unknown}) {
+    if (name == o.style) return o.fills == Fills.phrase;
+    final p = presetNamed(name);
+    if (p == null) return unknown;
+    final x = ZaagOptions();
+    p.apply(x);
+    return x.fills == Fills.phrase;
+  }
+
+  return o.fills == Fills.phrase &&
+      !o.switchUp &&
+      mix.every((n) => phrase(n, unknown: true)) &&
+      edited.every(
+        (b) => b.fills != null
+            ? b.fills == Fills.phrase
+            : b.style == null || phrase(b.style!, unknown: false),
+      );
+}
 
 const _songExtensions = [
   'mp3',
@@ -119,6 +139,10 @@ const _songExtensions = [
 class _ZaagPageState extends State<ZaagPage> {
   final _z = ZaagService.instance;
   final _editorKey = GlobalKey();
+
+  /// The editor's changed blocks (a remake plays the settings with them).
+  Iterable<BlockEdit> get _editedParts =>
+      _z.edits?.parts.values ?? const <BlockEdit>[];
   bool _wasBusy = false;
 
   @override
@@ -1021,7 +1045,9 @@ class _ZaagPageState extends State<ZaagPage> {
         o.stopAmount,
         StopAmount.values,
         (s) => s == StopAmount.auto ? auto : s.label,
-        off || o.pauses == Pauses.off || latinChopsOnly(o, _z.styleMix)
+        off ||
+                o.pauses == Pauses.off ||
+                latinChopsOnly(o, _z.styleMix, _editedParts)
             ? null
             : (v) => _z.update((o) => o.stopAmount = v),
       ),
@@ -1054,7 +1080,7 @@ class _ZaagPageState extends State<ZaagPage> {
         o.structure == Structure.tight
             ? 'quiet intro'
             : 'quiet intro and breaks',
-      ...arrangementSummary(o, _z.styleMix),
+      ...arrangementSummary(o, _z.styleMix, _editedParts),
       if (o.switchUp) 'a new kick style each drop',
       if (o.pauses != Pauses.off)
         switch (o.pauses) {

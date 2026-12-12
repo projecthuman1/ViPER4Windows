@@ -198,6 +198,20 @@ void main() {
     z.update((o) => o.switchUp = false);
     await t.pump();
     expect(combo<StopAmount>().onChanged, isNull);
+    // A drop the editor gives other fills takes the stops: on again.
+    final editsBefore = z.edits;
+    z.setEdits(
+      const ZaagEdits(
+        input: 'song.mp3',
+        blocks: 8,
+        parts: {2: BlockEdit(fills: Fills.some)},
+      ),
+    );
+    await t.pump();
+    expect(combo<StopAmount>().onChanged, isNotNull);
+    z.setEdits(editsBefore);
+    await t.pump();
+    expect(combo<StopAmount>().onChanged, isNull);
     z.update((o) => o.fills = Fills.some);
     await t.pump();
     expect(combo<StopAmount>().onChanged, isNotNull);
@@ -331,6 +345,24 @@ void main() {
       expect(arrangementSummary(latin, ['Latin zaag']), isNot(contains(words)));
       expect(latinChopsOnly(latin, ['Uptempo']), isFalse);
       expect(arrangementSummary(latin, ['Uptempo']), contains(words));
+      // A drop the editor gives other fills or a style with fills takes
+      // them too (the setting plays there); Latin chops or the main style
+      // there don't.
+      for (final (b, only) in [
+        (const BlockEdit(fills: Fills.some), false),
+        (const BlockEdit(style: 'Uptempo'), false),
+        (const BlockEdit(style: 'No such style'), false),
+        (const BlockEdit(fills: Fills.phrase), true),
+        (const BlockEdit(style: 'Latin zaag'), true),
+        (const BlockEdit(style: 'Uptempo', fills: Fills.phrase), true),
+        (const BlockEdit(kicks: true), true),
+      ]) {
+        expect(latinChopsOnly(latin, const [], [b]), only, reason: '$b');
+        expect(
+          arrangementSummary(latin, const [], [b]),
+          only ? isNot(contains(words)) : contains(words),
+        );
+      }
       latin.switchUp = true;
       expect(arrangementSummary(latin), contains(words));
     }
