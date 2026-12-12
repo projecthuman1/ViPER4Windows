@@ -76,6 +76,26 @@ double _peakHz(Float32List x, double hz) {
   return (k + 0.5 * (a - c) / (a - 2 * b + c)) * _sr / n;
 }
 
+/// The peak frequency of [x] from sample [s] to [e] near [hz] (+-8 %): a
+/// Hann window over them, zero-padded to 2^17, the peak refined on the log
+/// spectrum.
+double _peakIn(Float32List x, int s, int e, double hz) {
+  const n = 1 << 17;
+  final re = Float64List(n), im = Float64List(n);
+  for (var i = 0; i < e - s; i++) {
+    re[i] = x[s + i] * (0.5 - 0.5 * math.cos(2 * math.pi * i / (e - s)));
+  }
+  _fft(re, im);
+  double m(int i) => math.log(re[i] * re[i] + im[i] * im[i] + 1e-30);
+  final lo = (hz * 0.92 * n / _sr).floor(), hi = (hz * 1.08 * n / _sr).ceil();
+  var k = lo;
+  for (var i = lo; i <= hi; i++) {
+    if (m(i) > m(k)) k = i;
+  }
+  final a = m(k - 1), b = m(k), c = m(k + 1);
+  return (k + 0.5 * (a - c) / (a - 2 * b + c)) * _sr / n;
+}
+
 double _cents(double a, double b) => 1200 * math.log(a / b) / math.ln2;
 
 /// [x]'s left channel (interleaved stereo at [sr]) through one-pole
@@ -381,6 +401,52 @@ void main() {
           expect(c2.abs(), lessThan(5), reason: '392 Hz: $c2 c');
         }, skip: haveFfmpeg ? false : 'no ffmpeg');
       }
+    }
+
+    // A moving bass line, a note every quarter bar (46.2, 49.0, 36.7 and
+    // 32.7 Hz, each with its 2nd-4th harmonics), a 70 Hz tone 6 dB under it
+    // and pink noise 20 dB under: each note within 5 cents (the mean over
+    // its 12 or so times, each read on the middle 60 % of the note). The
+    // 70 Hz tone and the note's own partials used to hide the sub's period
+    // from the low stretch's tone test, and the line fell back to plain
+    // atempo's low end (here 25-110 cents off).
+    for (final r in [0.9375, 1.07]) {
+      test('a moving bass line at $r: on its notes', () async {
+        const notes = [46.2, 49.0, 36.7, 32.7], q = 1.875 / 4;
+        const f =
+            'if(eq(mod(floor(t/$q),4),0),46.2,if(eq(mod(floor(t/$q),4),1),'
+            '49.0,if(eq(mod(floor(t/$q),4),2),36.7,32.7)))';
+        final bass = [
+          for (var h = 1; h <= 4; h++)
+            '${[1, 0.5, 0.33, 0.25][h - 1]}*sin(${2 * h}*PI*$f*t)',
+        ].join('+');
+        final src = await source(
+          'line_$r',
+          "aevalsrc='0.4*($bass)+0.2*sin(2*PI*70*t)':s=$_sr:d=24[a];"
+              'anoisesrc=color=pink:seed=3:sample_rate=$_sr:amplitude=0.04:'
+              'duration=24[n];[a][n]amix=inputs=2:normalize=0',
+          24,
+        );
+        final y = _mono(await decodeSong(_ffmpeg, src, speed: r));
+        final cents = [for (final _ in notes) <double>[]];
+        for (var i = 2; (i + 1) * q / r < y.length / _sr - 0.5; i++) {
+          final s = ((i + 0.2) * q / r * _sr).round();
+          final e = ((i + 0.8) * q / r * _sr).round();
+          final hz = notes[i % 4];
+          cents[i % 4].add(_cents(_peakIn(y, s, e, hz), hz));
+        }
+        for (var k = 0; k < notes.length; k++) {
+          expect(cents[k].length, greaterThan(9));
+          final mean = cents[k].reduce((a, b) => a + b) / cents[k].length;
+          expect(
+            mean.abs(),
+            lessThan(5),
+            reason:
+                '${notes[k]} Hz: ${mean.toStringAsFixed(1)} c '
+                '(${cents[k].map((c) => c.toStringAsFixed(0)).join(' ')})',
+          );
+        }
+      }, skip: haveFfmpeg ? false : 'no ffmpeg');
     }
 
     // A kick track (with and without a held bass): each hit's low end comes

@@ -8,17 +8,23 @@
 //  * A, the plain stretch (exactly what played before), and
 //  * B, its low end only (low-passed, at [kLowStretchRate]), stretched here
 //    by [lowStretch]: a WSOLA with 120 ms frames that may each move by up to
-//    [kLowStretchSlack] (18 ms, half a cycle of 30 Hz) to splice in phase.
+//    [kLowStretchSlack] (18 ms, half a cycle of 30 Hz) to splice in phase
+//    with the sub (lined up on the low end under 60 Hz, where A is off).
 //    B keeps the note from 30 Hz up. Its frames follow A's own timeline
 //    ([stretchPath]: atempo moves each hit by a few ms, differently from
-//    hit to hit), and a frame where a hit comes in is read right there, so
-//    a hit's low end comes in with its click. (ffmpeg's atempo with a long
-//    window, relabelled, kept the note too, but lined up with A once for
-//    the whole song it let each hit's low end land up to about 55 ms off
-//    its click: the song's own kick body flammed against it.)
+//    hit to hit), and a frame where a hit comes in stays within
+//    [kLowStretchHitSlack] (11 ms) of its place: close to its click, and
+//    a sub held through the hit still mostly goes on in phase. (ffmpeg's
+//    atempo with a long window, relabelled, kept the note too, but lined
+//    up with A once for the whole song it let each hit's low end land up
+//    to about 55 ms off its click: the song's own kick body flammed
+//    against it.)
 // [joinStretch] puts them together at [kStretchSplitHz]: A above, B below
-// where B holds a note (a sub note, a kick's body), else A's own low end
-// (noise has no note to keep).
+// as far as B holds a note (a sub note, a moving bass line, a kick's body:
+// read per frame as how alike it is to itself a period on, on the band B
+// gives the join, mapped softly from noise to note), else A's own low end:
+// noise has no note to keep, and a frame holding a hit's rise takes A's,
+// which has the hit with its click.
 //
 // The two are separate stretches, and their splices fall in different
 // places: near the split they hold no fixed phase (A itself is a few cents
@@ -183,22 +189,54 @@ Float64List stretchPath(
 /// let the low end of a hit wander by up to about 90 ms).
 const kLowStretchSlack = 0.018;
 
+/// How far (s) a frame where a hit comes in may move from its place to line
+/// up with the frame before (other frames: [kLowStretchSlack]): half a cycle
+/// of 45 Hz. A sub note held through the hit then mostly goes on in phase
+/// (read right in place, it jumped by up to half a cycle at every hit, which
+/// smeared it by 10-30 cents), and the hit's low end stays close to its
+/// click (the join plays A's own low end at the hit itself, see
+/// [lowStretch]'s tone).
+const kLowStretchHitSlack = 0.011;
+
+/// The band B gives the join (see [joinStretch]), Hz: the self-similarity
+/// that says a frame holds a note is read here, so partials above the split
+/// (which A plays) and rumble under the lowest note don't hide it.
+const _toneLoHz = 28.0, _toneHiHz = 125.0;
+
+/// The splices line up on the low end up to here, Hz: where plain atempo
+/// plays the notes off (under about 60 Hz). Another partial in the band (a
+/// fifth above the sub, a pad) would pull them away from the sub's phase.
+const _alignHiHz = 60.0;
+
+/// The periods a note may have, s (128 Hz down to 22 Hz): everything B
+/// gives the join, down to a sub note with a fifth over it (their common
+/// period, 43 ms for 46 and 69 Hz).
+const _toneMinPeriod = 1 / 128, _toneMaxPeriod = 1 / 22;
+
 /// [stereo] (interleaved, at [sr], only low notes: see [lowStretchFilter])
 /// played [ratio] times faster at the same pitch: a WSOLA stretch. Hann
 /// frames of [kLowStretchFrame] at half overlap; frame k, centred at output
 /// sample k * [lowStretchHop], is read from the input around [path]'s k-th
 /// sample (see [stretchPath]; without one, k * hop * ratio: an exact
 /// time-scaling), moved by up to [kLowStretchSlack] to where it best
-/// continues the frame before (the mono sum's normalised correlation,
-/// found on every 5th sample, then to the sample; nearer its place wins a
-/// near tie).
+/// continues the frame before (the normalised correlation of the mono sum's
+/// low end, up to [_alignHiHz], found on every 5th sample, then to the
+/// sample; nearer its place wins a near tie). A frame where a hit comes in
+/// (the low end's energy in its middle half 4 times what came before) may
+/// only move by [kLowStretchHitSlack].
 ///
 /// With [tone] (one value per output sample), it gets how much each
-/// sample is a note's (1) rather than noise's (0): frames that repeat
-/// within a period of 28-80 Hz by [_toneMin] (a sub note, a kick's body),
-/// overlapped as the frames are. [joinStretch] plays A's own low end where
-/// there is none (noise has no note to keep, and B's splices differ from
-/// A's, which near the split would add up off phase).
+/// sample is a note's (1) rather than noise's (0), overlapped as the frames
+/// are: per frame, how alike it is to itself a period on (7.8-45 ms, a peak
+/// there: noise's likeness only falls from lag 0) on the band B gives the
+/// join ([_toneLoHz]-[_toneHiHz]), from [_toneNoise] (0) to [_toneNote] (1).
+/// A busy bass (a moving line, a fifth over the sub, other partials up to
+/// the split) still reads as a note there; pink noise stays near 0 (99 % of
+/// its frames under 0.6). A frame that holds a hit's rise (it or the
+/// next one comes in with a hit) gets 0: there [joinStretch] plays A's own
+/// low end, which has the hit with its click. Elsewhere at 0 it plays A's
+/// own low end too: noise has no note to keep, and B's splices differ from
+/// A's, which near the split would add up off phase.
 Float32List lowStretch(
   Float32List stereo,
   int sr,
@@ -213,20 +251,26 @@ Float32List lowStretch(
   final hop = lowStretchHop(sr);
   final len = 2 * hop;
   final slack = (kLowStretchSlack * sr).round();
+  final hitSlack = (kLowStretchHitSlack * sr).round();
   const dec = 5;
   final mono = Float64List(n);
   for (var i = 0; i < n; i++) {
     mono[i] = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
   }
+  // The low end the splices line up on, and the band the tone is read on.
+  final align = _band(mono, sr, _toneLoHz, _alignHiHz);
+  final band = tone == null ? align : _band(mono, sr, _toneLoHz, _toneHiHz);
   double at(int i) => i >= 0 && i < n ? mono[i] : 0.0;
-  // Similarity of the input frames at [p] and [q] (sample step [step]).
-  double sim(int p, int q, int step) {
+  // Similarity of the frames of [x] at [p] and [q] (sample step [step]).
+  double sim(Float64List x, int p, int q, int step) {
     var c = 0.0, ep = 0.0, eq = 0.0;
     for (var i = 0; i < len; i += step) {
-      final x = at(p + i), y = at(q + i);
-      c += x * y;
-      ep += x * x;
-      eq += y * y;
+      final j = p + i, k = q + i;
+      final a = j >= 0 && j < n ? x[j] : 0.0;
+      final b = k >= 0 && k < n ? x[k] : 0.0;
+      c += a * b;
+      ep += a * a;
+      eq += b * b;
     }
     return ep > 0 && eq > 0 ? c / math.sqrt(ep * eq) : 0;
   }
@@ -236,7 +280,7 @@ Float32List lowStretch(
     win[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / len);
   }
   // A hit (the low end's energy in the frame's middle half 4 times what
-  // came before): the frame is read where it belongs, not moved to
+  // came before): the frame stays near where it belongs, not moved to
   // continue the frame before (which would pull the hit early or late).
   double energy(int from, int to) {
     var e = 0.0;
@@ -250,48 +294,56 @@ Float32List lowStretch(
   bool onset(int start) =>
       energy(start + hop ~/ 2, start + 3 * hop ~/ 2) >
       4 * energy(start - hop ~/ 2, start + hop ~/ 2) + 1e-12;
-  // A note: the frame repeats a period on (12.5-36 ms) by _toneMin, a
-  // peak there (noise's likeness only falls from lag 0).
-  final minL = (0.0125 * sr).round(), maxL = 2 * slack;
-  bool tonal(int start) {
+  // How much the frame is a note's: its likeness a period on, on the band
+  // (the band is limited to 125 Hz: every 4th sample is enough).
+  final minL = (_toneMinPeriod * sr).round();
+  final maxL = (_toneMaxPeriod * sr).round();
+  double note(int start) {
     var best = -1.0, at = minL;
     for (var l = minL; l <= maxL; l += 2) {
-      final r = sim(start + l, start, dec);
+      final r = sim(band, start + l, start, 4);
       if (r > best) {
         best = r;
         at = l;
       }
     }
-    return best >= _toneMin && at > minL;
+    if (at <= minL) return 0;
+    return ((best - _toneNoise) / (_toneNote - _toneNoise)).clamp(0.0, 1.0);
   }
 
+  int ideal(int k) =>
+      (path != null && k < path.length
+              ? path[k]
+              : path != null && path.isNotEmpty
+              ? path.last + (k - path.length + 1) * hop * ratio
+              : k * hop * ratio)
+          .round() -
+      hop;
   int? prev; // the last frame's input start
+  var hitNext = onset(ideal(0));
   for (var k = 0; k * hop - hop < m; k++) {
     final o0 = k * hop - hop; // output start (frame centred at k * hop - 0)
-    final ideal =
-        (path != null && k < path.length
-                ? path[k]
-                : path != null && path.isNotEmpty
-                ? path.last + (k - path.length + 1) * hop * ratio
-                : k * hop * ratio)
-            .round() -
-        hop;
-    var start = ideal;
-    if (prev != null && !onset(ideal)) {
+    final place = ideal(k);
+    final hit = hitNext;
+    hitNext = onset(ideal(k + 1));
+    var start = place;
+    if (prev != null) {
       // Where the last frame would go on: the frame that continues it.
       final cont = prev + hop;
+      final reach = hit ? hitSlack : slack;
       double score(int d, int step) =>
-          sim(ideal + d, cont, step) - 0.02 * d.abs() / slack;
+          sim(align, place + d, cont, step) - 0.02 * d.abs() / slack;
       var best = 0;
       var bestScore = double.negativeInfinity;
-      for (var d = -slack; d <= slack; d += dec) {
+      for (var d = -reach; d <= reach; d += dec) {
         final s = score(d, dec);
         if (s > bestScore) {
           bestScore = s;
           best = d;
         }
       }
-      final lo = math.max(-slack, best - dec), hi = math.min(slack, best + dec);
+      final lo = math.max(-reach, best - dec);
+      final hi = math.min(reach, best + dec);
       bestScore = double.negativeInfinity;
       var fine = best;
       for (var d = lo; d <= hi; d++) {
@@ -301,10 +353,10 @@ Float32List lowStretch(
           fine = d;
         }
       }
-      start = ideal + fine;
+      start = place + fine;
     }
     prev = start;
-    final g = tone != null && tonal(start) ? 1.0 : 0.0;
+    final g = tone == null || hit || hitNext ? 0.0 : note(start);
     for (var i = 0; i < len; i++) {
       final o = o0 + i, p = start + i;
       if (o < 0 || o >= m) continue;
@@ -317,9 +369,33 @@ Float32List lowStretch(
   return out;
 }
 
-/// How alike a [lowStretch] frame must be to itself a period on to hold a
-/// note (normalised correlation).
-const _toneMin = 0.8;
+/// A [lowStretch] frame's likeness to itself a period on (normalised
+/// correlation, on its band) that reads as noise (tone 0) and as a note
+/// (tone 1), in between a part of each. Pink noise: 99 % of frames under
+/// 0.6 (a soft gate there kept it within 0.1 dB of A's); a held note: over
+/// 0.9; a busy moving bass: about 0.75 on the median. (A hard gate, or a
+/// narrower one, let a hit under a held bass flam by up to 20 ms.)
+const _toneNoise = 0.55, _toneNote = 0.8;
+
+/// [x] (at [sr]) band-passed to [lo]-[hi] Hz (two 2-pole Butterworth
+/// sections each way).
+Float64List _band(Float64List x, int sr, double lo, double hi) {
+  final fs = [
+    _Section.second(false, lo, 0.7071, sr),
+    _Section.second(false, lo, 0.7071, sr),
+    _Section.second(true, hi, 0.7071, sr),
+    _Section.second(true, hi, 0.7071, sr),
+  ];
+  final out = Float64List(x.length);
+  for (var i = 0; i < x.length; i++) {
+    var v = x[i];
+    for (final f in fs) {
+      v = f.run(v);
+    }
+    out[i] = v;
+  }
+  return out;
+}
 
 /// One filter section (direct form I).
 class _Section {
