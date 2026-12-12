@@ -49,7 +49,7 @@ void main() {
 
   test('without clear steps, it arranges exactly as before', () {
     final r = math.Random(7);
-    var skipped = 0;
+    var skipped = 0, lifted = 0;
     for (var t = 0; t < 500; t++) {
       final (:score, :input, :locks) = _randomCase(r, t);
       final s = [built, tight, whole][t % 3];
@@ -57,8 +57,14 @@ void main() {
       final old = _oldArrange(input, score, s, locks: locks);
       if (pattern(now.on) != pattern(old.on) ||
           now.introForced != old.introForced) {
-        // Only where the old split put a break on loud music (or one
-        // at least as loud as the drop after it).
+        // A slow drift can still make a lift or a quiet stretch the drops
+        // follow (see the lift tests).
+        if (_liftCase(score, s)) {
+          lifted++;
+          continue;
+        }
+        // Otherwise only where the old split put a break on loud music (or
+        // one at least as loud as the drop after it).
         final hi = hiScore(score);
         expect(
           _breaks(
@@ -73,8 +79,88 @@ void main() {
       }
     }
     // ignore: avoid_print
-    print('moved by the loud-break rule: $skipped of 500');
+    print('moved by the loud-break rule: $skipped of 500, by a lift: $lifted');
     expect(skipped, lessThan(150));
+  });
+
+  group('drops start where the song lifts', () {
+    test('the first drop moves on to a lift within two blocks', () {
+      // A quiet intro of its own (0-3), a half-loud lead-in (4-5), the
+      // drop at 6: the kicks came in at 4, over the lead-in.
+      final score = [
+        for (var i = 0; i < 24; i++)
+          i < 4
+              ? -10.0
+              : i < 6
+              ? -5.0
+              : 0.0,
+      ];
+      final r = arrangeBlocks(allOn(24), score, built);
+      expect(r.on.indexOf(true), 6);
+      expect(r.introForced, isTrue);
+      expect(_oldArrange(allOn(24), score, built).on.indexOf(true), 4);
+    });
+
+    test('a later drop starts on the lift, its first block goes to the '
+        'build', () {
+      // The song's own break at 10-11, a half-loud block at 12, loud again
+      // from 13.
+      final score = [
+        for (var i = 0; i < 24; i++)
+          i == 10 || i == 11
+              ? -6.0
+              : i == 12
+              ? -3.0
+              : 0.0,
+      ];
+      final input = [for (var i = 0; i < 24; i++) i != 10 && i != 11];
+      final on = arrangeBlocks(input, score, built).on;
+      expect(on.sublist(10, 13), everyElement(isFalse));
+      expect(on[13], isTrue);
+      expect(_oldArrange(input, score, built).on[12], isTrue);
+      // Not when the drop after it would be too short.
+      final short = [for (var i = 0; i < 24; i++) i < 10 || i == 12 || i == 13];
+      expect(arrangeBlocks(short, score, built).on[12], isTrue);
+    });
+
+    test('a pinned block never moves for a lift', () {
+      final score = [
+        for (var i = 0; i < 24; i++)
+          i < 4
+              ? -10.0
+              : i < 6
+              ? -5.0
+              : 0.0,
+      ];
+      final locks = <bool?>[for (var i = 0; i < 24; i++) i == 5 ? true : null];
+      final on = arrangeBlocks(allOn(24), score, built, locks: locks).on;
+      expect(on[5], isTrue);
+    });
+
+    test('"Whole song" also frees a quieter stretch that dips deep', () {
+      // 5, 9 and 5 under: no two blocks 8 under, but 6.3 under on average.
+      // 12 blocks: one drop after the intro, no break made.
+      final score = [
+        for (var i = 0; i < 12; i++)
+          i == 7
+              ? -9.0
+              : i == 6 || i == 8
+              ? -5.0
+              : 0.0,
+      ];
+      final on = arrangeBlocks(allOn(12), score, whole).on;
+      expect(on.sublist(6, 9), everyElement(isFalse));
+      expect(
+        _oldArrange(allOn(12), score, whole).on.sublist(6, 9),
+        everyElement(isTrue),
+      );
+      // A stretch that never dips under 8 stays.
+      final mild = [for (final v in score) v == -9.0 ? -7.0 : v];
+      expect(
+        arrangeBlocks(allOn(12), mild, whole).on.sublist(6, 9),
+        everyElement(isTrue),
+      );
+    });
   });
 
   test('Rechnung: the break goes on the song\'s own dip, not on 1:39', () {
@@ -577,10 +663,19 @@ void _diceTests() {
             final outroMoved = tail(x.on) != tail(off.on);
             if (introMoved) {
               introMoves++;
-              // Only a forced intro, to its other size.
+              // Only a forced intro, to its other size (and on to the
+              // song's lift within two blocks of it).
               expect(off.introForced, isTrue, reason: why);
               expect(x.introForced, isTrue, reason: why);
-              expect({2, 4}.contains(x.on.indexOf(true)), isTrue, reason: why);
+              final f = x.on.indexOf(true);
+              expect(
+                {2, 4}.contains(f) ||
+                    [2, 4].any(
+                      (i) => f > i && f <= i + 2 && _rise(song.score, i, f) > 3,
+                    ),
+                isTrue,
+                reason: why,
+              );
             }
             if (outroMoved) {
               outroMoves++;
@@ -629,6 +724,53 @@ void _diceTests() {
       ? [for (var k = 0; k < n; k++) r.nextInt(8) == 0 ? r.nextBool() : null]
       : const <bool?>[];
   return (score: score, input: input, locks: locks);
+}
+
+/// How much the song rises into block [k]: the mean of `k, k + 1` over the
+/// blocks before it (up to two, from [from] on).
+double _rise(List<double> score, int from, int k) {
+  double mean(int a, int b) {
+    var sum = 0.0;
+    for (var i = a; i < b; i++) {
+      sum += score[i];
+    }
+    return sum / (b - a);
+  }
+
+  if (k + 2 > score.length || k <= from) return 0;
+  return mean(k, k + 2) - mean(math.max(from, k - 2), k);
+}
+
+/// Whether the lift rules may apply to [score]: a rise of 3 the first drop
+/// can move to, a lift of 2 then 2.5 a later drop can start on, or (with
+/// "Whole song") a quieter stretch it frees.
+bool _liftCase(List<double> score, StructureShape s) {
+  final n = score.length;
+  for (var k = 1; k + 1 < n; k++) {
+    if (_rise(score, math.max(0, k - 2), k) > 3) return true;
+    if (score[k + 1] - score[k] >= 2.5 && score[k] - score[k - 1] >= 2) {
+      return true;
+    }
+  }
+  if (!s.whole) return false;
+  final hi = hiScore(score);
+  for (var i = 0; i < n;) {
+    if (score[i] >= hi - 4) {
+      i++;
+      continue;
+    }
+    var j = i;
+    var sum = 0.0;
+    var deep = false;
+    while (j < n && score[j] < hi - 4) {
+      sum += score[j];
+      if (score[j] < hi - 8) deep = true;
+      j++;
+    }
+    if (j - i >= 2 && deep && sum / (j - i) <= hi - 5) return true;
+    i = j;
+  }
+  return false;
 }
 
 /// Kickless spans `[g0, g1)` between two kick runs.

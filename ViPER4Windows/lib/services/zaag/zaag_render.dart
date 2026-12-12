@@ -2277,6 +2277,10 @@ class _SplitCand {
   /// own changes.
   final double base;
   final double loudPen, anticlimax, tryPen;
+
+  /// 2 for each drop next to it shorter than [StructureShape.minDrop] that
+  /// is clearly (2 and up) quieter than the break itself.
+  final double weakDrop;
   const _SplitCand({
     required this.c,
     required this.bl,
@@ -2286,9 +2290,10 @@ class _SplitCand {
     required this.loudPen,
     required this.anticlimax,
     required this.tryPen,
+    this.weakDrop = 0,
   });
 
-  double get penalty => loudPen + anticlimax;
+  double get penalty => loudPen + anticlimax + weakDrop;
   double get full => base + penalty + tryPen;
 }
 
@@ -2449,6 +2454,30 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
       if (j - i >= 2) setOff(i, j);
       i = j;
     }
+    // So do quieter stretches (2+ blocks under `hi - 4`) that are 5 under
+    // on average and dip under `hi - 8` somewhere (after the song's own
+    // quiet start: that one is the intro's).
+    var quiet = 0;
+    while (quiet < n && score[quiet] < hi - 8) {
+      quiet++;
+    }
+    i = math.max(first + 1, quiet);
+    while (i < last) {
+      if (score[i] >= hi - 4) {
+        i++;
+        continue;
+      }
+      var j = i;
+      var sum = 0.0;
+      var deep = false;
+      while (j < last && score[j] < hi - 4) {
+        sum += score[j];
+        if (score[j] < hi - 8) deep = true;
+        j++;
+      }
+      if (j - i >= 2 && deep && sum / (j - i) <= hi - 5) setOff(i, j);
+      i = j;
+    }
   }
 
   // 2. Intro: kicks from the very start get a quiet intro before them.
@@ -2504,6 +2533,61 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
       setOff(0, math.min(intro, firstPinned));
       introForced = !on[0];
     }
+  }
+
+  // The drops come in where the song lifts. The first: a clear rise (3
+  // and up, the next two blocks over the ones before, from the first kick
+  // block on) within two blocks of it moves its start there, the largest
+  // one; the blocks before join the intro, if a full drop still follows.
+  double meanOf(int a, int b) {
+    var sum = 0.0;
+    for (var k = a; k < b; k++) {
+      sum += score[k];
+    }
+    return sum / (b - a);
+  }
+
+  int runFrom(int k) {
+    var e = k;
+    while (e < n && on[e]) {
+      e++;
+    }
+    return e - k;
+  }
+
+  final f0 = on.indexOf(true);
+  if (f0 >= 0) {
+    var at = -1;
+    var most = 3.0 - 1e-9;
+    for (var k = f0 + 1; k <= f0 + 2 && k + 1 < n && on[k]; k++) {
+      final rise = meanOf(k, k + 2) - meanOf(math.max(f0, k - 2), k);
+      if (rise > most) {
+        most = rise;
+        at = k;
+      }
+    }
+    var pinned = false;
+    for (var k = f0; k < at; k++) {
+      if (fixed(k)) pinned = true;
+    }
+    if (at > 0 && !pinned && runFrom(at) >= s.minDrop) {
+      setOff(f0, at);
+      introForced = true;
+    }
+  }
+  // A later drop that starts a block before a lift (2 and up into its
+  // first block, 2.5 and up into its second) starts with the lift: its
+  // first block goes to the break (the build's), if a full drop still
+  // follows and the break without it is at most `breakLen + 1`.
+  final f1 = on.indexOf(true);
+  for (var r = f1 + 1; f1 >= 0 && r + 1 < n; r++) {
+    if (!on[r] || on[r - 1] || fixed(r)) continue;
+    if (score[r + 1] - score[r] < 2.5 || score[r] - score[r - 1] < 2) continue;
+    var gap = 0;
+    while (!on[r - 1 - gap]) {
+      gap++;
+    }
+    if (gap <= s.breakLen + 1 && runFrom(r + 1) >= s.minDrop) on[r] = false;
   }
 
   // 3. Outro: the song finishes without kicks (if the last drop stays long
@@ -2613,6 +2697,19 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
             sum += score[k];
           }
           final parts = _splitParts(score, c, bl, hi);
+          // A short drop next to it, clearly quieter than the break (2 and
+          // up, so flat songs arrange as before): the song's lift is
+          // somewhere else.
+          var weak = 0.0;
+          for (final (a, b) in [(start, c), (c + bl, j)]) {
+            if (b - a < s.minDrop && b > a) {
+              var ds = 0.0;
+              for (var k = a; k < b; k++) {
+                ds += score[k];
+              }
+              if (ds / (b - a) < sum / bl - 2) weak += 2;
+            }
+          }
           cands.add(
             _SplitCand(
               c: c,
@@ -2626,6 +2723,7 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
               loudPen: parts.loudPen,
               anticlimax: parts.anticlimax,
               tryPen: pen,
+              weakDrop: weak,
             ),
           );
         }
@@ -2688,6 +2786,7 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
           for (final x in cands)
             if ((gate || x.tryNo == firstTry) &&
                 x.anticlimax == 0 &&
+                x.weakDrop == 0 &&
                 x.loudPen <= 0.5 &&
                 (bestLoud || !loudAt(x.c, x.bl)) &&
                 (strong == null || x.c >= strong))
