@@ -12,6 +12,7 @@ import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/hotkey_capture_dialog.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 import 'package:viper4windows/widgets/mic_setup_note.dart';
+import 'package:viper4windows/widgets/myinstants_browser.dart';
 import 'package:viper4windows/widgets/voice_fx_editor.dart';
 
 const _red = Color(0xFFFF5252);
@@ -516,9 +517,26 @@ class _SoundboardPageState extends State<SoundboardPage> {
     ),
   );
 
-  Widget _online() => _note(
-    'Search myinstants.com for sounds, hear them and add them here. Coming '
-    'in this version.',
+  /// myinstants.com search: preview on your speakers, add to the board.
+  Widget _online() => MyInstantsBrowser(
+    downloadDir: Directory(_sb.previewDir)..createSync(recursive: true),
+    onPreview: (f, _) => _sb.previewFile(f),
+    onStopPreview: _sb.stopPreview,
+    onAdd: (f, it) async {
+      try {
+        await _sb.importFile(
+          f,
+          name: it.title,
+          sourceUrl: '${it.soundUrl}',
+          sourcePage: '${it.pageUrl}',
+        );
+        return null;
+      } catch (e) {
+        return 'Could not add the sound: $e';
+      }
+    },
+    isAdded: (it) => _sb.isFromSource('${it.soundUrl}'),
+    previewPlaying: _sb.previewPlaying,
   );
 }
 
