@@ -650,20 +650,26 @@ class SoundboardService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Plays [f] on your speakers only (a sound before it's added).
+  /// Plays [f] on your speakers only (a sound before it's added). Throws a
+  /// [SoundboardException] when [f] can't be played, so the caller can
+  /// reset its Stop button.
   Future<void> previewFile(File f) async {
+    final Float32List pcm;
     try {
       final decoded = await decode(f.path, filter: decodeFilter(0, 0));
+      if (decoded.length < 2) throw const FormatException('no audio');
       final r = await renderSound(
         decoded,
         safe: settings.safeVolume,
         inIsolate: renderInIsolate,
       );
-      await _playPreview(r.pcm, settings.hearVolume);
+      pcm = r.pcm;
     } catch (e) {
       _log.warning('preview failed: ${e.runtimeType}');
       _setError('preview', "The sound can't be played.");
+      throw const SoundboardException("The sound can't be played.");
     }
+    await _playPreview(pcm, settings.hearVolume);
   }
 
   /// Plays a sound on your speakers only, with its effect and volume.

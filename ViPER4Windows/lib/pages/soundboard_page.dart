@@ -519,7 +519,8 @@ class _SoundboardPageState extends State<SoundboardPage> {
 
   /// myinstants.com search: preview on your speakers, add to the board.
   Widget _online() => MyInstantsBrowser(
-    downloadDir: Directory(_sb.previewDir)..createSync(recursive: true),
+    // The client creates the folder on the first download.
+    downloadDir: Directory(_sb.previewDir),
     onPreview: (f, _) => _sb.previewFile(f),
     onStopPreview: _sb.stopPreview,
     onAdd: (f, it) async {

@@ -288,6 +288,19 @@ void main() {
       expect(args(sent('stopClips').single), {'tag': 'sb:preview'});
       expect(sb.previewPlaying.value, isFalse);
     });
+
+    test(
+      'a preview that cannot play throws, so the Stop button resets',
+      () async {
+        final bad = File('${dir.path}\\in\\bad.mp3')..writeAsStringSync('BAD');
+        await expectLater(
+          sb.previewFile(bad),
+          throwsA(isA<SoundboardException>()),
+        );
+        expect(sent('playClip'), isEmpty);
+        expect(sb.previewPlaying.value, isFalse);
+      },
+    );
   });
 
   test('remove deletes the copy and the shortcut', () async {
