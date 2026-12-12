@@ -8431,6 +8431,13 @@ RenderStats renderZaag(
       music[2 * i] *= g;
       music[2 * i + 1] *= g;
     }
+  } else if (o.ending == Ending.natural) {
+    naturalEndFade(
+      music,
+      sr,
+      plan.barSec,
+      outroStart: secOrder.lastOrNull?.end,
+    );
   }
   var peak = 0.0;
   for (final v in music) {
@@ -8470,6 +8477,41 @@ RenderStats renderZaag(
     dembowRatio: dembowRatio,
     songDembow: songDembow,
   );
+}
+
+/// The "natural" ending of [music] (interleaved stereo at [sr], mastered):
+/// a source that stops dead at full level (loopable game music often does)
+/// gets a short fader fade instead of a hard cut. Only when its last 100 ms
+/// are louder than -40 dBFS RMS; then the last bar of [barSec], at most 2 s
+/// and 30 % of the outro (from [outroStart], the end of the last kick
+/// section) or of the whole edit when there is no outro, fades like
+/// [Ending.fade] does. A quiet ending is left exactly as it is.
+void naturalEndFade(
+  Float32List music,
+  int sr,
+  double barSec, {
+  double? outroStart,
+}) {
+  final frames = music.length ~/ 2;
+  final n = math.min(frames, (0.1 * sr).round());
+  if (n == 0) return;
+  var s = 0.0;
+  for (var i = 2 * (frames - n); i < 2 * frames; i++) {
+    s += music[i] * music[i];
+  }
+  if (s / (2 * n) <= 1e-4) return; // -40 dBFS
+  final dur = frames / sr;
+  final outro = outroStart == null ? 0.0 : dur - outroStart;
+  final room = 0.3 * (outro > 0.05 ? outro : dur);
+  final len = math.min(math.min(barSec, 2.0), room);
+  final a = ((dur - len) * sr).round();
+  if (a >= frames) return;
+  for (var i = math.max(0, a); i < frames; i++) {
+    final x = 1 - (i - a) / (frames - a);
+    final g = x * x; // fades like a fader, not a ramp
+    music[2 * i] *= g;
+    music[2 * i + 1] *= g;
+  }
 }
 
 /// Lookahead peak limiter, in place. Returns the largest gain reduction (dB).
