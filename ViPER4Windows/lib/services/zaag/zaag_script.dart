@@ -499,6 +499,11 @@ const _buildKinds = [
   BuildStyle.rollCut,
 ];
 
+/// Added to a part's reroll for the second draw of a masked build pick: an
+/// independent draw from the same tag and part (the editor's rerolls count
+/// up from 0, far below it).
+const _buildRedraw = 4096;
+
 // Intro looks in the order of the intro weight tables (filtered is the
 // planner's own look, stored as auto; opening early last, weighed only by
 // the Latin group).
@@ -541,7 +546,8 @@ List<double> _openerWeights(ScriptPart p, ZaagOptions main, bool lots) {
   return lots ? [0, 50, 10, 15, 10, 15] : [0, 70, 5, 10, 5, 10];
 }
 
-/// Build weights in [_buildKinds] order. A masked pick becomes a roll.
+/// Build weights in [_buildKinds] order. A masked pick draws again among
+/// the allowed kinds (a roll when none but the roll is left).
 List<double> _buildWeights(
   ScriptPart p,
   ZaagOptions main,
@@ -550,7 +556,10 @@ List<double> _buildWeights(
 ) {
   final pos = p.isFirstDrop ? 0 : (p.isLastDrop ? 2 : 1);
   final dive = chops ? (lots ? 25.0 : 20.0) : 0.0;
-  if (p.loudBreak && !p.isFirstDrop) return [0, 0, 50, 20, 20, 10, 0];
+  // After a loud break the planner's own build is mostly a climb or a
+  // half-time one: a roll for half the picks made a take plainer than
+  // take 0.
+  if (p.loudBreak && !p.isFirstDrop) return [0, 0, 30, 20, 30, 20, 0];
   if (styleGroupOf(main, p.o) == StyleGroup.rolling) {
     return const <List<double>>[
       [0, 0, 80, 20, 0, 0, 0],
@@ -983,13 +992,41 @@ TakeScript scriptTake(
           x.build = k == p.autoBuild ? BuildStyle.auto : k;
         } else if (dice.on) {
           final w = _buildWeights(p, main, lots, chops);
-          var k = _buildKinds[dice.pick(DiceTag.build, idx, w, reroll: rr)];
-          if (k == BuildStyle.halfTime &&
-              p.o.variation == Variation.subtle &&
-              euphoricStyle(main, p.o)) {
-            k = BuildStyle.climb;
+          BuildStyle kindAt(int i) {
+            final k = _buildKinds[i];
+            return k == BuildStyle.halfTime &&
+                    p.o.variation == Variation.subtle &&
+                    euphoricStyle(main, p.o)
+                ? BuildStyle.climb
+                : k;
           }
-          if (!_buildAllowed(p, k, nextAuto, chops)) k = BuildStyle.roll;
+
+          var k = kindAt(dice.pick(DiceTag.build, idx, w, reroll: rr));
+          if (!_buildAllowed(p, k, nextAuto, chops)) {
+            // A masked pick draws again among the kinds this part allows,
+            // by their weights (a roll only when nothing else is left):
+            // on loud-break songs most picks were masked, and a take
+            // came out all rolls.
+            final allowed = [
+              for (var i = 0; i < w.length; i++)
+                _buildAllowed(p, kindAt(i), nextAuto, chops) ? w[i] : 0.0,
+            ];
+            final rollAt = _buildKinds.indexOf(BuildStyle.roll);
+            final others = [
+              for (var i = 0; i < allowed.length; i++)
+                if (i != rollAt) allowed[i],
+            ];
+            k = others.any((v) => v > 0)
+                ? kindAt(
+                    dice.pick(
+                      DiceTag.build,
+                      idx,
+                      allowed,
+                      reroll: rr + _buildRedraw,
+                    ),
+                  )
+                : BuildStyle.roll;
+          }
           x.build = k == p.autoBuild ? BuildStyle.auto : k;
           // The first drop stays strong: where the planner's own build
           // into it is no roll, long roll or climb (a dive after a part

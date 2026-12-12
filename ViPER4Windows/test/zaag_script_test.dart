@@ -1539,6 +1539,75 @@ void main() {
       expect(big, inInclusiveRange(40, 199));
     });
 
+    // A middle drop after a loud build (climb masked) with no room for a
+    // longer roll (long masked), between two plain drops.
+    List<ScriptPart> maskedMiddle(ZaagOptions o) => [
+      for (var i = 0; i < 3; i++)
+        _part(
+          o,
+          si: i,
+          firstBlock: 4 + 12 * i,
+          bars: 32,
+          dropIdx: i,
+          drops: 3,
+          breakBars: 16,
+          loudBuild: i == 1,
+          autoRoll: 4,
+          longRoll: i == 1 ? 4 : 8,
+        ),
+    ];
+
+    test('a masked build draws again among the allowed kinds', () {
+      // Zaagphoric's middle drop weighs long, climb and half-time only:
+      // with long and climb masked every change is a half-time build
+      // (before: a roll for three in four picks).
+      final o = preset('Zaagphoric');
+      final parts = maskedMiddle(o);
+      expect(parts[2].autoBuild, isNot(BuildStyle.halfTime));
+      final seen = <BuildStyle>{};
+      for (var t = 1; t <= 400; t++) {
+        seen.add(_take(_dice(Randomize.some, t), o, parts).part(1).build);
+      }
+      final changed = seen.difference({BuildStyle.auto});
+      expect(
+        changed,
+        parts[1].autoBuild == BuildStyle.halfTime
+            ? isEmpty
+            : {BuildStyle.halfTime},
+      );
+    });
+
+    test('a roll only when every other kind is masked', () {
+      // Subtle euphoric: half-time is a climb, masked on the loud build.
+      final o = preset('Zaagphoric')..variation = Variation.subtle;
+      final parts = maskedMiddle(o);
+      final seen = <BuildStyle>{};
+      for (var t = 1; t <= 400; t++) {
+        seen.add(_take(_dice(Randomize.some, t), o, parts).part(1).build);
+      }
+      expect(
+        seen.difference({BuildStyle.auto}),
+        parts[1].autoBuild == BuildStyle.roll ? isEmpty : {BuildStyle.roll},
+      );
+    });
+
+    test('loud-break drops mostly build with more than a roll', () {
+      final o = preset('Uptempo');
+      final parts = _drops(o, [32, 32, 32, 32], loudBefore: {1, 2});
+      var rolls = 0, builds = 0;
+      for (var t = 1; t <= 400; t++) {
+        final s = _take(_dice(Randomize.some, t), o, parts);
+        for (final si in [1, 2]) {
+          final b = s.part(si).build == BuildStyle.auto
+              ? parts[si].autoBuild
+              : s.part(si).build;
+          builds++;
+          if (b == BuildStyle.roll) rolls++;
+        }
+      }
+      expect(rolls / builds, lessThan(0.45));
+    });
+
     test('a new idea for part 2 re-rolls part 2 only', () {
       for (final name in ['Uptempo', 'Hard', 'Hardstyle', 'Terror']) {
         final o = preset(name);
