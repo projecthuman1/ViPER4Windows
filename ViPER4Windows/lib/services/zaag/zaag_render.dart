@@ -6318,13 +6318,22 @@ ZaagPlan planKicks(
 }
 
 /// Least fine tuning (cents) a kick gets: nearer than this the whole
-/// semitones play, as they always did.
+/// semitones play, as they always did. Checked on the song's value
+/// ([songKickTuning]) only, never per bar.
 const fineKickMinCents = 10.0;
 
-/// The grid (cents) a kick tuned to its bar's bass ([fineKickCents]) is
-/// rounded to: far under what is heard (and the 10 cent guard), and the
-/// kicks of bars whose bass differs by a cent share one prepared copy.
+/// The grid (cents) the song's kick tuning ([songKickTuning]) is rounded
+/// to: far under what is heard (and the 10 cent guard).
 const fineKickStepCents = 2.0;
+
+/// How far apart (cents) the song's bass notes may sit, and their mean
+/// from the harmony, for the kicks to lean toward the bass (see
+/// [songKickTuning]).
+const kickBassAgreeCents = 12.0;
+
+/// The most (cents) a bass that agrees with itself moves the kicks off
+/// the harmony (see [songKickTuning]).
+const kickBassMaxCents = 10.0;
 
 /// The bar of [a] that time [t] (seconds) falls in (0 before the first).
 int barAt(Analysis a, double t) {
@@ -6342,30 +6351,62 @@ int barAt(Analysis a, double t) {
   return lo;
 }
 
-/// Cents (off the A440 grid) a kick playing [notePc] in [bar] is tuned by,
-/// on top of its whole semitones, so it sits with the song: the bar's
-/// bass where it holds a stable note within 50 cents of [notePc] in the
-/// song's tuning (the kick is the bass: a bass 24 cents under the song's
-/// A gets a kick there too), else the song's tuning
-/// ([Analysis.tuningCents]). 0 under [fineKickMinCents], and for analyses
-/// without these measures.
-double fineKickCents(Analysis a, int bar, int notePc) {
-  var cents = a.tuningCents;
-  if (a.barBassHz.isNotEmpty && a.barBassStable.isNotEmpty) {
-    final b = bar.clamp(0, a.barBassHz.length - 1);
+/// Where the song's kick tuning ([songKickTuning]) comes from.
+enum KickCentsSource {
+  /// The song's tuning ([Analysis.tuningCents]): the harmony.
+  harmony,
+
+  /// A bass that sits a few cents off the harmony on every note.
+  bass,
+}
+
+/// Cents (off the A440 grid) every kick of the song is tuned by, on top of
+/// its whole semitones: one value per song, so the steps between the
+/// kick's notes stay whole semitones. The kicks play over the song's
+/// harmony (its bass is high-passed under every kick part), so that is
+/// the reference ([Analysis.tuningCents]). Only a bass that agrees with
+/// itself pulls the kicks toward it: per bass note with 2 or more stable
+/// bars, the median of its cents off the harmony; when those all lie
+/// within [kickBassAgreeCents] of each other and their mean within
+/// [kickBassAgreeCents] of the harmony, the harmony plus that mean (at
+/// most [kickBassMaxCents]). A bass whose notes disagree (one 24 cents
+/// under, another 41 over: a live or detuned bassline) leaves the harmony.
+/// On a [fineKickStepCents] grid; 0 under [fineKickMinCents], and for
+/// analyses without these measures.
+({double cents, KickCentsSource source}) songKickTuning(Analysis a) {
+  final tuning = a.tuningCents;
+  final byNote = <int, List<double>>{};
+  final n = math.min(a.barBassHz.length, a.barBassStable.length);
+  for (var b = 0; b < n; b++) {
     final hz = a.barBassHz[b];
-    if (hz > 0 && a.barBassStable[b] >= stableBass) {
-      final midi = 12 * math.log(hz / 440) / math.ln2 + 69;
-      // Semitones from the note (any octave), in -6..6.
-      final d = ((midi - notePc) % 12 + 18) % 12 - 6;
-      // On a [fineKickStepCents] grid: bars whose bass is a cent or two
-      // apart share one prepared kick (and its sine sub).
-      if ((d * 100 - a.tuningCents).abs() <= 50) {
-        cents = (d * 100 / fineKickStepCents).round() * fineKickStepCents;
-      }
+    if (hz <= 0 || a.barBassStable[b] < stableBass) continue;
+    final midi = 12 * math.log(hz / 440) / math.ln2 + 69 - tuning / 100;
+    final r = midi.round();
+    (byNote[(r % 12 + 12) % 12] ??= []).add((midi - r) * 100);
+  }
+  final medians = [
+    for (final v in byNote.values)
+      if (v.length >= 2) _median(v),
+  ];
+  var cents = tuning;
+  var source = KickCentsSource.harmony;
+  if (medians.isNotEmpty) {
+    final lo = medians.reduce(math.min), hi = medians.reduce(math.max);
+    final mean = medians.reduce((x, y) => x + y) / medians.length;
+    if (hi - lo <= kickBassAgreeCents && mean.abs() <= kickBassAgreeCents) {
+      final off = mean.clamp(-kickBassMaxCents, kickBassMaxCents);
+      cents += off;
+      if (off.abs() >= 1) source = KickCentsSource.bass;
     }
   }
-  return cents.abs() >= fineKickMinCents ? cents : 0;
+  cents = (cents / fineKickStepCents).round() * fineKickStepCents;
+  return (cents: cents.abs() >= fineKickMinCents ? cents : 0, source: source);
+}
+
+double _median(List<double> v) {
+  final s = [...v]..sort();
+  final m = s.length ~/ 2;
+  return s.length.isOdd ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
 /// Semitones to play hit [h] of a kick whose tail is [kickPc] (null:

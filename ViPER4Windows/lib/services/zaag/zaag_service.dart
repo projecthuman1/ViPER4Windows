@@ -888,14 +888,16 @@ Future<ZaagResult> runZaagify({
   // tail is heard (see [heardSemis]).
   final cache = <String, Float32List>{};
   final heard = <String, double>{};
+  // Fine tuning (see [songKickTuning]): one value for the whole song, the
+  // harmony's tuning (or a bass that sits a few cents off it on every
+  // note), so the steps between notes stay whole semitones; whole
+  // semitones as before when that is under 10 cents.
+  final kickCents = songKickTuning(a0);
+  final cents = kickCents.cents;
   Float32List kickFor(KickHit h) {
     final bank = h.bank % chosen.length;
     final k = chosen[bank];
     final note = (a0.key.root + h.step + 12) % 12;
-    // Fine tuning (see [fineKickCents]): the bar's stable bass, else the
-    // song's tuning; whole semitones as before when that is under 10
-    // cents.
-    final cents = fineKickCents(a0, barAt(a, h.t), note);
     final semis =
         kickSemis(kickPc: k.$3, notePc: note, pitchShift: pitchShift, h: h) +
         cents / 100;

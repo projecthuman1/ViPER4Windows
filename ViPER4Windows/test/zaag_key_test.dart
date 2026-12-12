@@ -272,10 +272,7 @@ void main() {
         // Every bar reads one of the two keys (never the relative of the
         // new part's set), and the ambiguous bars' fallback root, the
         // bar key's tonic, stays the song's root.
-        expect(a.barKey.toSet(), {
-          keyCode(root, minor),
-          keyCode(root, !minor),
-        });
+        expect(a.barKey.toSet(), {keyCode(root, minor), keyCode(root, !minor)});
         for (var b = 0; b < a.bars; b++) {
           expect(a.keyAt(b).root, root, reason: 'bar $b');
         }
@@ -395,39 +392,28 @@ void main() {
     }
   });
 
-  test('a bass 40 cents over the chords: the kick tail sits within 10 cents '
-      'of it', () {
-    // A minor at A=431 Hz (-37 cents), the bass at +3 cents.
+  test('a bass 40 cents over the chords: the kicks stay with the chords, '
+      'every note in the same tuning', () {
+    // A minor at A=431 Hz (-37 cents), the bass at +3 cents: too far off
+    // the harmony for the kicks to follow it (the song's bass is
+    // high-passed under them; the chords are what they play against).
     final a = analyze(
       synthSong(progression(9, true, 8), detune: -37, bassDetune: 3),
       _sr,
     );
     expect(a.tuningCents, closeTo(-37, 5));
-    final o = preset('Uptempo');
-    final plan = planFor(a, o);
-    final tp = tempoPlanFor(a.bpm, o);
-    final s = a.scaled(tp.speed, semitones: tp.semitones.round());
-    var checked = 0;
-    for (final h in plan.hits) {
-      if (h.rise != 0) continue;
-      final b = barAt(s, h.t);
-      final bassHz = a.barBassHz[b];
-      if (bassHz <= 0 || a.barBassStable[b] < stableBass) continue;
-      final note = (a.key.root + h.step) % 12;
-      // The kicks that play the bass note (fills and the chord's fifth
-      // keep the song's tuning).
-      if (note != a.stableBassPc(b)) continue;
-      final cents = fineKickCents(a, b, note);
-      final kickHz =
-          440 * math.pow(2, (note - 9 + cents / 100) / 12).toDouble();
-      expect(
-        centsBetween(kickHz, bassHz).abs(),
-        lessThan(10),
-        reason: 'bar $b: kick ${noteNames[note]} $cents c, bass $bassHz Hz',
-      );
-      checked++;
-    }
-    expect(checked, greaterThan(20));
+    final k = songKickTuning(a);
+    expect(k.source, KickCentsSource.harmony);
+    expect((k.cents - a.tuningCents).abs(), lessThanOrEqualTo(1));
+    // A bass 6 cents under the chords on every note: the kicks lean 6
+    // cents toward it.
+    final b = analyze(
+      synthSong(progression(9, true, 8), detune: -37, bassDetune: -43),
+      _sr,
+    );
+    final kb = songKickTuning(b);
+    expect(kb.source, KickCentsSource.bass);
+    expect(kb.cents, closeTo(-43, 4));
   });
 
   test('A440 control: a clear song plans exactly as without the new '
@@ -466,7 +452,7 @@ void main() {
       expect(old.keyAt(3), old.key);
       expect(old.stableBassPc(3), isNull);
       expect(unsureBar(old, 3), isFalse);
-      expect(fineKickCents(old, 3, 9), 0);
+      expect(songKickTuning(old).cents, 0);
       expect(safeRoot(old, 3), old.barRoots[3]);
     });
 
@@ -503,8 +489,8 @@ void main() {
       expect(up.tuningCents, a.tuningCents);
       for (var b = 0; b < a.bars; b++) {
         expect(up.stableBassPc(b), whole.stableBassPc(b));
-        expect(fineKickCents(up, b, 10), fineKickCents(whole, b, 10));
       }
+      expect(songKickTuning(up), songKickTuning(whole));
       // Kept through JSON (the editor's copy).
       final back = Analysis.fromJson(
         jsonDecode(jsonEncode(up.toJson())) as Map,
@@ -716,35 +702,87 @@ void main() {
       expect(safeRoot(a, 5), 10);
     });
 
-    test('fine kick cents: the stable bass within 50 cents, else the '
-        'tuning; nothing under 10', () {
-      Analysis at(double tuning, double bassHz, double stable) => Analysis(
+    test('song kick cents: one value per song, the harmony unless the bass '
+        'agrees with itself; nothing under 10', () {
+      // [bass]: per bar, (Hz, stable).
+      Analysis at(double tuning, List<(double, double)> bass) => Analysis(
         bpm: 120,
-        beats: [for (var i = 0; i < 5; i++) i * 0.5],
+        beats: [for (var i = 0; i <= 4 * bass.length; i++) i * 0.5],
         downbeat: 0,
         key: const SongKey(9, true, 0.8),
-        barDb: const [-12],
-        duration: 2,
+        barDb: List.filled(bass.length, -12),
+        duration: 2.0 * bass.length,
         tuningCents: tuning,
-        barBassHz: [bassHz],
-        barBassStable: [stable],
+        barBassHz: [for (final b in bass) b.$1],
+        barBassStable: [for (final b in bass) b.$2],
       );
-      // A bass 24 cents under A at A=431: the kick goes there (-61 c).
-      expect(fineKickCents(at(-37, 53.1, 0.9), 0, 9), closeTo(-60.9, 1));
-      // On a 2 cent grid: bars a cent apart share one prepared kick.
-      expect(fineKickCents(at(-37, 53.1, 0.9), 0, 9), -60);
-      expect(fineKickCents(at(-37, 53.12, 0.9), 0, 9), -60);
-      for (var hz = 52.0; hz < 54.5; hz += 0.037) {
-        final c = fineKickCents(at(-37, hz, 0.9), 0, 9);
-        if (c == -37) continue; // (the bass is too far off: the tuning)
-        expect(c % fineKickStepCents, 0, reason: '$hz Hz: $c');
+      double hzAt(int midi, double cents) =>
+          440 * math.pow(2, (midi - 69 + cents / 100) / 12).toDouble();
+      // Claim it: the harmony at A=431 Hz (-37 c); the A bass 24 cents
+      // under it (53.1 Hz), the G bass 41 over (49.1 Hz). The bass
+      // disagrees with itself: every kick plays the harmony's tuning, on
+      // the 2 cent grid, whatever the bar.
+      final claim = at(-37, [
+        for (var i = 0; i < 4; i++) ...[(53.1, 0.9), (49.1, 0.9)],
+      ]);
+      final k = songKickTuning(claim);
+      expect(k.cents, anyOf(-36, -38));
+      expect(k.source, KickCentsSource.harmony);
+      // (The G bass at +4 c off A440 no longer zeroes the song's -37 c.)
+      expect(songKickTuning(at(-37, [(49.1, 0.9), (49.1, 0.9)])).cents, -38);
+      // A bass 8 cents under the harmony on every note (A, G, C): -45
+      // (on the 2 cent grid).
+      final uniform = at(-37, [
+        for (var i = 0; i < 3; i++) ...[
+          (hzAt(33, -45), 0.9),
+          (hzAt(31, -45), 0.9),
+          (hzAt(36, -45), 0.9),
+        ],
+      ]);
+      expect(songKickTuning(uniform).cents, anyOf(-44, -46));
+      expect(songKickTuning(uniform).source, KickCentsSource.bass);
+      // ... and at most 10 cents off the harmony.
+      final far = at(-37, [
+        for (var i = 0; i < 3; i++) ...[
+          (hzAt(33, -48), 0.9),
+          (hzAt(31, -48), 0.9),
+        ],
+      ]);
+      expect(songKickTuning(far).cents, -48); // -37 - 10, on the grid
+      // A bass 30 cents off on every note: too far from the harmony.
+      final off = at(-37, [
+        for (var i = 0; i < 3; i++) ...[
+          (hzAt(33, -67), 0.9),
+          (hzAt(31, -67), 0.9),
+        ],
+      ]);
+      expect(songKickTuning(off).cents, -38);
+      expect(songKickTuning(off).source, KickCentsSource.harmony);
+      // Unstable bars, and notes with a single bar, do not count.
+      expect(
+        songKickTuning(
+          at(-37, [(hzAt(33, -60), 0.3), (hzAt(33, -60), 0.3)]),
+        ).cents,
+        -38,
+      );
+      expect(
+        songKickTuning(
+          at(-37, [(hzAt(33, -45), 0.9), (hzAt(33, -45), 0.9), (49.1, 0.9)]),
+        ).cents,
+        anyOf(-44, -46),
+      );
+      // An A440 song with a bass 6 cents off: whole semitones.
+      expect(
+        songKickTuning(at(0, [(55.2, 0.9), (55.2, 0.9), (49.2, 0.9)])).cents,
+        0,
+      );
+      // Always on the 2 cent grid.
+      for (var c = -60.0; c < -14; c += 0.7) {
+        final v = songKickTuning(
+          at(c, [(hzAt(33, c - 3), 0.9), (hzAt(33, c - 3), 0.9)]),
+        ).cents;
+        expect(v % fineKickStepCents, 0, reason: '$c: $v');
       }
-      // An unstable bass: the song's tuning.
-      expect(fineKickCents(at(-37, 53.1, 0.3), 0, 9), -37);
-      // A bass on another note: the song's tuning.
-      expect(fineKickCents(at(-37, 49.1, 0.9), 0, 9), -37);
-      // A440 with a bass 6 cents off: whole semitones.
-      expect(fineKickCents(at(0, 55.2, 0.9), 0, 9), 0);
     });
   });
 
