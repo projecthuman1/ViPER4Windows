@@ -263,6 +263,17 @@ class Analysis {
     return (midi.round() % 12 + 12) % 12;
   }
 
+  /// How far [bar]'s bass ([barBassHz], a median) sits off the song's note
+  /// grid, in cents (-50..50; 0 without one). A bass alternating two notes
+  /// has its median between them, 25-50 cents off.
+  double bassOffGridCents(int bar) {
+    if (barBassHz.isEmpty) return 0;
+    final hz = barBassHz[bar.clamp(0, barBassHz.length - 1)];
+    if (hz <= 0) return 0;
+    final midi = 12 * math.log(hz / 440) / math.ln2 + 69 - tuningCents / 100;
+    return 100 * (midi - midi.round());
+  }
+
   /// "A minor · A=431 Hz · 81%": the key, the song's tuning and how sure
   /// the analyzer is ([SongKey.confidence] for older results).
   String get keySummary => '$keyName · $keyDetails';

@@ -227,6 +227,12 @@ const rootChromaBass = 0.3;
 int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) =>
     safeNote(a, bar, split: split).pc;
 
+/// How far off the note grid (cents) a bar's half-steady bass reading may
+/// sit and still count as a note in [safeNote], when the bar's chroma
+/// leads with its own bass note (another one): further, it is the median
+/// of a line alternating two notes.
+const kBassBetweenCents = 25.0;
+
 /// The note (pitch class) the kicks play in [bar], by the safe-note
 /// ladder: the chord root when it is sure (at least [rootSureMin]) and in
 /// the bar's key, or on its stable bass, or very sure (0.6), or from
@@ -237,7 +243,7 @@ int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) =>
 /// its [Analysis.barTopPcs], none of the stronger ones a semitone off
 /// it). Else the stable bass note; else the bar's strongest note when its
 /// bass notes ([Analysis.barBassPc]) name it too; else a half-steady bass
-/// in the key;
+/// in the key (not one read between two notes, see [kBassBetweenCents]);
 /// else the last sure root up to 2 bars back (not across a [split], where
 /// the planner's sections change) when it fits this bar (one of its top
 /// pitch classes, in its key and not rubbing against a half-steady bass);
@@ -305,11 +311,24 @@ int safeRoot(Analysis a, int bar, {bool Function(int from, int to)? split}) =>
   );
   // A bass steady for part of the bar: too loose to play on its own, but a
   // note the kick must not rub against.
-  final low = a.stableBassPc(b, stable: 0.4);
+  var low = a.stableBassPc(b, stable: 0.4);
+  final tops = a.barTopPcs;
+  // ... unless that reading is a bass between two notes (its median more
+  // than [kBassBetweenCents] off the grid) where the bar's own bass note
+  // is another, the one its chroma leads with: a line alternating F2 and
+  // Eb2 (Extra Life) read as a half-steady Eb, which then kept the kick
+  // off the F and played Eb.
+  if (low != null &&
+      tops.isNotEmpty &&
+      a.barBassPc.isNotEmpty &&
+      a.bassOffGridCents(b).abs() > kBassBetweenCents) {
+    final t = tops[b.clamp(0, tops.length - 1)];
+    final bp = a.barBassPc[b.clamp(0, a.barBassPc.length - 1)];
+    if (bp != low && t.isNotEmpty && t.first == bp) low = null;
+  }
   // The bar's strongest note when its bass notes lean on it too (a bass
   // too busy to hold one frequency, its chord too loose for a root): in
   // the key and not rubbing against a half-steady bass.
-  final tops = a.barTopPcs;
   final bc = a.barBassClarity;
   if (tops.isNotEmpty &&
       a.barBassPc.isNotEmpty &&

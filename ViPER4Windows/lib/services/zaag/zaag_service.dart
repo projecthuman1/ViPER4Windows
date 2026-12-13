@@ -289,6 +289,11 @@ int kickPoolDistance(int? kickPc, int songRoot, [double pitchShift = 0]) {
   return t.abs().round() + (t <= -kFarDownSemis ? 2 : 0);
 }
 
+/// The highest tail (semitones above C1: F2) whose note runZaagify corrects
+/// by where it is heard (see heardSemisCheck): only riffs go higher, and
+/// moved that far up a tail has rung out before the window it is read in.
+const kRiffTailSemis = 17.5;
+
 /// The kicks a pool is picked from: those within 2 of the nearest
 /// ([dist], see [kickPoolDistance]), in [order]. When those are fewer
 /// than [poolSize], the ones up to 5 from the nearest top the list up,
@@ -1280,8 +1285,9 @@ Future<ZaagResult> runZaagify({
   // "sped up" mode adds its fractional shift. Then corrected by where its
   // tail is heard (see [heardSemis]).
   final cache = <String, Float32List>{};
-  final heard = <String, double>{};
-  // Banks whose heard-tail correction hit its limit (see heardSemisCheck).
+  final heard = <String, ({double semis, bool saturated})>{};
+  // Banks whose heard-tail correction hit its limit (see heardSemisCheck)
+  // on a hit that plays the bar's note (not a riff or roll note).
   final saturated = <int>{};
   Float32List kickFor(KickHit h) {
     final bank = h.bank % chosen.length;
@@ -1295,20 +1301,17 @@ Future<ZaagResult> runZaagify({
       () => prepareKick(k.$2, s),
     );
     final pc = k.$3;
-    if (pc == null) return prepared(semis);
-    return prepared(
-      heard.putIfAbsent('$bank:${semis.toStringAsFixed(3)}', () {
-        final r = heardSemisCheck(
-          prepared,
-          zaagSampleRate,
-          kickBeat,
-          pc,
-          semis,
-        );
-        if (r.saturated) saturated.add(bank);
-        return r.semis;
-      }),
+    // A riff note above F2 (only riffs go there, 12 or more up) is played
+    // as tuned: its tail has rung out before the window [heardTailHz]
+    // reads, which hears its last glide and pushed an octave riff a
+    // semitone sharp.
+    if (pc == null || pc + semis > kRiffTailSemis) return prepared(semis);
+    final r = heard.putIfAbsent(
+      '$bank:${semis.toStringAsFixed(3)}',
+      () => heardSemisCheck(prepared, zaagSampleRate, kickBeat, pc, semis),
     );
+    if (r.saturated && h.rise == 0) saturated.add(bank);
+    return prepared(r.semis);
   }
 
   step('Placing the kicks', 0.65);

@@ -892,6 +892,30 @@ void main() {
       expect(safeRoot(loose, 1), 3);
     });
 
+    test('Extra Life bar 62: a bass median between F2 and Eb2 is no Eb '
+        'to keep the F off', () {
+      // The line alternates F2 (87.3 Hz) and about 79 Hz: its median,
+      // 79.4 Hz, sits 37 cents over Eb2 and reads as a half-steady Eb;
+      // the bar's bass notes and its chroma lead with F.
+      final between = bars(const SongKey(0, true, 0.8), [
+        (0, 0, 79.4, 0.45, [5, 0, 10, 8], 5, 0.2),
+      ]);
+      expect(between.stableBassPc(0, stable: 0.4), 3);
+      expect(between.bassOffGridCents(0), closeTo(36, 2));
+      expect(safeRoot(between, 0), 5);
+      // On the grid it is an Eb bass: F would rub (a whole step), so Eb.
+      final onGrid = bars(const SongKey(0, true, 0.8), [
+        (0, 0, 77.8, 0.45, [5, 0, 10, 8], 5, 0.2),
+      ]);
+      expect(safeRoot(onGrid, 0), 3);
+      // Between notes but the chroma leads with another note: the reading
+      // still counts (Eb, in the key).
+      final other = bars(const SongKey(0, true, 0.8), [
+        (0, 0, 79.4, 0.45, [0, 5, 10, 8], 5, 0.2),
+      ]);
+      expect(safeRoot(other, 0), 3);
+    });
+
     test('against the bass a whole step rubs too: the tonic gives way to '
         'its fifth, a held root to the tonic', () {
       // C major over a half-steady A# (out of the key): C is a whole step
