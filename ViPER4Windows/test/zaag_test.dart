@@ -484,6 +484,50 @@ void main() {
       }
     });
 
+    test('last kick: the high-pass stays on under the fade, so the song\'s '
+        'own bass does not come back under the ring', () {
+      final a = fake(bars);
+      const sr = 8000;
+      final o = ZaagOptions(
+        ending: Ending.lastKick,
+        structure: Structure.off,
+        pauses: Pauses.off,
+      );
+      final plan = planKicks(a, 1, o);
+      final end = plan.endTime!;
+      // The song: an 80 Hz bass and a 440 Hz top, as loud; a silent kick
+      // (only the music is measured).
+      final n = (a.duration * sr).round();
+      final music = Float32List(n * 2);
+      for (var i = 0; i < n; i++) {
+        music[2 * i] = music[2 * i + 1] =
+            0.3 * math.sin(2 * math.pi * 80 * i / sr) +
+            0.3 * math.sin(2 * math.pi * 440 * i / sr);
+      }
+      renderZaag(music, sr, plan, (_) => Float32List(sr * 2), o);
+      double tone(double hz, double t) {
+        var s = 0.0, c = 0.0;
+        final i0 = (t * sr).round(), m = (0.05 * sr).round();
+        for (var i = i0; i < i0 + m; i++) {
+          final w = 2 * math.pi * hz * i / sr;
+          s += music[2 * i] * math.sin(w);
+          c += music[2 * i] * math.cos(w);
+        }
+        return 2 * math.sqrt(s * s + c * c) / m;
+      }
+
+      // A quarter and half a bar into the fade (the last hit's duck has
+      // let go): the bass stays as far under the top as the high-pass
+      // under the kicks keeps it (150 Hz: about -11 dB at 80 Hz), where it
+      // came back to the top's level before.
+      final bar = 4 * a.beatSec;
+      for (final u in const [0.25, 0.5]) {
+        final top = tone(440, end + u * bar);
+        expect(top, greaterThan(0.01), reason: '$u');
+        expect(tone(80, end + u * bar) / top, lessThan(0.4), reason: '$u');
+      }
+    });
+
     test('kicks only in the drops, with a roll and a stop before drop 2', () {
       final a = fake(bars);
       final plan = planKicks(

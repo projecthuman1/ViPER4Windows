@@ -95,7 +95,7 @@ void _expectSane(
           reason: w,
         );
         // An 8th after the downbeat, nothing of it before.
-        final at = p.anchor - kSfxDropLateBars * plan.barSec;
+        final at = p.anchor - sfxDropLate(plan);
         expect(p.start + p.headCut, greaterThanOrEqualTo(at - 1e-6));
         expect(
           drops.any((d) => (d - at).abs() < 1e-3) ||
@@ -303,9 +303,37 @@ void main() {
     final h = placeSfx(plan, a, o, [_s(0, _hit)], take: 0);
     expect(h.map((p) => p.kind).toSet(), {SfxSlotKind.onDrop});
     // Spread: the first and the last drop, an 8th after the downbeat.
-    final late = kSfxDropLateBars * plan.barSec;
+    final late = sfxDropLate(plan);
     expect(h.any((p) => (p.anchor - late - drops.first).abs() < 1e-3), isTrue);
     expect(h.any((p) => (p.anchor - late - drops.last).abs() < 1e-3), isTrue);
+  });
+
+  test('at 8 kicks a bar (x2) a drop hit lands between the kicks, not on '
+      'the drop\'s second one', () {
+    // 75 BPM on Hardstyle: the kicks play twice per song beat.
+    final song = _song(3, bpm: 75);
+    final o = preset('Hardstyle');
+    final plan = planFor(song, o);
+    expect((plan.barSec / plan.kickBeat).round(), 8);
+    final a = _scaled(song, o);
+    final h = placeSfx(plan, a, o, [
+      _s(0, _hit, n: SfxAmount.lots),
+    ], take: 0).where((p) => p.kind == SfxSlotKind.onDrop).toList();
+    expect(h, isNotEmpty);
+    final starts = [...sfxDrops(plan), for (final op in plan.openers) op.end];
+    for (final p in h) {
+      expect(
+        plan.hits.every((k) => (k.t - p.anchor).abs() >= 0.03),
+        isTrue,
+        reason: '$p',
+      );
+      // Half a kick beat after its downbeat.
+      expect(
+        starts.any((d) => (p.anchor - d - plan.kickBeat / 2).abs() < 1e-3),
+        isTrue,
+        reason: '$p',
+      );
+    }
   });
 
   test('a sound with an effect tail gets room for it, cut before the next '

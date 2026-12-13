@@ -177,6 +177,37 @@ void main() {
       redactPaths('limiter -3.0 dB, 41.2 s', env: env),
       'limiter -3.0 dB, 41.2 s',
     );
+    // An account name with an apostrophe does not split a quoted path
+    // (nor an unquoted one), and a quote inside a folder name neither.
+    const obrien = {'USERNAME': "O'Brien", 'COMPUTERNAME': 'OB-DESKTOP'};
+    expect(
+      redactPaths(
+        r"FileSystemException: Cannot open file, path = "
+        r"'C:\Users\O'Brien\Music\x.mp3' (OS Error: denied)",
+        env: obrien,
+      ),
+      "FileSystemException: Cannot open file, path = '<path>' "
+      '(OS Error: denied)',
+    );
+    expect(
+      redactPaths(r"open C:\Users\O'Brien\Music\x.mp3 failed", env: obrien),
+      'open <path> failed',
+    );
+    expect(
+      redactPaths(
+        r"path = 'D:\Music\Rock'n'Roll\Best Of\x.mp3' and 'E:\y.wav'",
+        env: obrien,
+      ),
+      "path = '<path>' and '<path>'",
+    );
+    // The longer name first: no part of a PC name that holds the account's.
+    expect(
+      redactPaths(
+        'Jane on JANES-PC',
+        env: const {'USERNAME': 'Jane', 'COMPUTERNAME': 'JANES-PC'},
+      ),
+      '<user> on <pc>',
+    );
     // The zaagify info line (as it is logged).
     final r = ZaagResult(
       output: r'C:\Users\Jane.Doe\Music\Song (Zaag Edit).mp3',

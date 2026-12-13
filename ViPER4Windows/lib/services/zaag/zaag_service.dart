@@ -23,37 +23,39 @@ const _log = AppLogger('Zaag');
 const zaagSampleRate = 44100;
 
 /// [s] (an error or a log line) with no user paths, PC or account names:
-/// drive paths (`C:\...`, `D:/...`), network paths (`\\server\...`) and
-/// `/Users/...` or `/home/...` paths become `<path>`, and the account and
-/// PC names ([env]'s USERNAME and COMPUTERNAME, the process's by default)
-/// become `<user>` and `<pc>`. A quoted path goes up to its closing quote
-/// (spaces and all); an unquoted one up to its last separator and the
-/// name after it. For the log: an error such as a FileSystemException
-/// names the file it failed on.
+/// the account and PC names ([env]'s USERNAME and COMPUTERNAME, the
+/// process's by default) become `<user>` and `<pc>` (first, so a name
+/// with an apostrophe, O'Brien, can't split a path), then drive paths
+/// (`C:\...`, `D:/...`), network paths (`\\server\...`) and `/Users/...`
+/// or `/home/...` paths become `<path>`. A quoted path goes up to its
+/// closing quote (spaces, and quotes inside a name, all: one followed by
+/// a letter or digit does not close it); an unquoted one up to its last
+/// separator and the name after it. For the log: an error such as a
+/// FileSystemException names the file it failed on.
 String redactPaths(String s, {Map<String, String>? env}) {
+  var out = s;
+  final e = env ?? Platform.environment;
+  // (The longer name first: one may hold the other, Jane in JANES-PC.)
+  final names = [
+    for (final (key, tag) in const [
+      ('USERNAME', '<user>'),
+      ('COMPUTERNAME', '<pc>'),
+    ])
+      if (e[key]?.trim() case final v? when v.length >= 2) (v, tag),
+  ]..sort((x, y) => y.$1.length - x.$1.length);
+  for (final (v, tag) in names) {
+    out = out.replaceAll(RegExp(RegExp.escape(v), caseSensitive: false), tag);
+  }
   const start = r'(?:[A-Za-z]:[\\/]|\\\\[^\\\s]|/Users/|/home/)';
-  var out = s
+  return out
       .replaceAllMapped(
-        RegExp('([\'"])$start[^\'"\\n]*\\1'),
+        RegExp('([\'"])$start[^\\n]*?\\1(?![A-Za-z0-9])'),
         (m) => '${m[1]}<path>${m[1]}',
       )
       .replaceAll(
         RegExp('$start(?:[^\'"\\n\\\\/]*[\\\\/])*[^\\s\'"\\\\/]*'),
         '<path>',
       );
-  final e = env ?? Platform.environment;
-  for (final (key, tag) in const [
-    ('USERNAME', '<user>'),
-    ('COMPUTERNAME', '<pc>'),
-  ]) {
-    final v = e[key];
-    if (v == null || v.trim().length < 2) continue;
-    out = out.replaceAll(
-      RegExp(RegExp.escape(v.trim()), caseSensitive: false),
-      tag,
-    );
-  }
-  return out;
 }
 
 String get _appDir => File(Platform.resolvedExecutable).parent.path;
@@ -285,11 +287,13 @@ int kickPoolDistance(int? kickPc, int songRoot, [double pitchShift = 0]) {
 }
 
 /// The kicks a pool is picked from: those within 2 of the nearest
-/// ([dist], see [kickPoolDistance]), in [order]. A kick with no note
-/// ([hasNote] false) plays untuned, so it is left out while there are
-/// kicks with one, however far those have to move; it only tops the list
-/// up to [poolSize] when too few are near. With no kick that has a note,
-/// all of [kicks] count.
+/// ([dist], see [kickPoolDistance]), in [order]. When those are fewer
+/// than [poolSize], the ones up to 5 from the nearest top the list up,
+/// nearest first (moved further, but in tune). A kick with no note
+/// ([hasNote] false) plays untuned, on every chord the same, so it is
+/// left out while there are kicks with one, however far those have to
+/// move; it only tops the list up to [poolSize] when even those are too
+/// few. With no kick that has a note, all of [kicks] count.
 List<T> nearestKicks<T>(
   List<T> kicks, {
   required bool Function(T) hasNote,
@@ -308,6 +312,13 @@ List<T> nearestKicks<T>(
     for (final k in from)
       if (dist(k) <= best + 2) k,
   ]..sort(order);
+  if (named.isNotEmpty && near.length < poolSize) {
+    final further = [
+      for (final k in named)
+        if (dist(k) > best + 2 && dist(k) <= best + 5) k,
+    ]..sort((x, y) => dist(x) != dist(y) ? dist(x) - dist(y) : order(x, y));
+    near.addAll(further.take(poolSize - near.length));
+  }
   if (named.isNotEmpty && near.length < poolSize) {
     final unnamed = [
       for (final k in kicks)
@@ -1028,13 +1039,32 @@ Future<ZaagResult> runZaagify({
     ])
       if (s.followChords) s.kickKind,
   };
+  // The kick beat the tails are heard over (the next hit chokes them).
+  final kickBeat = a.beatSec / tp.kickRatio;
+  // The note each kick is tuned by: its tail as heard, where that is more
+  // than 50 cents off its name's (see [heardKickPc]). Its top is checked
+  // against that note too ([kickTopFits], [kickTopRubs]): measured from a
+  // name a semitone off, every interval read a semitone wrong.
+  final heardPcs = <ZaagKick, int?>{};
+  Future<int?> heardPc((ZaagKick, int?) k) async {
+    if (heardPcs.containsKey(k.$1)) return heardPcs[k.$1];
+    return heardPcs[k.$1] = heardKickPc(
+      await raw(k.$1),
+      zaagSampleRate,
+      kickBeat,
+      k.$2,
+    );
+  }
+
   final fitCache = <ZaagKick, bool>{};
   Future<bool> fits((ZaagKick, int?) k) async => fitCache[k.$1] ??= kickTopFits(
     await raw(k.$1),
     zaagSampleRate,
-    k.$2,
+    await heardPc(k),
     minor: a0.key.minor,
   );
+  Future<bool> rubs((ZaagKick, int?) k) async =>
+      kickTopRubs(await raw(k.$1), zaagSampleRate, await heardPc(k));
   Future<List<(ZaagKick, int?)>> pick(KickKind kind) async {
     // No kicks of that kind: the nearest kind that has some, else any.
     var from = <(ZaagKick, int?)>[];
@@ -1069,7 +1099,10 @@ Future<ZaagResult> runZaagify({
       final wider =
           [
             for (final k in from)
-              if (dist(k) > best + 2 && dist(k) <= best + 5) k,
+              if (dist(k) > best + 2 &&
+                  dist(k) <= best + 5 &&
+                  !near.contains(k))
+                k,
           ]..sort(
             (x, y) => dist(x) != dist(y)
                 ? dist(x) - dist(y)
@@ -1080,7 +1113,7 @@ Future<ZaagResult> runZaagify({
         (k) async => kickGritty(await raw(k.$1), zaagSampleRate),
         poolSize: poolSize,
         wider: wider,
-        rubs: (k) async => kickTopRubs(await raw(k.$1), zaagSampleRate, k.$2),
+        rubs: rubs,
         fits: chordKinds.contains(kind) ? fits : null,
       );
     }
@@ -1088,7 +1121,7 @@ Future<ZaagResult> runZaagify({
     // chord it plays (see [kickTopRubs]): the first 6 others in that order.
     final candidates = await poolCandidates(
       near,
-      (k) async => kickTopRubs(await raw(k.$1), zaagSampleRate, k.$2),
+      rubs,
       fits: chordKinds.contains(kind) ? fits : null,
       poolSize: poolSize,
     );
@@ -1108,18 +1141,12 @@ Future<ZaagResult> runZaagify({
       if (styleLib[name] case final s? when s.kickKind != o.kickKind)
         s.kickKind: await pick(s.kickKind),
   };
-  // The kick beat the tails are heard over (the next hit chokes them).
-  final kickBeat = a.beatSec / tp.kickRatio;
-  // Each chosen kick tuned by the note its tail is heard at, where that
-  // is more than 50 cents off its name's (see [heardKickPc]); the pools
-  // were picked by the names.
+  // Each chosen kick tuned by the note its tail is heard at (see
+  // [heardPc]); the pools' distances were measured by the names (reading
+  // every kick's tail would decode them all).
   final chosen = <(ZaagKick, Float32List, int?)>[
     for (final k in [...mainPool, ...otherPools.values.expand((p) => p)])
-      (
-        k.$1,
-        await raw(k.$1),
-        heardKickPc(await raw(k.$1), zaagSampleRate, kickBeat, k.$2),
-      ),
+      (k.$1, await raw(k.$1), await heardPc(k)),
   ];
 
   // One prepared copy per kick and pitch, made on first use. Each hit plays

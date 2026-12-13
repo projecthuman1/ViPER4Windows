@@ -118,6 +118,14 @@ class SfxPlacement {
 /// How late a drop hit lands after the drop's downbeat, in bars (an 8th).
 const kSfxDropLateBars = 0.125;
 
+/// How late a drop hit lands after the drop's downbeat in [plan], in
+/// seconds: an 8th ([kSfxDropLateBars]), or half a kick beat when that is
+/// sooner. At 8 kicks a bar (x2) an 8th is the drop's second kick, which
+/// would take the impact as the first one did; half a kick beat always
+/// falls between the first two kicks.
+double sfxDropLate(ZaagPlan plan) =>
+    math.min(kSfxDropLateBars * plan.barSec, 0.5 * plan.kickBeat);
+
 /// The placer's own dice constant (see [placeSfx]).
 const kSfxSeed = 0x5F3C7A1;
 
@@ -397,11 +405,11 @@ List<SfxPlacement> placeSfx(
       }
     }
     // On the drop (and where an opener gives way to the full drop): an
-    // 8th after its downbeat ([kSfxDropLateBars]), so the drop's first
+    // 8th after its downbeat ([sfxDropLate]), so the drop's first
     // kick comes through as it does without sounds (not dipped, ducked or
     // limited harder under an impact on the same beat); nothing of the
     // sound before the downbeat.
-    final late = kSfxDropLateBars * barSec;
+    final late = sfxDropLate(plan);
     double onDropEnd(double at) {
       var e = math.min(at + 4 * barSec, nextBlock(at));
       for (final p in plan.pauses) {

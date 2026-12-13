@@ -132,7 +132,7 @@ void main() {
       }
       if (h.kind == SfxSlotKind.onDrop) {
         // An 8th after the downbeat.
-        final at = h.anchor - kSfxDropLateBars * plan.barSec;
+        final at = h.anchor - sfxDropLate(plan);
         expect(drops.any((d) => (d - at).abs() < 1e-3), isTrue);
         expect(h.anchor - h.start, lessThan(0.03));
         expect(l.duckDepth, 0.5);

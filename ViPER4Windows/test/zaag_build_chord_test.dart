@@ -265,4 +265,75 @@ void main() {
     // in from a whole step away.)
     expect(cut, greaterThan(0));
   });
+
+  // A song whose drop note sits low in the kicks' range (D1..C#2): E
+  // major (E1) and G# minor (G#1), each with a steady bass on I and on a
+  // second chord.
+  Analysis lowDrop(int root, bool minor, int other, double hz, double oHz) {
+    const n = 96;
+    const beat = 60 / 128;
+    final beats = [for (var i = 0; i < n * 4 + 1; i++) i * beat];
+    final roots = [for (var b = 0; b < n; b++) b % 4 < 2 ? root : other];
+    return Analysis(
+      bpm: 128,
+      beats: beats,
+      downbeat: 0,
+      key: SongKey(root, minor, 0.8),
+      barDb: [for (var b = 0; b < n; b++) b % 24 < 8 ? -20.0 : -10.0],
+      duration: beats.last,
+      barRoots: roots,
+      barRootConf: List.filled(n, 1),
+      barKeyConf: List.filled(n, 1),
+      barKey: List.filled(n, keyCode(root, minor)),
+      barBassHz: [for (final r in roots) r == root ? hz : oHz],
+      barBassStable: List.filled(n, 0.9),
+    );
+  }
+
+  test('rolls into a drop on E or G# stay on or above D1 and in the key '
+      '(under it they were clamped onto D)', () {
+    for (final (name, a) in [
+      ('E major', lowDrop(4, false, 11, 41.2, 61.7)),
+      ('G# minor', lowDrop(8, true, 6, 51.9, 46.2)),
+    ]) {
+      final scale = a.key.minor
+          ? const [0, 2, 3, 5, 7, 8, 10]
+          : const [0, 2, 4, 5, 7, 9, 11];
+      var checked = 0, climbing = 0;
+      for (final preset in zaagPresets) {
+        for (final r in [Randomize.off, Randomize.lots]) {
+          final o = ZaagOptions();
+          preset.apply(o);
+          o.randomize = r;
+          for (var t = 0; t <= 3; t++) {
+            final mix = o.switchUp ? switchUpStyles(o, t) : <ZaagOptions>[];
+            final plan = planKicks(a, 1, o, mix: mix, take: t);
+            for (final b in plan.builds) {
+              for (final h in plan.hits) {
+                if (h.t < b.start || h.t >= b.end) continue;
+                final pc = ((a.key.root + h.step) % 12 + 12) % 12;
+                final tail = pc < 2 ? pc + 12 : pc;
+                final why =
+                    '$name ${preset.name} $r take $t at '
+                    '${h.t.toStringAsFixed(3)}: ${h.step}'
+                    '${h.rise >= 0 ? '+' : ''}${h.rise}';
+                expect(tail + h.rise, greaterThanOrEqualTo(2), reason: why);
+                if (h.rise != 0) {
+                  expect(
+                    scale,
+                    contains(((h.step + h.rise) % 12 + 12) % 12),
+                    reason: why,
+                  );
+                }
+                if (h.rise < 0) climbing++;
+                checked++;
+              }
+            }
+          }
+        }
+      }
+      expect(checked, greaterThan(500), reason: name);
+      expect(climbing, greaterThan(0), reason: name);
+    }
+  });
 }

@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
@@ -158,6 +159,16 @@ void main() {
         greaterThanOrEqualTo(kTopFitDb),
       );
       expect(kickTopFits(k, sr, 7, minor: true), isFalse);
+    });
+
+    test('read against the tail as heard, not a name a semitone off', () {
+      // A G tail (49 Hz) named G#, with a B top: over the name a minor
+      // third (fits a minor key), over the tail it plays a major third.
+      final k = _toppedKick(987.8, 6);
+      expect(kickTopFits(k, sr, 8, minor: true), isTrue);
+      final pc = heardKickPc(k, sr, 60 / 150, 8);
+      expect(pc, 7);
+      expect(kickTopFits(k, sr, pc, minor: true), isFalse);
     });
   });
 

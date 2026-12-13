@@ -4396,11 +4396,14 @@ ZaagPlan planKicks(
   // A roll's climb to [chord] at progress [u] (0..1): the notes of the key
   // from [depth] semitones under it up to its own note (always), the kick
   // [u] of the way up that ladder (not chromatic: a minor key's tonic
-  // drop climbs D E F G A, never through F# or G#).
+  // drop climbs D E F G A, never through F# or G#). Only the notes on or
+  // above D1 (as [keyFall]): under it [kickTuningWithRise] would clamp
+  // them onto D (an E major drop's roll played D D D E, a G# one started
+  // a tritone off); a drop on D gets no climb.
   int rollRise(int chord, int depth, double u, {int? bar}) {
     final notes = [
       for (var t = -depth; t <= 0; t++)
-        if (t == 0 || inKey(chord + t, bar)) t,
+        if (t == 0 || (inKey(chord + t, bar) && tailOf(chord) + t >= 2)) t,
     ];
     return notes[(u.clamp(0.0, 1.0) * (notes.length - 1)).round()];
   }
@@ -4409,7 +4412,8 @@ ZaagPlan planKicks(
   // the bar: in its key and not rubbing against the bar's own note (a
   // semitone or tritone) or its half-steady bass ([_bassRubs]); in an
   // unsure bar (see [unsure]) only root, fourth, fifth or octave
-  // ([plainRise]). Else the plain note, else the chord's own note.
+  // ([plainRise]). Else the plain note, else the chord's own note. Never
+  // under D1 (see [aboveD1]), where the note would be clamped onto D.
   int fitRise(int chord, int rise, int bar) {
     if (rise == 0) return 0;
     final c = chordStep(bar);
@@ -4421,7 +4425,7 @@ ZaagPlan planKicks(
       return low == null || !_bassRubs(a.key.root + n, low);
     }
 
-    if (!unsure(bar) && fits(rise)) return rise;
+    if (!unsure(bar) && fits(rise)) return aboveD1(chord, rise);
     final plain = plainRise(chord, rise);
     if (plain % 12 == 0 || fits(plain)) return plain;
     return 0;
@@ -4789,7 +4793,9 @@ ZaagPlan planKicks(
   //    kick's sub tone (no click, low-passed) rising -28 to -9 dB.
   //  - rollCut: a bar of 16ths at -6 dB rising to -3 dB, then a bar with
   //    a kick on the 1 cut after a 16th and nothing under 300 Hz.
-  // [heldOut]: a loud break holds the song's bass out up to the cut.
+  // [heldOut]: whether a loud break's high-pass has taken the song's bass
+  // out at a song beat before the cut (from [kBassAudibleHz]; it rises
+  // to [kLoudBreakHz] only over its last bars).
   void cutBuildInto({
     required BuildStyle kind,
     required double endPos,
@@ -4800,7 +4806,7 @@ ZaagPlan planKicks(
     required double level,
     required ZaagOptions o,
     required num k,
-    bool heldOut = false,
+    bool Function(double pos)? heldOut,
   }) {
     final target = chordStep(barOfBeat(drop));
     final s16 = 1 / (4 * k);
@@ -4813,7 +4819,7 @@ ZaagPlan planKicks(
       pos,
       drop,
       1 / k,
-      bassCut: heldOut || pos >= cutFrom - 1e-9,
+      bassCut: pos >= cutFrom - 1e-9 || (heldOut?.call(pos) ?? false),
     );
     void kick(
       double pos,
@@ -5101,6 +5107,7 @@ ZaagPlan planKicks(
       // build kicks carry the low end), so the drop clearly hits harder.
       final loudBreak = scriptParts[si].loudBreak;
       final loudMusic = !soft && (loudBreak || scriptParts[si].loudBuild);
+      final breakFilters = filters.length;
       if (loudBreak) {
         // A loud break gets a gentle filter-down: from its first beat the
         // sub under [kLoudBreakKeepHz] goes and the music dips by
@@ -5193,6 +5200,10 @@ ZaagPlan planKicks(
       buildDrops.add(sec.start);
       if (cutBuild && !gapOn) throughDrops.add(sec.start);
       if (cutBuild) {
+        // The loud break's own high-pass (added above) at a build kick: it
+        // keeps [kLoudBreakKeepHz] until its rise, so a rollCut's first
+        // 16ths can still play over the song's bass.
+        final held = filters.sublist(breakFilters);
         cutBuildInto(
           kind: buildKind,
           endPos: cutEnd,
@@ -5203,7 +5214,17 @@ ZaagPlan planKicks(
           level: level,
           o: o,
           k: k,
-          heldOut: loudBreak,
+          heldOut: held.isEmpty
+              ? null
+              : (pos) {
+                  final t = beatTime(pos);
+                  return held.any(
+                    (f) =>
+                        t >= f.start - 1e-9 &&
+                        t <= f.end + 1e-9 &&
+                        f.hzAt(t) >= kBassAudibleHz,
+                  );
+                },
         );
       } else if (doBuild) {
         // (On the Latin chops program no two kicks come closer than
@@ -8054,7 +8075,15 @@ RenderStats renderZaag(
   final hpHz = corners[hpAt];
   final hp = _Biquad.highpass(hpHz, 0.707, sr);
   final ramp = plan.kickBeat;
+  // Last-kick ending: the music fades out under the final kick's ring
+  // from [cutT] over [cutLen] (see cutAt below).
+  final cutT = o.ending == Ending.lastKick ? plan.endTime : null;
+  final cutLen = kLastKickFadeBars * plan.barSec;
   double weight(double t) {
+    // (The high-pass stays on under that fade: the song's own bass and
+    // kick drum would come back under the ring, on whatever chord the
+    // song plays next.)
+    if (cutT != null && t >= cutT) return 1;
     for (final s in plan.kickSections) {
       if (t >= s.start - ramp && t < s.end + ramp * 0.5) {
         if (t < s.start) return (t - (s.start - ramp)) / ramp;
@@ -8159,9 +8188,7 @@ RenderStats renderZaag(
 
   // Last-kick ending: the usual short stop just before the final kick,
   // then the music fades out under its ring over [kLastKickFadeBars] (like
-  // a fader), so the edit never stops dead under it.
-  final cutT = o.ending == Ending.lastKick ? plan.endTime : null;
-  final cutLen = kLastKickFadeBars * plan.barSec;
+  // a fader), so the edit never stops dead under it ([cutT], [cutLen]).
   double cutAt(double t) {
     if (cutT == null || t < cutT) return 1;
     if (t >= cutT + cutLen) return 0;

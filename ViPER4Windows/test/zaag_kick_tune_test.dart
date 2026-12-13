@@ -243,12 +243,35 @@ void main() {
     );
     // Both 7s are within 2 of the best (5), but only the named one is in.
     expect(near(kicks.keys, 2), ['a', 'b']);
-    // Too few named ones near: the unnamed ones top it up, in order.
-    expect(near(kicks.keys, 3), ['a', 'b', 'x']);
+    // Too few named ones near: the named ones up to 5 from the best top
+    // it up first (8 is 3 from 5: moved further, but in tune).
+    expect(near(kicks.keys, 3), ['a', 'b', 'c']);
+    expect(near(kicks.keys, 4), ['a', 'b', 'c', 'x']);
+    // None of those: the unnamed ones, in order.
     expect(near(['a', 'x', 'y'], 3), ['a', 'x', 'y']);
     // None has a note: all count, by distance.
     expect(near(['y', 'x'], 3), ['x', 'y']);
     expect(near(<String>[], 3), isEmpty);
+    // A song in A: kicks on A (0) and G (2) near, F# and C (3) a little
+    // further, and a kick with no note. The nearest further one (by
+    // order) tops the pool up, not the untuned kick.
+    const inA = {
+      'A': (true, 0),
+      'G': (true, 2),
+      'F#': (true, 3),
+      'C': (true, 3),
+      'mine': (false, 7),
+    };
+    expect(
+      nearestKicks(
+        inA.keys.toList(),
+        hasNote: (k) => inA[k]!.$1,
+        dist: (k) => inA[k]!.$2,
+        order: (p, q) => p.compareTo(q),
+        poolSize: 3,
+      ),
+      ['A', 'G', 'C'],
+    );
   });
 
   test('the pool picks kicks moved 6 down after the rest', () {
