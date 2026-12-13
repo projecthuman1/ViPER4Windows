@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
 
 const _sr = 22050;
 
@@ -74,6 +75,8 @@ Analysis _full() => Analysis(
   bassClarity: 0.47,
   barBassClarity: [for (var i = 0; i < 15; i++) i / 20],
   barBassPc: [for (var i = 0; i < 15; i++) (7 + i) % 12],
+  barMidDb: [for (var i = 0; i < 15; i++) -20.0 - i],
+  barDensity: [for (var i = 0; i < 15; i++) i / 15],
 );
 
 void main() {
@@ -247,6 +250,53 @@ void main() {
     });
   });
 
+  test('the mid band and how busy: a chorus over a bass that plays on', () {
+    // Kick, hats and a 55 Hz bass all the way; chords (220-660 Hz) and a
+    // busy 16th hat only in bars 8-15.
+    const bpm = 120.0, offset = 0.3;
+    final x = fourOnTheFloor(bpm, seconds: 48, offset: offset);
+    final rnd = math.Random(3);
+    for (var i = 0; i < x.length; i++) {
+      final t = i / _sr;
+      final bar = ((t - offset) / 2).floor();
+      x[i] += 0.25 * math.sin(2 * math.pi * 55 * t);
+      if (bar >= 8 && bar < 16) {
+        for (final hz in const [220.0, 277.2, 329.6, 440.0, 659.3]) {
+          x[i] += 0.06 * math.sin(2 * math.pi * hz * t);
+        }
+        final s = ((t - offset) / 0.125) % 1;
+        if (s < 0.08) x[i] += 0.08 * (rnd.nextDouble() * 2 - 1);
+      }
+    }
+    final a = analyze(x, _sr);
+    expect(a.barMidDb, hasLength(a.bars));
+    expect(a.barDensity, hasLength(a.bars));
+    double mean(List<double> v, bool Function(int) pick) {
+      var s = 0.0, n = 0;
+      for (var b = 0; b < a.bars; b++) {
+        final bar = ((a.barStart(b) - offset) / 2).round();
+        if (!pick(bar)) continue;
+        s += v[b];
+        n++;
+      }
+      return s / n;
+    }
+
+    bool chorus(int bar) => bar >= 8 && bar < 16;
+    bool verse(int bar) => bar >= 1 && bar < 7 || bar >= 17 && bar < 22;
+    expect(mean(a.barMidDb, chorus), greaterThan(mean(a.barMidDb, verse) + 6));
+    expect(
+      (mean(a.barLowDb, chorus) - mean(a.barLowDb, verse)).abs(),
+      lessThan(1.5),
+      reason: 'the low end stays',
+    );
+    expect(mean(a.barDensity, chorus), greaterThan(mean(a.barDensity, verse)));
+    expect(a.barDensity, everyElement(inInclusiveRange(0.0, 1.0)));
+    // The chorus scores above the verse.
+    final sc = blockScores(a);
+    expect(sc[3], greaterThan(sc[1]));
+  });
+
   group('analysis copies', () {
     test('JSON round trip keeps every new field', () {
       final a = _full();
@@ -257,6 +307,8 @@ void main() {
       expect(b.bassHzQ75, a.bassHzQ75);
       expect(b.bassClarity, a.bassClarity);
       expect(b.barBassClarity, a.barBassClarity);
+      expect(b.barMidDb, a.barMidDb);
+      expect(b.barDensity, a.barDensity);
       expect(b.barBassPc, a.barBassPc);
       expect(b.steady, a.steady);
       expect(b.toJson(), a.toJson());
@@ -273,6 +325,8 @@ void main() {
             'bassClarity',
             'barBassClarity',
             'barBassPc',
+            'barMidDb',
+            'barDensity',
           ].contains(k),
         );
       final b = Analysis.fromJson(j);
@@ -280,6 +334,8 @@ void main() {
       expect(b.bassHz, 0);
       expect(b.barBassPc, isEmpty);
       expect(b.barBassClarity, isEmpty);
+      expect(b.barMidDb, isEmpty);
+      expect(b.barDensity, isEmpty);
     });
 
     test('shifted keeps the lock and the bass', () {

@@ -115,6 +115,16 @@ class Analysis {
   /// Loudness (dB) per bar below 150 Hz (kick drum and bass).
   final List<double> barLowDb;
 
+  /// Loudness (dB) per bar from 200 Hz to 8 kHz: the chords, leads and
+  /// voice, which a chorus adds and a bass-only break lacks. Empty when not
+  /// measured (results from older versions).
+  final List<double> barMidDb;
+
+  /// How busy each bar is (0..1): the mean spectral flux of its frames
+  /// over that of the song's busiest bars (the 95th percentile). Empty
+  /// when not measured.
+  final List<double> barDensity;
+
   /// Chord root (pitch class) per bar, for kicks that follow the bassline.
   final List<int> barRoots;
   final double duration;
@@ -204,6 +214,8 @@ class Analysis {
     required this.key,
     required this.barDb,
     this.barLowDb = const [],
+    this.barMidDb = const [],
+    this.barDensity = const [],
     this.barRoots = const [],
     required this.duration,
     this.steady = true,
@@ -304,6 +316,8 @@ class Analysis {
     key: key ?? this.key,
     barDb: barDb,
     barLowDb: barLowDb,
+    barMidDb: barMidDb,
+    barDensity: barDensity,
     barRoots: barRoots ?? this.barRoots,
     duration: duration ?? this.duration,
     steady: steady,
@@ -379,6 +393,8 @@ class Analysis {
     'keyConf': key.confidence,
     'barDb': barDb,
     'barLowDb': barLowDb,
+    'barMidDb': barMidDb,
+    'barDensity': barDensity,
     'barRoots': barRoots,
     'duration': duration,
     'steady': steady,
@@ -438,6 +454,8 @@ class Analysis {
       ),
       barDb: d('barDb'),
       barLowDb: d('barLowDb'),
+      barMidDb: d('barMidDb'),
+      barDensity: d('barDensity'),
       barRoots: [
         for (final v in (j['barRoots'] as List? ?? const [])) v as int,
       ],
@@ -1689,19 +1707,61 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     l2 += lpK * (l1 - l2);
     low[j] = l2;
   }
+  // The chords, leads and voice (200 Hz to 8 kHz: two one-pole high-passes
+  // and two low-passes), which a chorus adds over a bass-only part.
+  final mid = Float32List(mono.length);
+  final hpK = math.exp(-2 * math.pi * 200 / sr);
+  final lpM = 1 - math.exp(-2 * math.pi * math.min(8000, 0.45 * sr) / sr);
+  var h1 = 0.0, h2 = 0.0, x1 = 0.0, y1 = 0.0, m1 = 0.0, m2 = 0.0;
+  for (var j = 0; j < mono.length; j++) {
+    final x = mono[j].toDouble();
+    h1 = hpK * (h1 + x - x1);
+    x1 = x;
+    h2 = hpK * (h2 + h1 - y1);
+    y1 = h1;
+    m1 += lpM * (h2 - m1);
+    m2 += lpM * (m1 - m2);
+    mid[j] = m2;
+  }
   final barDb = <double>[];
   final barLowDb = <double>[];
+  final barMidDb = <double>[];
+  final barDensity = <double>[];
   for (var i = downbeat; i + 4 < beats.length; i += 4) {
     final a = (beats[i] * sr).round();
     final b = math.min(mono.length, (beats[i + 4] * sr).round());
-    var ss = 0.0, sl = 0.0;
+    var ss = 0.0, sl = 0.0, sm = 0.0;
     for (var j = a; j < b; j++) {
       ss += mono[j] * mono[j];
       sl += low[j] * low[j];
+      sm += mid[j] * mid[j];
     }
     final n = math.max(1, b - a);
     barDb.add(10 * math.log(ss / n + 1e-18) / math.ln10);
     barLowDb.add(10 * math.log(sl / n + 1e-18) / math.ln10);
+    barMidDb.add(10 * math.log(sm / n + 1e-18) / math.ln10);
+    // How busy: the mean spectral flux of the bar's frames.
+    final fa = math.max(
+      0,
+      ((beats[i] - feat.frameOffset) / feat.frameSec).ceil(),
+    );
+    final fb = math.min(
+      feat.onset.length,
+      ((beats[i + 4] - feat.frameOffset) / feat.frameSec).ceil(),
+    );
+    var fl = 0.0;
+    for (var fr = fa; fr < fb; fr++) {
+      fl += feat.onset[fr];
+    }
+    barDensity.add(fb > fa ? fl / (fb - fa) : 0);
+  }
+  // Over the song's busiest bars (the 95th percentile), 0..1.
+  if (barDensity.isNotEmpty) {
+    final sorted = [...barDensity]..sort();
+    final top = sorted[((sorted.length - 1) * 0.95).round()];
+    for (var k = 0; k < barDensity.length; k++) {
+      barDensity[k] = top > 0 ? (barDensity[k] / top).clamp(0.0, 1.0) : 0;
+    }
   }
 
   // Chroma per bar (all notes, then the bass notes).
@@ -1846,6 +1906,8 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     key: key,
     barDb: barDb,
     barLowDb: barLowDb,
+    barMidDb: barMidDb,
+    barDensity: barDensity,
     barRoots: barRoots,
     duration: duration,
     steady: steady,

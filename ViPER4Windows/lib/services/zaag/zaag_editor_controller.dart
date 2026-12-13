@@ -227,6 +227,7 @@ class ZaagEditorController extends ChangeNotifier {
       a.beatSec,
       locks: edits.locks,
       dice: StructureDice.forTake(a, o, r.take),
+      novelty: blockNovelty(a),
     ).on;
     var c = 0;
     for (var i = 0; i < auto.length && i < plan.blockOn.length; i++) {

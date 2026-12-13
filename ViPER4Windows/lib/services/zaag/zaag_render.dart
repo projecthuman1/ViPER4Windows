@@ -2491,8 +2491,17 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
   StructureShape? s, {
   List<bool?> locks = const [],
   StructureDice dice = StructureDice.off,
+  List<double> novelty = const [],
 }) {
-  final off = _arrangePass(input, score, s, locks, StructureDice.off, null);
+  final off = _arrangePass(
+    input,
+    score,
+    s,
+    locks,
+    StructureDice.off,
+    null,
+    novelty: novelty,
+  );
   if (!dice.on || s == null) return (on: off.on, introForced: off.introForced);
   int firstLen(List<bool> on) {
     final f = on.indexOf(true);
@@ -2530,9 +2539,18 @@ double splitPenalty(List<double> score, int c, int bl, double hi) {
 
   // The first drop keeps at least its length, and no break gets loud:
   // without the intro dice, else without dice.
-  var r = _arrangePass(input, score, s, locks, dice, off);
+  var r = _arrangePass(input, score, s, locks, dice, off, novelty: novelty);
   if (!fits(r.on)) {
-    r = _arrangePass(input, score, s, locks, dice, off, introDice: false);
+    r = _arrangePass(
+      input,
+      score,
+      s,
+      locks,
+      dice,
+      off,
+      introDice: false,
+      novelty: novelty,
+    );
     if (!fits(r.on)) r = off;
   }
   return (on: r.on, introForced: r.introForced);
@@ -2564,6 +2582,7 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
   StructureDice dice,
   ({List<bool> on, bool introForced, int firstRun, int? firstSplit})? off, {
   bool introDice = true,
+  List<double> novelty = const [],
 }) {
   final n = input.length;
   bool fixed(int k) => k < locks.length && locks[k] != null;
@@ -2879,13 +2898,25 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
           );
         }
       }
+      // How much the song changes where a break starts and ends (see
+      // [blockNovelty]): ties go to the break on the song's own seams.
+      double seams(_SplitCand x) {
+        double at(int k) => k < novelty.length ? novelty[k] : 0.0;
+        return at(x.c) + at(x.c + x.bl);
+      }
+
       // Today's split: the first try that fits, its cheapest candidate
-      // (ties to the later block).
+      // (ties to the clearer seams, then the later block).
       _SplitCand? best;
       for (var ti = 0; ti < tries.length && best == null; ti++) {
         if (tries[ti].dip) continue;
         for (final x in cands) {
-          if (x.tryNo == ti && (best == null || x.base <= best.base)) best = x;
+          if (x.tryNo != ti) continue;
+          if (best == null ||
+              x.base < best.base - 1e-9 ||
+              ((x.base - best.base).abs() <= 1e-9 && seams(x) >= seams(best))) {
+            best = x;
+          }
         }
       }
       if (best == null) break;
@@ -2898,7 +2929,11 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
         for (final x in cands) {
           final d = x.full - best!.full;
           if (d < -1e-9 ||
-              (d.abs() <= 1e-9 && x.tryNo == best.tryNo && x.c > best.c)) {
+              (d.abs() <= 1e-9 &&
+                  x.tryNo == best.tryNo &&
+                  (seams(x) > seams(best) + 1e-9 ||
+                      ((seams(x) - seams(best)).abs() <= 1e-9 &&
+                          x.c > best.c)))) {
             best = x;
           }
         }
@@ -3005,6 +3040,12 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
       if (re - rs == 1 && !fixed(rs)) on[rs] = false;
     }
   }
+
+  // 7. No drop on the song's quietest block (between the first and the
+  //    last kick block) while a louder one is next to it: the drop moves
+  //    off it by a phrase (2 blocks, so it stays on the 8-bar lines),
+  //    see [moveOffQuietest].
+  moveOffQuietest(on, score, s, fixed);
   if (!on.contains(true)) {
     return (on: seeded, introForced: false, firstRun: 0, firstSplit: null);
   }
@@ -3022,6 +3063,134 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
   );
 }
 
+/// How much louder (score units) a block next to the quietest one must be
+/// for [moveOffQuietest] to move a drop off it.
+const quietestMargin = 1.5;
+
+/// [arrangeBlocks] step 7: when the quietest block between the first and
+/// the last kick block of [on] has kicks and a block next to it is louder
+/// ([score], by [quietestMargin] and up), its drop moves off it by 2
+/// blocks, in place: the whole drop moves away from it into the break on
+/// its other side when that break keeps 2 blocks or more (or goes, joining the drop before or after it
+/// into one no longer than `maxDrop + 1`), and the 2 blocks it takes are
+/// louder than the 2 it leaves; else, when the drop keeps
+/// [StructureShape.minDrop] blocks, the drop ends (or starts) 2 blocks
+/// sooner (later). Only where the quietest block is in the first or last
+/// 2 blocks of its drop, and never across a [fixed] block. Returns whether
+/// it moved.
+bool moveOffQuietest(
+  List<bool> on,
+  List<double> score,
+  StructureShape s,
+  bool Function(int) fixed,
+) {
+  final n = on.length;
+  final first = on.indexOf(true), last = on.lastIndexOf(true);
+  if (first < 0 || last - first < 4) return false;
+  var q = first;
+  for (var k = first; k <= last; k++) {
+    if (score[k] < score[q]) q = k;
+  }
+  if (!on[q]) return false;
+  final louder =
+      (q > 0 && score[q - 1] >= score[q] + quietestMargin) ||
+      (q + 1 < n && score[q + 1] >= score[q] + quietestMargin);
+  if (!louder) return false;
+  var d0 = q, d1 = q + 1;
+  while (d0 > 0 && on[d0 - 1]) {
+    d0--;
+  }
+  while (d1 < n && on[d1]) {
+    d1++;
+  }
+  bool free(int a, int b) {
+    for (var k = a; k < b; k++) {
+      if (fixed(k)) return false;
+    }
+    return true;
+  }
+
+  double sum(int a, int b) {
+    var x = 0.0;
+    for (var k = a; k < b; k++) {
+      x += score[k];
+    }
+    return x;
+  }
+
+  void set(int a, int b, bool v) {
+    for (var k = a; k < b; k++) {
+      on[k] = v;
+    }
+  }
+
+  // The kickless span before / after the drop, and whether a drop lies
+  // beyond it (else it is the intro or the outro: never moved into).
+  var g0 = d0;
+  while (g0 > 0 && !on[g0 - 1]) {
+    g0--;
+  }
+  var g1 = d1;
+  while (g1 < n && !on[g1]) {
+    g1++;
+  }
+  final dropBefore = g0 > 0, dropAfter = g1 < n;
+  int runBefore() {
+    var r = g0;
+    while (r > 0 && on[r - 1]) {
+      r--;
+    }
+    return g0 - r;
+  }
+
+  int runAfter() {
+    var r = g1;
+    while (r < n && on[r]) {
+      r++;
+    }
+    return r - g1;
+  }
+
+  // Earlier: q in the drop's last 2 blocks, the break before shrinks.
+  if (q >= d1 - 2 &&
+      dropBefore &&
+      d0 - g0 >= 2 &&
+      (d0 - g0 - 2 >= 2 ||
+          (d0 - g0 == 2 && runBefore() + d1 - d0 <= s.maxDrop + 1)) &&
+      free(d0 - 2, d0) &&
+      free(d1 - 2, d1) &&
+      sum(d0 - 2, d0) > sum(d1 - 2, d1)) {
+    set(d0 - 2, d0, true);
+    set(d1 - 2, d1, false);
+    return true;
+  }
+  // Later: q in the drop's first 2 blocks, the break after shrinks.
+  if (q < d0 + 2 &&
+      dropAfter &&
+      g1 - d1 >= 2 &&
+      (g1 - d1 - 2 >= 2 ||
+          (g1 - d1 == 2 && runAfter() + d1 - d0 <= s.maxDrop + 1)) &&
+      free(d1, d1 + 2) &&
+      free(d0, d0 + 2) &&
+      sum(d1, d1 + 2) > sum(d0, d0 + 2)) {
+    set(d1, d1 + 2, true);
+    set(d0, d0 + 2, false);
+    return true;
+  }
+  // Shorter: the drop gives its quiet end (or start) to the break.
+  if (d1 - d0 - 2 >= s.minDrop) {
+    if (q >= d1 - 2 && free(d1 - 2, d1)) {
+      set(d1 - 2, d1, false);
+      return true;
+    }
+    if (q < d0 + 2 && free(d0, d0 + 2)) {
+      set(d0, d0 + 2, false);
+      return true;
+    }
+  }
+  return false;
+}
+
 /// The automatic arrangement for [o], around the user's [locks], with the
 /// take's [dice].
 ({List<bool> on, bool introForced}) autoArrange(
@@ -3030,13 +3199,61 @@ List<({int g0, int g1})> _breakSpans(List<bool> on) {
   double beatSec, {
   List<bool?> locks = const [],
   StructureDice dice = StructureDice.off,
+  List<double> novelty = const [],
 }) => arrangeBlocks(
   chooseKickBlocks(score, o.amount),
   score,
   o.structure == Structure.off ? null : StructureShape.of(o, beatSec),
   locks: locks,
   dice: dice,
+  novelty: novelty,
 );
+
+/// Per 4-bar block, how much the song changes where it starts (0 for the
+/// first): the mid band (dB, see [Analysis.barMidDb]), how busy it is (3
+/// dB for the whole range, [Analysis.barDensity]) and the chords (2 dB when
+/// none of the top notes of the 2 bars before are among those of the 2
+/// after, [Analysis.barTopPcs]), from one block to the next. A tie-break
+/// for where breaks go; all 0 for results without these.
+List<double> blockNovelty(Analysis a) {
+  final n = a.bars ~/ 4;
+  double avg(List<double> v, int b) =>
+      (v[b] + v[b + 1] + v[b + 2] + v[b + 3]) / 4;
+  double avgDb(List<double> v, int b) {
+    var p = 0.0;
+    for (var k = b; k < b + 4; k++) {
+      p += math.pow(10, v[k] / 10);
+    }
+    return 10 * math.log(p / 4) / math.ln10;
+  }
+
+  Set<int> tops(int from, int to) => {
+    for (var b = math.max(0, from); b < math.min(to, a.barTopPcs.length); b++)
+      ...a.barTopPcs[b].take(2),
+  };
+  return [
+    for (var k = 0; k < n; k++)
+      () {
+        if (k == 0) return 0.0;
+        final b = 4 * k;
+        var x = 0.0;
+        if (a.barMidDb.length >= b + 4) {
+          x += (avgDb(a.barMidDb, b) - avgDb(a.barMidDb, b - 4)).abs();
+        }
+        if (a.barDensity.length >= b + 4) {
+          x += 3 * (avg(a.barDensity, b) - avg(a.barDensity, b - 4)).abs();
+        }
+        if (a.barTopPcs.length >= b + 2) {
+          final p = tops(b - 2, b), q = tops(b, b + 2);
+          final all = p.union(q);
+          if (all.isNotEmpty) {
+            x += 2 * (1 - p.intersection(q).length / all.length);
+          }
+        }
+        return x;
+      }(),
+  ];
+}
 
 /// Whether a (frozen) arrangement starts with a forced intro: kicks start
 /// later than the song gets loud, so the intro gets the quiet, filtered
@@ -3062,9 +3279,21 @@ double _meanDb(List<double> v, int from, int count) {
   return 10 * math.log(p / count) / math.ln10;
 }
 
+/// How much the mid band (200 Hz-8 kHz, [Analysis.barMidDb]) counts in a
+/// block score next to the overall and the low-band loudness.
+const blockMidWeight = 1.0;
+
+/// dB a block gains in its score for being as busy as the song's busiest
+/// bars ([Analysis.barDensity] 1).
+const blockDensityDb = 3.0;
+
 /// 4-bar block scores: loudness plus kick/bass-band loudness (drops are loud
 /// AND heavy in the low end; breakdowns and intros lose their kick and
-/// bass).
+/// bass), plus the mid band (the chords, leads and voice a chorus adds; a
+/// part where only the bass plays on looks as loud as the chorus by its
+/// low end alone) and how busy the bars are. The three levels are scaled
+/// back to the range of the first two (so the planner's dB steps keep
+/// their size); results without the mid band score as before.
 List<double> blockScores(Analysis a) {
   double avgDb(List<double> v, int b) {
     var p = 0.0;
@@ -3074,12 +3303,26 @@ List<double> blockScores(Analysis a) {
     return 10 * math.log(p / 4) / math.ln10;
   }
 
+  double avg(List<double> v, int b) =>
+      (v[b] + v[b + 1] + v[b + 2] + v[b + 3]) / 4;
+
   return [
     for (var b = 0; b + 4 <= a.bars; b += 4)
-      avgDb(a.barDb, b) +
-          (a.barLowDb.length >= b + 4
-              ? avgDb(a.barLowDb, b)
-              : avgDb(a.barDb, b)),
+      () {
+        final two =
+            avgDb(a.barDb, b) +
+            (a.barLowDb.length >= b + 4
+                ? avgDb(a.barLowDb, b)
+                : avgDb(a.barDb, b));
+        if (a.barMidDb.length < b + 4) return two;
+        final three =
+            (two + blockMidWeight * avgDb(a.barMidDb, b)) *
+            2 /
+            (2 + blockMidWeight);
+        return a.barDensity.length >= b + 4
+            ? three + blockDensityDb * avg(a.barDensity, b)
+            : three;
+      }(),
   ];
 }
 
@@ -3892,6 +4135,7 @@ ZaagPlan planKicks(
       a.beatSec,
       locks: e?.locks ?? const [],
       dice: dice,
+      novelty: blockNovelty(a),
     );
   }
   final on = arr.on;

@@ -4,6 +4,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 
@@ -49,7 +50,7 @@ void main() {
 
   test('without clear steps, it arranges exactly as before', () {
     final r = math.Random(7);
-    var skipped = 0, lifted = 0;
+    var skipped = 0, lifted = 0, quiet = 0;
     for (var t = 0; t < 500; t++) {
       final (:score, :input, :locks) = _randomCase(r, t);
       final s = [built, tight, whole][t % 3];
@@ -61,6 +62,19 @@ void main() {
         // follow (see the lift tests).
         if (_liftCase(score, s)) {
           lifted++;
+          continue;
+        }
+        // Or a drop on the quietest block moved off it (see
+        // moveOffQuietest).
+        final moved = [...old.on];
+        if (moveOffQuietest(
+              moved,
+              score,
+              s,
+              (k) => k < locks.length && locks[k] != null,
+            ) &&
+            pattern(moved) == pattern(now.on)) {
+          quiet++;
           continue;
         }
         // Otherwise only where the old split put a break on loud music (or
@@ -79,7 +93,10 @@ void main() {
       }
     }
     // ignore: avoid_print
-    print('moved by the loud-break rule: $skipped of 500, by a lift: $lifted');
+    print(
+      'moved by the loud-break rule: $skipped of 500, by a lift: $lifted, '
+      'off the quietest block: $quiet',
+    );
     expect(skipped, lessThan(150));
   });
 
@@ -394,6 +411,7 @@ void main() {
   });
 
   group('arrangement dice', _diceTests);
+  group('drops on the chorus (G1)', _chorusTests);
 }
 
 /// The dice of take [take] at [level] (as [StructureDice.forTake] makes
@@ -711,7 +729,13 @@ void _diceTests() {
             if (outroMoved) {
               outroMoves++;
               expect(s.outro, isNot(0), reason: why);
-              expect({1, 2}.contains(tail(x.on)), isTrue, reason: why);
+              // Or longer: the last drop moved off the quietest block
+              // (see moveOffQuietest).
+              expect(
+                {1, 2}.contains(tail(x.on)) || _quietOutro(x.on, song.score),
+                isTrue,
+                reason: why,
+              );
               // The kicks before it keep a drop's length (as without dice,
               // checked before the breaks are made; a break may still leave
               // a short last drop, never a single block).
@@ -1038,4 +1062,231 @@ List<({int g0, int g1})> _newLoudBreaks(
     return true;
   }(), 'a pinned block moved');
   return (on: on, introForced: introForced);
+}
+
+/// Whether the 2 blocks after [on]'s last kick block hold the quietest
+/// block from its first kick block on, at least [quietestMargin] under a
+/// block next to it: an outro made longer by moveOffQuietest.
+bool _quietOutro(List<bool> on, List<double> score) {
+  final first = on.indexOf(true), last = on.lastIndexOf(true);
+  if (first < 0) return false;
+  var q = first;
+  for (var k = first; k < math.min(score.length, last + 3); k++) {
+    if (score[k] < score[q]) q = k;
+  }
+  return q > last &&
+      q <= last + 2 &&
+      ((score[q - 1] >= score[q] + quietestMargin) ||
+          (q + 1 < score.length && score[q + 1] >= score[q] + quietestMargin));
+}
+
+/// A song of [blocks] 4-bar blocks at 120 BPM: per block its overall, low
+/// and mid levels (dB) and how busy it is; null [mid] = an analysis from
+/// before the mid band was measured.
+Analysis _song(
+  List<double> all,
+  List<double> low, {
+  List<double>? mid,
+  List<double>? busy,
+}) {
+  final bars = 4 * all.length;
+  List<double> perBar(List<double> v) => [
+    for (var b = 0; b < bars; b++) v[b ~/ 4],
+  ];
+  return Analysis(
+    bpm: 120,
+    beats: [for (var i = 0; i <= 4 * bars; i++) 0.5 * i],
+    downbeat: 0,
+    key: const SongKey(9, true, 0.8),
+    barDb: perBar(all),
+    barLowDb: perBar(low),
+    barMidDb: mid == null ? const [] : perBar(mid),
+    barDensity: busy == null ? const [] : perBar(busy),
+    duration: 2.0 * bars,
+  );
+}
+
+void _chorusTests() {
+  // The Claim it shape: the bass plays on at one level from the first
+  // verse to the end, the chorus (blocks 7-8 and 15-16) adds the chords
+  // and the voice, and the parts after the choruses (13-14, 17-18) are
+  // bass and drums only. By the overall and the low band alone every
+  // block from 3 to 24 looked the same.
+  final all = [
+    for (var k = 0; k < 26; k++)
+      k < 3
+          ? -24.0
+          : k == 25
+          ? -20.0
+          : -14.5,
+  ];
+  final low = [
+    for (var k = 0; k < 26; k++)
+      k < 3
+          ? -26.0
+          : k == 25
+          ? -23.0
+          : -18.5,
+  ];
+  bool chorus(int k) => (k >= 7 && k < 9) || (k >= 15 && k < 17);
+  bool bassOnly(int k) => (k >= 13 && k < 15) || (k >= 17 && k < 19);
+  final mid = [
+    for (var k = 0; k < 26; k++)
+      k < 3
+          ? -32.0
+          : chorus(k)
+          ? -18.5
+          : bassOnly(k)
+          ? -23.5
+          : -20.5,
+  ];
+  final busy = [
+    for (var k = 0; k < 26; k++)
+      k < 3
+          ? 0.4
+          : chorus(k)
+          ? 0.97
+          : 0.9,
+  ];
+
+  test('the mid band and how busy a part is lift a chorus over the bass', () {
+    final old = blockScores(_song(all, low));
+    final now = blockScores(_song(all, low, mid: mid, busy: busy));
+    expect(old[7], closeTo(old[13], 1e-9), reason: 'flat without the mid');
+    for (final c in [7, 8, 15, 16]) {
+      for (final b in [13, 14, 17, 18]) {
+        expect(now[c], greaterThan(now[b] + 2), reason: '$c over $b');
+      }
+      expect(now[c], greaterThan(now[4]), reason: 'chorus over the verse');
+    }
+    // The scale stays that of overall + low band (the planner's steps).
+    expect(now[4] - now[0], closeTo(old[4] - old[0], 4));
+    // An analysis from before the mid band scores as it always did.
+    final a = _song(all, low);
+    expect(a.barMidDb, isEmpty);
+    expect(old[4], closeTo(-14.5 - 18.5, 1e-9));
+  });
+
+  test('the drops take the choruses, the breaks the bass-only parts', () {
+    final a = _song(all, low, mid: mid, busy: busy);
+    final o = ZaagOptions()
+      ..style = 'Latin zaag'
+      ..structure = Structure.built;
+    final on = autoArrange(
+      blockScores(a),
+      o,
+      a.beatSec,
+      novelty: blockNovelty(a),
+    ).on;
+    for (final c in [7, 8, 15, 16]) {
+      expect(on[c], isTrue, reason: '${pattern(on)}: chorus block $c');
+    }
+    expect(
+      [13, 14, 17, 18].where((b) => !on[b]).length,
+      greaterThanOrEqualTo(2),
+      reason: pattern(on),
+    );
+    // Without the mid band the first chorus was a break.
+    final before = autoArrange(blockScores(_song(all, low)), o, a.beatSec).on;
+    expect(before[7] && before[8], isFalse, reason: pattern(before));
+  });
+
+  group('no drop on the quietest block', () {
+    // Latin zaag at 120 BPM: drops of 2 to 4 blocks, breaks of 2.
+    final s = StructureShape.of(ZaagOptions(), 0.5);
+    bool free(int _) => false;
+
+    test('a last drop on it joins the drop before it', () {
+      // Claim it: drops ..., 19-20, 23-24; block 23 is the quietest.
+      final score = [
+        for (var k = 0; k < 26; k++)
+          k < 3
+              ? -45.0
+              : k == 23
+              ? -36.3
+              : k == 25
+              ? -45.2
+              : -33.5,
+      ];
+      final on = [
+        for (var k = 0; k < 26; k++)
+          (k >= 3 && k < 5) ||
+              (k >= 7 && k < 9) ||
+              (k >= 11 && k < 13) ||
+              (k >= 15 && k < 17) ||
+              (k >= 19 && k < 21) ||
+              (k >= 23 && k < 25),
+      ];
+      expect(moveOffQuietest(on, score, s, free), isTrue);
+      expect(pattern(on), '...##..##..##..##..####...');
+    });
+
+    test('a long drop gives up its quiet end, a short one moves', () {
+      final score = List.filled(20, -30.0)..[13] = -34.0;
+      final on = [for (var k = 0; k < 20; k++) k >= 4 && k < 14];
+      expect(s.minDrop, lessThanOrEqualTo(8));
+      expect(moveOffQuietest(on, score, s, free), isTrue);
+      expect(pattern(on), '....########........');
+      // The drop's first blocks quiet and a break after it: it moves later.
+      final score2 = List.filled(20, -30.0)..[6] = -34.0;
+      final on2 = [
+        for (var k = 0; k < 20; k++) (k >= 6 && k < 8) || k >= 12 && k < 16,
+      ];
+      expect(moveOffQuietest(on2, score2, s, free), isTrue);
+      expect(pattern(on2), '........##..####....');
+    });
+
+    test('a block barely quieter, a pinned one or one in the middle stays', () {
+      final score = List.filled(20, -30.0)..[13] = -31.0;
+      final on = [for (var k = 0; k < 20; k++) k >= 4 && k < 14];
+      expect(moveOffQuietest(on, score, s, free), isFalse);
+      final deep = List.filled(20, -30.0)..[13] = -34.0;
+      expect(moveOffQuietest(on, deep, s, (k) => k == 12), isFalse);
+      final middle = List.filled(20, -30.0)..[8] = -34.0;
+      expect(moveOffQuietest(on, middle, s, free), isFalse);
+      expect(pattern(on), '....##########......');
+    });
+  });
+
+  test('ties between breaks go to where the song changes', () {
+    // A gentle dip (no step of 2 or more): a break on 10-13 (quieter, a
+    // block off the even split) costs the same as one on 12-15. The later
+    // one wins a tie, unless the song changes clearly where the other one
+    // starts.
+    final score = [
+      -20.0, -20.0, -20.0, -20.0, -21.5, -23.0, -24.5, -26.0, //
+      -27.5, -29.0, -30.0, -30.0, -29.5, -29.5, -28.0, -27.0, //
+      -25.5, -24.0, -22.5, -21.0, -20.0, -20.0, -20.0, -20.0,
+    ];
+    final s = StructureShape.of(ZaagOptions(), 0.3);
+    final plain = arrangeBlocks(List.filled(24, true), score, s).on;
+    expect(pattern(plain), '....########....######..');
+    final seams = List.filled(24, 0.0)..[10] = 3.0;
+    final moved = arrangeBlocks(
+      List.filled(24, true),
+      score,
+      s,
+      novelty: seams,
+    ).on;
+    expect(pattern(moved), '....######....########..');
+    expect(
+      arrangeBlocks(
+        List.filled(24, true),
+        score,
+        s,
+        novelty: List.filled(24, 0.0),
+      ).on,
+      plain,
+    );
+  });
+
+  test('novelty: the mid band, how busy and the chords', () {
+    final a = _song(all, low, mid: mid, busy: busy);
+    final n = blockNovelty(a);
+    expect(n, hasLength(26));
+    expect(n[0], 0);
+    expect(n[7], greaterThan(n[5]), reason: 'into the chorus');
+    expect(n[13], greaterThan(n[11]), reason: 'into the bass-only part');
+    expect(blockNovelty(_song(all, low)), everyElement(0.0));
+  });
 }
