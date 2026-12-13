@@ -22,6 +22,40 @@ import 'package:viper4windows/services/zaag/zaag_stretch.dart';
 const _log = AppLogger('Zaag');
 const zaagSampleRate = 44100;
 
+/// [s] (an error or a log line) with no user paths, PC or account names:
+/// drive paths (`C:\...`, `D:/...`), network paths (`\\server\...`) and
+/// `/Users/...` or `/home/...` paths become `<path>`, and the account and
+/// PC names ([env]'s USERNAME and COMPUTERNAME, the process's by default)
+/// become `<user>` and `<pc>`. A quoted path goes up to its closing quote
+/// (spaces and all); an unquoted one up to its last separator and the
+/// name after it. For the log: an error such as a FileSystemException
+/// names the file it failed on.
+String redactPaths(String s, {Map<String, String>? env}) {
+  const start = r'(?:[A-Za-z]:[\\/]|\\\\[^\\\s]|/Users/|/home/)';
+  var out = s
+      .replaceAllMapped(
+        RegExp('([\'"])$start[^\'"\\n]*\\1'),
+        (m) => '${m[1]}<path>${m[1]}',
+      )
+      .replaceAll(
+        RegExp('$start(?:[^\'"\\n\\\\/]*[\\\\/])*[^\\s\'"\\\\/]*'),
+        '<path>',
+      );
+  final e = env ?? Platform.environment;
+  for (final (key, tag) in const [
+    ('USERNAME', '<user>'),
+    ('COMPUTERNAME', '<pc>'),
+  ]) {
+    final v = e[key];
+    if (v == null || v.trim().length < 2) continue;
+    out = out.replaceAll(
+      RegExp(RegExp.escape(v.trim()), caseSensitive: false),
+      tag,
+    );
+  }
+  return out;
+}
+
 String get _appDir => File(Platform.resolvedExecutable).parent.path;
 String get bundledFfmpeg => '$_appDir\\ffmpeg\\ffmpeg.exe';
 
@@ -1845,7 +1879,7 @@ class ZaagService extends ChangeNotifier {
         if (renamed) save();
       }
     } catch (e) {
-      _log.error('load zaag.json failed: $e');
+      _log.error('load zaag.json failed: ${redactPaths('$e')}');
     }
     scanKicks();
   }
@@ -1868,7 +1902,7 @@ class ZaagService extends ChangeNotifier {
         }),
       );
     } catch (e) {
-      _log.error('save zaag.json failed: $e');
+      _log.error('save zaag.json failed: ${redactPaths('$e')}');
     }
   }
 
@@ -1933,7 +1967,7 @@ class ZaagService extends ChangeNotifier {
         found.add(ZaagKick(f.path, name, keyFromName(name), builtIn: builtIn));
       }
     } catch (e) {
-      _log.error('scan kicks in $dir: $e');
+      _log.error('scan kicks failed: ${redactPaths('$e')}');
     }
     found.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return found;
@@ -1980,7 +2014,7 @@ class ZaagService extends ChangeNotifier {
         added++;
       }
     } catch (e) {
-      _log.error('add sounds: $e');
+      _log.error('add sounds: ${redactPaths('$e')}');
       error = 'Could not add the sounds: $e';
     }
     scanKicks();
@@ -1995,7 +2029,7 @@ class ZaagService extends ChangeNotifier {
         if (f is File && _isAudio(f.path)) files.add(f.path);
       }
     } catch (e) {
-      _log.error('add folder: $e');
+      _log.error('add folder: ${redactPaths('$e')}');
     }
     return addSounds(files);
   }
@@ -2007,7 +2041,7 @@ class ZaagService extends ChangeNotifier {
     try {
       File(path).deleteSync();
     } catch (e) {
-      _log.error('remove kick: $e');
+      _log.error('remove kick: ${redactPaths('$e')}');
     }
     if (kickChoice == path) kickChoice = 'auto';
     scanKicks();
@@ -2019,7 +2053,7 @@ class ZaagService extends ChangeNotifier {
       Directory(libraryDir).createSync(recursive: true);
       Process.start('explorer.exe', [libraryDir]);
     } catch (e) {
-      _log.error('open library: $e');
+      _log.error('open library: ${redactPaths('$e')}');
     }
   }
 
@@ -2508,10 +2542,10 @@ class ZaagService extends ChangeNotifier {
         editsNote =
             'Your changes did not fit this version of the song and were reset.';
       }
-      _log.info(zaagLogLine(r));
+      _log.info(redactPaths(zaagLogLine(r)));
     } catch (e) {
       if (_cancelled) {
-        _log.info('zaagify cancelled: "$input"');
+        _log.info('zaagify cancelled');
         step = 'Cancelled';
         error = null;
         if (!remaking) {
@@ -2521,7 +2555,7 @@ class ZaagService extends ChangeNotifier {
         }
       } else {
         error = friendlyError(e);
-        _log.error('zaagify failed: $e');
+        _log.error('zaagify failed: ${redactPaths('$e')}');
       }
     } finally {
       await sub.cancel();

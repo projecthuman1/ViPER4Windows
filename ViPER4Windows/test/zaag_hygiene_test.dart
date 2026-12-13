@@ -4,6 +4,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 /// [src] without its comments, so a comment naming a call doesn't count.
 String _code(String src) => src
@@ -136,5 +138,87 @@ void main() {
         ...hygieneProblems(f.uri.pathSegments.last, f.readAsStringSync()),
     ];
     expect(problems, isEmpty, reason: problems.join('\n'));
+  });
+
+  test('the Zaagify log names no user paths, PC or account names', () {
+    const env = {'USERNAME': 'Jane.Doe', 'COMPUTERNAME': 'JANES-PC'};
+    bool clean(String s) =>
+        !s.contains(r':\') &&
+        !s.contains(r'\\') &&
+        !s.contains('/Users/') &&
+        !s.contains('/home/') &&
+        !s.toLowerCase().contains('jane.doe') &&
+        !s.toLowerCase().contains('janes-pc');
+    final e = FileSystemException(
+      'Cannot open file',
+      r'C:\Users\Jane.Doe\Music\My Songs\Claim it (Edit 3).mp3',
+      const OSError('The system cannot find the file specified.', 2),
+    );
+    final lines = [
+      redactPaths('$e', env: env),
+      redactPaths(
+        r'PathNotFoundException: Directory listing failed, path = '
+        r"'D:/Kicks/Jane.Doe/' (OS Error: denied)",
+        env: env,
+      ),
+      redactPaths(r'open \\JANES-PC\share\kicks\Kick 01.wav failed', env: env),
+      redactPaths('copy /Users/jane/Music/a b.wav and /home/jane/x', env: env),
+      redactPaths('Jane.Doe on JANES-PC: no access', env: env),
+    ];
+    for (final l in lines) {
+      expect(clean(l), isTrue, reason: l);
+    }
+    // The rest of the message stays readable.
+    expect(lines.first, contains('Cannot open file'));
+    expect(lines.first, contains("'<path>'"));
+    expect(lines.first, contains('cannot find the file'));
+    expect(lines.last, '<user> on <pc>: no access');
+    expect(
+      redactPaths('limiter -3.0 dB, 41.2 s', env: env),
+      'limiter -3.0 dB, 41.2 s',
+    );
+    // The zaagify info line (as it is logged).
+    final r = ZaagResult(
+      output: r'C:\Users\Jane.Doe\Music\Song (Zaag Edit).mp3',
+      input: r'C:\Users\Jane.Doe\Music\Song.mp3',
+      songBpm: 128,
+      kickBpm: 120,
+      speed: 0.9375,
+      kicksPerBeat: 1,
+      key: 'Am',
+      kickName: 'Slow Kick 04 G',
+      kickSemitones: 2,
+      sections: 5,
+      drops: 5,
+      seconds: 40,
+      stats: const RenderStats(0, 0, -3, 0, 0),
+    );
+    expect(clean(zaagLogLine(r)), isTrue);
+    final info = redactPaths(zaagLogLine(r), env: env);
+    expect(clean(info), isTrue, reason: info);
+    expect(info, startsWith('zaagified: song 128.0 BPM'));
+    // Every Zaagify log call: no song or folder, and every error through
+    // redactPaths.
+    final src = _code(
+      File('lib/services/zaag/zaag_service.dart').readAsStringSync(),
+    );
+    final calls = RegExp(r'_log\.\w+\(([^;]*)\);').allMatches(src).toList();
+    expect(calls, isNotEmpty);
+    for (final c in calls) {
+      final arg = c[1]!;
+      expect(arg, isNot(contains(r'$input')), reason: arg);
+      expect(arg, isNot(contains(r'$dir')), reason: arg);
+      expect(arg, isNot(contains(r'$path')), reason: arg);
+      expect(
+        arg.replaceAll(r"redactPaths('$e')", ''),
+        isNot(contains(r'$e')),
+        reason: arg,
+      );
+      expect(
+        arg.contains('redactPaths') || !arg.contains(r'$'),
+        isTrue,
+        reason: arg,
+      );
+    }
   });
 }
