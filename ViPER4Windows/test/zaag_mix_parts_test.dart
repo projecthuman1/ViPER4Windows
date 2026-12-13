@@ -150,8 +150,8 @@ const _breakdownDb = -13.077;
 const _introDb = -13.048;
 
 /// The global rest correction (re-measured with the recalibrated Uptempo
-/// reference, 07c5fa1).
-const _restCorr = 2.087;
+/// reference of the steady-tail pools).
+const _restCorr = 2.282;
 
 /// Renders [song] (in place, returned) with [plan] and plain kicks
 /// (bank 1: [kick1] when given; [kickFor] instead when given).
