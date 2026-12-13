@@ -72,10 +72,7 @@ void main() {
     }
 
     double peak(Float32List v) => v.fold(0.0, (m, e) => math.max(m, e.abs()));
-    expect(
-      steepest(y) / peak(y),
-      lessThan(1.1 * steepest(x) / peak(x)),
-    );
+    expect(steepest(y) / peak(y), lessThan(1.1 * steepest(x) / peak(x)));
   });
 
   final kickDir = Directory(
@@ -153,17 +150,17 @@ void main() {
     }
 
     /// A kick: a 55 Hz body plus a [click] amount of 1-3 kHz edge.
-    Float32List kick({double click = 0.1}) {
+    Float32List kick({double click = 0.1, double body = 1}) {
       final k = Float32List((0.3 * sr).round() * 2);
       final rnd = math.Random(9);
       for (var i = 0; i < k.length ~/ 2; i++) {
         final t = i / sr;
-        final body = math.exp(-t * 9) * math.sin(2 * math.pi * 55 * t);
+        final low = body * math.exp(-t * 9) * math.sin(2 * math.pi * 55 * t);
         final edge =
             math.exp(-t * 30) *
             (math.sin(2 * math.pi * 1500 * t) +
                 0.5 * (rnd.nextDouble() * 2 - 1));
-        k[2 * i] = k[2 * i + 1] = body + click * edge;
+        k[2 * i] = k[2 * i + 1] = low + click * edge;
       }
       return k;
     }
@@ -236,6 +233,29 @@ void main() {
       expect(high.rawResidueDb, greaterThan(mixRefFor(o).residueDb));
       // The lowest corner that does the job: one step lower would not.
       expect(high.bassResidueDb, lessThanOrEqualTo(mixRefFor(o).residueDb));
+    });
+
+    test('bass on the hits: the music\'s low end comes down to let the '
+        'kicks\' bass through, the fewest steps', () {
+      // A light sidechain, a loud bass at 80 Hz and a kick of mostly click
+      // (its level set by ear leaves little sub): the kicks' 60-150 Hz
+      // hardly clears the music's on the hits.
+      final o = terror()..sidechain = 0.45;
+      final k = kick(click: 0.6, body: 0.25);
+      final song = music(fake(), bassHz: 80, bass: 1);
+      final off = render(Float32List.fromList(song), k, o, adapt: false);
+      final on = render(Float32List.fromList(song), k, o);
+      expect(off.bassSteps, 0);
+      expect(on.bassSteps, inInclusiveRange(1, 6));
+      expect(
+        on.onHitBassDb >= kOnHitBassMin - 1e-6 || on.bassSteps == 6,
+        isTrue,
+        reason: '${on.onHitBassDb} after ${on.bassSteps}',
+      );
+      // A clean bass under a full sidechain needs none.
+      final clean = render(music(fake(), bassHz: 45, bass: 0.1), k, terror());
+      expect(clean.onHitBassDb, greaterThanOrEqualTo(kOnHitBassMin));
+      expect(clean.bassSteps, 0);
     });
 
     test('the mid cut engages only for kicks loud in the voice range', () {

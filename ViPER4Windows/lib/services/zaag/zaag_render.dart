@@ -4100,6 +4100,11 @@ const kBasslessShare = 0.25;
 /// of it 6-8 dB (the kicks' own sub is gone there).
 const kKickFreeBass = 1.0;
 
+/// The least the kicks' 60-150 Hz should sit over the music's on the hits
+/// (dB, [RenderStats.onHitBassDb]): the adaptive mix takes the music's low
+/// end under the kicks down until they do (see [renderZaag]).
+const kOnHitBassMin = 6.0;
+
 /// High-pass corner a build over loud music starts from, Hz.
 const kLoudBuildHz = 150.0;
 
@@ -7185,6 +7190,10 @@ class RenderStats {
   /// Kick minus music on the hits (first 60 ms) at 60-150 Hz, dB.
   final double onHitBassDb;
 
+  /// How many steps the music's low end under the kicks came down to keep
+  /// the kicks' bass [kOnHitBassMin] over it on the hits (0..6).
+  final int bassSteps;
+
   /// Mean limiter gain reduction on the hits (first 50 ms), dB.
   final double limOnHitDb;
 
@@ -7257,6 +7266,7 @@ class RenderStats {
     this.kickHitVsMusicK = 0,
     this.onHitVoiceDb = 0,
     this.onHitBassDb = 0,
+    this.bassSteps = 0,
     this.limOnHitDb = 0,
     this.punchDb = 0,
     this.restGapLu = 0,
@@ -8745,17 +8755,71 @@ RenderStats renderZaag(
   final vocalVsKick = musicBand - (kickBand + db(kickGain));
   final bassOn = onHits(0.06);
   List<_Biquad> bassBand() => _band(60, 150, sr);
-  final onHitBass = enough
+  final kickBass = enough
       ? _spansDb(
-              kickTrack,
-              bassOn,
-              bassBand,
-              mid: true,
-              pre: settle,
-              gain: kickGain,
-            ) -
-            _spansDb(music, bassOn, bassBand, mid: true, pre: settle)
+          kickTrack,
+          bassOn,
+          bassBand,
+          mid: true,
+          pre: settle,
+          gain: kickGain,
+        )
       : 0.0;
+  var onHitBass = enough
+      ? kickBass - _spansDb(music, bassOn, bassBand, mid: true, pre: settle)
+      : 0.0;
+  // Bass on the hits: with a light sidechain (0.45) or soft kicks the
+  // song's bass stays level with the kicks' on every hit, and the two
+  // blur. Under [kOnHitBassMin], the music's low end (under 200 Hz) under
+  // the kicks comes down a step at a time, at most 6: a 0.5 dB shelf (the
+  // last step about what a high-pass 40 Hz higher takes at 100 Hz) and a
+  // 0.025 deeper duck (to +0.15) per step, the fewest steps that reach it.
+  var bassSteps = 0;
+  if (ref != null && enough && o.sidechain > 0 && onHitBass < kOnHitBassMin) {
+    final firstDuck = hits.isNotEmpty && hits[0].duck > 0 ? 0 : -1;
+    // The music with [steps] applied, over frames [a, b) (the low band
+    // settles from [a] on).
+    void cutLow(Float32List into, int steps, int a, int b) {
+      final shelf = math.pow(10, -0.5 * steps / 20).toDouble();
+      final deeper = (o.sidechain + 0.025 * steps) / o.sidechain;
+      final lowOf = _Biquad.lowpass(200, 0.707, sr);
+      for (var i = math.max(0, a); i < math.min(b, frames); i++) {
+        final t = i / sr;
+        final dk = duck(t);
+        final dk2 = math.max(0.0, 1 - (1 - dk) * deeper);
+        var wb = plan.ownBass.isEmpty
+            ? weight(t)
+            : weight(t) * (1 - ownBass(t));
+        if (freeSpans.isNotEmpty) wb *= 1 - freeBass(t);
+        final g = (1 - wb * (1 - shelf)) * (dk > 1e-6 ? dk2 / dk : 1.0);
+        for (var c = 0; c < 2; c++) {
+          final x = music[2 * i + c].toDouble();
+          into[2 * i + c] = x - (1 - g) * lowOf.run(c, x);
+        }
+      }
+    }
+
+    void restart() {
+      hi = 0;
+      lastDuck = firstDuck;
+      freeAt = 0;
+    }
+
+    final spans = [...bassOn]..sort((x, y) => x.$1.compareTo(y.$1));
+    final lead = settle + (0.1 * sr).round();
+    final trial = Float32List.fromList(music);
+    while (bassSteps < 6 && onHitBass < kOnHitBassMin) {
+      bassSteps++;
+      restart();
+      for (final (a, b) in spans) {
+        cutLow(trial, bassSteps, a - lead, b);
+      }
+      onHitBass =
+          kickBass - _spansDb(trial, bassOn, bassBand, mid: true, pre: settle);
+    }
+    restart();
+    cutLow(music, bassSteps, 0, frames);
+  }
   // The level the percussion is set against: a kick hit's first 60 ms
   // (the probes, else every full hit), as the level match left them. Read
   // before the editor's per-part kick levels, so turning one drop's kicks
@@ -9538,6 +9602,7 @@ RenderStats renderZaag(
     kickHitVsMusicK: enough ? hitKNow + kickCorr : 0,
     onHitVoiceDb: enough ? voiceNow + kickCorr : 0,
     onHitBassDb: onHitBass,
+    bassSteps: bassSteps,
     limOnHitDb: limOnHit,
     punchDb: punch,
     restGapLu: restGap,
