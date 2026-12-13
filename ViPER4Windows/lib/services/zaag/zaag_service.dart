@@ -332,6 +332,59 @@ List<T> nearestKicks<T>(
   return near;
 }
 
+/// The kinds of kick whose pools take the kicks that hold their note first
+/// (see [steadyTailsFirst]). Not the slow ones (they play within a few
+/// cents of the note in the renders, also the ones the spread calls
+/// unsteady, Slow Kick 11 and 12; ranked by it, a Downtempo pool got
+/// worse) nor the tekk ones (none of them holds D, where Happy hardcore
+/// plays them: ranked by spread, a pool got no better on the notes, and
+/// played other notes worse).
+const kSteadyTailKinds = {
+  KickKind.zaag,
+  KickKind.hardstyle,
+  KickKind.oldschool,
+};
+
+/// [near] (in pick order) with the kicks whose tail holds its note
+/// ([spread] at most [kStableTailCents], see kickTailSpread) only: a
+/// gliding or beating tail reads 20-80 cents apart by period and by
+/// spectrum, so it sounds off the chord however it is tuned. When those
+/// are fewer than [poolSize], steady ones of [wider] (a little further
+/// from the song's key, nearest first) top them up, then the unsteady
+/// ones of [near] follow, the steadiest first (a kind of kick with few
+/// steady tails still gets a pool, of its best).
+Future<List<T>> steadyTailsFirst<T>(
+  List<T> near,
+  Future<double> Function(T) spread, {
+  required int poolSize,
+  List<T> wider = const [],
+}) async {
+  final want = math.max(1, poolSize);
+  final steady = <T>[], rest = <(T, double)>[];
+  for (final k in near) {
+    final s = await spread(k);
+    if (s <= kStableTailCents) {
+      steady.add(k);
+    } else {
+      rest.add((k, s));
+    }
+  }
+  if (steady.length >= want) return steady;
+  for (final k in wider) {
+    if (steady.length >= want) break;
+    if (!near.contains(k) && await spread(k) <= kStableTailCents) {
+      steady.add(k);
+    }
+  }
+  if (steady.length >= want) return steady;
+  final i = [for (var n = 0; n < rest.length; n++) n]
+    ..sort(
+      (x, y) =>
+          rest[x].$2 != rest[y].$2 ? rest[x].$2.compareTo(rest[y].$2) : x - y,
+    );
+  return [...steady, for (final n in i) rest[n].$1];
+}
+
 // ------------------------------------------------------- what it heard
 
 String _semis(double s) {
@@ -1068,6 +1121,55 @@ Future<ZaagResult> runZaagify({
   );
   Future<bool> rubs((ZaagKick, int?) k) async =>
       kickTopRubs(await raw(k.$1), zaagSampleRate, await heardPc(k));
+  // Fine tuning (see [songKickTuning]): one value for the whole song, the
+  // harmony's tuning (or a bass that sits a few cents off it on every
+  // note), so the steps between notes stay whole semitones; whole
+  // semitones as before when that is under 10 cents.
+  final kickCents = songKickTuning(a0);
+  final cents = kickCents.cents;
+  // The notes the kicks play most: the song's root and its most frequent
+  // other bar root.
+  final songNotes = {a0.key.root};
+  if (a0.barRoots.isNotEmpty) {
+    final count = List<int>.filled(12, 0);
+    for (final r in a0.barRoots) {
+      if (r != a0.key.root) count[(r % 12 + 12) % 12]++;
+    }
+    var top = 0;
+    for (var p = 1; p < 12; p++) {
+      if (count[p] > count[top]) top = p;
+    }
+    if (count[top] > 0) songNotes.add(top);
+  }
+  // How far each kick's tail strays from one pitch where it is heard (see
+  // [kickTailSpread]), tuned as it plays the song's main notes: the most
+  // of those.
+  final spreads = <ZaagKick, double>{};
+  Future<double> tailSpread((ZaagKick, int?) k) async {
+    if (spreads[k.$1] case final v?) return v;
+    final pc = await heardPc(k);
+    if (pc == null) return spreads[k.$1] = 0;
+    final r = await raw(k.$1);
+    var worst = 0.0;
+    for (final note in songNotes) {
+      final c = <String, Float32List>{};
+      Float32List prep(double s) =>
+          c.putIfAbsent(s.toStringAsFixed(3), () => prepareKick(r, s));
+      final s = heardSemisCheck(
+        prep,
+        zaagSampleRate,
+        kickBeat,
+        pc,
+        kickTuning(pc, note, pitchShift) + cents / 100,
+      ).semis;
+      worst = math.max(
+        worst,
+        kickTailSpread(prep(s), zaagSampleRate, kickBeat),
+      );
+    }
+    return spreads[k.$1] = worst;
+  }
+
   Future<List<(ZaagKick, int?)>> pick(KickKind kind) async {
     // No kicks of that kind: the nearest kind that has some, else any.
     var from = <(ZaagKick, int?)>[];
@@ -1096,6 +1198,26 @@ Future<ZaagResult> runZaagify({
       ];
     }
     final best = from.map(dist).reduce(math.min);
+    // Kicks whose tail holds its note first (see [steadyTailsFirst]), for
+    // the kinds whose tails glide or beat ([kSteadyTailKinds]); not under
+    // the sine sub, which gives the note.
+    if (kSteadyTailKinds.contains(kind) && !subKinds.contains(kind)) {
+      final wider =
+          [
+            for (final k in from)
+              if (dist(k) > best + 2 && dist(k) <= best + 5) k,
+          ]..sort(
+            (x, y) => dist(x) != dist(y)
+                ? dist(x) - dist(y)
+                : order(x.$1.name).compareTo(order(y.$1.name)),
+          );
+      near = await steadyTailsFirst(
+        near,
+        tailSpread,
+        poolSize: poolSize,
+        wider: wider,
+      );
+    }
     if (subKinds.contains(kind)) {
       // (Up to 5 semitones of re-tuning when the near ones are gritty: a
       // slow kick's sine tail takes it well.)
@@ -1159,12 +1281,6 @@ Future<ZaagResult> runZaagify({
   // tail is heard (see [heardSemis]).
   final cache = <String, Float32List>{};
   final heard = <String, double>{};
-  // Fine tuning (see [songKickTuning]): one value for the whole song, the
-  // harmony's tuning (or a bass that sits a few cents off it on every
-  // note), so the steps between notes stay whole semitones; whole
-  // semitones as before when that is under 10 cents.
-  final kickCents = songKickTuning(a0);
-  final cents = kickCents.cents;
   // Banks whose heard-tail correction hit its limit (see heardSemisCheck).
   final saturated = <int>{};
   Float32List kickFor(KickHit h) {

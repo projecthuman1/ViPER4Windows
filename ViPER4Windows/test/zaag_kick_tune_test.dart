@@ -6,7 +6,7 @@ import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart'
     show detectKickKey, kickTailHz, kickTuning, prepareKick;
 import 'package:viper4windows/services/zaag/zaag_service.dart'
-    show kickPoolDistance, nearestKicks;
+    show kickPoolDistance, nearestKicks, steadyTailsFirst;
 
 const _sr = 44100;
 
@@ -291,6 +291,100 @@ void main() {
     expect(kickPoolDistance(9, 3, 0.5), 6);
     // No note: 7.
     expect(kickPoolDistance(null, 9), 7);
+  });
+
+  group('tail spread', () {
+    // 0.6 s: a tail at [hz] that glides by [glideCents] over 0.1-0.5 s
+    // (down when negative), with a second partial [beatHz] (0: none) at
+    // [beatGain] of the level.
+    Float32List tail(
+      double hz, {
+      double glideCents = 0,
+      double beatHz = 0,
+      double beatGain = 0,
+    }) {
+      final n = (0.6 * _sr).round();
+      final out = Float32List(2 * n);
+      var ph = 0.0, ph2 = 0.0;
+      for (var i = 0; i < n; i++) {
+        final t = i / _sr;
+        final g = glideCents * ((t - 0.1) / 0.4).clamp(0.0, 1.0);
+        final f = hz * math.pow(2, g / 1200) * (1 + 3 * math.exp(-t / 0.012));
+        ph += 2 * math.pi * f / _sr;
+        ph2 += 2 * math.pi * beatHz / _sr;
+        final v =
+            0.9 *
+            math.exp(-t / 0.5) *
+            (math.sin(ph) + beatGain * math.sin(ph2)) /
+            (1 + beatGain);
+        out[2 * i] = v;
+        out[2 * i + 1] = v;
+      }
+      return out;
+    }
+
+    test('a tail that holds its note reads within a few cents', () {
+      for (final hz in const [41.2, 49.0, 55.0, 65.4]) {
+        final s = kickTailSpread(tail(hz), _sr, 0.293);
+        expect(s, lessThan(5), reason: '$hz Hz');
+        expect(s, lessThanOrEqualTo(kStableTailCents));
+      }
+      // At a slow kick beat too (the heard window reaches 0.45 s).
+      expect(kickTailSpread(tail(49), _sr, 0.5), lessThan(5));
+    });
+
+    test('a gliding or inharmonic tail does not count as holding its note', () {
+      // Down 250 cents over the window and the gap after it (an oldschool
+      // tail moved far down).
+      expect(
+        kickTailSpread(tail(49, glideCents: -250), _sr, 0.293),
+        greaterThan(kStableTailCents),
+      );
+      // A second partial 1.83 times its note, not 2 (Kick 02 G: 91.7 Hz over
+      // 50.2): the period and the strongest partial read apart.
+      expect(
+        kickTailSpread(tail(50, beatHz: 91.5, beatGain: 0.5), _sr, 0.293),
+        greaterThan(kStableTailCents),
+      );
+    });
+
+    test('no tail where it is heard: no note, picked last', () {
+      final click = Float32List(2 * (0.1 * _sr).round());
+      expect(kickTailSpread(click, _sr, 0.293), double.infinity);
+      expect(kickTailSpread(_kick(bodySec: 0.05), _sr, 0.293), double.infinity);
+    });
+
+    test(
+      'the pool takes steady tails first, then the steadiest others',
+      () async {
+        final spread = {'a': 40.0, 'b': 3.0, 'c': 90.0, 'd': 8.0, 'e': 2.0};
+        Future<double> of(String k) async => spread[k]!;
+        // Enough steady ones near: only those, in pick order.
+        expect(
+          await steadyTailsFirst(['a', 'b', 'c', 'd', 'e'], of, poolSize: 3),
+          ['b', 'd', 'e'],
+        );
+        // Too few: steady ones a little further top them up first...
+        spread['f'] = 4.0;
+        expect(
+          await steadyTailsFirst(
+            ['a', 'b', 'c', 'd'],
+            of,
+            poolSize: 3,
+            wider: ['f'],
+          ),
+          ['b', 'd', 'f'],
+        );
+        // ...then the unsteady ones, the steadiest first.
+        expect(await steadyTailsFirst(['c', 'a', 'b'], of, poolSize: 3), [
+          'b',
+          'a',
+          'c',
+        ]);
+        // A one-kick pool.
+        expect(await steadyTailsFirst(['a', 'e'], of, poolSize: 1), ['e']);
+      },
+    );
   });
 }
 
