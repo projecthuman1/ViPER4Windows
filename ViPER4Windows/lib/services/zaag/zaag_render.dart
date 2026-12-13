@@ -4105,6 +4105,9 @@ const kKickFreeBass = 1.0;
 /// end under the kicks down until they do (see [renderZaag]).
 const kOnHitBassMin = 6.0;
 
+/// The last-kick ending's music fade under the final kick's ring, bars.
+const kLastKickFadeBars = 1.0;
+
 /// High-pass corner a build over loud music starts from, Hz.
 const kLoudBuildHz = 150.0;
 
@@ -8146,12 +8149,16 @@ RenderStats renderZaag(
     return g;
   }
 
-  // Last-kick ending: the music stops dead (10 ms) on the final kick, with
-  // the usual short stop just before it.
+  // Last-kick ending: the usual short stop just before the final kick,
+  // then the music fades out under its ring over [kLastKickFadeBars] (like
+  // a fader), so the edit never stops dead under it.
   final cutT = o.ending == Ending.lastKick ? plan.endTime : null;
+  final cutLen = kLastKickFadeBars * plan.barSec;
   double cutAt(double t) {
     if (cutT == null || t < cutT) return 1;
-    return t < cutT + 0.01 ? 1 - (t - cutT) / 0.01 : 0;
+    if (t >= cutT + cutLen) return 0;
+    final x = 1 - (t - cutT) / cutLen;
+    return x * x;
   }
 
   // (Not before a drop the music runs straight into.)
@@ -9567,10 +9574,15 @@ RenderStats renderZaag(
     }
     keep = math.min(frames, i0 + n);
   } else if (o.ending == Ending.lastKick && endT != null) {
-    // Music is already cut; keep the last kick's ring (as long as the kick
-    // sample, at most 4 s) plus a moment, then a short fade.
+    // The music is already fading out (see cutAt); keep the last kick's
+    // ring (as long as the kick sample, at most 4 s) plus a moment, and the
+    // music's fade, whichever is longer, then a short fade.
     final ring = math.min(kickFor(hits.last).length ~/ 2, 4 * sr);
-    keep = math.min(frames, (endT * sr).round() + ring + (0.25 * sr).round());
+    keep = math.min(
+      frames,
+      (endT * sr).round() +
+          math.max(ring + (0.25 * sr).round(), ((cutLen + 0.05) * sr).round()),
+    );
     final f = (0.3 * sr).round();
     for (var i = math.max(0, keep - f); i < keep; i++) {
       final g = (keep - i) / f;

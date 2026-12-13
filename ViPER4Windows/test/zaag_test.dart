@@ -443,6 +443,39 @@ void main() {
             }
             expect(mx, greaterThan(0.05));
             expect(stats.frames, lessThanOrEqualTo(((end + 4) * sr).round()));
+            // The song fades out under it over a bar (like a fader), never
+            // stopping dead: its 440 Hz, 20 ms at a time.
+            double tone(double t) {
+              var s = 0.0, c = 0.0;
+              final i0 = (t * sr).round(), n = (0.02 * sr).round();
+              for (var i = i0; i < i0 + n; i++) {
+                final w = 2 * math.pi * 440 * i / sr;
+                s += music[2 * i] * math.sin(w);
+                c += music[2 * i] * math.cos(w);
+              }
+              return 2 * math.sqrt(s * s + c * c) / n;
+            }
+
+            final bar = 4 * a.beatSec;
+            // (Against a quarter of the way in: the kick's duck has let go.)
+            final q = tone(end + 0.25 * bar - 0.01);
+            expect(q, greaterThan(0.01));
+            for (final (u, want) in [
+              (0.5, 0.25 / 0.5625),
+              (0.75, 0.0625 / 0.5625),
+            ]) {
+              expect(
+                tone(end + u * bar - 0.01) / q,
+                closeTo(want, 0.05),
+                reason: '$u',
+              );
+            }
+            expect(tone(end + bar - 0.025), lessThan(q * 0.01));
+            // Kept to the end of the fade (here the end of the song).
+            expect(
+              stats.frames,
+              greaterThanOrEqualTo(((end + bar) * sr).round() - 2),
+            );
           case Ending.tapeStop:
             final end = plan.endTime!;
             expect(plan.hits.every((h) => h.t < end), isTrue);
