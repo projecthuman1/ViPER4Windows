@@ -3,6 +3,7 @@
 // "fake drop in the break"), loud breaks and builds over loud music, and
 // a stop before a song lift that cuts the music too.
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
@@ -141,30 +142,55 @@ void main() {
       final build = p.builds.firstWhere(
         (b) => (b.end - block(12)).abs() < 1e-6,
       );
-      // Its low end is out from its first beat up to the build: rising to
-      // 200 Hz over the first beat, then held there.
+      // Its sub goes over its first beat (the bass stays, the music dips
+      // 2 dB); only over the last 2 bars before the build does the
+      // high-pass rise to 200 Hz, the level coming back with it.
       double hpAt(double t) => [
         0.0,
         for (final f in p.filters)
           if (!f.lowPass && t >= f.start - 1e-9 && t < f.end) f.hzAt(t),
       ].reduce((x, y) => x > y ? x : y);
+      double levelAt(double t) {
+        var g = 1.0;
+        for (final l in p.levels) {
+          if (t >= l.start && t < l.end) g *= l.gainAt(t);
+        }
+        return 20 * math.log(g) / math.ln10;
+      }
+
       expect(
         p.filters.any(
           (f) =>
               !f.lowPass &&
               (f.start - lb.start).abs() < 1e-6 &&
               f.fromHz == 40 &&
-              f.toHz == kLoudBreakHz,
+              f.toHz == kLoudBreakKeepHz,
         ),
         isTrue,
       );
+      final riseStart = math.max(
+        lb.start + a.beatSec,
+        build.start - 2 * p.barSec,
+      );
+      expect(build.start - riseStart, greaterThan(p.barSec - 1e-6));
       for (var t = lb.start + a.beatSec; t < build.start; t += 0.05) {
-        expect(
-          hpAt(t),
-          greaterThanOrEqualTo(kLoudBreakHz - 1e-6),
-          reason: '$t',
-        );
+        final hz = hpAt(t);
+        if (t < riseStart - 1e-6) {
+          expect(hz, closeTo(kLoudBreakKeepHz, 1e-6), reason: '$t');
+          expect(levelAt(t), closeTo(kLoudBreakDipDb, 1e-6), reason: '$t');
+        } else {
+          expect(hz, inInclusiveRange(kLoudBreakKeepHz, kLoudBreakHz));
+        }
       }
+      expect(hpAt(build.start - 0.01), greaterThan(0.95 * kLoudBreakHz));
+      expect(levelAt(build.start - 0.01), greaterThan(-0.1));
+      // Bass-less (a high-pass at 150 Hz and up, no kicks) for less than
+      // 2 bars of the break.
+      var bassless = 0.0;
+      for (var t = lb.start; t < build.start; t += 0.01) {
+        if (hpAt(t) >= 150) bassless += 0.01;
+      }
+      expect(bassless, lessThan(2 * p.barSec));
       // The build ramp starts with the sub out.
       final ramp = p.filters.firstWhere(
         (f) => !f.lowPass && (f.start - build.start).abs() < 1e-6,
@@ -184,6 +210,56 @@ void main() {
         expect(h.hp, 0, reason: 'hit at ${h.t}');
         expect(h.gain, greaterThanOrEqualTo(0.5 - 1e-9));
       }
+    });
+
+    test('loud breaks keep their bass; bass-less at most a quarter', () {
+      // Every preset on every golden song: the music without its bass (a
+      // high-pass at 150 Hz and up) and without kicks (outside the kick
+      // parts and the builds) takes at most kBasslessShare of the edit
+      // (plus a bar per loud break: the shortest rise).
+      var loud = 0;
+      for (final s in goldenSongs.entries) {
+        for (final pr in zaagPresets) {
+          final p = goldenPlan(s.value, pr, 0);
+          if (p.kickSections.isEmpty) continue;
+          loud += p.loudBreaks.length;
+          double hpAt(double t) => [
+            0.0,
+            for (final f in p.filters)
+              if (!f.lowPass && t >= f.start - 1e-9 && t < f.end) f.hzAt(t),
+          ].reduce((x, y) => x > y ? x : y);
+          bool covered(double t) =>
+              p.kickSections.any((x) => t >= x.start && t < x.end) ||
+              p.builds.any((x) => t >= x.start && t < x.end);
+          final t0 = p.kickSections.first.start, t1 = p.kickSections.last.end;
+          var bassless = 0.0;
+          for (var t = t0; t < t1; t += 0.02) {
+            if (!covered(t) && hpAt(t) >= 150) bassless += 0.02;
+          }
+          expect(
+            bassless,
+            lessThanOrEqualTo(
+              kBasslessShare * (t1 - t0) + p.loudBreaks.length * p.barSec + 0.1,
+            ),
+            reason: '${s.key} ${pr.name}',
+          );
+          // Each loud break is bass-less (before its build) for no longer
+          // than its rise: 2 bars, 4 in a break of 16 bars and more.
+          for (final lb in p.loudBreaks) {
+            var out = 0.0;
+            for (var t = lb.start; t < lb.end; t += 0.02) {
+              if (!covered(t) && hpAt(t) >= 150) out += 0.02;
+            }
+            final bars = (lb.end - lb.start) / p.barSec;
+            expect(
+              out,
+              lessThanOrEqualTo((bars >= 15.9 ? 4 : 2) * p.barSec + 0.05),
+              reason: '${s.key} ${pr.name} ${lb.start}',
+            );
+          }
+        }
+      }
+      expect(loud, greaterThan(0));
     });
 
     test('loud break detection', () {

@@ -4077,8 +4077,21 @@ Float32List subShelf(
   return out;
 }
 
-/// High-pass corner on the music over a loud break, Hz.
+/// High-pass corner on the music over a loud break just before its build
+/// (it rises there from [kLoudBreakKeepHz]), Hz.
 const kLoudBreakHz = 200.0;
+
+/// High-pass corner on the music over a loud break before that rise: the
+/// sub goes, the song's bass stays, Hz.
+const kLoudBreakKeepHz = 70.0;
+
+/// The music's level over a loud break up to that rise, dB.
+const kLoudBreakDipDb = -2.0;
+
+/// The most of the edit (from its first kick part to its last) the loud
+/// breaks' high-pass rises may take together: music without its bass and
+/// without kicks.
+const kBasslessShare = 0.25;
 
 /// High-pass corner a build over loud music starts from, Hz.
 const kLoudBuildHz = 150.0;
@@ -4851,6 +4864,11 @@ ZaagPlan planKicks(
     }
   }
 
+  // The loud breaks' high-pass rises share at most [kBasslessShare] of
+  // the edit (from the first kick part on).
+  var basslessLeft = sections.isEmpty
+      ? 0.0
+      : kBasslessShare * (sections.last.end - sections.first.start);
   for (var si = 0; si < sections.length; si++) {
     partHits.add(hits.length);
     final run = runs[si];
@@ -5062,37 +5080,77 @@ ZaagPlan planKicks(
       final loudBreak = scriptParts[si].loudBreak;
       final loudMusic = !soft && (loudBreak || scriptParts[si].loudBuild);
       if (loudBreak) {
-        // A loud break gets a filter-down: its low end is held out from
-        // its first beat up to the build (or the drop's gap). Under a
-        // short bass-cut build it holds on up to the build's own cut,
-        // which takes it over.
+        // A loud break gets a gentle filter-down: from its first beat the
+        // sub under [kLoudBreakKeepHz] goes and the music dips by
+        // [kLoudBreakDipDb], so the song keeps its bass; only over the
+        // last bars before the build (or the drop's gap) does the
+        // high-pass rise to [kLoudBreakHz] (the level coming back up with
+        // it). Under a short bass-cut build it ends at the build's own
+        // cut, which takes it over.
         final holdEnd = cutBuild
             ? math.max(prevEnd, beatTime(cutFromPos))
             : doBuild
             ? rollStart
             : rampEnd;
         final e1 = math.min(prevEnd + a.beatSec, holdEnd);
-        if (e1 > prevEnd + 1e-3) {
+        if (holdEnd - e1 <= 0.05) {
+          // Only a beat before the build: straight out, as the build
+          // starts with the sub out.
+          if (holdEnd > prevEnd + 1e-3) {
+            filters.add(
+              FilterRamp(
+                prevEnd,
+                holdEnd,
+                lowPass: false,
+                fromHz: 40,
+                toHz: kLoudBreakHz,
+              ),
+            );
+          }
+        } else {
+          // The rise: 2 bars (4 in a break of 16 bars and more), after
+          // the first beat, and within what is left of the edit's
+          // bass-less time ([kBasslessShare], a bar at least).
+          final want = (scriptParts[si].breakBars >= 16 ? 4 : 2) * barSec;
+          final rise = math.min(
+            math.min(want, holdEnd - e1),
+            math.max(barSec, basslessLeft),
+          );
+          final riseStart = holdEnd - rise;
+          basslessLeft -= rise;
+          const dip = kLoudBreakDipDb;
           filters.add(
             FilterRamp(
               prevEnd,
               e1,
               lowPass: false,
               fromHz: 40,
-              toHz: kLoudBreakHz,
+              toHz: kLoudBreakKeepHz,
             ),
           );
-        }
-        if (holdEnd - e1 > 0.05) {
+          levels.add(GainRamp(prevEnd, e1, 0, dip));
+          if (riseStart - e1 > 1e-3) {
+            filters.add(
+              FilterRamp(
+                e1,
+                riseStart,
+                lowPass: false,
+                fromHz: kLoudBreakKeepHz,
+                toHz: kLoudBreakKeepHz,
+              ),
+            );
+            levels.add(GainRamp(e1, riseStart, dip, dip));
+          }
           filters.add(
             FilterRamp(
-              e1,
+              riseStart,
               holdEnd,
               lowPass: false,
-              fromHz: kLoudBreakHz,
+              fromHz: kLoudBreakKeepHz,
               toHz: kLoudBreakHz,
             ),
           );
+          levels.add(GainRamp(riseStart, holdEnd, dip, 0));
         }
       }
       // With chops, a later build may be a dive instead: steady kicks,
@@ -8199,6 +8257,17 @@ RenderStats renderZaag(
   // left out where the plan makes the music quiet on purpose (the intro
   // ramps): the breakdown level rule (step 4) works only on these.
   final rest = plan.kickSections.isNotEmpty ? Float32List(frames) : null;
+  // A loud break's own dip ([kLoudBreakDipDb]) is not a quiet part: the
+  // break still counts (and gets its level) as one.
+  final dips = [
+    for (final l in plan.levels)
+      if (math.min(l.fromDb, l.toDb) >= kLoudBreakDipDb - 1e-9 &&
+          math.max(l.fromDb, l.toDb) <= 1e-9 &&
+          plan.loudBreaks.any(
+            (b) => l.start >= b.start - 1e-6 && l.end <= b.end + 1e-6,
+          ))
+        l,
+  ];
   var bi = 0; // the break [t] is in or before
   for (var i = 0; i < frames; i++) {
     final t = i / sr;
@@ -8206,8 +8275,12 @@ RenderStats renderZaag(
     final dk = duck(t);
     final lv = levelAt(t);
     if (rest != null) {
+      var own = lv;
+      for (final l in dips) {
+        if (t >= l.start && t < l.end) own /= l.gainAt(t);
+      }
       // Fully in from 0 dB, out by -3 dB, so the rule never makes a step.
-      rest[i] = (1 - w) * ((lv - 0.7) / 0.3).clamp(0.0, 1.0);
+      rest[i] = (1 - w) * ((own - 0.7) / 0.3).clamp(0.0, 1.0);
     }
     // Parts without kicks get up to +3 dB so breakdowns don't fall away
     // after mastering (the kicks add a lot of level to the drops); a break,
