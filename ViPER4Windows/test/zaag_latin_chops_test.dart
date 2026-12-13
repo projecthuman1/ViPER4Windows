@@ -1115,6 +1115,71 @@ void main() {
     expect(tail, greaterThan(body * 4 + 1e-4), reason: 'body $body tail $tail');
   });
 
+  test('the song\'s bass plays on in the holes longer than a beat', () {
+    // A 60 Hz bass under kicks on every beat but for a hole of 3 beats
+    // (beats 8-10) and one of half a beat: the long hole gets the song's
+    // bass back (the high-pass under the kicks out), the short one and
+    // everything else play as before.
+    const sr = 16000;
+    const beat = 0.5;
+    final n = (10.0 * sr).round();
+    Float32List song() {
+      final x = Float32List(n * 2);
+      for (var i = 0; i < n; i++) {
+        x[2 * i] = x[2 * i + 1] = 0.3 * math.sin(2 * math.pi * 60 * i / sr);
+      }
+      return x;
+    }
+
+    final kick = Float32List((0.3 * sr).round() * 2);
+    for (var i = 0; i < kick.length ~/ 2; i++) {
+      kick[2 * i] = kick[2 * i + 1] =
+          math.exp(-i / sr * 12) * math.sin(2 * math.pi * 50 * i / sr);
+    }
+    const long = Section(4.0, 5.5), short = Section(6.0, 6.25);
+    ZaagPlan plan(List<Section> free) => ZaagPlan(
+      [
+        for (var b = 2; b < 18; b++)
+          if (b < 8 || b > 10) KickHit(b * beat, 1, 0.4, 0, gate: 0.3),
+      ],
+      const [Section(1, 9.5)],
+      const [],
+      beat,
+      barSec: 4 * beat,
+      kickFree: free,
+    );
+    final o = latinStyle();
+    final a = song(), b = song();
+    renderZaag(
+      a,
+      sr,
+      plan(const [long, short]),
+      (_) => kick,
+      o,
+      adaptiveMix: false,
+    );
+    renderZaag(b, sr, plan(const []), (_) => kick, o, adaptiveMix: false);
+    double rms(Float32List x, double t0, double t1) {
+      var s = 0.0;
+      final i0 = (t0 * sr).round(), i1 = (t1 * sr).round();
+      for (var i = i0; i < i1; i++) {
+        s += x[2 * i] * x[2 * i];
+      }
+      return 10 * math.log(s / (i1 - i0) + 1e-20) / math.ln10;
+    }
+
+    // The master level follows the whole edit: compare against the part
+    // before the hole.
+    final offset = rms(a, 1.2, 3.9) - rms(b, 1.2, 3.9);
+    expect(offset.abs(), lessThan(1));
+    double gain(double t0, double t1) => rms(a, t0, t1) - rms(b, t0, t1);
+    // The long hole: the bass back, 6 dB and more over the high-passed.
+    expect(gain(long.start + 0.05, long.end - 0.05), greaterThan(offset + 6));
+    // The short one and the rest as before.
+    expect(gain(short.start, short.end), closeTo(offset, 0.5));
+    expect(gain(long.end + 0.2, 9.4), closeTo(offset, 0.5));
+  });
+
   test('the option and the editor\'s per-drop fills round-trip as JSON', () {
     // Saved by name ('phrase'), appended last (the editor combos use the
     // index), and an unknown name reads as the default.

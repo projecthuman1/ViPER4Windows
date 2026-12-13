@@ -4093,6 +4093,13 @@ const kLoudBreakDipDb = -2.0;
 /// without kicks.
 const kBasslessShare = 0.25;
 
+/// How much of the song's bass comes back in the Latin chops' holes
+/// longer than a beat (0.5 would make the high-pass under the kicks a
+/// -6 dB low shelf there). All of it: at half, a hole still sat 12-15 dB
+/// under the bars around it at 60-100 Hz, a hole in the low end; with all
+/// of it 6-8 dB (the kicks' own sub is gone there).
+const kKickFreeBass = 1.0;
+
 /// High-pass corner a build over loud music starts from, Hz.
 const kLoudBuildHz = 150.0;
 
@@ -8049,6 +8056,31 @@ RenderStats renderZaag(
     return 0;
   }
 
+  // The Latin chops program's holes longer than a beat
+  // ([ZaagPlan.kickFree]): no kick sounds there, so the song's bass comes
+  // back ([kKickFreeBass]), in over 20 ms after the hole starts (the last
+  // kick's gate has faded) and out over the 20 ms before it ends (the next
+  // kick finds the high-pass in place).
+  final freeSpans = [
+    for (final s in plan.kickFree)
+      if (s.end - s.start > plan.barSec / 4 + 1e-3) s,
+  ];
+  var freeAt = 0;
+  double freeBass(double t) {
+    while (freeAt < freeSpans.length && freeSpans[freeAt].end <= t) {
+      freeAt++;
+    }
+    if (freeAt >= freeSpans.length) return 0;
+    final s = freeSpans[freeAt];
+    if (t < s.start) return 0;
+    const edge = 0.02;
+    return kKickFreeBass *
+        math.min(
+          ((t - s.start) / edge).clamp(0.0, 1.0),
+          ((s.end - t) / edge).clamp(0.0, 1.0),
+        );
+  }
+
   final release = plan.kickBeat * 0.8;
   const pre = 0.003; // duck starts just before the kick
   var hi = 0;
@@ -8319,8 +8351,10 @@ RenderStats renderZaag(
     if (sfxDuck != null) sfxDuck[i] = dk;
     // --- end Sound FX ---
     final fc = sweepHz(t);
-    // The high-pass under the kicks (not where the song keeps its bass).
-    final wb = plan.ownBass.isEmpty ? w : w * (1 - ownBass(t));
+    // The high-pass under the kicks (not where the song keeps its bass;
+    // half of it in the chops' holes).
+    var wb = plan.ownBass.isEmpty ? w : w * (1 - ownBass(t));
+    if (freeSpans.isNotEmpty) wb *= 1 - freeBass(t);
     final hpR = hpRamps.isEmpty ? null : active(hpRamps, t);
     final lpR = lpRamps.isEmpty ? null : active(lpRamps, t);
     double hpA = 0, hpMix = 0, lpA = 0, lpMix = 0;
