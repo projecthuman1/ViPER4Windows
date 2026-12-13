@@ -299,15 +299,16 @@ void main() {
     });
 
     test('the correction stops at 3 dB', () {
-      // Happy hardcore wants the kicks 6.45 dB over the music by ear.
-      final o = _style('Happy hardcore');
+      // Terror wants the kicks 6 dB over the music by ear; a 30 Hz body
+      // without any edge is heard far under that.
+      final o = _style('Terror');
       final ref = mixRefFor(o);
       final a = _grid();
       final s = renderZaag(
         _music(a),
         _sr,
         planKicks(a, 1, o),
-        (_) => _kick(click: 0, hz: 40),
+        (_) => _kick(click: 0, hz: 30),
         o,
       );
       expect(ref.hitK - s.rawHitK, greaterThan(3));
