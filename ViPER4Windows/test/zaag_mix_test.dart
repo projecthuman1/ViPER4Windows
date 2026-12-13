@@ -246,9 +246,10 @@ void main() {
       final off = render(Float32List.fromList(song), k, o, adapt: false);
       final on = render(Float32List.fromList(song), k, o);
       expect(off.bassSteps, 0);
-      expect(on.bassSteps, inInclusiveRange(1, 6));
+      expect(on.bassSteps, inInclusiveRange(1, kOnHitBassMaxSteps));
       expect(
-        on.onHitBassDb >= kOnHitBassMin - 1e-6 || on.bassSteps == 6,
+        on.onHitBassDb >= kOnHitBassMin - 1e-6 ||
+            on.bassSteps == kOnHitBassMaxSteps,
         isTrue,
         reason: '${on.onHitBassDb} after ${on.bassSteps}',
       );

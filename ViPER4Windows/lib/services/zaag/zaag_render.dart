@@ -4105,6 +4105,13 @@ const kKickFreeBass = 1.0;
 /// end under the kicks down until they do (see [renderZaag]).
 const kOnHitBassMin = 6.0;
 
+/// The most steps the adaptive mix takes the music's low end under the
+/// kicks down for [kOnHitBassMin]: 0.5 dB of low shelf each (5 dB at
+/// most), the first 6 also a 0.025 deeper duck (+0.15 at most). Six
+/// left Zaag bounce and Drops only on Claim it 4.7-5.6 dB; the shelf
+/// alone takes them over in 8-10.
+const kOnHitBassMaxSteps = 10;
+
 /// The last-kick ending's music fade under the final kick's ring, bars.
 const kLastKickFadeBars = 1.0;
 
@@ -7194,7 +7201,8 @@ class RenderStats {
   final double onHitBassDb;
 
   /// How many steps the music's low end under the kicks came down to keep
-  /// the kicks' bass [kOnHitBassMin] over it on the hits (0..6).
+  /// the kicks' bass [kOnHitBassMin] over it on the hits
+  /// (0..[kOnHitBassMaxSteps]).
   final int bassSteps;
 
   /// Mean limiter gain reduction on the hits (first 50 ms), dB.
@@ -8778,18 +8786,29 @@ RenderStats renderZaag(
   // Bass on the hits: with a light sidechain (0.45) or soft kicks the
   // song's bass stays level with the kicks' on every hit, and the two
   // blur. Under [kOnHitBassMin], the music's low end (under 200 Hz) under
-  // the kicks comes down a step at a time, at most 6: a 0.5 dB shelf (the
-  // last step about what a high-pass 40 Hz higher takes at 100 Hz) and a
-  // 0.025 deeper duck (to +0.15) per step, the fewest steps that reach it.
+  // the kicks comes down a step at a time, at most [kOnHitBassMaxSteps]:
+  // a 0.5 dB shelf per step (the sixth about what a high-pass 40 Hz
+  // higher takes at 100 Hz) and, over the first 6, a 0.025 deeper duck
+  // (to +0.15), the fewest steps that reach it.
   var bassSteps = 0;
   if (ref != null && enough && o.sidechain > 0 && onHitBass < kOnHitBassMin) {
     final firstDuck = hits.isNotEmpty && hits[0].duck > 0 ? 0 : -1;
-    // The music with [steps] applied, over frames [a, b) (the low band
-    // settles from [a] on).
+    // The music's low end, filtered forward and back (no phase shift, so
+    // taking some of it away is a clean low shelf, -6 dB at 200 Hz).
+    final low = Float32List.fromList(music);
+    for (final back in [false, true]) {
+      final lp = _Biquad.lowpass(200, 0.707, sr);
+      for (var j = 0; j < frames; j++) {
+        final i = back ? frames - 1 - j : j;
+        for (var c = 0; c < 2; c++) {
+          low[2 * i + c] = lp.run(c, low[2 * i + c].toDouble());
+        }
+      }
+    }
+    // The music with [steps] applied, over frames [a, b).
     void cutLow(Float32List into, int steps, int a, int b) {
       final shelf = math.pow(10, -0.5 * steps / 20).toDouble();
-      final deeper = (o.sidechain + 0.025 * steps) / o.sidechain;
-      final lowOf = _Biquad.lowpass(200, 0.707, sr);
+      final deeper = (o.sidechain + 0.025 * math.min(steps, 6)) / o.sidechain;
       for (var i = math.max(0, a); i < math.min(b, frames); i++) {
         final t = i / sr;
         final dk = duck(t);
@@ -8799,9 +8818,9 @@ RenderStats renderZaag(
             : weight(t) * (1 - ownBass(t));
         if (freeSpans.isNotEmpty) wb *= 1 - freeBass(t);
         final g = (1 - wb * (1 - shelf)) * (dk > 1e-6 ? dk2 / dk : 1.0);
+        if (g >= 1) continue;
         for (var c = 0; c < 2; c++) {
-          final x = music[2 * i + c].toDouble();
-          into[2 * i + c] = x - (1 - g) * lowOf.run(c, x);
+          into[2 * i + c] = music[2 * i + c] - (1 - g) * low[2 * i + c];
         }
       }
     }
@@ -8813,13 +8832,12 @@ RenderStats renderZaag(
     }
 
     final spans = [...bassOn]..sort((x, y) => x.$1.compareTo(y.$1));
-    final lead = settle + (0.1 * sr).round();
     final trial = Float32List.fromList(music);
-    while (bassSteps < 6 && onHitBass < kOnHitBassMin) {
+    while (bassSteps < kOnHitBassMaxSteps && onHitBass < kOnHitBassMin) {
       bassSteps++;
       restart();
       for (final (a, b) in spans) {
-        cutLow(trial, bassSteps, a - lead, b);
+        cutLow(trial, bassSteps, a - settle, b);
       }
       onHitBass =
           kickBass - _spansDb(trial, bassOn, bassBand, mid: true, pre: settle);
