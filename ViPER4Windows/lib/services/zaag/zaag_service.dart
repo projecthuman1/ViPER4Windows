@@ -279,10 +279,13 @@ class ZaagResult {
 /// glide slows with it, and the tail heard over a kick beat sits further
 /// off the note than a nearer kick's, see heardSemisCheck), and 7 for a
 /// kick with no note (unnamed and unreadable, see [detectKickKey]: it
-/// plays untuned). Lower is picked first.
+/// plays untuned). Lower is picked first. A kick that plays the root on
+/// C1 or C#1 (see [kickTuning]) counts as moved the octave up: those notes
+/// are for the chords away from the root, not for the kick's main note.
 int kickPoolDistance(int? kickPc, int songRoot, [double pitchShift = 0]) {
   if (kickPc == null) return 7;
-  final t = kickTuning(kickPc, songRoot, pitchShift);
+  var t = kickTuning(kickPc, songRoot, pitchShift);
+  if (kickPc + t < 1.5) t += 12;
   return t.abs().round() + (t <= -kFarDownSemis ? 2 : 0);
 }
 

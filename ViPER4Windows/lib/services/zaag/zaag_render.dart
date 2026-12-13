@@ -1567,6 +1567,12 @@ int tuneSemitones(int kickPc, int songRoot) =>
 /// the "sped up" fraction), keeping the tail between D1 and C#2 (37-69 Hz).
 /// Zaag kick tails sit in octave 1 (39-58 Hz); tuned lower than D1 they
 /// stop sounding like a note and only rattle ("brrr"), higher they thin out.
+/// One exception: a kick that would move up more than [kFarUpSemis] plays
+/// the octave below instead when that stays on C1 or above (C1, C#1:
+/// 33-35 Hz). Moved that far up, a kick plays 1.4-1.7 times faster, so the
+/// dip that closes its tail (most zaag kicks have one, 0.3 s in) lands in
+/// the part that is heard: an F kick on C2 read 40-60 cents flat, on C1 it
+/// is on the note.
 double kickTuning(int kickPc, int notePc, [double extra = 0]) {
   var s = tuneSemitones(kickPc, notePc) + extra;
   while (kickPc + s < 1.5) {
@@ -1575,15 +1581,23 @@ double kickTuning(int kickPc, int notePc, [double extra = 0]) {
   while (kickPc + s > 13.5) {
     s -= 12;
   }
+  if (s > kFarUpSemis && kickPc + s - 12 >= -0.5) s -= 12;
   return s;
 }
 
+/// See [kickTuning].
+const kFarUpSemis = 5.5;
+
 /// [base] (from [kickTuning]) plus a riff / dive [rise], kept playable: never
-/// below D1 (dives flatten out there), riffs above G2 drop an octave.
+/// below D1 (dives flatten out there), riffs above G2 drop an octave. A base
+/// under D1 (C1 or C#1, see [kickTuning]) rises and falls from the octave
+/// above, where the planner puts its tails (D1..C#2, see tailOf in
+/// [planKicks]): its rolls, dives and riffs play as there.
 double kickTuningWithRise(int kickPc, double base, int rise) {
+  if (rise != 0 && kickPc + base < 1.5) base += 12;
   var s = base + rise;
   if (kickPc + s > 19.5) s -= 12;
-  return math.max(s, 2.0 - kickPc);
+  return math.max(s, math.min(2.0, kickPc + base) - kickPc);
 }
 
 /// Re-pitches by resampling (zaag kicks are meant to be pitched this way;
@@ -7024,13 +7038,12 @@ double kickSemis({
     if (s > 13) s -= 12;
     return (s + h.shift).clamp(-24.0, 24.0).toDouble();
   }
-  final s =
-      kickTuningWithRise(
-        kickPc,
-        kickTuning(kickPc, notePc, pitchShift),
-        h.rise,
-      ) +
-      h.shift;
+  var base = kickTuning(kickPc, notePc, pitchShift);
+  // A high-passed hit (a roll thinning out, a fake drop) keeps its note on
+  // D1..C#2: on C1 or C#1 (see [kickTuning]) the filter takes its
+  // fundamental and its third harmonic (a fifth higher) is what is heard.
+  if (h.hp > 0 && kickPc + base < 1.5) base += 12;
+  final s = kickTuningWithRise(kickPc, base, h.rise) + h.shift;
   return s.clamp(-10.0 - kickPc, 30.0 - kickPc).toDouble();
 }
 

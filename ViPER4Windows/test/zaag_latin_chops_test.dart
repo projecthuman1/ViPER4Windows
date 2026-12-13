@@ -739,7 +739,10 @@ void main() {
           if (b.kind != LatinBar.octavePickup) continue;
           final h = _hitsIn(p, b.start, b.end).last;
           final notePc = ((_song.key.root + h.step) % 12 + 12) % 12;
-          final base = kickTuning(kickPc, notePc);
+          // (Rises go from D1..C#2, see kickTuningWithRise: a C here plays
+          // C1, its pickup goes from C2.)
+          final c1 = kickTuning(kickPc, notePc);
+          final base = kickPc + c1 < 1.5 ? c1 + 12 : c1;
           final why = 'take $t at ${b.start.toStringAsFixed(2)} step ${h.step}';
           // (A fourth up only where the fifth is out of key: not in this
           // song's chords.)
