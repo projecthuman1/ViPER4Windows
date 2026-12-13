@@ -94,9 +94,12 @@ void _expectSane(
           lessThan(1e-3),
           reason: w,
         );
+        // An 8th after the downbeat, nothing of it before.
+        final at = p.anchor - kSfxDropLateBars * plan.barSec;
+        expect(p.start + p.headCut, greaterThanOrEqualTo(at - 1e-6));
         expect(
-          drops.any((d) => (d - p.anchor).abs() < 1e-3) ||
-              plan.openers.any((op) => (op.end - p.anchor).abs() < 1e-3),
+          drops.any((d) => (d - at).abs() < 1e-3) ||
+              plan.openers.any((op) => (op.end - at).abs() < 1e-3),
           isTrue,
           reason: w,
         );
@@ -122,13 +125,14 @@ void _expectSane(
         );
       }
     }
-    // No overlaps (a pre-drop sound may meet a drop hit at the downbeat).
+    // No overlaps (a pre-drop sound may meet a drop hit: its attack may
+    // start under the riser's last milliseconds).
     for (var j = i + 1; j < out.length; j++) {
       final q = out[j];
       final meet =
           (p.kind == SfxSlotKind.preDrop || p.kind == SfxSlotKind.gap) &&
           q.kind == SfxSlotKind.onDrop &&
-          (p.end - q.anchor).abs() < 1e-3;
+          q.drop == p.drop;
       final overlap = p.end - (q.start + q.headCut);
       expect(overlap, lessThanOrEqualTo(meet ? 0.03 : 0), reason: '$w / $q');
     }
@@ -282,7 +286,7 @@ void main() {
     }
   });
 
-  test('risers end on the drop, hits land on it (Auto)', () {
+  test('risers end on the drop, hits land an 8th after it (Auto)', () {
     final song = songs['4 drops']!;
     final o = preset('Hardstyle');
     final a = _scaled(song, o);
@@ -298,9 +302,10 @@ void main() {
     }
     final h = placeSfx(plan, a, o, [_s(0, _hit)], take: 0);
     expect(h.map((p) => p.kind).toSet(), {SfxSlotKind.onDrop});
-    // Spread: the first and the last drop.
-    expect(h.any((p) => (p.anchor - drops.first).abs() < 1e-3), isTrue);
-    expect(h.any((p) => (p.anchor - drops.last).abs() < 1e-3), isTrue);
+    // Spread: the first and the last drop, an 8th after the downbeat.
+    final late = kSfxDropLateBars * plan.barSec;
+    expect(h.any((p) => (p.anchor - late - drops.first).abs() < 1e-3), isTrue);
+    expect(h.any((p) => (p.anchor - late - drops.last).abs() < 1e-3), isTrue);
   });
 
   test('a sound with an effect tail gets room for it, cut before the next '

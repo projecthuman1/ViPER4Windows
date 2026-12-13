@@ -131,7 +131,9 @@ void main() {
         expect(l.dipDb, 0); // a riser doesn't dip the song
       }
       if (h.kind == SfxSlotKind.onDrop) {
-        expect(drops.any((d) => (d - h.anchor).abs() < 1e-3), isTrue);
+        // An 8th after the downbeat.
+        final at = h.anchor - kSfxDropLateBars * plan.barSec;
+        expect(drops.any((d) => (d - at).abs() < 1e-3), isTrue);
         expect(h.anchor - h.start, lessThan(0.03));
         expect(l.duckDepth, 0.5);
       }

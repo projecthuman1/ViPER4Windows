@@ -115,6 +115,9 @@ class SfxPlacement {
       '[${start.toStringAsFixed(3)}..${end.toStringAsFixed(3)}]';
 }
 
+/// How late a drop hit lands after the drop's downbeat, in bars (an 8th).
+const kSfxDropLateBars = 0.125;
+
 /// The placer's own dice constant (see [placeSfx]).
 const kSfxSeed = 0x5F3C7A1;
 
@@ -393,7 +396,12 @@ List<SfxPlacement> placeSfx(
         break;
       }
     }
-    // On the drop (and where an opener gives way to the full drop).
+    // On the drop (and where an opener gives way to the full drop): an
+    // 8th after its downbeat ([kSfxDropLateBars]), so the drop's first
+    // kick comes through as it does without sounds (not dipped, ducked or
+    // limited harder under an impact on the same beat); nothing of the
+    // sound before the downbeat.
+    final late = kSfxDropLateBars * barSec;
     double onDropEnd(double at) {
       var e = math.min(at + 4 * barSec, nextBlock(at));
       for (final p in plan.pauses) {
@@ -408,8 +416,8 @@ List<SfxPlacement> placeSfx(
     slots.add(
       _Slot(
         SfxSlotKind.onDrop,
-        d,
-        winStart: math.max(prevEnd, d - barSec),
+        d + late,
+        winStart: math.max(prevEnd, d),
         winEnd: onDropEnd(d),
         drop: n,
         importance: imp,
@@ -420,8 +428,8 @@ List<SfxPlacement> placeSfx(
         slots.add(
           _Slot(
             SfxSlotKind.onDrop,
-            op.end,
-            winStart: math.max(d, op.end - barSec),
+            op.end + late,
+            winStart: op.end,
             winEnd: onDropEnd(op.end),
             drop: n,
             importance: imp * 0.9,
