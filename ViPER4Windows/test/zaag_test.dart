@@ -755,7 +755,12 @@ void main() {
           isTrue,
         );
       }
-      expect(plan.levels.last.end, closeTo(drops.first, 1e-6));
+      // The intro's level ramp ends on the first drop (a loud break's dip
+      // may follow).
+      expect(
+        plan.levels.where((l) => l.start < drops.first).last.end,
+        closeTo(drops.first, 1e-6),
+      );
     });
 
     test('structure: pauses off and tight + lots', () {
