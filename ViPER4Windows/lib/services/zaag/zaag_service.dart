@@ -359,19 +359,32 @@ const kSteadyTailKinds = {
 /// from the song's key, nearest first) top them up, then the unsteady
 /// ones of [near] follow, the steadiest first (a kind of kick with few
 /// steady tails still gets a pool, of its best).
+///
+/// With [enough], [near] is read only until that many steady kicks that
+/// [counts] (all, by default) are found: the list then ends there. Each
+/// spread decodes and reads a kick (about 0.1 s); [poolCandidates] takes
+/// the first [kPoolCandidates] clean ones of the list and stops, so with
+/// [enough] at that and [counts] its clean check, it gets the same kicks
+/// as from the whole list.
 Future<List<T>> steadyTailsFirst<T>(
   List<T> near,
   Future<double> Function(T) spread, {
   required int poolSize,
   List<T> wider = const [],
   double maxSpread = kStableTailCents,
+  int? enough,
+  Future<bool> Function(T)? counts,
 }) async {
   final want = math.max(1, poolSize);
+  final stopAt = enough == null ? null : math.max(enough, want);
   final steady = <T>[], rest = <(T, double)>[];
+  var counted = 0;
   for (final k in near) {
+    if (stopAt != null && counted >= stopAt) return steady;
     final s = await spread(k);
     if (s <= maxSpread) {
       steady.add(k);
+      if (counts == null || await counts(k)) counted++;
     } else {
       rest.add((k, s));
     }
@@ -863,6 +876,9 @@ List<int> balancedPool(
   return out..sort();
 }
 
+/// How many clean kicks [poolCandidates] balances a pool from.
+const kPoolCandidates = 6;
+
 /// The kicks a pool is balanced from: the first [max] of [near] (already
 /// in pick order) whose tonal top does not rub ([kickTopRubs]); when fewer
 /// than [poolSize] are clean, topped up with the rubbing ones in order (a
@@ -875,7 +891,7 @@ Future<List<T>> poolCandidates<T>(
   List<T> near,
   Future<bool> Function(T) rubs, {
   required int poolSize,
-  int max = 6,
+  int max = kPoolCandidates,
   Future<bool> Function(T)? fits,
 }) async {
   final clean = <T>[], rubbing = <T>[];
@@ -1126,8 +1142,12 @@ Future<ZaagResult> runZaagify({
     await heardPc(k),
     minor: a0.key.minor,
   );
-  Future<bool> rubs((ZaagKick, int?) k) async =>
-      kickTopRubs(await raw(k.$1), zaagSampleRate, await heardPc(k));
+  final rubCache = <ZaagKick, bool>{};
+  Future<bool> rubs((ZaagKick, int?) k) async => rubCache[k.$1] ??= kickTopRubs(
+    await raw(k.$1),
+    zaagSampleRate,
+    await heardPc(k),
+  );
   // Fine tuning (see [songKickTuning]): one value for the whole song, the
   // harmony's tuning (or a bass that sits a few cents off it on every
   // note), so the steps between notes stay whole semitones; whole
@@ -1227,6 +1247,9 @@ Future<ZaagResult> runZaagify({
         maxSpread: kSteadyTailKinds.contains(kind)
             ? kStableTailCents
             : double.maxFinite,
+        // Only as far as [poolCandidates] below reads.
+        enough: kPoolCandidates,
+        counts: (k) async => !await rubs(k),
       );
     }
     if (subKinds.contains(kind)) {

@@ -380,6 +380,41 @@ void main() {
       );
       expect(s.bankTrimDb, [0, 0]);
     });
+
+    test('a bank that plays its note on C1 is measured in the octave of '
+        'the others', () {
+      // A C song: bank 0 an F kick, moved far up to C it plays C1 (see
+      // kickTuning); bank 1 a G kick, on C2. The same kick otherwise: the
+      // band reads C1 about 10 dB weaker, which is its octave, not a thin
+      // kick.
+      final made = <String, Float32List>{};
+      Float32List kickFor(KickHit h) {
+        final pc = h.bank == 0 ? 5 : 7;
+        final s = kickSemis(
+          kickPc: pc,
+          notePc: h.step % 12,
+          pitchShift: 0,
+          h: h,
+        );
+        return made.putIfAbsent(
+          '$pc $s',
+          () => _kick(hz: 32.703 * math.pow(2, (pc + s) / 12).toDouble()),
+        );
+      }
+
+      double note(int pc) =>
+          pc +
+          kickSemis(
+            kickPc: pc,
+            notePc: 0,
+            pitchShift: 0,
+            h: const KickHit(0, 1, 1, 0),
+          );
+      expect(note(5), 0); // C1
+      expect(note(7), 12); // C2
+      final (s, _) = _render(_song(), _plan(bank: drop2), kickFor: kickFor);
+      expect(s.bankTrimDb, [0, 0]);
+    });
   });
 
   test('a drop opening and a breakdown stay out of the kick level', () {

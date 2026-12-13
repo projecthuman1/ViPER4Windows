@@ -6,7 +6,12 @@ import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart'
     show detectKickKey, kickTailHz, kickTuning, prepareKick;
 import 'package:viper4windows/services/zaag/zaag_service.dart'
-    show kickPoolDistance, nearestKicks, steadyTailsFirst;
+    show
+        kPoolCandidates,
+        kickPoolDistance,
+        nearestKicks,
+        poolCandidates,
+        steadyTailsFirst;
 
 const _sr = 44100;
 
@@ -406,6 +411,66 @@ void main() {
         );
       },
     );
+
+    test('the steady-tail ranking reads the kicks only as far as the pool '
+        'takes them', () async {
+      final spread = {
+        'a': 40.0,
+        'b': 3.0,
+        'c': 90.0,
+        'd': 8.0,
+        'e': 2.0,
+        'f': 1.0,
+        'g': 5.0,
+        'h': 4.0,
+      };
+      final near = spread.keys.toList();
+      final read = <String>[];
+      Future<double> of(String k) async {
+        read.add(k);
+        return spread[k]!;
+      }
+
+      Future<bool> rubs(String k) async => k == 'd';
+      final got = await steadyTailsFirst(
+        near,
+        of,
+        poolSize: 3,
+        enough: 3,
+        counts: (k) async => !await rubs(k),
+      );
+      // Three steady ones whose top does not rub ('d' rubs): no further.
+      expect(got, ['b', 'd', 'e', 'f']);
+      expect(read, ['a', 'b', 'c', 'd', 'e', 'f']);
+      // The pool's candidates are the ones the whole ranking gives.
+      final all = await steadyTailsFirst(
+        near,
+        (k) async => spread[k]!,
+        poolSize: 3,
+      );
+      expect(all, ['b', 'd', 'e', 'f', 'g', 'h']);
+      expect(
+        await poolCandidates(got, rubs, poolSize: 3, max: 3),
+        await poolCandidates(all, rubs, poolSize: 3, max: 3),
+      );
+      expect(kPoolCandidates, 6);
+      // Too few steady ones: as without a limit.
+      expect(
+        await steadyTailsFirst(['c', 'a', 'b'], of, poolSize: 3, enough: 6),
+        ['b', 'a', 'c'],
+      );
+      spread['i'] = 4.0;
+      expect(
+        await steadyTailsFirst(
+          ['a', 'b', 'c', 'd'],
+          of,
+          poolSize: 3,
+          wider: ['i'],
+          enough: 6,
+        ),
+        ['b', 'd', 'i'],
+      );
+    });
   });
 }
 

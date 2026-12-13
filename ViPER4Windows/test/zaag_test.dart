@@ -1125,7 +1125,7 @@ void serviceJobTests() {
         // Every rise keeps its note.
         for (final rise in const [-7, -5, -2, -1, 2, 5, 7, 12]) {
           final w = (k + kickTuningWithRise(k, s, rise) - n - 0.4 - rise) % 12;
-          final b = k + s < 1.5 ? s + 12 : s;
+          final b = k + s < 1.5 && rise < 0 ? s + 12 : s;
           if (k + b + rise >= 2) {
             expect(
               math.min(w, 12 - w),
@@ -1138,17 +1138,19 @@ void serviceJobTests() {
     }
   });
 
-  test('a kick tuned down to C1 rolls, dives and riffs from C2', () {
-    // An F kick on C plays C1 (-5); its rises go from C2, where the
-    // planner puts its tails (D1..C#2): its notes are what it planned.
+  test('a kick tuned down to C1 falls from C2 and climbs from C1', () {
+    // An F kick on C plays C1 (-5); a fall goes from C2, where the planner
+    // puts its tails (D1..C#2): its notes are what it planned.
     expect(kickTuning(5, 0), -5);
     expect(kickTuningWithRise(5, -5, 0), -5);
     expect(kickTuningWithRise(5, -5, -2), 5); // A#1
     expect(kickTuningWithRise(5, -5, -5), 2); // G1
     expect(kickTuningWithRise(5, -5, -12), -3); // a dive stops on D1
-    // Riffs: the fifth is G2, the octave folds back onto C2.
-    expect(kickTuningWithRise(5, -5, 7), 14);
+    // A climb goes from C1: the fifth is G1 (from C2 it was a twelfth over
+    // the riff's C1), the octave C2.
+    expect(kickTuningWithRise(5, -5, 7), 2);
     expect(kickTuningWithRise(5, -5, 12), 7);
+    expect(kickTuningWithRise(5, -5, 4), -1); // E1
     // "Sped up": the song moves 5 up (A minor to D minor); its C note on
     // an F kick is C1, a whole step under the D (D1), not 10 under.
     final c = kickTuning(5, 0), d = kickTuning(5, 2);
@@ -1168,5 +1170,97 @@ void serviceJobTests() {
     expect(kickSemis(kickPc: 5, notePc: 0, pitchShift: 0, h: hit()), -5);
     expect(kickSemis(kickPc: 5, notePc: 0, pitchShift: 0, h: hit(hp: 180)), 7);
     expect(kickSemis(kickPc: 5, notePc: 0, pitchShift: 0, h: hit(rise: -2)), 5);
+    // So does a lifted hit (a figure that falls under its note, the bank
+    // sub balance's probe); elsewhere lifting changes nothing.
+    expect(
+      kickSemis(
+        kickPc: 5,
+        notePc: 0,
+        pitchShift: 0,
+        h: const KickHit(0, 1, 1, 0, lift: true),
+      ),
+      7,
+    );
+    expect(
+      kickSemis(
+        kickPc: 7,
+        notePc: 0,
+        pitchShift: 0,
+        h: const KickHit(0, 1, 1, 0, lift: true),
+      ),
+      5,
+    );
+  });
+
+  test('a figure keeps its intervals wherever its note plays', () {
+    // The riffs, roll pairs, pickups, roll ladders and dives the planner
+    // makes, as rises over the bar's note.
+    const figures = [
+      [0, 0, 7, 5],
+      [0, 0, -5, 0],
+      [0, 0, 12, 7],
+      [0, 4, 0, 4], // a Terror pair: up a third
+      [0, 0, 0, 7], // a Latin pickup
+      [0, 0, 0, -5],
+      [-7, -5, -3, -2, 0], // a roll climbing to the drop's note
+      [5, 4, 2, 0, -1], // a dive
+    ];
+    var c1 = 0;
+    for (var k = 0; k < 12; k++) {
+      for (var n = 0; n < 12; n++) {
+        for (final f in figures) {
+          final hits = [for (final r in f) KickHit(0, 1, 1, 0, rise: r)];
+          liftFigure(hits, 0);
+          expect(hits.every((h) => h.lift), f.any((r) => r < 0));
+          final played = [
+            for (final h in hits)
+              kickSemis(kickPc: k, notePc: n, pitchShift: 0, h: h),
+          ];
+          final root = kickTuning(k, n);
+          if (k + root < 1.5) c1++;
+          // The figure's own note: C1 or C#1 only for one that never
+          // falls under it.
+          final from = k + root < 1.5 && hits.first.lift ? root + 12 : root;
+          for (var i = 0; i < f.length; i++) {
+            final want = from + f[i];
+            // (Kept playable: nothing under D1 from D1 up, the G2 fold.)
+            if (k + want < math.min(2, k + from) || k + want > 19.5) continue;
+            expect(played[i], want, reason: 'kick $k note $n figure $f hit $i');
+          }
+        }
+      }
+    }
+    expect(c1, greaterThan(0));
+    // An F kick on C (C1): the riff C1 C1 G1 F1, a fourth down from C2
+    // (C2 C2 G1 C2), the Terror pair C1 E1, the roll's top A#1 to C2.
+    List<double> play(List<int> f) {
+      final hits = [for (final r in f) KickHit(0, 1, 1, 0, rise: r)];
+      liftFigure(hits, 0);
+      return [
+        for (final h in hits)
+          kickSemis(kickPc: 5, notePc: 0, pitchShift: 0, h: h) + 5,
+      ];
+    }
+
+    expect(play(const [0, 0, 7, 5]), [0, 0, 7, 5]);
+    expect(play(const [0, 0, -5, 0]), [12, 12, 7, 12]);
+    expect(play(const [0, 4]), [0, 4]);
+    expect(play(const [-2, 0]), [10, 12]);
+  });
+
+  test('liftFigure lifts only from where it starts, and follows a set', () {
+    final hits = [
+      const KickHit(0, 1, 1, 0, rise: -2), // an earlier figure
+      const KickHit(1, 1, 1, 0),
+      const KickHit(2, 1, 1, 0, rise: -5),
+    ];
+    final extra = Set<KickHit>.identity()..add(hits[1]);
+    liftFigure(hits, 1, keep: extra);
+    expect([for (final h in hits) h.lift], [false, true, true]);
+    expect(extra.single, same(hits[1]));
+    // A figure that only climbs keeps its own note.
+    final up = [const KickHit(0, 1, 1, 0), const KickHit(1, 1, 1, 0, rise: 7)];
+    liftFigure(up, 0);
+    expect(up.any((h) => h.lift), isFalse);
   });
 }

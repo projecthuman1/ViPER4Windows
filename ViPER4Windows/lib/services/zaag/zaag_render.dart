@@ -1608,12 +1608,15 @@ double kickTuning(int kickPc, int notePc, [double extra = 0]) {
 const kFarUpSemis = 5.5;
 
 /// [base] (from [kickTuning]) plus a riff / dive [rise], kept playable: never
-/// below D1 (dives flatten out there), riffs above G2 drop an octave. A base
-/// under D1 (C1 or C#1, see [kickTuning]) rises and falls from the octave
-/// above, where the planner puts its tails (D1..C#2, see tailOf in
-/// [planKicks]): its rolls, dives and riffs play as there.
+/// below D1 (dives flatten out there), riffs above G2 drop an octave. From
+/// a base under D1 (C1 or C#1, see [kickTuning]) a fall goes from the
+/// octave above, where the planner puts its tails (D1..C#2, see tailOf in
+/// [planKicks]); the other hits of its figure go there too ([KickHit.lift],
+/// see [liftFigure]), so the figure keeps its intervals. A climb goes from
+/// the base itself: C1 to G1 is the planned fifth (from C2 it would be a
+/// twelfth).
 double kickTuningWithRise(int kickPc, double base, int rise) {
-  if (rise != 0 && kickPc + base < 1.5) base += 12;
+  if (rise < 0 && kickPc + base < 1.5) base += 12;
   var s = base + rise;
   if (kickPc + s > 19.5) s -= 12;
   return math.max(s, math.min(2.0, kickPc + base) - kickPc);
@@ -2039,6 +2042,15 @@ class KickHit {
   /// The fade at the end of the hit, seconds ([kChokeFade] unless the
   /// Latin chops program gates it).
   final double gateFade;
+
+  /// Plays its note where the planner puts the tails (D1..C#2, see tailOf
+  /// in [planKicks]) even when the kick's tuning takes that note to C1 or
+  /// C#1 (see [kickTuning], [kickSemis]): every hit of a figure that goes
+  /// under its note (a roll climbing to it, a dive, a riff or pickup
+  /// falling under it), so the whole figure plays in one octave, as
+  /// planned, and the bank sub balance's probe hit (all banks of a pool
+  /// measured in one octave).
+  final bool lift;
   const KickHit(
     this.t,
     this.gain,
@@ -2053,6 +2065,7 @@ class KickHit {
     this.skip = 0,
     this.gate = 0,
     this.gateFade = kChokeFade,
+    this.lift = false,
   });
 
   /// This hit, ringing [len] seconds (and fading out over [fade] seconds,
@@ -2071,6 +2084,7 @@ class KickHit {
     skip: skip,
     gate: gate,
     gateFade: fade ?? gateFade,
+    lift: lift,
   );
 
   KickHit withShift(int s) => KickHit(
@@ -2087,7 +2101,45 @@ class KickHit {
     skip: skip,
     gate: gate,
     gateFade: gateFade,
+    lift: lift,
   );
+
+  /// This hit with [lift] set.
+  KickHit lifted() => KickHit(
+    t,
+    gain,
+    maxLen,
+    duck,
+    bank: bank,
+    step: step,
+    rise: rise,
+    hp: hp,
+    shift: shift,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: true,
+  );
+}
+
+/// The hits of one figure (from [from] to the end of [hits]) with
+/// [KickHit.lift] set when any of them goes under its note: a fall from
+/// C1 or C#1 would go under it, so it plays from the octave above (see
+/// [kickTuningWithRise]), and the figure's other hits go there with it.
+/// A figure that only climbs plays from its own note. [keep] (a set of
+/// some of those hits, by identity) follows the lifted copies.
+void liftFigure(List<KickHit> hits, int from, {Set<KickHit>? keep}) {
+  var falls = false;
+  for (var i = from; i < hits.length && !falls; i++) {
+    falls = hits[i].rise < 0;
+  }
+  if (!falls) return;
+  for (var i = from; i < hits.length; i++) {
+    final h = hits[i], l = h.lifted();
+    if (keep != null && keep.remove(h)) keep.add(l);
+    hits[i] = l;
+  }
 }
 
 class Section {
@@ -5291,6 +5343,8 @@ ZaagPlan planKicks(
           return hz >= kBassAudibleHz;
         }
 
+        // The build is one figure (see [liftFigure]).
+        final figureFrom = hits.length;
         if (dive) {
           // Walks down the song's key from the fourth to just under the
           // drop's note (higher would fold an octave down on some notes,
@@ -5515,6 +5569,7 @@ ZaagPlan planKicks(
                   : (allow32 ? 0.125 : 0.25),
           };
         }
+        liftFigure(hits, figureFrom);
         // The high-pass ramp under the build (see [bassOut]).
         filters.add(
           FilterRamp(
@@ -5763,6 +5818,7 @@ ZaagPlan planKicks(
         );
       }
       final target = chordStep(barOfBeat(b0.toDouble()));
+      final figureFrom = hits.length;
       for (var p = 0; p < pattern.length; p++) {
         final pos = b0 + (pattern[p] - 8) / k;
         final t = beatTime(pos);
@@ -5796,6 +5852,7 @@ ZaagPlan planKicks(
           ),
         );
       }
+      liftFigure(hits, figureFrom);
     }
 
     // Kicks bar by bar, with variation: riffs (the kick jumps to the fifth
@@ -6119,6 +6176,9 @@ ZaagPlan planKicks(
         chopBar(bar, barBeat, bar - bd);
         continue;
       }
+      // The bar's riff, roll pairs and pickups: one figure (see
+      // [liftFigure]).
+      final figureFrom = hits.length;
       var base = grooveFor(bar);
       // Half-time bars (an opening or a breakdown): no riffs, no fills.
       final halfBar = halfOpen(bar) || inBreakdown(bar);
@@ -6450,6 +6510,7 @@ ZaagPlan planKicks(
         hits.add(hit);
         if (lk != null && lk.gain.containsKey(p)) latinExtras.add(hit);
       }
+      liftFigure(hits, figureFrom, keep: latinExtras);
     }
     if (latin) {
       // Never two kicks closer than [kMinKickGap] (a 32nd at a fast kick
@@ -7061,7 +7122,8 @@ double kickSemis({
   // A high-passed hit (a roll thinning out, a fake drop) keeps its note on
   // D1..C#2: on C1 or C#1 (see [kickTuning]) the filter takes its
   // fundamental and its third harmonic (a fifth higher) is what is heard.
-  if (h.hp > 0 && kickPc + base < 1.5) base += 12;
+  // So does a hit of a figure that goes under its note (see [KickHit.lift]).
+  if ((h.hp > 0 || h.lift) && kickPc + base < 1.5) base += 12;
   final s = kickTuningWithRise(kickPc, base, h.rise) + h.shift;
   return s.clamp(-10.0 - kickPc, 30.0 - kickPc).toDouble();
 }
@@ -7576,11 +7638,11 @@ const mixRefs = <String, MixRef>{
     KickKind.zaag,
     KickPattern.straight,
     kickDb: 0.0,
-    hitK: 2.74,
-    voiceDb: 2.40,
+    hitK: 2.63,
+    voiceDb: 2.48,
     residueDb: -11.73,
     restGapLu: -1.13,
-    limitDb: 0.61,
+    limitDb: 0.60,
   ),
   'Happy hardcore': MixRef(
     KickKind.tekk,
@@ -8598,10 +8660,15 @@ RenderStats renderZaag(
       return best;
     }
 
+    // Every bank in one octave too: a kick moved far up plays some notes
+    // on C1 or C#1 (see [kickTuning]), where the band reads its tail
+    // about 10 dB weaker than another bank's on C2; measured there it
+    // would get a sub shelf on every hit. The probe plays on D1..C#2
+    // ([KickHit.lift]).
     double sub(int b) {
       final p = poolOf(b);
       final k = kickOf(
-        KickHit(0, 1, subWindows[p], 1, bank: b, step: noteOf(p)),
+        KickHit(0, 1, subWindows[p], 1, bank: b, step: noteOf(p), lift: true),
         sub: bankSub[b],
       );
       return _spansDb(

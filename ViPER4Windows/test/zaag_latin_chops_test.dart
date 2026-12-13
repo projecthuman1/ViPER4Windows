@@ -737,10 +737,17 @@ void main() {
         expectInKey(p, _song, 'take $t');
         for (final b in p.latinBars) {
           if (b.kind != LatinBar.octavePickup) continue;
-          final h = _hitsIn(p, b.start, b.end).last;
+          final bar = _hitsIn(p, b.start, b.end);
+          final h = bar.last;
           final notePc = ((_song.key.root + h.step) % 12 + 12) % 12;
-          // (Rises go from D1..C#2, see kickTuningWithRise: a C here plays
-          // C1, its pickup goes from C2.)
+          // As played, the pickup is its rise over the bar's own note,
+          // also where that note is on C1 (see liftFigure).
+          double played(KickHit x) =>
+              kickSemis(kickPc: kickPc, notePc: notePc, pitchShift: 0, h: x);
+          expect(bar.first.rise, 0);
+          expect(played(h) - played(bar.first), h.rise, reason: '$t played');
+          // (The planner picks it in the tails' octave, D1..C#2: a C here
+          // plays C1, the planner's C2.)
           final c1 = kickTuning(kickPc, notePc);
           final base = kickPc + c1 < 1.5 ? c1 + 12 : c1;
           final why = 'take $t at ${b.start.toStringAsFixed(2)} step ${h.step}';
