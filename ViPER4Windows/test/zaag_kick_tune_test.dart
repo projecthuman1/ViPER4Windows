@@ -383,6 +383,27 @@ void main() {
         ]);
         // A one-kick pool.
         expect(await steadyTailsFirst(['a', 'e'], of, poolSize: 1), ['e']);
+        // With no limit (slow and tekk kicks), only a tail that plays no
+        // note goes last; the others keep their pick order.
+        spread['g'] = double.infinity;
+        expect(
+          await steadyTailsFirst(
+            ['g', 'c', 'a', 'b'],
+            of,
+            poolSize: 3,
+            maxSpread: double.maxFinite,
+          ),
+          ['c', 'a', 'b'],
+        );
+        expect(
+          await steadyTailsFirst(
+            ['g', 'c'],
+            of,
+            poolSize: 3,
+            maxSpread: double.maxFinite,
+          ),
+          ['c', 'g'],
+        );
       },
     );
   });

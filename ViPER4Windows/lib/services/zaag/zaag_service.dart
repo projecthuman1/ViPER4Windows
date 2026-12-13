@@ -338,12 +338,12 @@ List<T> nearestKicks<T>(
 }
 
 /// The kinds of kick whose pools take the kicks that hold their note first
-/// (see [steadyTailsFirst]). Not the slow ones (they play within a few
-/// cents of the note in the renders, also the ones the spread calls
-/// unsteady, Slow Kick 11 and 12; ranked by it, a Downtempo pool got
-/// worse) nor the tekk ones (none of them holds D, where Happy hardcore
-/// plays them: ranked by spread, a pool got no better on the notes, and
-/// played other notes worse).
+/// (see [steadyTailsFirst]). The others only put last the kicks whose tail
+/// does not read where it is heard (it plays no note): the slow ones play
+/// within a few cents of the note in the renders, also the ones the spread
+/// calls unsteady (Slow Kick 11 and 12; ranked by it, a Downtempo pool got
+/// worse), and no tekk one holds D, where Happy hardcore plays them (ranked
+/// by spread, a pool got no better on the notes, and other notes worse).
 const kSteadyTailKinds = {
   KickKind.zaag,
   KickKind.hardstyle,
@@ -351,7 +351,8 @@ const kSteadyTailKinds = {
 };
 
 /// [near] (in pick order) with the kicks whose tail holds its note
-/// ([spread] at most [kStableTailCents], see kickTailSpread) only: a
+/// ([spread] at most [maxSpread], by default [kStableTailCents], see
+/// kickTailSpread) only: a
 /// gliding or beating tail reads 20-80 cents apart by period and by
 /// spectrum, so it sounds off the chord however it is tuned. When those
 /// are fewer than [poolSize], steady ones of [wider] (a little further
@@ -363,12 +364,13 @@ Future<List<T>> steadyTailsFirst<T>(
   Future<double> Function(T) spread, {
   required int poolSize,
   List<T> wider = const [],
+  double maxSpread = kStableTailCents,
 }) async {
   final want = math.max(1, poolSize);
   final steady = <T>[], rest = <(T, double)>[];
   for (final k in near) {
     final s = await spread(k);
-    if (s <= kStableTailCents) {
+    if (s <= maxSpread) {
       steady.add(k);
     } else {
       rest.add((k, s));
@@ -377,7 +379,7 @@ Future<List<T>> steadyTailsFirst<T>(
   if (steady.length >= want) return steady;
   for (final k in wider) {
     if (steady.length >= want) break;
-    if (!near.contains(k) && await spread(k) <= kStableTailCents) {
+    if (!near.contains(k) && await spread(k) <= maxSpread) {
       steady.add(k);
     }
   }
@@ -1204,9 +1206,10 @@ Future<ZaagResult> runZaagify({
     }
     final best = from.map(dist).reduce(math.min);
     // Kicks whose tail holds its note first (see [steadyTailsFirst]), for
-    // the kinds whose tails glide or beat ([kSteadyTailKinds]); not under
-    // the sine sub, which gives the note.
-    if (kSteadyTailKinds.contains(kind) && !subKinds.contains(kind)) {
+    // the kinds whose tails glide or beat ([kSteadyTailKinds]); for the
+    // others, all but those whose tail plays no note. Not under the sine
+    // sub, which gives the note.
+    if (!subKinds.contains(kind)) {
       final wider =
           [
             for (final k in from)
@@ -1221,6 +1224,9 @@ Future<ZaagResult> runZaagify({
         tailSpread,
         poolSize: poolSize,
         wider: wider,
+        maxSpread: kSteadyTailKinds.contains(kind)
+            ? kStableTailCents
+            : double.maxFinite,
       );
     }
     if (subKinds.contains(kind)) {
