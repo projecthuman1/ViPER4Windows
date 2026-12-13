@@ -6,7 +6,7 @@ import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart'
     show detectKickKey, kickTailHz, kickTuning, prepareKick;
 import 'package:viper4windows/services/zaag/zaag_service.dart'
-    show kickPoolDistance;
+    show kickPoolDistance, nearestKicks;
 
 const _sr = 44100;
 
@@ -223,6 +223,32 @@ void main() {
         saturated: false,
       ));
     });
+  });
+
+  test('a kick with no note is picked only when too few others are near', () {
+    // Name -> (has a note, distance); the order is by name.
+    const kicks = {
+      'a': (true, 5),
+      'b': (true, 7),
+      'c': (true, 8),
+      'x': (false, 7),
+      'y': (false, 7),
+    };
+    List<String> near(Iterable<String> names, int poolSize) => nearestKicks(
+      names.toList(),
+      hasNote: (k) => kicks[k]!.$1,
+      dist: (k) => kicks[k]!.$2,
+      order: (p, q) => p.compareTo(q),
+      poolSize: poolSize,
+    );
+    // Both 7s are within 2 of the best (5), but only the named one is in.
+    expect(near(kicks.keys, 2), ['a', 'b']);
+    // Too few named ones near: the unnamed ones top it up, in order.
+    expect(near(kicks.keys, 3), ['a', 'b', 'x']);
+    expect(near(['a', 'x', 'y'], 3), ['a', 'x', 'y']);
+    // None has a note: all count, by distance.
+    expect(near(['y', 'x'], 3), ['x', 'y']);
+    expect(near(<String>[], 3), isEmpty);
   });
 
   test('the pool picks kicks moved 6 down after the rest', () {

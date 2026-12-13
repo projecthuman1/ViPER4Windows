@@ -250,6 +250,40 @@ int kickPoolDistance(int? kickPc, int songRoot, [double pitchShift = 0]) {
   return t.abs().round() + (t <= -kFarDownSemis ? 2 : 0);
 }
 
+/// The kicks a pool is picked from: those within 2 of the nearest
+/// ([dist], see [kickPoolDistance]), in [order]. A kick with no note
+/// ([hasNote] false) plays untuned, so it is left out while there are
+/// kicks with one, however far those have to move; it only tops the list
+/// up to [poolSize] when too few are near. With no kick that has a note,
+/// all of [kicks] count.
+List<T> nearestKicks<T>(
+  List<T> kicks, {
+  required bool Function(T) hasNote,
+  required int Function(T) dist,
+  required int Function(T, T) order,
+  required int poolSize,
+}) {
+  if (kicks.isEmpty) return [];
+  final named = [
+    for (final k in kicks)
+      if (hasNote(k)) k,
+  ];
+  final from = named.isEmpty ? kicks : named;
+  final best = from.map(dist).reduce(math.min);
+  final near = [
+    for (final k in from)
+      if (dist(k) <= best + 2) k,
+  ]..sort(order);
+  if (named.isNotEmpty && near.length < poolSize) {
+    final unnamed = [
+      for (final k in kicks)
+        if (!hasNote(k)) k,
+    ]..sort(order);
+    near.addAll(unnamed.take(poolSize - near.length));
+  }
+  return near;
+}
+
 // ------------------------------------------------------- what it heard
 
 String _semis(double s) {
@@ -978,11 +1012,23 @@ Future<ZaagResult> runZaagify({
       if (from.isNotEmpty) break;
     }
     if (from.isEmpty) from = keyed;
+    int byOrder((ZaagKick, int?) x, (ZaagKick, int?) y) =>
+        order(x.$1.name).compareTo(order(y.$1.name));
+    // A kick with no note plays untuned (see [nearestKicks]).
+    var near = nearestKicks(
+      from,
+      hasNote: (k) => k.$2 != null,
+      dist: dist,
+      order: byOrder,
+      poolSize: poolSize,
+    );
+    if (from.any((k) => k.$2 != null)) {
+      from = [
+        for (final k in from)
+          if (k.$2 != null) k,
+      ];
+    }
     final best = from.map(dist).reduce(math.min);
-    var near = [
-      for (final k in from)
-        if (dist(k) <= best + 2) k,
-    ]..sort((x, y) => order(x.$1.name).compareTo(order(y.$1.name)));
     if (subKinds.contains(kind)) {
       // (Up to 5 semitones of re-tuning when the near ones are gritty: a
       // slow kick's sine tail takes it well.)
