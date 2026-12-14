@@ -9633,6 +9633,16 @@ RenderStats renderZaag(
     breakCorr.setAll(0, corr.sublist(0, nb));
   }
   trial = null;
+  // Builds that sag before their drop rise into it (see [liftBuilds]), as
+  // the level rules left them.
+  liftBuilds(
+    music,
+    sr,
+    plan,
+    headroom: ceiling / master,
+    kicks: kickTrack,
+    perc: percTrack,
+  );
   // --- Sound FX (zaag_sfx) ---
   // After the level corrections (nothing above heard them), before the
   // limiter (it catches their peaks with the rest).
@@ -9816,6 +9826,166 @@ void naturalEndFade(
     music[2 * i] *= g;
     music[2 * i + 1] *= g;
   }
+}
+
+/// How much a build rises over its course (LU, its last moments against
+/// its first quarter) at least: see [liftBuilds].
+const kBuildRiseLu = 2.0;
+
+/// The most [liftBuilds] adds to a build, dB.
+const kBuildLiftMaxDb = 4.0;
+
+/// How far under the drop after it (its first 2 s) a lifted build stays,
+/// LU.
+const kBuildUnderDropLu = 2.0;
+
+/// The most limiting a lift may cause on a build's peaks, dB.
+const kBuildLimitDb = 2.0;
+
+/// Builds that sag: a build's high-pass ramp takes the music's low end out
+/// (from 200 Hz over a loud break, up to 0.7-1.5 kHz) and the roll's kicks
+/// thin out with it, so over a loud song the build fell 2-5 LU just before
+/// the drop instead of rising into it (81 of 329 builds after a loud
+/// break on five songs, measured on the output). Each build
+/// ([ZaagPlan.builds]) up to its gap whose last quarter is not
+/// [kBuildRiseLu] over its first (K-weighted, as the mix stands after the
+/// level rules) gets the difference as a riser: a lift growing as the
+/// square of the way to the last quarter, all of it there, smoothed over
+/// 1 s. Never a cut, at most [kBuildLiftMaxDb], never past
+/// [kBuildUnderDropLu] under the drop's first 2 s, and never so far that
+/// the limiter would take more than [kBuildLimitDb] off its peaks
+/// ([headroom]: the peak the mix may have before the limiter, ceiling over
+/// master gain). The gap keeps the lift the build ended with; the drop
+/// gets none. The dives and the bass-cut builds ([BuildStyle.cutsBass])
+/// fall on purpose: left alone. [kicks] and [perc] (the kick and
+/// percussion tracks as they sit in [music]) get the same gain. Returns
+/// the largest lift per build, dB.
+List<double> liftBuilds(
+  Float32List music,
+  int sr,
+  ZaagPlan plan, {
+  required double headroom,
+  Float32List? kicks,
+  Float32List? perc,
+}) {
+  final frames = music.length ~/ 2;
+  final lifts = <double>[];
+  for (final b in plan.builds) {
+    var kind = BuildStyle.roll;
+    for (var i = 0; i < plan.buildDrops.length; i++) {
+      if ((plan.buildDrops[i] - b.end).abs() < 1e-6 &&
+          i < plan.buildKinds.length) {
+        kind = plan.buildKinds[i];
+      }
+    }
+    if (kind == BuildStyle.dive || kind.cutsBass) {
+      lifts.add(0);
+      continue;
+    }
+    // Up to the gap (the music's cut before the drop), if it has one.
+    var e = b.end;
+    for (final p in plan.pauses) {
+      if (p.cutMusic && p.start > b.start + 1e-6 && p.start < e) e = p.start;
+    }
+    final len = e - b.start;
+    if (len < 2 || b.start < 0) {
+      lifts.add(0);
+      continue;
+    }
+    // K-weighted power from half a second before the build (the filters
+    // settle) to 2 s into the drop.
+    final a0 = math.max(0, ((b.start - 0.5) * sr).round());
+    final a1 = math.min(frames, ((b.end + 2.05) * sr).round());
+    if (a1 - a0 < sr) {
+      lifts.add(0);
+      continue;
+    }
+    final p = _kPower(Float32List.sublistView(music, 2 * a0, 2 * a1), sr);
+    double powDb(double t0, double t1) {
+      final i0 = ((t0 * sr).round() - a0).clamp(0, p.length);
+      final i1 = ((t1 * sr).round() - a0).clamp(0, p.length);
+      if (i1 <= i0) return -100;
+      var s = 0.0;
+      for (var i = i0; i < i1; i++) {
+        s += p[i];
+      }
+      return 10 * math.log(s / (i1 - i0) + 1e-20) / math.ln10;
+    }
+
+    double peakAt(double t0, double t1) {
+      final i0 = math.max(0, (t0 * sr).round());
+      final i1 = math.min(frames, (t1 * sr).round());
+      var m = 0.0;
+      for (var i = 2 * i0; i < 2 * i1; i++) {
+        m = math.max(m, music[i].abs());
+      }
+      return m;
+    }
+
+    final start = powDb(b.start, b.start + len / 4);
+    final end = powDb(e - len / 4, e);
+    final drop = b.end + 2.05 <= frames / sr
+        ? powDb(b.end + 0.05, b.end + 2.05)
+        : double.infinity;
+    // What the build's last quarter lacks.
+    final short = math.min(
+      math.min(start + kBuildRiseLu - end, kBuildLiftMaxDb),
+      drop - kBuildUnderDropLu - end,
+    );
+    if (short < 0.1) {
+      lifts.add(0);
+      continue;
+    }
+    // Per 100 ms: the riser's share of it (rising as the square of the
+    // way to the last quarter, all of it there), at most what the peaks
+    // leave room for; then smoothed over 1 s.
+    const hop = 0.1;
+    final n = (len / hop).floor() + 1;
+    final need = List<double>.filled(n, 0);
+    for (var k = 0; k < n; k++) {
+      final t = b.start + k * hop;
+      final u = math.min(1.0, (t - b.start) / (0.75 * len));
+      final pk = peakAt(t - 0.2, t + 0.2);
+      final room = pk <= 0
+          ? kBuildLiftMaxDb
+          : 20 *
+                math.log(headroom * math.pow(10, kBuildLimitDb / 20) / pk) /
+                math.ln10;
+      need[k] = math.min(short * u * u, math.max(0.0, room));
+    }
+    final lift = List<double>.filled(n, 0);
+    for (var k = 0; k < n; k++) {
+      var s = 0.0;
+      var c = 0;
+      for (var j = math.max(0, k - 5); j <= math.min(n - 1, k + 5); j++) {
+        s += need[j];
+        c++;
+      }
+      lift[k] = s / c * math.min(1.0, k * hop / 1.0);
+    }
+    lifts.add(lift.reduce(math.max));
+    if (lifts.last < 0.05) continue;
+    // Per frame: the lift (dB) between the 100 ms points, held through the
+    // gap, back to 0 over the 10 ms before the drop.
+    final f0 = math.max(0, (b.start * sr).round());
+    final f1 = math.min(frames, (b.end * sr).round());
+    final fade = (0.01 * sr).round();
+    for (var i = f0; i < f1; i++) {
+      final t = i / sr;
+      final x = ((math.min(t, e) - b.start) / hop).clamp(0.0, n - 1.0);
+      final k = x.floor();
+      final fr = x - k;
+      var d = k + 1 < n ? lift[k] * (1 - fr) + lift[k + 1] * fr : lift[k];
+      if (f1 - i < fade) d *= (f1 - i) / fade;
+      if (d <= 0) continue;
+      final g = math.pow(10, d / 20).toDouble();
+      for (final buf in [music, ?kicks, ?perc]) {
+        buf[2 * i] *= g;
+        buf[2 * i + 1] *= g;
+      }
+    }
+  }
+  return lifts;
 }
 
 /// Lookahead peak limiter, in place. Returns the largest gain reduction (dB).
