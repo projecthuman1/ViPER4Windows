@@ -91,10 +91,38 @@ Float32List timeStretch(Float32List stereo, int sr, double ratio) {
   return out;
 }
 
+/// [stereo] (interleaved, at [sr]) played along a varying timeline at the
+/// same pitch: [frames] output frames, output sample t read around input
+/// sample [inputAt](t) (rising; its slope is the local speed). The same
+/// vocoder as [timeStretch] (phase locking, stereo, transients in place),
+/// with each frame's speed taken from the map. Cleanify uses it to undo the
+/// length change of a varying resample (a pitch shift that follows a
+/// song's tuning drift).
+Float32List timeWarp(
+  Float32List stereo,
+  int sr,
+  int frames,
+  double Function(double outSample) inputAt,
+) {
+  final out = Float32List(2 * frames);
+  if (stereo.length < 2 || frames == 0) return out;
+  final pv = _Vocoder(stereo, out, sr, 1, _onsets(stereo, sr));
+  final hop = pv.hop;
+  for (var k = 1 - pv.half ~/ hop; k * hop < frames + pv.half; k++) {
+    final c = k * hop;
+    final a = inputAt(c.toDouble());
+    final speed = (inputAt(c + hop / 2) - inputAt(c - hop / 2)) / hop;
+    pv.ratio = speed > 0.05 ? speed : 0.05;
+    pv.frame(a.round(), c);
+  }
+  return out;
+}
+
 /// The phase vocoder (see the top of this file).
 class _Vocoder {
   final Float32List x, out; // interleaved stereo in and out
-  final double ratio;
+  // The local speed: fixed for [timeStretch], set per frame by [timeWarp].
+  double ratio;
   final List<double> onsets; // input samples
   final int n, hop, half, wideBins;
   final _Fft fft;
