@@ -502,17 +502,91 @@ enum StopAmount {
   const StopAmount(this.label);
 }
 
-/// A percussion layer between the kicks (see zaag_perc.dart): the
-/// reggaeton dembow snare on the 16ths between the beats, and with [full]
-/// a rim, a shaker and 808-conga fills too.
+/// A percussion layer with the kicks (see zaag_perc.dart): the reggaeton
+/// dembow snare on the 16ths between the beats ([dembow]; [full] adds a
+/// rim, a shaker and 808-conga fills), or a drum kit that plays with the
+/// kicks (claps or snares on 2 and 4, hats or a ride, a crash where a drop
+/// comes in, a snare roll up a build). [style] plays the kit made for the
+/// style (see [styleKit]).
 enum Percussion {
   off('Off'),
   dembow('Dembow snare between the kicks'),
-  full('Dembow snare + rim, shaker and conga fills');
+  full('Dembow snare + rim, shaker and conga fills'),
+  style('Style kit (fits the style)'),
+  hardstyle('Hardstyle: claps on 2 and 4, off-beat hats, crashes'),
+  uptempo('Uptempo: claps on 2 and 4, off-beat ride'),
+  frenchcore('Frenchcore: snares on 2 and 4, off-beat open hats'),
+  hardcore('Happy hardcore: off-beat open hats, claps, crashes'),
+  tekk('Tekk: 16th hats and claps');
 
   final String label;
   const Percussion(this.label);
+
+  /// The latin layer (the dembow snare, its fills), between the kicks.
+  bool get latin => this == dembow || this == full;
+
+  /// The order the menus offer them in: off, the style's kit, then each
+  /// kit by name.
+  static const menu = [
+    off,
+    style,
+    dembow,
+    full,
+    hardstyle,
+    uptempo,
+    frenchcore,
+    hardcore,
+    tekk,
+  ];
 }
+
+/// The kit that fits the style [name] (a built-in style's name; '' or a
+/// name of none: by the kicks, see below).
+///
+/// - Hardstyle, Rawstyle, Euphoric hardstyle: [Percussion.hardstyle];
+/// - Uptempo, Hard, Raw uptempo, Terror, Zaagphoric, Switch-up, Sped up,
+///   Drops only: [Percussion.uptempo];
+/// - Frenchcore: [Percussion.frenchcore];
+/// - Happy hardcore, Oldschool hardcore: [Percussion.hardcore];
+/// - Hardtekk, Tekk bounce: [Percussion.tekk];
+/// - Zaagahton: [Percussion.full] (its kicks play on the dembow snare's
+///   steps: the rim and shaker fill between them);
+/// - Latin zaag, Zaag bounce, Slowtempo, Downtempo: [Percussion.dembow].
+///
+/// Any other name: under 125 BPM the dembow, else by the kick type
+/// (hardstyle, tekk, oldschool: frenchcore), else uptempo.
+Percussion styleKit(
+  String name, {
+  double targetBpm = 200,
+  KickKind kicks = KickKind.auto,
+}) => switch (name) {
+  'Hardstyle' || 'Rawstyle' || 'Euphoric hardstyle' => Percussion.hardstyle,
+  'Uptempo' ||
+  'Hard' ||
+  'Raw uptempo' ||
+  'Terror' ||
+  'Zaagphoric' ||
+  'Switch-up' ||
+  'Sped up' ||
+  'Drops only' => Percussion.uptempo,
+  'Frenchcore' => Percussion.frenchcore,
+  'Happy hardcore' || 'Oldschool hardcore' => Percussion.hardcore,
+  'Hardtekk' || 'Tekk bounce' => Percussion.tekk,
+  'Zaagahton' => Percussion.full,
+  'Latin zaag' ||
+  'Zaag bounce' ||
+  'Slowtempo' ||
+  'Downtempo' => Percussion.dembow,
+  _ =>
+    targetBpm < 125
+        ? Percussion.dembow
+        : switch (kicks) {
+            KickKind.hardstyle => Percussion.hardstyle,
+            KickKind.tekk => Percussion.tekk,
+            KickKind.oldschool => Percussion.frenchcore,
+            _ => Percussion.uptempo,
+          },
+};
 
 /// How the song ducks under each kick (see [ZaagOptions.sidechain] for how
 /// deep).
@@ -609,9 +683,17 @@ class ZaagOptions {
   BreakLength breakLen;
   StopAmount stopAmount;
 
-  /// The percussion layer between the kicks (off in every style but the
-  /// ones made for it, and in settings saved before it existed).
+  /// The percussion layer (every built-in style plays its own kit,
+  /// [Percussion.style]; off in settings saved before it existed). See
+  /// [percKit] for what plays.
   Percussion perc;
+
+  /// The kit that plays: [perc], or with [Percussion.style] the kit of the
+  /// style the options come from ([style], see [styleKit]). Never
+  /// [Percussion.style].
+  Percussion get percKit => perc != Percussion.style
+      ? perc
+      : styleKit(style, targetBpm: targetBpm, kicks: kicks);
 
   /// Percussion level on top of where it sits against the kicks, dB
   /// (-12..+6).
@@ -6870,7 +6952,7 @@ ZaagPlan planKicks(
   // without percussion plans exactly as before.
   final percParts = <PercPart>[
     for (var si = 0; si < sections.length; si++)
-      if (runs[si].o.perc != Percussion.off)
+      if (runs[si].o.percKit != Percussion.off)
         () {
           final sec = sections[si];
           final run = runs[si];
@@ -6878,9 +6960,11 @@ ZaagPlan planKicks(
           // The lead-in into the part: its build, the silent gap, pickups
           // or any other kick in the break before it (not a kick tease).
           var leadIn = sec.start;
+          double? buildStart;
           for (final b in [...builds, ...sweeps]) {
             if ((b.end - sec.start).abs() < 0.05 && b.start > prevEnd) {
               leadIn = math.min(leadIn, b.start);
+              buildStart = math.min(buildStart ?? b.start, b.start);
             }
           }
           for (final p in pauses) {
@@ -6898,8 +6982,9 @@ ZaagPlan planKicks(
           return PercPart(
             start: sec.start,
             end: sec.end,
-            mode: run.o.perc,
+            mode: run.o.percKit,
             gain: math.pow(10, (run.o.percDb - o.percDb) / 20).toDouble(),
+            buildStart: buildStart,
             b0: beatIndex(sec.start),
             perBar: (4 * run.k).round(),
             kickBeat: a.beatSec / run.k,
@@ -7382,6 +7467,20 @@ class RenderStats {
   /// The song has its own dembow snare: the layer's snare plays
   /// [kSongDembowCutDb] lower (its fills stay).
   final bool songDembow;
+
+  /// What the song plays of a kit's parts in its drops (see
+  /// [songKitParts]; null when no kit plays): the kit's own go
+  /// [kSongKitCutDb] down there.
+  final SongKitParts? songKit;
+
+  /// The percussion in the kick parts, K-weighted and gated like a
+  /// loudness meter, against the kicks alone and against the mix under it
+  /// (the song and the kicks), LU (0 without percussion).
+  final double percVsKickLu, percVsMixLu;
+
+  /// Mean limiter gain reduction on the percussion's backbeat in the kick
+  /// parts (the first 50 ms of each clap or snare), dB (0 without).
+  final double limOnPercDb;
   const RenderStats(
     this.musicGainDb,
     this.masterGainDb,
@@ -7416,6 +7515,10 @@ class RenderStats {
     this.percHits = 0,
     this.dembowRatio = 0,
     this.songDembow = false,
+    this.songKit,
+    this.percVsKickLu = 0,
+    this.percVsMixLu = 0,
+    this.limOnPercDb = 0,
   });
 }
 
@@ -8044,8 +8147,16 @@ RenderStats renderZaag(
   // drops (read before anything changes the song)? Then the layer's snare
   // goes down, so it doesn't double the song's own.
   final percOn = percFor != null && plan.perc.isNotEmpty;
-  final dembowRatio = percOn ? songDembowRatio(music, sr, plan.percBars) : 0.0;
+  final latinPerc = plan.perc.any((h) => h.voice.latin);
+  final dembowRatio = percOn && latinPerc
+      ? songDembowRatio(music, sr, plan.percBars)
+      : 0.0;
   final songDembow = dembowRatio > kSongDembowRatio;
+  // A kit's backbeat and hats go down in the drops of a song that plays
+  // its own (see [songKitParts]).
+  final songKit = percOn && plan.perc.any((h) => !h.voice.latin)
+      ? songKitParts(music, sr, plan.percBars)
+      : null;
   // A lead-in snare plays only where the song is near the level of the
   // drop it leads into (see [audibleLeadIns]; read before anything changes
   // the song).
@@ -8056,6 +8167,10 @@ RenderStats renderZaag(
   // percussion (it sits in the music: silent where the music is, quiet with
   // a quiet intro, ducked like its top end).
   final percEnv = percOn ? Float32List(frames) : null;
+  // The same without the duck, for the kit voices that play with the kicks
+  // (the backbeat, its fills and rolls, the crash): ducked under the kick
+  // they sit on, they would only lose their attack.
+  final percEnvKick = songKit != null ? Float32List(frames) : null;
   // --- Sound FX (zaag_sfx) ---
   // The music's duck per frame, for the sound FX.
   final sfxDuck = sfx == null || sfx.isEmpty ? null : Float32List(frames);
@@ -8488,13 +8603,9 @@ RenderStats renderZaag(
     final gLow = base * dk;
     final gHigh = base * (1 - (1 - dk) * musicHighDuck(t));
     if (percEnv != null) {
-      percEnv[i] =
-          stop(t) *
-          cutAt(t) *
-          mute(t) *
-          gate(t, false) *
-          lv *
-          (1 - (1 - dk) * highDuck);
+      final e = stop(t) * cutAt(t) * mute(t) * gate(t, false) * lv;
+      percEnv[i] = e * (1 - (1 - dk) * highDuck);
+      percEnvKick?[i] = e;
     }
     // --- Sound FX (zaag_sfx) ---
     if (sfxDuck != null) sfxDuck[i] = dk;
@@ -9012,6 +9123,9 @@ RenderStats renderZaag(
   //     it): a plain snare's first 60 ms sit 15 dB under a kick hit's (plus
   //     [ZaagOptions.percDb]), silent and ducked with the music.
   Float32List? percTrack;
+  // The layer as heard (for the stats, see [RenderStats.percVsKickLu]).
+  var percVsKickLu = 0.0, percVsMixLu = 0.0;
+  final percProbes = <(int, int)>[];
   if (percFor != null && percEnv != null) {
     // A plain snare hit (the plan's own, tuned; a plan whose snares all
     // sit on kicks, like the dembow kick pattern's, still sets the level
@@ -9220,31 +9334,97 @@ RenderStats renderZaag(
         ], e.value);
       }
     }
+    // A kit's voices that play with the kicks (the backbeat, its fills and
+    // rolls, the crash) on a track of their own, not ducked (see
+    // [percEnvKick]); in the drops of a song that plays its own backbeat or
+    // hats, the kit's go [kSongKitCutDb] down.
+    bool withKicks(PercHit h) => percEnvKick != null && h.voice.withKicks;
+    double kitCut(PercHit h) {
+      final k = songKit;
+      if (k == null || h.voice.latin) return 0;
+      final own = (h.voice.backbeat && k.backbeat) || (h.voice.hat && k.hats);
+      return own && plan.kickSections.any((s) => h.t >= s.start && h.t < s.end)
+          ? kSongKitCutDb
+          : 0;
+    }
+
     final track = buildPercTrack(
-      heard,
+      [
+        for (final h in heard)
+          if (!withKicks(h)) h,
+      ],
       percFor,
       frames,
       sr,
       snareDb: songDembow ? kSongDembowCutDb : 0,
+      hitDb: songKit == null ? null : kitCut,
     );
-    for (final e in bright.entries) {
-      brightenSpan(track, sr, e.key.start, e.key.end, e.value);
-    }
-    // A low-pass on the music outside the drops (the filtered intro)
-    // muffles the percussion with it: a bright snare over a muffled intro
-    // would give the drop away. In a drop (a filtered opening, a
-    // breakdown) it stays as clear as the kicks.
-    percLowPass(track, sr, [
+    final kickPerc = percEnvKick == null
+        ? null
+        : buildPercTrack(
+            [
+              for (final h in heard)
+                if (withKicks(h)) h,
+            ],
+            percFor,
+            frames,
+            sr,
+            hitDb: kitCut,
+          );
+    final lowPassed = [
       for (final f in lpRamps)
         if (!plan.kickSections.any((s) => f.start < s.end && f.end > s.start))
           f,
-    ]);
+    ];
+    for (final x in [track, ?kickPerc]) {
+      for (final e in bright.entries) {
+        brightenSpan(x, sr, e.key.start, e.key.end, e.value);
+      }
+      // A low-pass on the music outside the drops (the filtered intro)
+      // muffles the percussion with it: a bright snare over a muffled intro
+      // would give the drop away. In a drop (a filtered opening, a
+      // breakdown) it stays as clear as the kicks.
+      percLowPass(x, sr, lowPassed);
+    }
     for (var i = 0; i < frames; i++) {
       final g = pg * percEnv[i];
       track[2 * i] *= g;
       track[2 * i + 1] *= g;
-      music[2 * i] += track[2 * i];
-      music[2 * i + 1] += track[2 * i + 1];
+      if (kickPerc != null) {
+        final gk = pg * percEnvKick![i];
+        track[2 * i] += kickPerc[2 * i] * gk;
+        track[2 * i + 1] += kickPerc[2 * i + 1] * gk;
+      }
+    }
+    // The layer as heard in the drops (for the stats): its loudness against
+    // the kicks' and the mix's under it (the song and the kicks), and the
+    // first 50 ms of its backbeat (a kit's claps or snares, the latin
+    // snare) for the limiter's reduction on them.
+    final inDrop = Uint8List(frames);
+    for (final s in plan.kickSections) {
+      final a = math.max(0, (s.start * sr).round());
+      final b = math.min(frames, (s.end * sr).round());
+      for (var i = a; i < b; i++) {
+        inDrop[i] = 1;
+      }
+    }
+    bool dropFrame(int i) => inDrop[i] == 1;
+    final kicksOnly = Float32List(2 * frames);
+    for (var i = 0; i < 2 * frames; i++) {
+      kicksOnly[i] = kickTrack[i] * kickGain;
+    }
+    final percLu = _gatedDb(_kPower(track, sr), sr, dropFrame);
+    percVsKickLu = percLu - _gatedDb(_kPower(kicksOnly, sr), sr, dropFrame);
+    percVsMixLu = percLu - _gatedDb(_kPower(music, sr), sr, dropFrame);
+    for (final h in heard) {
+      if ((h.voice.backbeat || h.voice == PercVoice.snare) &&
+          plan.kickSections.any((s) => h.t >= s.start && h.t < s.end)) {
+        final a = (h.t * sr).round();
+        percProbes.add((a, a + (0.05 * sr).round()));
+      }
+    }
+    for (var i = 0; i < 2 * frames; i++) {
+      music[i] += track[i];
     }
     percTrack = track;
   }
@@ -9686,6 +9866,18 @@ RenderStats renderZaag(
 
   // The balance as it came out (for the stats).
   final limOnHit = enough ? onHitRed(gains) : 0.0;
+  var limOnPerc = 0.0;
+  if (percProbes.isNotEmpty) {
+    var s = 0.0;
+    var k = 0;
+    for (final (a, b) in percProbes) {
+      for (var i = math.max(0, a); i < math.min(b, frames); i++) {
+        s -= db(gains[i]);
+        k++;
+      }
+    }
+    if (k > 0) limOnPerc = s / k;
+  }
   final outK = _kPower(music, sr);
   // The ordinary parts without kicks, or with too few of them all of them.
   final restGap = restFrames >= 8 * sr
@@ -9810,6 +10002,10 @@ RenderStats renderZaag(
     percHits: percTrack == null ? 0 : plan.perc.length,
     dembowRatio: dembowRatio,
     songDembow: songDembow,
+    songKit: songKit,
+    percVsKickLu: percVsKickLu,
+    percVsMixLu: percVsMixLu,
+    limOnPercDb: limOnPerc,
   );
 }
 

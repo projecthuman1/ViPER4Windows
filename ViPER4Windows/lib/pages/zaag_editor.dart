@@ -1458,7 +1458,7 @@ class _ZaagEditorState extends State<ZaagEditor>
       _partCombo<int>(
         'Percussion',
         run.perc?.index ?? -1,
-        _enumItems(Percussion.values, (p) => p.label),
+        _enumItems(Percussion.menu, (p) => p.label),
         (i) => c.setPartPerc(i < 0 ? null : Percussion.values[i]),
       ),
       Row(

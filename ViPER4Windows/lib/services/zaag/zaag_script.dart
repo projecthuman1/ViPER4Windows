@@ -820,7 +820,7 @@ PercScript _percScript(
       : PercScript.standard.breakTease;
   // (The dembow snare alone has no extras: it keeps the standard value, so
   // its script reads as the planner's own unless the intro or tease moved.)
-  final extras = p.o.perc == Percussion.full
+  final extras = p.o.percKit == Percussion.full
       ? dice.chance(DiceTag.perc, sub(p, 2), lots ? 0.75 : 0.6, reroll: rr)
       : PercScript.standard.extras;
   return PercScript(introBars: intro, breakTease: tease, extras: extras);
@@ -1295,8 +1295,10 @@ TakeScript scriptTake(
     if (dice.on && p.o.variation == Variation.wild) {
       x.rotation = dice.pick(DiceTag.rotation, idx, [1, 1, 1], reroll: rr);
     }
-    // Percussion: only on parts that play it, outside the budget.
-    if (dice.on && p.o.perc != Percussion.off) {
+    // Percussion: only on parts that play the latin layer (the kits take
+    // their choices from their own dice, see [planPerc]), outside the
+    // budget.
+    if (dice.on && p.o.percKit.latin) {
       x.perc = _percScript(dice, p, sub, lots);
     }
   }

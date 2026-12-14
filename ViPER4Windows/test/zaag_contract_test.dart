@@ -515,7 +515,7 @@ void main() {
       );
       expect(
         (lz.fills, lz.perc, lz.percDb, lz.sidechain, lz.variety),
-        (Fills.phrase, Percussion.dembow, 0.0, 0.65, KickVariety.perDrop),
+        (Fills.phrase, Percussion.style, 0.0, 0.65, KickVariety.perDrop),
       );
       expect(
         (lz.variation, lz.pauses, lz.ending, lz.structure, lz.tone),
@@ -722,13 +722,13 @@ void main() {
       expect(ZaagOptions.fromJson({'perc': 'bongos'}).perc, Percussion.off);
       expect(ZaagOptions.fromJson({'percDb': 30}).percDb, 6);
       expect(ZaagOptions.fromJson({'percDb': -30}).percDb, -12);
-      // Every style plays without it, but the one made for it.
+      // Every style plays its own kit (the Latin styles the dembow).
       for (final p in zaagPresets) {
         final x = ZaagOptions();
         p.apply(x);
         expect(
-          x.perc,
-          p.name == 'Latin zaag' ? Percussion.dembow : Percussion.off,
+          (x.perc, x.percKit.latin),
+          (Percussion.style, x.targetBpm < 125),
           reason: p.name,
         );
         expect(x.percDb, 0, reason: p.name);

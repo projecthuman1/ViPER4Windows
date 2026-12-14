@@ -1438,6 +1438,11 @@ Future<ZaagResult> runZaagify({
       if (stats.songDembow)
         'Percussion: the song has its own dembow snare, so the added snare '
             'plays ${(-kSongDembowCutDb).round()} dB lower',
+      if (stats.songKit case final k? when k.backbeat || k.hats)
+        'Percussion: the song has its own '
+            '${[if (k.backbeat) 'claps or snares', if (k.hats) 'hats'].join(' and ')} '
+            'in the drops, so the kit plays its own '
+            '${(-kSongKitCutDb).round()} dB lower there',
       // --- Sound FX (zaag_sfx) ---
       ...?sfx?.notes,
       ...?sfxRun?.notes,
@@ -1951,7 +1956,9 @@ class ZaagService extends ChangeNotifier {
         // --- Sound FX (zaag_sfx) ---
         sfx = SfxSettings.fromJson(j['sfx']);
         // --- end Sound FX ---
-        options = ZaagOptions.fromJson(j['options'] as Map? ?? const {});
+        options = ZaagOptions.fromJson(
+          withStylePerc(j['options'] as Map? ?? const {}),
+        );
         kickChoice = j['kick'] as String? ?? 'auto';
         useBuiltIn = j['useBuiltIn'] as bool? ?? true;
         styleMix = [
@@ -2802,7 +2809,7 @@ void Function(ZaagOptions) _style({
   DropLength dropLen = DropLength.auto,
   BreakLength breakLen = BreakLength.auto,
   StopAmount stopAmount = StopAmount.auto,
-  Percussion perc = Percussion.off,
+  Percussion perc = Percussion.style,
   double percDb = 0,
   bool kickSub = false,
   Pump pump = Pump.quick,
@@ -3101,7 +3108,6 @@ final zaagPresets = <ZaagPreset>[
       range: (100, 120),
       kicks: KickKind.slow,
       fills: Fills.phrase,
-      perc: Percussion.dembow,
       sidechain: 0.65,
       variation: Variation.subtle,
       ending: Ending.lastKick,
@@ -3193,11 +3199,19 @@ class UserStyle {
     }
     return UserStyle(
       name,
-      ZaagOptions.fromJson(options).toJson(),
+      ZaagOptions.fromJson(withStylePerc(options)).toJson(),
       _presetsOnly(j['styleMix']),
     );
   }
 }
+
+/// [options] (settings or a saved style) as read since the percussion
+/// kits: saved before percussion was a choice, the style's kit (every
+/// style plays one now). Saved edits and takes keep [ZaagOptions.fromJson]'s
+/// Off there, so they play as they did.
+Map withStylePerc(Map options) => options.containsKey('perc')
+    ? options
+    : {...options, 'perc': Percussion.style.name};
 
 /// The names in [mix] that are built-in styles.
 List<String> _presetsOnly(Object? mix) => [

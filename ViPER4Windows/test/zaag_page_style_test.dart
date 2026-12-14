@@ -1,5 +1,5 @@
-// The style card's newer controls: Groove and Kick ratio in Fine-tune, and
-// the user's own saved styles.
+// The style card's newer controls: Groove and Kick ratio in Fine-tune, the
+// percussion under the styles, and the user's own saved styles.
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,6 +47,14 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  Future<void> pickPerc(WidgetTester t, Percussion p) async {
+    await t.ensureVisible(find.byType(ComboBox<Percussion>));
+    await t.tap(find.byType(ComboBox<Percussion>));
+    await t.pumpAndSettle();
+    await t.tap(find.text(p.label).last);
+    await t.pumpAndSettle();
+  }
+
   for (final width in [560.0, 1280.0]) {
     testWidgets('groove and kick ratio in Fine-tune at $width px', (t) async {
       final z = ZaagService.instance;
@@ -70,18 +78,75 @@ void main() {
     });
   }
 
-  testWidgets('Perc level shows with Percussion off too (a level set there '
-      'counts: it can always be put back)', (t) async {
+  for (final width in [560.0, 1700.0]) {
+    testWidgets('Percussion sits on the Style card under the styles, not in '
+        'Fine-tune, at $width px', (t) async {
+      final z = ZaagService.instance;
+      z.applyPreset(presetNamed('Hardstyle')!);
+      await pumpPage(t, width);
+      expect(t.takeException(), isNull);
+      Finder inFineTune(Finder f) =>
+          find.ancestor(of: f, matching: find.byType(Expander));
+      expect(find.text('Percussion'), findsOneWidget);
+      expect(inFineTune(find.text('Percussion')), findsNothing);
+      expect(find.text(Percussion.style.label), findsOneWidget);
+      expect(find.text('Perc level'), findsOneWidget);
+      expect(inFineTune(find.text('Perc level')), findsNothing);
+      expect(
+        find.textContaining('This style plays the Hardstyle kit.'),
+        findsOneWidget,
+      );
+      // Under the style picker, above the style mixer.
+      final y = t.getTopLeft(find.text('Percussion')).dy;
+      expect(y, greaterThan(t.getTopLeft(find.text('Hardstyle').first).dy));
+      expect(
+        y,
+        lessThan(
+          t.getTopLeft(find.text('Style mixer: mix in other styles')).dy,
+        ),
+      );
+      // Fine-tune open: no copy there, still no overflow.
+      await t.tap(find.text('Fine-tune'));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('Percussion'), findsOneWidget);
+      expect(find.text('Perc level'), findsOneWidget);
+      expect(find.byType(ComboBox<Percussion>), findsOneWidget);
+      // Every kit's name fits the menu (no overflow with the longest).
+      z.update((o) => o.perc = Percussion.hardstyle);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+  }
+
+  testWidgets('Off hides the level; a kit marks the style changed; picking a '
+      'style sets its kit again', (t) async {
     final z = ZaagService.instance;
-    z.options = ZaagOptions(perc: Percussion.dembow, percDb: -6);
+    z.applyPreset(presetNamed('Hardstyle')!);
     await pumpPage(t, 560);
-    await t.tap(find.text('Fine-tune'));
-    await t.pumpAndSettle();
+    expect(z.styleState.modified, isFalse);
+
+    await pickPerc(t, Percussion.off);
+    expect(z.options.perc, Percussion.off);
+    expect(find.text('Perc level'), findsNothing);
+    expect(z.styleState.modified, isTrue);
+    expect(z.changesFromStyle, contains('Percussion: Off'));
+    expect(find.textContaining('No percussion.'), findsOneWidget);
+
+    await pickPerc(t, Percussion.tekk);
+    expect(z.options.perc, Percussion.tekk);
+    expect(z.options.percKit, Percussion.tekk);
     expect(find.text('Perc level'), findsOneWidget);
-    z.update((o) => o.perc = Percussion.off);
-    await t.pump();
-    expect(find.text('Perc level'), findsOneWidget);
-    expect(find.text('-6 dB'), findsOneWidget);
+    expect(
+      z.changesFromStyle,
+      contains('Percussion: ${Percussion.tekk.label}'),
+    );
+
+    // The level counts as a change too.
+    await pickPerc(t, Percussion.style);
+    expect(z.styleState.modified, isFalse);
     final row = find.ancestor(
       of: find.text('Perc level'),
       matching: find.byType(Row),
@@ -89,12 +154,44 @@ void main() {
     final slider = t.widget<Slider>(
       find.descendant(of: row.first, matching: find.byType(Slider)),
     );
-    expect(slider.onChanged, isNotNull);
-    slider.onChanged!(0);
+    slider.onChanged!(-6);
     await t.pump();
+    expect(z.options.percDb, -6);
+    expect(find.text('-6 dB'), findsOneWidget);
+    expect(z.styleState.modified, isTrue);
+
+    // Another style: its own kit, at its level.
+    await pickPerc(t, Percussion.dembow);
+    await t.tap(find.text('Latin zaag').first);
+    await t.pump();
+    expect(z.options.perc, Percussion.style);
+    expect(z.options.percKit, Percussion.dembow);
     expect(z.options.percDb, 0);
-    expect(find.text('Perc level'), findsOneWidget);
+    expect(z.styleState.modified, isFalse);
+    expect(
+      find.textContaining('This style plays the dembow kit.'),
+      findsOneWidget,
+    );
     expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a saved style keeps its percussion', (t) async {
+    final z = ZaagService.instance
+      ..userStyles = []
+      ..userStyle = '';
+    z.applyPreset(presetNamed('Frenchcore')!);
+    z.update((o) => o.perc = Percussion.hardcore);
+    await pumpPage(t, 560);
+    expect(z.saveUserStyle('Loud hats'), isNull);
+    z.applyPreset(presetNamed('Uptempo')!);
+    expect(z.options.perc, Percussion.style);
+    z.applyUserStyle(z.userStyles.single);
+    await t.pump();
+    expect(z.options.perc, Percussion.hardcore);
+    expect(z.styleState.modified, isFalse);
+    expect(find.text(Percussion.hardcore.label), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));
   });

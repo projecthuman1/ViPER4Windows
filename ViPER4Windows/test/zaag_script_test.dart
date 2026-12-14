@@ -2072,8 +2072,8 @@ void main() {
       expect(latinBreakdownAt(32), 12);
     });
 
-    test('the percussion script: drawn only where the part plays '
-        'percussion, take 0 the planner\'s own, takes 1-3 vary', () {
+    test('the percussion script: drawn only where the part plays the '
+        'latin layer, take 0 the planner\'s own, takes 1-3 vary', () {
       for (final perc in Percussion.values) {
         final o = latinChopsStyle()..perc = perc;
         final parts = _drops(o, [32, 32, 32]);
@@ -2085,7 +2085,7 @@ void main() {
           keys.add([for (final p in parts) s.part(p.si).perc.key].join(' '));
           for (final p in parts) {
             final ps = s.part(p.si).perc;
-            if (perc == Percussion.off) {
+            if (!o.percKit.latin) {
               expect(ps.isStandard, isTrue);
               expect(s.key, isNot(contains('perc=')));
               continue;
@@ -2097,7 +2097,7 @@ void main() {
             extrasKept &= ps.extras == PercScript.standard.extras;
           }
         }
-        if (perc == Percussion.off) continue;
+        if (!o.percKit.latin) continue;
         expect(keys.length, greaterThan(1), reason: '${perc.name}: $keys');
         // The dembow snare alone keeps the standard extras (they are only
         // full percussion's).

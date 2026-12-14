@@ -1,9 +1,16 @@
-// Zaagify percussion: the dembow snare between the kicks (16th steps 3, 6,
-// 11 and 14 of every kick bar, the reggaeton "tsk..tsk....tsk..tsk"), and
-// with [Percussion.full] a rim, a shaker and 808-conga fills.
+// Zaagify percussion. Two kinds of layer:
+// - the latin layer: the dembow snare between the kicks (16th steps 3, 6,
+//   11 and 14 of every kick bar, the reggaeton "tsk..tsk....tsk..tsk"), and
+//   with [Percussion.full] a rim, a shaker and 808-conga fills;
+// - the drum kits ([Percussion.hardstyle], [Percussion.uptempo],
+//   [Percussion.frenchcore], [Percussion.hardcore], [Percussion.tekk]):
+//   claps or snares on 2 and 4 with the kicks, off-beat hats or a ride (16th
+//   hats in the tekk kit), a crash where a drop comes in and on its
+//   phrases, a short fill at a phrase's end and a snare roll up each build.
 //
-// Synthesis: drum-machine voices made from seeded noise and sines, so every
-// render sounds the same and nothing has to ship as samples.
+// Synthesis: drum-machine voices made from seeded noise, sines and square
+// oscillator banks, so every render sounds the same and nothing has to ship
+// as samples.
 // Planning: [planPerc] lays the hits on each kick part's kick grid AFTER the
 // kicks are final (it reads them, never moves them), from its own dice.
 // Rendering: renderZaag builds a perc track from [PercHit]s (see
@@ -15,8 +22,51 @@ import 'dart:typed_data';
 
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
-/// The sounds of the percussion layer.
-enum PercVoice { snare, rim, shaker, conga }
+/// The sounds of the percussion layer: the latin layer's ([snare] .. [conga],
+/// see [latin]) and the drum kits' ([clap] .. [snare909]).
+enum PercVoice {
+  snare,
+  rim,
+  shaker,
+  conga,
+  clap,
+  closedHat,
+  openHat,
+  ride,
+  crash,
+  snare909;
+
+  /// One of the latin layer's voices (kept clear of the kicks, see
+  /// [planPerc]).
+  bool get latin => index <= conga.index;
+
+  /// A kit's backbeat voices (claps, snares: their fills and rolls too).
+  bool get backbeat => this == clap || this == snare909;
+
+  /// A kit's hats and ride.
+  bool get hat => this == closedHat || this == openHat || this == ride;
+
+  /// A kit's voices that play on the kicks: not ducked under them (see
+  /// renderZaag).
+  bool get withKicks => backbeat || this == crash;
+
+  /// The longest a hit of this voice rings, seconds (the next hit of its
+  /// voice chokes it sooner, see [chokes]).
+  double get maxRing => switch (this) {
+    clap => 0.3,
+    closedHat => 0.08,
+    openHat => 0.3,
+    ride => 0.8,
+    crash => 2.0,
+    snare909 => 0.3,
+    _ => 0.25,
+  };
+
+  /// Whether a hit of [next] cuts this voice's ring short: its own voice,
+  /// and the hats each other (one hi-hat, open or closed).
+  bool chokes(PercVoice next) =>
+      next == this || ({this, next}.containsAll(const [closedHat, openHat]));
+}
 
 /// One percussion hit.
 class PercHit {
@@ -390,6 +440,223 @@ Float32List conga808(double freq, {int sr = 44100}) {
   return _matched(x, sr, 12);
 }
 
+/// A 909-style hand clap: four bursts of band-passed noise about 10 ms
+/// apart (each rising in 0.3 ms and gone in about 15 ms), then a tail of
+/// the same band (about -20 dB at 150 ms) and a quieter, longer room tail
+/// (a touch of space, gone by 300 ms). Loudest around 1-2.5 kHz, low-cut at
+/// 700 Hz. [variant] 1 claps a little looser with other noise.
+Float32List clap(int variant, {int sr = 44100}) {
+  final n = (0.3 * sr).round();
+  final burst = _filteredNoise(n, 0xC1A9 + 7919 * variant, [
+    _Bq.highpass(700, 0.707, sr),
+    _Bq.bandpass(1300, 0.8, sr),
+    _Bq.highShelf(3500, 2, sr),
+  ], sr);
+  final room = _filteredNoise(n, 0xC1AB + 104729 * variant, [
+    _Bq.highpass(600, 0.707, sr),
+    _Bq.bandpass(1600, 0.6, sr),
+    _Bq.highShelf(6000, -6, sr),
+  ], sr);
+  final loose = variant.isEven ? 0.0 : 0.0012;
+  final starts = [0.0, 0.0095 + loose, 0.0185 + 2 * loose, 0.0285 + loose];
+  const amps = [1.0, 0.8, 0.85, 0.7];
+  final att = math.max(1, (0.0003 * sr).round());
+  final tailFrom = starts.last;
+  final x = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    final t = i / sr;
+    var e = 0.0;
+    for (var b = 0; b < starts.length; b++) {
+      final dt = t - starts[b];
+      if (dt < 0) continue;
+      e += amps[b] * _rise((dt * sr).round(), att) * math.exp(-dt / 0.0035);
+    }
+    var v = e * burst[i];
+    if (t >= tailFrom) {
+      final dt = t - tailFrom;
+      final r = _rise((dt * sr).round(), att);
+      v += r * 0.55 * math.exp(-dt / 0.05) * burst[i];
+      v += r * 0.16 * math.exp(-dt / 0.11) * room[i];
+    }
+    x[i] = v;
+  }
+  return _matched(x, sr, 20);
+}
+
+/// The 808 / 909 hi-hat oscillator bank: six square waves at inharmonic
+/// frequencies ([scale] moves them all), summed; band-passed above that
+/// it reads as metal, not as a chord.
+Float64List _metal(int n, double scale, int sr, {int seed = 0}) {
+  const freqs = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
+  final ph = [
+    for (var k = 0; k < freqs.length; k++) ((seed + 1) * k * 0.137) % 1,
+  ];
+  final x = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    var v = 0.0;
+    for (var k = 0; k < freqs.length; k++) {
+      ph[k] = (ph[k] + freqs[k] * scale / sr) % 1;
+      v += ph[k] < 0.5 ? 1 : -1;
+    }
+    x[i] = v / freqs.length;
+  }
+  return x;
+}
+
+/// [x] through [chain] in place (after the first 10 ms of itself to settle
+/// the filters' start, as [_filteredNoise] does).
+Float64List _through(Float64List x, List<_Bq> chain, int sr) {
+  final warm = math.min(x.length, (0.01 * sr).round());
+  for (var i = 0; i < warm; i++) {
+    var v = x[i];
+    for (final f in chain) {
+      v = f.run(v);
+    }
+  }
+  for (var i = 0; i < x.length; i++) {
+    var v = x[i];
+    for (final f in chain) {
+      v = f.run(v);
+    }
+    x[i] = v;
+  }
+  return x;
+}
+
+/// The hi-hat's sound before its envelope: the metal bank and a little
+/// noise, high-passed at 7 kHz (twice) and band-passed around 10 kHz.
+Float64List _hatSource(int n, int variant, int sr) {
+  final scale = variant.isEven ? 1.0 : 1.018;
+  final metal = _metal(n, scale, sr, seed: variant);
+  final noise = _Noise(0x4A7 + 7919 * variant);
+  for (var i = 0; i < n; i++) {
+    metal[i] = 0.75 * metal[i] + 0.35 * noise.next();
+  }
+  return _through(metal, [
+    _Bq.highpass(7000, 0.707, sr),
+    _Bq.highpass(7000, 0.707, sr),
+    _Bq.bandpass(10000, 0.6, sr),
+    _Bq.highShelf(4000, 6, sr),
+  ], sr);
+}
+
+/// A closed hi-hat: the hat ([_hatSource]) with a 0.2 ms attack, gone in
+/// about 40 ms (-24 dB at 30 ms).
+Float32List closedHat(int variant, {int sr = 44100}) {
+  final n = (0.07 * sr).round();
+  final x = _hatSource(n, variant, sr);
+  final att = math.max(1, (0.0002 * sr).round());
+  for (var i = 0; i < n; i++) {
+    x[i] *= _rise(i, att) * math.exp(-(i / sr) / 0.011);
+  }
+  return _matched(x, sr, 8);
+}
+
+/// An open hi-hat: the hat ([_hatSource]) with a quick first drop and a
+/// longer ring (-20 dB at about 200 ms).
+Float32List openHat(int variant, {int sr = 44100}) {
+  final n = (0.32 * sr).round();
+  final x = _hatSource(n, variant, sr);
+  final att = math.max(1, (0.0003 * sr).round());
+  for (var i = 0; i < n; i++) {
+    final t = i / sr;
+    x[i] *=
+        _rise(i, att) *
+        (0.35 * math.exp(-t / 0.012) + 0.65 * math.exp(-t / 0.09));
+  }
+  return _matched(x, sr, 40);
+}
+
+/// A ride cymbal: a brighter, denser metal bank (two banks a little apart)
+/// with a ping and a long wash (-20 dB at about 0.55 s), and a bell at 3.1
+/// and 4.7 kHz. High-passed at 3 kHz, loudest around 5-9 kHz.
+Float32List ride(int variant, {int sr = 44100}) {
+  final n = (0.85 * sr).round();
+  final s = variant.isEven ? 1.0 : 1.012;
+  final a = _metal(n, 2.6 * s, sr, seed: 3 + variant);
+  final b = _metal(n, 3.5 * s, sr, seed: 5 + variant);
+  final noise = _Noise(0x91DE + 7919 * variant);
+  for (var i = 0; i < n; i++) {
+    a[i] = 0.5 * a[i] + 0.4 * b[i] + 0.25 * noise.next();
+  }
+  _through(a, [
+    _Bq.highpass(3000, 0.707, sr),
+    _Bq.highpass(3000, 0.707, sr),
+    _Bq.bandpass(7000, 0.5, sr),
+    _Bq.lowpass(13000, 0.707, sr),
+  ], sr);
+  final att = math.max(1, (0.0005 * sr).round());
+  final x = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    final t = i / sr;
+    final bell =
+        0.12 *
+        math.exp(-t / 0.25) *
+        (math.sin(2 * math.pi * 3100 * s * t) +
+            0.6 * math.sin(2 * math.pi * 4730 * s * t));
+    x[i] =
+        _rise(i, att) *
+        (a[i] * (0.45 * math.exp(-t / 0.025) + 0.55 * math.exp(-t / 0.24)) +
+            bell);
+  }
+  return _matched(x, sr, 80);
+}
+
+/// A crash cymbal: noise and two metal banks, high-passed at 2.5 kHz and
+/// bright to 14 kHz, swelling in over 2 ms, a splash that falls about 6 dB
+/// in the first 100 ms, then a long wash (-20 dB at about 1.4 s).
+Float32List crash(int variant, {int sr = 44100}) {
+  final n = (2.0 * sr).round();
+  final s = variant.isEven ? 1.0 : 0.985;
+  final a = _metal(n, 1.4 * s, sr, seed: 7 + variant);
+  final b = _metal(n, 2.1 * s, sr, seed: 11 + variant);
+  final noise = _Noise(0xC7A5 + 7919 * variant);
+  for (var i = 0; i < n; i++) {
+    a[i] = 0.35 * a[i] + 0.3 * b[i] + 0.6 * noise.next();
+  }
+  _through(a, [
+    _Bq.highpass(2500, 0.707, sr),
+    _Bq.highpass(2500, 0.707, sr),
+    _Bq.highShelf(8000, 3, sr),
+    _Bq.lowpass(14000, 0.707, sr),
+  ], sr);
+  final att = (0.002 * sr).round();
+  for (var i = 0; i < n; i++) {
+    final t = i / sr;
+    a[i] *=
+        _rise(i, att) *
+        (0.45 * math.exp(-t / 0.06) + 0.55 * math.exp(-t / 0.6));
+  }
+  return _matched(a, sr, 300);
+}
+
+/// A 909-style snare: two body tones at [pitchHz] and 1.72 times it, each
+/// starting a little sharp and falling into tune in about 5 ms (-24 dB by
+/// about 120 ms), under a snappy noise (high-passed at 1.8 kHz, soft over 9
+/// kHz, -24 dB by about 200 ms). [variant] 1: other noise, a touch darker.
+Float32List snare909(int variant, {double pitchHz = 195, int sr = 44100}) {
+  final n = (0.3 * sr).round();
+  final noise = _filteredNoise(n, 0x5909 + 7919 * variant, [
+    _Bq.highpass(1800, 0.707, sr),
+    _Bq.lowpass(9000, 0.707, sr),
+    _Bq.highShelf(4000, variant.isEven ? 0 : -1.5, sr),
+  ], sr);
+  final att = math.max(1, (0.0005 * sr).round());
+  final x = Float64List(n);
+  var p1 = 0.0, p2 = 0.0;
+  for (var i = 0; i < n; i++) {
+    final t = i / sr;
+    final bend = 1 + 0.3 * math.exp(-t / 0.005);
+    p1 += 2 * math.pi * math.min(pitchHz * bend, 0.45 * sr) / sr;
+    p2 += 2 * math.pi * math.min(1.72 * pitchHz * bend, 0.45 * sr) / sr;
+    final body =
+        math.exp(-t / 0.035) * (0.8 * math.sin(p1) + 0.45 * math.sin(p2));
+    final snap = 0.9 * math.exp(-t / 0.06) * noise[i];
+    x[i] = _rise(i, att) * (body + snap);
+  }
+  return _matched(x, sr, 30);
+}
+
 /// The sound of each [PercHit], made on first use and kept ([semitones]:
 /// a fractional pitch shift the song got, e.g. "sped up", put on the tuned
 /// voices).
@@ -409,6 +676,12 @@ Float32List Function(PercHit h) percKit({
         PercVoice.rim => rim(v, sr: sr),
         PercVoice.shaker => shaker(v, sr: sr),
         PercVoice.conga => conga808(hz > 0 ? hz : 220, sr: sr),
+        PercVoice.clap => clap(v, sr: sr),
+        PercVoice.closedHat => closedHat(v, sr: sr),
+        PercVoice.openHat => openHat(v, sr: sr),
+        PercVoice.ride => ride(v, sr: sr),
+        PercVoice.crash => crash(v, sr: sr),
+        PercVoice.snare909 => snare909(v, pitchHz: hz > 0 ? hz : 195, sr: sr),
       },
     );
   };
@@ -510,6 +783,10 @@ class PercPart {
   /// The take's choices (null: drawn from [seed] when the take is
   /// randomized, else [PercScript.standard]).
   final PercScript? script;
+
+  /// Where the build into this part starts (null: it has none). A kit
+  /// plays a snare roll up its last bars (see [planPerc]).
+  final double? buildStart;
   const PercPart({
     required this.start,
     required this.end,
@@ -525,6 +802,7 @@ class PercPart {
     this.grooveBars = const {},
     required this.seed,
     this.script,
+    this.buildStart,
   });
 }
 
@@ -545,6 +823,9 @@ List<(double, int)> percPositions(List<int> steps, int bar, int perBar) => [
 /// Plans the percussion layer over the final [kicks] (sorted, with their
 /// lengths set).
 ///
+/// A part with a drum kit plays it with its kicks (see [_planKit]); the
+/// rest is the latin layer's:
+///
 /// - In each part whose style has percussion: the snare on the dembow
 ///   steps of every kick bar, +5 dB where the kicks are out (a stop, a
 ///   chop bar, a gated kick that has stopped ringing). [Percussion.full]
@@ -561,6 +842,10 @@ List<(double, int)> percPositions(List<int> steps, int bar, int perBar) => [
 ///   stutter: within 25 ms), in a silent gap (a pause that cuts the music,
 ///   a breath) or after [endTime]. Each hit rings until the next of its
 ///   voice, at most 0.25 s.
+///
+/// Every hit (a kit's too) stays out of the silent gaps and after
+/// [endTime]; a kit's hits ring at most their [PercVoice.maxRing] and stop
+/// at a stop.
 ///
 /// [beatTime]: the time of a (fractional) song beat; [chordAt]: semitones
 /// from the song's root to the chord at a song beat; [randomized]: the
@@ -588,6 +873,20 @@ PercPlan planPerc({
       keyRootAt?.call(part.b0.toDouble()) ?? keyRoot,
       cents,
     );
+    if (!part.mode.latin) {
+      for (final h in _planKit(
+        part,
+        kicks: kicks,
+        pauses: pauses,
+        beatTime: beatTime,
+        snareHz: snareHz,
+        randomized: randomized,
+        bars: bars,
+      )) {
+        out.add((h: h, part: part));
+      }
+      continue;
+    }
     // The part's dice: who plays (rim, shaker), then the take's script.
     var s = part.seed & 0x7fffffff;
     double u() {
@@ -707,6 +1006,12 @@ PercPlan planPerc({
     final t = h.t;
     if (t < 0 || (endTime != null && t >= endTime - 0.005)) continue;
     if (inSilence(t)) continue;
+    // A kit plays with the kicks (it was laid where they play, see
+    // [_planKit]): no clearance, no lift.
+    if (!h.voice.latin) {
+      hits.add(h.copyWith(gain: h.gain * c.part.gain));
+      continue;
+    }
     final kb = c.part.kickBeat;
     final i = before(t);
     final prev = i >= 0 ? kicks[i] : null;
@@ -754,14 +1059,15 @@ PercPlan planPerc({
     if (!twin) kept.add(h);
   }
   // Round robin per voice, and each hit rings until the next of its voice
-  // (at most 0.25 s), a silent gap or the end.
+  // (the hats: of either hat; at most [PercVoice.maxRing], 0.25 s for the
+  // latin voices), a silent gap or the end; a kit's also until a stop.
   final count = <PercVoice, int>{};
   final result = <PercHit>[];
   for (var n = 0; n < kept.length; n++) {
     final h = kept[n];
-    var len = 0.25;
+    var len = h.voice.maxRing;
     for (var m = n + 1; m < kept.length; m++) {
-      if (kept[m].voice == h.voice) {
+      if (h.voice.chokes(kept[m].voice)) {
         len = math.min(len, kept[m].t - h.t);
         break;
       }
@@ -770,11 +1076,308 @@ PercPlan planPerc({
     for (final s in silent) {
       if (s.start > h.t) len = math.min(len, s.start - h.t);
     }
+    if (!h.voice.latin) {
+      for (final s in pauses) {
+        if (s.start > h.t + 0.002) len = math.min(len, s.start - h.t);
+      }
+    }
     if (endTime != null) len = math.min(len, endTime - h.t);
     final v = count[h.voice] = (count[h.voice] ?? -1) + 1;
     result.add(h.copyWith(variant: v & 1, maxLen: math.max(0.0, len)));
   }
   return (hits: result, bars: bars);
+}
+
+// ----------------------------------------------------------------- kits
+
+/// One drum kit: what plays in its drops (16ths of a kick bar), at levels
+/// against the dembow snare (the render sets the layer by a plain snare,
+/// see renderZaag; every voice sits at the snare's hit loudness, see
+/// [_matched]).
+class PercKitSpec {
+  /// The backbeat: claps or snares on 2 and 4, with the kicks.
+  final PercVoice back;
+
+  /// The hats (or ride) and the steps they play.
+  final PercVoice hat;
+  final List<int> hatSteps;
+  final double hatGain;
+
+  /// The hat a randomized take may play instead (null: none).
+  final PercVoice? altHat;
+
+  /// Softer closed hats between them (the tekk kit's 16ths).
+  final List<int> ghostSteps;
+
+  /// A crash on the first kick of each phrase of this many song bars (and
+  /// always where a drop comes in, and where the kicks come back after a
+  /// stop).
+  final int crashEvery;
+  const PercKitSpec({
+    required this.back,
+    required this.hat,
+    this.hatSteps = kOffBeats,
+    required this.hatGain,
+    this.altHat,
+    this.ghostSteps = const [],
+    this.crashEvery = 16,
+  });
+}
+
+/// The off-beat 8ths of a kick bar (16ths).
+const kOffBeats = [2, 6, 10, 14];
+
+/// The backbeat (2 and 4 of a kick bar, 16ths).
+const kBackBeat = [4, 12];
+
+/// The kits by [Percussion].
+const percKits = <Percussion, PercKitSpec>{
+  Percussion.hardstyle: PercKitSpec(
+    back: PercVoice.clap,
+    hat: PercVoice.openHat,
+    hatGain: 0.63,
+    altHat: PercVoice.closedHat,
+  ),
+  Percussion.uptempo: PercKitSpec(
+    back: PercVoice.clap,
+    hat: PercVoice.ride,
+    hatGain: 0.25,
+    altHat: PercVoice.closedHat,
+  ),
+  Percussion.frenchcore: PercKitSpec(
+    back: PercVoice.snare909,
+    hat: PercVoice.openHat,
+    hatGain: 0.63,
+    altHat: PercVoice.ride,
+  ),
+  Percussion.hardcore: PercKitSpec(
+    back: PercVoice.clap,
+    hat: PercVoice.openHat,
+    hatGain: 0.63,
+    crashEvery: 8,
+  ),
+  Percussion.tekk: PercKitSpec(
+    back: PercVoice.clap,
+    hat: PercVoice.closedHat,
+    hatGain: 0.5,
+    altHat: PercVoice.openHat,
+    ghostSteps: [1, 3, 5, 7, 9, 11, 13, 15],
+  ),
+};
+
+/// A kit's levels against the dembow snare: the backbeat +7 dB (about 8
+/// dB under a kick hit), the tekk kit's ghost 16ths -10 dB, a crash where a
+/// drop comes in 0 dB (on a phrase -3 dB), the phrase-end fill from -6 to
+/// -2 dB under the backbeat, the build's snare roll from -12 dB up to +4 dB.
+const kBackGain = 2.24;
+const _ghostGain = 0.32,
+    _dropCrashGain = 1.0,
+    _phraseCrashGain = 0.71,
+    _fillFrom = 0.5,
+    _fillTo = 0.8,
+    _rollFrom = 0.25,
+    _rollTo = 1.6;
+
+/// The longest snare roll up a build, kick beats (4 kick bars): 16ths over
+/// its last 4 beats, 8ths over the 4 before, quarters before that.
+const kRollBeats = 16;
+
+/// The hits of a kit's part ([PercPart.mode], see [percKits]):
+///
+/// - the backbeat on 2 and 4 of every kick bar and the hats on their steps
+///   (off-beat 8ths; the tekk kit's softer 16ths between), on the kick grid
+///   (x2 and 3:2 too) and only where the kicks play: on a kick, or between
+///   two kicks no further apart than the part's pattern lets them be (1.6
+///   times its longest gap; a stop, a chop or a hole leaves them out), and
+///   never inside a stop ([Pause]);
+/// - a crash on the drop's first kick, on the first kick of each phrase
+///   ([PercKitSpec.crashEvery] song bars, where a kick plays on its 1) and
+///   where the kicks come back after a stop inside the drop;
+/// - a fill on the last beat of every 8th bar (its 16ths 13-15 rising, on
+///   the backbeat's voice), where the kicks play;
+/// - a snare roll up the build into the part (its last [kRollBeats] kick
+///   beats at most, ending where the gap or stop before the drop begins),
+///   quarters to 8ths to 16ths, rising from -12 dB.
+///
+/// Take 0 and Randomize off play the kit as it comes; a randomized take
+/// draws from the part's dice: the other hat ([PercKitSpec.altHat], 30 %),
+/// a crash on every 8 bars (30 %), the fills (65 %).
+List<PercHit> _planKit(
+  PercPart part, {
+  required List<KickHit> kicks,
+  required List<Pause> pauses,
+  required double Function(double pos) beatTime,
+  required double snareHz,
+  required bool randomized,
+  required List<Section> bars,
+}) {
+  final kit = percKits[part.mode];
+  if (kit == null) return const [];
+  var s = (part.seed ^ 0x6B17) & 0x7fffffff;
+  double u() {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    return ((s >> 8) & 0xffff) / 65536;
+  }
+
+  final altHat = randomized && kit.altHat != null && u() < 0.3;
+  final hat = altHat ? kit.altHat! : kit.hat;
+  final crashEvery = randomized && u() < 0.3 ? 8 : kit.crashEvery;
+  final fills = !randomized || u() < 0.65;
+
+  final kb = part.kickBeat;
+  final cut = part.end - kb * 0.5;
+  final kt = [for (final k in kicks) k.t];
+  int before(double t) {
+    var lo = 0, hi = kt.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (kt[mid] <= t + 1e-9) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo - 1;
+  }
+
+  // A kick within 30 ms of [t] (the time of the nearest), else null.
+  double? kickAt(double t) {
+    final i = before(t + 0.03);
+    return i >= 0 && (kt[i] - t).abs() <= 0.03 ? kt[i] : null;
+  }
+
+  // The longest gap of the part's pattern, kick beats (at least one).
+  final pat = [...part.pattern]..sort();
+  var gap = 1.0;
+  for (var j = 0; j < pat.length; j++) {
+    final next = j + 1 < pat.length ? pat[j + 1] : pat.first + 16;
+    gap = math.max(gap, (next - pat[j]) / 4);
+  }
+  final allowed = 1.6 * gap * kb;
+  bool inStop(double t) =>
+      pauses.any((p) => t >= p.start - 0.002 && t < p.end - 0.002);
+  // Whether the kicks play at [t] (see above).
+  bool playing(double t) {
+    if (inStop(t)) return false;
+    if (kickAt(t) != null) return true;
+    final i = before(t);
+    return i >= 0 && i + 1 < kt.length && kt[i + 1] - kt[i] <= allowed;
+  }
+
+  final out = <PercHit>[];
+  void add(double t, PercVoice v, double gain) {
+    out.add(
+      PercHit(
+        t,
+        gain,
+        v,
+        pitchHz: v == PercVoice.snare909 ? snareHz : 0,
+        maxLen: v.maxRing,
+      ),
+    );
+  }
+
+  // The drop, bar by bar.
+  final crashes = <double>[];
+  for (var bar = 0; ; bar++) {
+    final barBeat = part.b0 + 4 * bar;
+    final t0 = beatTime(barBeat.toDouble());
+    if (t0 >= cut) break;
+    final t1 = beatTime(barBeat + 4.0);
+    // Whole song bars (at x2 too: the song's own drums are on its grid).
+    if (part.perBar % 4 == 0 && t1 <= part.end + 1e-3) {
+      bars.add(Section(t0, t1));
+    }
+    void play(List<int> steps, PercVoice v, double gain) {
+      for (final (p, _) in percPositions(steps, bar, part.perBar)) {
+        final t = beatTime(barBeat + p * 4);
+        if (t < cut && playing(t)) add(t, v, gain);
+      }
+    }
+
+    play(kBackBeat, kit.back, kBackGain);
+    play(kit.hatSteps, hat, kit.hatGain);
+    if (kit.ghostSteps.isNotEmpty) {
+      play(kit.ghostSteps, PercVoice.closedHat, _ghostGain);
+    }
+    // A phrase's crash, on its first kick.
+    if (bar > 0 && bar % crashEvery == 0) {
+      final k = kickAt(t0);
+      if (k != null && !inStop(k)) crashes.add(k);
+    }
+    // The fill on the last beat of every 8th bar (not the drop's last).
+    if (fills && bar % 8 == 7 && t1 < cut - 1e-3) {
+      final steps = const [13, 14, 15];
+      final ps = percPositions(steps, bar, part.perBar);
+      // (At x2 and 3:2 a song bar holds more than one kick bar: the fill
+      // on its last kick beat only.)
+      final last = ps.length > steps.length
+          ? ps.sublist(ps.length - steps.length)
+          : ps;
+      for (var j = 0; j < last.length; j++) {
+        final t = beatTime(barBeat + last[j].$1 * 4);
+        final g = _fillFrom + (_fillTo - _fillFrom) * j / (last.length - 1);
+        if (t < cut && playing(t)) add(t, kit.back, kBackGain * g);
+      }
+    }
+  }
+  // The crash where the drop comes in: on its first kick (in its first
+  // kick bar), and where the kicks come back after a stop inside it.
+  final i0 = before(part.start - 0.005) + 1;
+  if (i0 < kt.length && kt[i0] < part.start + 4 * kb && kt[i0] < cut) {
+    crashes.add(kt[i0]);
+  }
+  for (final p in pauses) {
+    if (!p.cutKicks || p.end <= part.start + kb || p.end >= cut) continue;
+    final i = before(p.end - 0.005) + 1;
+    if (i < kt.length && kt[i] < p.end + kb && kt[i] < cut) crashes.add(kt[i]);
+  }
+  crashes.sort();
+  final first = crashes.isEmpty ? null : crashes.first;
+  var lastCrash = double.negativeInfinity;
+  for (final t in crashes) {
+    // One a kick bar at most.
+    if (t - lastCrash < 4 * kb - 1e-3) continue;
+    lastCrash = t;
+    final drop = t == first && (t - part.start).abs() < 4 * kb;
+    add(t, PercVoice.crash, drop ? _dropCrashGain : _phraseCrashGain);
+  }
+
+  // The snare roll up the build: its last [kRollBeats] kick beats at most,
+  // after the part before, up to the build's end (the drop, or the gap or
+  // stop right before it); quarters, 8ths over the last 8 beats, 16ths
+  // over the last 4, rising.
+  final bs = part.buildStart;
+  if (bs != null && bs < part.start - 1e-3) {
+    final from = math.max(bs, part.prevEnd);
+    var end = part.start;
+    for (final p in pauses) {
+      if ((p.end - part.start).abs() < 0.05 && p.start > from) {
+        end = math.min(end, p.start);
+      }
+    }
+    // 16ths of a kick beat, in song beats; [qe]: the first 16th at or
+    // after the end, counted from the drop.
+    final q16 = 1 / part.perBar;
+    var qe = 0;
+    while (qe > -64 * 4 && beatTime(part.b0 + (qe - 1) * q16) >= end - 1e-3) {
+      qe--;
+    }
+    final n = math.min(kRollBeats, ((end - from) / kb + 1e-6).floor());
+    if (n >= 1) {
+      for (var q = qe - 4 * n; q < qe; q++) {
+        final left = (qe - q) / 4; // kick beats to the end
+        if (left > 8 && q % 4 != 0) continue;
+        if (left > 4 && q % 2 != 0) continue;
+        final t = beatTime(part.b0 + q * q16);
+        if (t < from - 1e-3 || inStop(t)) continue;
+        final x = 1 - (left - 0.25) / n; // 0 .. 1 up the roll
+        final g = _rollFrom * math.pow(_rollTo / _rollFrom, x).toDouble();
+        add(t, PercVoice.snare909, g);
+      }
+    }
+  }
+  return out;
 }
 
 /// Whether the kicks of song bar [barBeat] chop: an on-beat kick of the
@@ -860,16 +1463,18 @@ double dembowRatioOf(List<double> steps) {
 
 /// The song's onsets between [lo] and [hi] Hz (by default 2.5-12 kHz, the
 /// snare and hat range, above the kicks and most of the voice) folded over
-/// the kick bars [bars] into the 16 steps of a bar: per bar, each step's
-/// strongest onset within half a step of it, summed over the bars.
+/// the kick bars [bars] into the [grid] steps of a bar (16: its 16ths): per
+/// bar, each step's strongest onset within half a step of it, summed over
+/// the bars.
 Float64List songStepOnsets(
   Float32List stereo,
   int sr,
   List<Section> bars, {
   double lo = 2500,
   double hi = 12000,
+  int grid = 16,
 }) {
-  if (bars.isEmpty) return Float64List(16);
+  if (bars.isEmpty) return Float64List(grid);
   final frames = stereo.length ~/ 2;
   // Band energy per hop (about 2.9 ms), then its rise over 3 hops.
   const hop = 128;
@@ -895,14 +1500,14 @@ Float64List songStepOnsets(
   for (var h = 3; h < nh; h++) {
     onset[h] = math.max(0.0, env[h] - env[h - 3]);
   }
-  final steps = Float64List(16);
+  final steps = Float64List(grid);
   for (final b in bars) {
     final len = b.end - b.start;
     if (len <= 0) continue;
     // Each step's strongest onset within half a step of it.
-    final half = len / 32;
-    for (var st = 0; st < 16; st++) {
-      final t = b.start + len * st / 16;
+    final half = len / (2 * grid);
+    for (var st = 0; st < grid; st++) {
+      final t = b.start + len * st / grid;
       final c0 = (((t - half) * sr - first) / hop).ceil();
       final c1 = (((t + half) * sr - first) / hop).floor();
       var m = 0.0;
@@ -915,16 +1520,80 @@ Float64List songStepOnsets(
   return steps;
 }
 
+/// What the song itself already plays in its drops, for a kit (see
+/// [songKitParts]): a backbeat (claps or snares on 2 and 4), hats (on the
+/// off-beat 8ths or every 16th), and how clearly (over 1: it does).
+typedef SongKitParts = ({
+  bool backbeat,
+  bool hats,
+  double backbeatRatio,
+  double hatRatio,
+});
+
+/// How far a step's onsets must stand over the strongest between the 16ths
+/// (the 32nds off the grid, where no drum plays) to count as a drum there;
+/// and a backbeat over beats 1 and 3 (where a song's kick alone plays).
+const kSongDrumOverFloor = 1.6, kSongBackOverBeats = 1.25;
+
+/// How much quieter a kit's backbeat or hats play in the drops of a song
+/// that already has them, dB.
+const kSongKitCutDb = -6.0;
+
+/// What the song already plays in the kick bars [bars] (see
+/// [songStepOnsets], on a grid of 64ths), for a kit. Each 16th reads its
+/// first 3/8 (a clap's later bursts included); what plays in the last
+/// quarter of a 16th, right before the next, is the floor (no drum starts
+/// there). A backbeat where its steps 4 and 12 stand [kSongDrumOverFloor]
+/// over the floor and [kSongBackOverBeats] over steps 0 and 8 (both, in
+/// every bar's sum); hats where the off-beat 8ths stand over the floor and
+/// over every odd 16th, or every odd 16th stands over the floor. Nothing
+/// with fewer than 4 bars.
+SongKitParts songKitParts(Float32List stereo, int sr, List<Section> bars) {
+  if (bars.length < 4) {
+    return (backbeat: false, hats: false, backbeatRatio: 0, hatRatio: 0);
+  }
+  return songKitPartsOf(songStepOnsets(stereo, sr, bars, grid: 64));
+}
+
+/// [songKitParts] of a 64-step onset profile (16th s at 4 * s).
+SongKitParts songKitPartsOf(List<double> g) {
+  double step(int s) => math.max(g[4 * s], g[4 * s + 1]);
+  double at(Iterable<int> steps, double Function(double, double) f) =>
+      steps.map(step).reduce(f);
+  double ratio(double a, double b) => b <= 1e-12 ? (a > 1e-12 ? 99 : 0) : a / b;
+  final floor = [for (var s = 0; s < 16; s++) g[4 * s + 3]].reduce(math.max);
+  final back = at(kBackBeat, math.min);
+  final backbeatRatio = math.min(
+    ratio(back, at(const [0, 8], math.max)) / kSongBackOverBeats,
+    ratio(back, floor) / kSongDrumOverFloor,
+  );
+  const odd = [1, 3, 5, 7, 9, 11, 13, 15];
+  final off = at(kOffBeats, math.min);
+  final offRatio = math.min(
+    ratio(off, floor) / kSongDrumOverFloor,
+    ratio(off, at(odd, math.max)),
+  );
+  final sixteenths = ratio(at(odd, math.min), floor) / kSongDrumOverFloor;
+  final hatRatio = math.max(offRatio, sixteenths);
+  return (
+    backbeat: backbeatRatio > 1,
+    hats: hatRatio > 1,
+    backbeatRatio: backbeatRatio,
+    hatRatio: hatRatio,
+  );
+}
+
 /// The percussion track for [hits] (interleaved stereo, [frames] long):
-/// each sound at its gain (the snare at [snareDb] more), choked at its
-/// [PercHit.maxLen] with a 4 ms fade, then high-passed at 150 Hz so the
-/// layer adds no low end under the kicks.
+/// each sound at its gain (the snare at [snareDb] more, and [hitDb] more
+/// where given), choked at its [PercHit.maxLen] with a 4 ms fade, then
+/// high-passed at 150 Hz so the layer adds no low end under the kicks.
 Float32List buildPercTrack(
   List<PercHit> hits,
   Float32List Function(PercHit h) percFor,
   int frames,
   int sr, {
   double snareDb = 0,
+  double Function(PercHit h)? hitDb,
 }) {
   final track = Float32List(2 * frames);
   final fade = (0.004 * sr).round();
@@ -933,7 +1602,11 @@ Float32List buildPercTrack(
     final s = percFor(h);
     final s0 = (h.t * sr).round();
     final len = math.min(s.length ~/ 2, (h.maxLen * sr).round());
-    final g0 = h.gain * (h.voice == PercVoice.snare ? snareGain : 1);
+    final extra = hitDb?.call(h) ?? 0.0;
+    final g0 =
+        h.gain *
+        (h.voice == PercVoice.snare ? snareGain : 1) *
+        (extra == 0 ? 1 : math.pow(10, extra / 20).toDouble());
     for (var n = 0; n < len; n++) {
       final i = s0 + n;
       if (i >= frames) break;

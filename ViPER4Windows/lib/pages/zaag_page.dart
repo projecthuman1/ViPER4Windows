@@ -577,6 +577,8 @@ class _ZaagPageState extends State<ZaagPage> {
       const SizedBox(height: 8),
       _styleStatus(s),
       const SizedBox(height: 12),
+      ..._percRows(o, busy),
+      const SizedBox(height: 12),
       const Text(
         'Style mixer: mix in other styles',
         style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
@@ -749,39 +751,6 @@ class _ZaagPageState extends State<ZaagPage> {
                 'Off-beat grooves work on Straight, Double kick and Rolling '
                 'patterns.',
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            _comboRow<Percussion>(
-              'Percussion',
-              o.perc,
-              Percussion.values,
-              (p) => p.label,
-              busy ? null : (v) => _z.update((o) => o.perc = v),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'A latin layer between the kicks: a reggaeton snare on the '
-                '16ths around the beats, coming up where the kicks stop. '
-                'Quieter over a song that already has one. Perc level also '
-                'sets it for a drop the editor gives percussion.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            // Always shown (as Build style is with the rolls off): the
-            // level counts with Percussion off too (a drop the editor gives
-            // percussion plays at it, and it marks the style as changed).
-            _sliderRow(
-              'Perc level',
-              o.percDb == 0
-                  ? 'balanced'
-                  : '${o.percDb > 0 ? '+' : ''}${o.percDb.round()} dB',
-              Slider(
-                min: -12,
-                max: 6,
-                divisions: 18,
-                value: o.percDb.clamp(-12, 6),
-                onChanged: busy ? null : (v) => _z.update((o) => o.percDb = v),
               ),
             ),
             _comboRow<KickTone>(
@@ -1122,10 +1091,14 @@ class _ZaagPageState extends State<ZaagPage> {
           Groove.broken => 'broken kicks',
           _ => '3-over-4 kicks',
         },
-      if (o.perc != Percussion.off)
-        o.perc == Percussion.full
-            ? 'latin percussion between the kicks'
-            : 'dembow snare between the kicks',
+      if (o.percKit != Percussion.off)
+        switch (o.percKit) {
+          Percussion.full => 'latin percussion between the kicks',
+          Percussion.dembow => 'dembow snare between the kicks',
+          Percussion.frenchcore => 'snares and hats',
+          Percussion.uptempo => 'claps and ride',
+          _ => 'claps and hats',
+        },
       if (o.ratio != TempoRatio.classic)
         o.ratio == TempoRatio.related
             ? 'kicks at 3:2 when it fits'
@@ -1589,6 +1562,61 @@ class _ZaagPageState extends State<ZaagPage> {
       ],
     ),
   );
+
+  /// The percussion menu on the Style card (picking a style sets its kit),
+  /// its help, and its level while it plays.
+  List<Widget> _percRows(ZaagOptions o, bool busy) {
+    final kit = o.percKit;
+    final name = switch (kit) {
+      Percussion.dembow => 'dembow',
+      Percussion.full => 'dembow full',
+      _ => kit.label.split(':').first,
+    };
+    final help = kit == Percussion.off
+        ? 'No percussion. The style kit adds drums that fit the style and '
+              'play with the kicks.'
+        : [
+            if (o.perc == Percussion.style) 'This style plays the $name kit.',
+            kit.latin
+                ? 'A latin layer between the kicks: a reggaeton snare on the '
+                      '16ths around the beats, coming up where the kicks stop.'
+                : 'Drums that play with the kicks and stop with them, a '
+                      'crash where a drop comes in and a snare roll up each '
+                      'build.',
+            'Quieter over a song that already has them. Perc level also '
+                'sets it for a drop the editor gives percussion.',
+          ].join(' ');
+    return [
+      _comboRow<Percussion>(
+        'Percussion',
+        o.perc,
+        Percussion.menu,
+        (p) => p.label,
+        busy ? null : (v) => _z.update((o) => o.perc = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          help,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      if (o.perc != Percussion.off)
+        _sliderRow(
+          'Perc level',
+          o.percDb == 0
+              ? 'balanced'
+              : '${o.percDb > 0 ? '+' : ''}${o.percDb.round()} dB',
+          Slider(
+            min: -12,
+            max: 6,
+            divisions: 18,
+            value: o.percDb.clamp(-12, 6),
+            onChanged: busy ? null : (v) => _z.update((o) => o.percDb = v),
+          ),
+        ),
+    ];
+  }
 
   Widget _comboRow<T>(
     String label,

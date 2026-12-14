@@ -49,7 +49,7 @@ void main() {
   test('the preset: Latin chops, dembow snare, slow straight kicks', () {
     final o = preset('Latin zaag', randomize: Randomize.some);
     expect(
-      (o.kickKind, o.pattern, o.fills, o.perc, o.ending),
+      (o.kickKind, o.pattern, o.fills, o.percKit, o.ending),
       (
         KickKind.slow,
         KickPattern.straight,

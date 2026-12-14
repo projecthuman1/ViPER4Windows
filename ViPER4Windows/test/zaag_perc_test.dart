@@ -596,6 +596,8 @@ void main() {
                 );
               case PercVoice.snare:
                 break;
+              default:
+                fail('a kit voice in the latin layer: ${h.voice}');
             }
           }
         }
@@ -755,7 +757,8 @@ void main() {
       final a = rechnungSong();
       for (final name in ['Uptempo', 'Hard', 'Terror', 'Slowtempo']) {
         for (final take in [0, 1, 2]) {
-          final base = preset(name, randomize: Randomize.some);
+          final base = preset(name, randomize: Randomize.some)
+            ..perc = Percussion.off;
           final on = copyOf(base)..perc = Percussion.full;
           final pOff = planFor(a, base, take: take);
           final pOn = planFor(a, on, take: take);
