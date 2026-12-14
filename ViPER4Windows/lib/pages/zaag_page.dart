@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:viper4windows/pages/cleanify_card.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
@@ -280,6 +281,7 @@ class _ZaagPageState extends State<ZaagPage> {
         _styleCard(o),
         ZaagSfxCard(service: _z),
         _songCard(),
+        CleanifyCard(currentSong: _z.input),
         if (_z.result?.analysis != null)
           ZaagEditor(key: _editorKey, service: _z),
       ],
