@@ -4305,6 +4305,76 @@ const kBassAudibleHz = 100.0;
 /// song's last kick excepted).
 const kMaxRing = 2.0;
 
+// A pickup anticipates a kick. Doubles and chops add quieter, short hits
+// instead. Work in kick beats so a tempo or ratio change keeps the feel.
+enum _Touch { pickup, doubleKick, chop }
+
+Map<double, _Touch> _phraseTouches(
+  List<double> base,
+  int perBar,
+  int bar,
+  int seed,
+  ZaagOptions style,
+) {
+  final touches = <double, _Touch>{};
+  if (style.fills == Fills.off ||
+      style.fills == Fills.phrase ||
+      style.pattern == KickPattern.roll ||
+      style.variation == Variation.subtle ||
+      perBar < 4 ||
+      bar == 0) {
+    return touches;
+  }
+  final phase = bar % 8;
+  final busy = style.fills == Fills.lots || style.variation == Variation.wild;
+  // Repeat the call, then change the answer on the next eight bars.
+  final flip = ((seed >> 10) + bar ~/ 8).isOdd;
+  final plain =
+      style.pattern == KickPattern.straight &&
+      style.groove == Groove.onBeat &&
+      base.length == perBar &&
+      base.every((p) => (p * perBar - (p * perBar).round()).abs() < 1e-6);
+  if (plain && phase.isOdd) {
+    final beat = flip && perBar >= 8 && phase == 5 ? 6 : 2;
+    final old = base.firstWhere((p) => (p * perBar - beat).abs() < 1e-6);
+    final early = (beat - .5) / perBar;
+    base[base.indexOf(old)] = early;
+    touches[early] = _Touch.pickup;
+  }
+  if (phase != 1 && phase != 3 && phase != 5 && !(busy && phase == 6)) {
+    return touches;
+  }
+  // Keep existing syncopation and downbeats. Never squeeze another hit
+  // into a gallop, next to a pickup, or across the bar line.
+  final chop = phase == 3 && perBar >= 6 && plain;
+  final target = chop
+      ? perBar - 2
+      : (phase == 1) != flip
+      ? perBar ~/ 2
+      : perBar - 1;
+  final eligible =
+      base.where((p) {
+        final beat = p * perBar;
+        if (beat < 1 ||
+            beat > perBar - 1 + 1e-6 ||
+            (beat - beat.round()).abs() > 1e-6) {
+          return false;
+        }
+        return !base.any((q) => q != p && (q - p).abs() * perBar < 1 - 1e-6);
+      }).toList()..sort(
+        (a, b) => ((a * perBar - target).abs()).compareTo(
+          (b * perBar - target).abs(),
+        ),
+      );
+  if (eligible.isEmpty) return touches;
+  final start = eligible.first;
+  final middle = start + .5 / perBar;
+  base.add(middle);
+  touches[middle] = chop ? _Touch.chop : _Touch.doubleKick;
+  base.sort();
+  return touches;
+}
+
 /// [kicksPerBeat]: kick beats per song beat ([TempoPlan.kickRatio]: 1, 2
 /// or 1.5; kept to whole kick beats per song bar). [styleLib]: the styles
 /// a part may be switched to in the editor, by name (see [presetLibrary]).
@@ -5088,6 +5158,7 @@ ZaagPlan planKicks(
     // earlier part never moves this one's riffs) and the editor's "new
     // idea" count.
     seed = runSeed(baseSeed, run.first, r.reroll);
+    final phraseSeed = seed;
     // A part whose style plays another kind of kick plays from that pool.
     final pool = poolStart[o.kickKind];
     int mapBank(int b) => pool == null
@@ -6317,6 +6388,25 @@ ZaagPlan planKicks(
                 if (p * m >= j - 1e-9 && p * m < j + 1 - 1e-9) p,
         ];
       }
+      // Older analyses have no chroma to back an independent line. Leave
+      // them, scripted transitions and the style's own fills alone.
+      final songBar = barOfBeat(barBeat.toDouble());
+      final phrase =
+          songBar >= 0 &&
+          songBar < a.barTopPcs.length &&
+          a.barTopPcs[songBar].isNotEmpty &&
+          !halfBar &&
+          !stopHere &&
+          !lastBar &&
+          bar >= openBars &&
+          !fillBar(bar) &&
+          (scriptStops == null || !scriptStops.containsKey(bar)) &&
+          (!latin || latinPlan[bar] == LatinBar.plain);
+      final touches = <double, _Touch>{};
+      if (phrase && cells == null && kb >= 2 * kMinKickGap) {
+        base = [...base];
+        touches.addAll(_phraseTouches(base, perBar, bar, phraseSeed, o));
+      }
       if (!halfBar && !_samePositions(base, mainGroove(bar))) {
         grooveBars[si][bar] = base;
       }
@@ -6488,6 +6578,59 @@ ZaagPlan planKicks(
       final riff = halfBar || latin ? null : drawn;
       final rollPair = rolling ? pairFor(bar) : pairs[0];
       final barGain = inBreakdown(bar) ? 0.9 : 1.0;
+      // Sustain a common tone over two bars when both support it. Work
+      // relative to the original chord so the editor's pitch stays additive.
+      final bass = a.stableBassPc(songBar, stable: .4);
+      bool fits(int rise) =>
+          inKey(chord + rise, songBar) &&
+          !_bassRubs(rise, 0) &&
+          (bass == null || !_bassRubs(a.key.root + chord + rise, bass));
+      int interval(int pc) => tailOf(pc - a.key.root) - tailOf(chord);
+      var anchor = 0, answer = 0;
+      if (phrase && o.followChords) {
+        final top = a.barTopPcs[songBar].take(2);
+        final peer = songBar + (bar.isEven ? 1 : -1);
+        final shared =
+            peer >= 0 &&
+                peer < a.barTopPcs.length &&
+                !splitBetween(math.min(peer, songBar), math.max(peer, songBar))
+            ? a.barTopPcs[peer].take(2)
+            : const <int>[];
+        final loose = unsure(songBar);
+        // A scale tone can still land a semitone from the lead or form
+        // a tritone with the chord's third. Keep the supported root and
+        // check substitutions against the sounding notes, not just the key.
+        bool safe(int x) =>
+            fits(x) &&
+            (!loose || x % 12 == 0 || x % 12 == 7) &&
+            (x == 0 ||
+                !a.barTopPcs[songBar]
+                    .take(3)
+                    .any(
+                      (pc) => const {
+                        1,
+                        6,
+                        11,
+                      }.contains((a.key.root + chord + x - pc) % 12),
+                    ));
+        // On a borrowed chord try its in-key fifth before falling back to
+        // the planner's safe note. Never force a scale tone against the bass.
+        anchor = [
+          ...top.where(shared.contains).map(interval),
+          0,
+          ...top.map(interval),
+          interval(a.key.root + chord + 7),
+          interval(a.key.root + chord + 5),
+        ].firstWhere(safe, orElse: () => 0);
+        answer =
+            [
+              ...top.map(interval),
+              for (final d in [7, 5, 4, 3]) interval(a.key.root + chord + d),
+            ].firstWhere(
+              (x) => x != anchor && safe(x) && !_bassRubs(x, anchor),
+              orElse: () => anchor,
+            );
+      }
       for (final p in pos) {
         final t = beatTime(barBeat + p * 4);
         if (t >= sec.end - kb * 0.5 || t >= a.duration) continue;
@@ -6542,6 +6685,56 @@ ZaagPlan planKicks(
         if (unsure(barOfBeat(barBeat.toDouble()))) {
           rise = plainRise(chord, rise);
         }
+        final touch = touches[p];
+        final beat = p * perBar;
+        final slot = (beat + 1e-6).floor() % 4;
+        final onBeat = (beat - beat.round()).abs() < 1e-6;
+        final accent = onBeat && slot == 0;
+        final pickup = touch == _Touch.pickup;
+        final light = o.variation == Variation.subtle;
+        if (phrase && o.followChords && !rolling) {
+          final reply =
+              pickup ||
+              (touch == null &&
+                  !accent &&
+                  (light
+                      ? bar % 4 == 3 && p >= .75
+                      : slot ==
+                            (bar + (beat ~/ 4) + (phraseSeed >> 12)) % 3 + 1));
+          rise = reply ? answer : anchor;
+        }
+        final beforeTouch = touches.keys.any(
+          (q) => ((q - p) * perBar - .5).abs() < 1e-6,
+        );
+        final articulation = !phrase
+            ? 1.0
+            : switch (touch) {
+                _Touch.pickup => .65,
+                _Touch.doubleKick => .86,
+                _Touch.chop => .71,
+                null =>
+                  accent
+                      ? 1.04
+                      : light || rolling
+                      ? .98
+                      : slot.isOdd
+                      ? .86
+                      : .96,
+              };
+        final cap = touch != null || beforeTouch
+            ? kb * (touch == _Touch.chop ? .30 : .39)
+            : phrase &&
+                  !rolling &&
+                  !latin &&
+                  !light &&
+                  o.pattern == KickPattern.straight
+            ? kb *
+                  (accent
+                      ? .95
+                      : slot.isOdd
+                      ? .71
+                      : .84)
+            : 0.0;
         // The program's ghost 16ths barely move the song.
         final ghost = lk != null && (lk.gain[p] ?? 1) < 0.5;
         // A swell's kicks: the kick's dark, settled tone, not ducking.
@@ -6558,10 +6751,15 @@ ZaagPlan planKicks(
                       ? rollGains[s16]
                       : barGain)) *
               level *
-              (fake ? 0.8 : 1.0),
-          0,
+              (fake ? 0.8 : 1.0) *
+              articulation,
+          cap,
           (swelling
                   ? 0.0
+                  : pickup
+                  ? .5
+                  : touch != null
+                  ? .78
                   : ghost
                   ? 0.25
                   : 1.0) *
@@ -6572,7 +6770,11 @@ ZaagPlan planKicks(
           step: chord,
           rise: rise,
           hp: fake ? 180 : 0,
-          lp: swelling
+          lp: pickup
+              ? (o.tone.lowPassHz > 0
+                    ? math.min(o.tone.lowPassHz, 3600.0)
+                    : 3600.0)
+              : swelling
               ? kSwellLp
               : between
               ? (o.tone.lowPassHz > 0
@@ -6595,7 +6797,9 @@ ZaagPlan planKicks(
               : gateTo != null
               ? beatTime(barBeat + 4 * gateTo) - t
               : lk?.gate[p] ?? kMaxRing,
-          gateFade: !latin || (rolling && !(lk?.gain.containsKey(p) ?? false))
+          gateFade: cap > 0
+              ? .018
+              : !latin || (rolling && !(lk?.gain.containsKey(p) ?? false))
               ? kChokeFade
               : lk != null && lk.hard.contains(p)
               ? kHardGateFade
@@ -7226,6 +7430,100 @@ double kickSemis({
 }
 
 // ---------------------------------------------------------------- render
+
+// Compare the actual pitched sample to the backing at this hit. A distorted
+// kick can play the right bass note but sustain a conflicting upper partial.
+// Ignore the transient and sub, and leave short rolls and chops untouched.
+class KickTailMask {
+  final int sr;
+  KickTailMask(this.sr);
+  final _fundamentals = Map<Float32List, double?>.identity();
+  late final int size = 1 << (math.log(sr * .30) / math.ln2).ceil();
+  late final fft = Fft(size);
+  late final re = Float64List(size), im = Float64List(size);
+
+  List<double> _peaks(Float32List x, int from, int count, {bool tail = false}) {
+    re.fillRange(0, size, 0);
+    im.fillRange(0, size, 0);
+    for (var i = 0; i < count; i++) {
+      final j = (from + i) * 2;
+      re[i] = (x[j] + x[j + 1]) * (.5 - .5 * math.cos(2 * math.pi * i / count));
+    }
+    fft.run(re, im);
+    final hz = sr / size;
+    double power(int i) => re[i] * re[i] + im[i] * im[i];
+    final bins = <int>[];
+    for (var k = (155 / hz).ceil(); k * hz < math.min(1250, sr * .45); k++) {
+      final p = power(k);
+      if (p > count * count * 1e-6 && p > power(k - 1) && p >= power(k + 1)) {
+        bins.add(k);
+      }
+    }
+    bins.sort((a, b) => power(b).compareTo(power(a)));
+    // Interpolate the peak between FFT bins. A single bin at 250 Hz
+    // spans nearly 19 cents, enough to mistake beating for a unison.
+    double frequency(int k) {
+      double db(int bin) => math.log(math.max(power(bin), 1e-20));
+      final left = db(k - 1), right = db(k + 1);
+      final curvature = 2 * db(k) - left - right;
+      return (k + (curvature > 0 ? .5 * (right - left) / curvature : 0)) * hz;
+    }
+
+    return [
+      for (final k in bins.take(tail ? 10 : 6))
+        if (power(k) > .06 * power(bins.first)) frequency(k),
+    ];
+  }
+
+  List<double> clashes(
+    Float32List music,
+    int start,
+    Float32List kick,
+    int len,
+  ) {
+    final offset = (sr * .045).round();
+    final n = math.min(
+      (sr * .28).round(),
+      math.min(kick.length ~/ 2, math.min(len, music.length ~/ 2 - start)) -
+          offset,
+    );
+    if (start < 0 || n < sr * .11) return const [];
+    final backing = _peaks(music, start + offset, n);
+    if (backing.isEmpty) return const [];
+    final cuts = <double>[];
+    final sustained = n >= sr * .20 && len >= sr * .31;
+    final peaks = _peaks(kick, offset, n, tail: sustained);
+    final fundamental = sustained && peaks.isNotEmpty
+        ? _fundamentals.putIfAbsent(kick, () => kickTailHz(kick, sr))
+        : null;
+    for (final f in peaks) {
+      // Keep unisons. Compare in neighbouring octaves as well, so a
+      // sustained major third doesn't fight the song's minor third.
+      final distances = backing.map(
+        (g) => ((12 * math.log(f / g) / math.ln2 + 6) % 12 - 6).abs(),
+      );
+      final nearest = distances.reduce(math.min);
+      // A long distorted tail can imply a second chord even when no
+      // partial is exactly a semitone away. Spare partials doubled by
+      // the backing and the octaves and fifths that give the kick body.
+      final ratio = fundamental == null || fundamental <= 0
+          ? 0.0
+          : f / fundamental;
+      final harmonic = ratio.round();
+      final rings = const {7, 11, 14, 22}.contains(harmonic);
+      final exposed =
+          nearest > (rings ? .25 : .48) &&
+          (rings || harmonic == 5 || harmonic == 10) &&
+          (ratio - harmonic).abs() < .16;
+      if ((exposed || (nearest >= .65 && nearest <= 1.35)) &&
+          cuts.every((g) => (f - g).abs() > f * .08)) {
+        cuts.add(f);
+      }
+      if (cuts.length == (sustained ? 4 : 2)) break;
+    }
+    return cuts;
+  }
+}
 
 class _Biquad {
   double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
@@ -8843,6 +9141,7 @@ RenderStats renderZaag(
   //    program, see [KickHit.gate]), then mixed in at [ZaagOptions.kickDb]
   //    against the song: 0 dB = balanced (see [_kickRef]).
   final kickTrack = Float32List(music.length);
+  final tailMask = KickTailMask(sr);
   for (final h in hits) {
     final fade = math.max(1, (h.gateFade * sr).round());
     final kick = playedKick(h);
@@ -8850,6 +9149,11 @@ RenderStats renderZaag(
     final kFrames = kick.length ~/ 2 - skip;
     final s0 = (h.t * sr).round();
     final len = math.min(kFrames, (h.maxLen * sr).round());
+    final cuts = [
+      if (skip == 0 && h.hp == 0)
+        for (final f in tailMask.clashes(music, s0, kick, len))
+          _Biquad.bandpass(f, 13, sr),
+    ];
     // A hit that starts inside the kick fades in (no click).
     final fadeIn = skip > 0 ? (0.003 * sr).round() : 0;
     // Per-hit high-pass (two one-pole sections), on a copy of the kick.
@@ -8869,6 +9173,15 @@ RenderStats renderZaag(
       if (n < fadeIn) g *= n / fadeIn;
       for (var c = 0; c < 2; c++) {
         var v = kick[2 * (n + skip) + c].toDouble();
+        if (cuts.isNotEmpty) {
+          // Fade in after the punch, up to 10 dB on sustained tails.
+          final wet =
+              ((n / sr - .025) / .045).clamp(0.0, 1.0) *
+              (len >= sr * .31 ? .68 : .5);
+          for (final cut in cuts) {
+            v -= wet * cut.run(c, v);
+          }
+        }
         if (hpOn) {
           for (var st = 0; st < 2; st++) {
             final j = st * 2 + c;

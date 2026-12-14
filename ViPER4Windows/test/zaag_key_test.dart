@@ -417,8 +417,8 @@ void main() {
     expect(kb.cents, closeTo(-43, 4));
   });
 
-  test('A440 control: a clear song plans exactly as without the new '
-      'measures, outside the builds; in them only the notes move', () {
+  test('A440 control: given the same phrase chroma, tuning and bass '
+      'measures only move build notes on a clear song', () {
     // The builds' notes read the bar's bass (a whole step against it
     // rubs, see buildStep and fitRise); everything else is as before.
     List<String> lines(ZaagPlan p, {required bool notes}) {
@@ -440,7 +440,11 @@ void main() {
     for (final (root, minor) in [(7, false), (4, true)]) {
       final a = analyze(synthSong(progression(root, minor, 8)), _sr);
       expect(a.tuningCents, 0);
-      final old = legacy(a);
+      // Chroma now drives both rhythm and pitch. Keep it constant while
+      // testing the effect of the other measurements on a clean A440 song.
+      final old = Analysis.fromJson(
+        legacy(a).toJson()..['barTopPcs'] = a.barTopPcs,
+      );
       for (final p in zaagPresets) {
         for (var t = 0; t <= 1; t++) {
           final o = preset(p.name);
