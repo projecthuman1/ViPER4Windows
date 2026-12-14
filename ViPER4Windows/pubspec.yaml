@@ -29,6 +29,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/app_icon.ico
+    - assets/live_drums/
   fonts:
     - family: Inter
       fonts:

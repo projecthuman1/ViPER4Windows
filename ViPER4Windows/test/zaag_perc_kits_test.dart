@@ -600,6 +600,198 @@ void main() {
     });
   });
 
+  group('recorded kits', () {
+    double rmsDb(Float32List x, double from, double to) {
+      final a = (from * _sr).round(),
+          b = math.min(x.length ~/ 2, (to * _sr).round());
+      var p = 0.0;
+      for (var i = 2 * a; i < 2 * b; i++) {
+        p += x[i] * x[i];
+      }
+      return 10 * math.log(p / math.max(1, 2 * (b - a)) + 1e-20) / math.ln10;
+    }
+
+    test('every recording: there, stereo, finite, at most 2 s', () {
+      // The ones the kits play, and no others (cut to what plays).
+      expect(kLiveLayers, ['medium', 'hard']);
+      final shipped = {
+        for (final f in Directory('assets/live_drums').listSync())
+          if (f.path.endsWith('.wav')) f.uri.pathSegments.last,
+      };
+      expect(shipped, {
+        for (final d in kLiveDrums)
+          for (final l in kLiveLayers) '${d}_$l.wav',
+      });
+      for (final d in kLiveDrums) {
+        for (final l in kLiveLayers) {
+          final name = '${d}_$l';
+          final file = File('assets/live_drums/$name.wav');
+          expect(file.existsSync(), isTrue);
+          // A 44-byte header and at most 2 s of 24-bit stereo.
+          expect(
+            file.lengthSync(),
+            lessThanOrEqualTo(44 + kLiveMaxSec * 48000 * 6),
+            reason: name,
+          );
+          final x = liveDrum(name);
+          expect(x.length, lessThanOrEqualTo(2 * kLiveMaxSec * _sr));
+          expect(x.length, greaterThan(0.2 * _sr), reason: name);
+          expect(x.every((v) => v.isFinite), isTrue, reason: name);
+          // A stereo mix: the channels differ.
+          var diff = 0.0;
+          for (var i = 0; i < x.length; i += 2) {
+            diff = math.max(diff, (x[i] - x[i + 1]).abs());
+          }
+          expect(diff, greaterThan(1e-4), reason: name);
+          // No click at the end.
+          expect(x[x.length - 2].abs(), lessThan(1e-3), reason: name);
+        }
+      }
+    });
+
+    test('a drum\'s layers keep their recorded levels, its medium hit at '
+        'the snare\'s', () {
+      final snare = percHitDb(dembowSnare(0), _sr, len: 0.04);
+      for (final d in kLiveDrums) {
+        final medium = rmsDb(liveDrum('${d}_medium'), 0, 0.04);
+        final hard = rmsDb(liveDrum('${d}_hard'), 0, 0.04);
+        expect(
+          percHitDb(liveDrum('${d}_medium'), _sr, len: 0.04),
+          closeTo(snare, 0.5),
+          reason: d,
+        );
+        expect(hard, greaterThan(medium), reason: '$d hard');
+      }
+    });
+
+    test('a cymbal cut at 2 s fades out, not off', () {
+      for (final name in ['crash_hard', 'china_hard', 'ride_medium']) {
+        final x = liveDrum(name);
+        expect(x.length, 2 * kLiveMaxSec * _sr, reason: name);
+        final ring = rmsDb(x, 1.3, 1.4);
+        // Still ringing before the fade, gone by the end, smoothly.
+        expect(ring, greaterThan(rmsDb(x, 0, 0.04) - 40), reason: name);
+        expect(rmsDb(x, 1.98, 2.0), lessThan(ring - 25), reason: name);
+        expect(rmsDb(x, 1.8, 1.85), lessThan(ring - 3), reason: name);
+        expect(rmsDb(x, 1.8, 1.85), greaterThan(ring - 20), reason: name);
+      }
+    });
+
+    test('the kit plays them as liveDrum gives them, made once', () {
+      final kit = percKit();
+      const h = PercHit(0, 1, PercVoice.snare909, recording: 'snare_hard');
+      final s = kit(h);
+      expect(identical(kit(h), s), isTrue);
+      expect(s, liveDrum('snare_hard'));
+      // A synthesised kit's hit plays no recording.
+      expect(kit(const PercHit(0, 1, PercVoice.snare909)), snare909(0));
+    });
+
+    for (final kit in [Percussion.studio, Percussion.metal]) {
+      test(
+        '${kit.name}: recorded drums on the kit\'s steps, with the kicks',
+        () {
+          final metal = kit == Percussion.metal;
+          final o = preset('Hardstyle')..perc = kit;
+          expect(kit.recorded, isTrue);
+          final a = _song(o.targetBpm);
+          final plan = planFor(a, o);
+          expect(_expectKitSane(plan, kit.name), greaterThan(200));
+          final kb = plan.kickBeat;
+          final seen = <String, Set<int>>{};
+          final roll = <String>[];
+          for (final h in plan.perc) {
+            final r = h.recording;
+            expect(r, isNotNull, reason: '${h.voice} at ${h.t}');
+            expect(File('assets/live_drums/$r.wav').existsSync(), isTrue);
+            final sec = _partOf(plan, h.t);
+            if (sec == null) {
+              // The roll up a build: the snare, hard over its 16ths.
+              expect(r, anyOf('snare_medium', 'snare_hard'));
+              roll.add(r!);
+              continue;
+            }
+            final (s, _) = _step(h.t, sec.start, kb);
+            (seen[r!] ??= {}).add(s);
+          }
+          final back = metal ? 'rimshot_hard' : 'snare_hard';
+          expect(seen[back], {4, 12});
+          expect(seen['${metal ? 'china' : 'crash'}_hard'], isNotEmpty);
+          if (metal) {
+            expect(seen['ride_bell_medium'], {2});
+            expect(seen['ride_medium'], {6, 10, 14});
+          } else {
+            expect(seen['open_hat_medium'], {14});
+            expect(seen['loose_hat_medium'], {2, 6, 10});
+          }
+          expect(seen['closed_hat_medium'], percKits[kit]!.ghostSteps.toSet());
+          expect(seen['tom_14_medium'], {13});
+          expect(seen['tom_15_medium'], {14});
+          expect(seen['tom_18_hard'], {15});
+          expect(roll, contains('snare_medium'));
+          expect(roll.last, 'snare_hard');
+          // Only these (no other drum).
+          expect(
+            seen.keys.toSet().difference({
+              back,
+              '${metal ? 'china' : 'crash'}_hard',
+              'ride_bell_medium',
+              'ride_medium',
+              'open_hat_medium',
+              'loose_hat_medium',
+              'closed_hat_medium',
+              'tom_14_medium',
+              'tom_15_medium',
+              'tom_18_hard',
+            }),
+            isEmpty,
+          );
+          // The plan's kicks and hit times are the synthesised kit's.
+          final synth = planFor(a, copyOf(o)..perc = Percussion.frenchcore);
+          expect(
+            planKey(plan).split('\nperc').first,
+            planKey(synth).split('\nperc').first,
+          );
+        },
+      );
+    }
+
+    test('a synthesised kit plays no recordings; the editor gives one drop a '
+        'recorded kit', () {
+      for (final k in percKits.keys) {
+        if (k.recorded) continue;
+        final o = preset('Hardstyle')..perc = k;
+        final plan = planFor(_song(150), o);
+        expect(plan.perc.every((h) => h.recording == null), isTrue);
+      }
+      final a = _song(150);
+      final o = preset('Hardstyle');
+      final plain = planFor(a, copyOf(o)..perc = Percussion.off);
+      final blocks = a.bars ~/ 4;
+      final second = (plain.kickSections[1].start / (a.beatSec * 16)).round();
+      final e = ZaagEdits(
+        input: 'song.mp3',
+        blocks: blocks,
+        parts: {
+          for (var b = second; b < blocks; b++)
+            b: const BlockEdit(perc: Percussion.metal),
+        },
+      );
+      final plan = planFor(a, copyOf(o), edits: e);
+      final first = plain.kickSections[0];
+      expect(
+        plan.perc
+            .where((h) => h.t >= first.start && h.t < first.end)
+            .every((h) => h.recording == null),
+        isTrue,
+      );
+      expect(
+        plan.perc.any((h) => h.t > first.end && h.recording == 'rimshot_hard'),
+        isTrue,
+      );
+    });
+  });
+
   group('the song', () {
     test('a backbeat and hats are found; a plain song has neither', () {
       final a = _song(150);
@@ -808,12 +1000,18 @@ void main() {
       for (final k in percKits.keys) {
         expect(k.latin, isFalse);
       }
+      // Every kit as "Name: what it plays".
+      for (final k in percKits.keys) {
+        expect(k.label, matches(RegExp(r'^[A-Z][a-z ]+: [a-z0-9]')));
+      }
       expect(percKits.keys.toSet(), {
         Percussion.hardstyle,
         Percussion.uptempo,
         Percussion.frenchcore,
         Percussion.hardcore,
         Percussion.tekk,
+        Percussion.studio,
+        Percussion.metal,
       });
     });
   });

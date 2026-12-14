@@ -10,13 +10,15 @@
 //
 // Synthesis: drum-machine voices made from seeded noise, sines and square
 // oscillator banks, so every render sounds the same and nothing has to ship
-// as samples.
+// as samples; the studio and metal kits play recorded drums instead (Big
+// Rusty Drums, CC0, see [liveDrum]).
 // Planning: [planPerc] lays the hits on each kick part's kick grid AFTER the
 // kicks are final (it reads them, never moves them), from its own dice.
 // Rendering: renderZaag builds a perc track from [PercHit]s (see
 // [percKit]) and mixes it under the kicks after their level match, so the
 // kick level, its rules and every existing mix stay as they are.
 
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -80,6 +82,10 @@ class PercHit {
   /// repeating cell doesn't sound like a machine gun.
   final int variant;
 
+  /// The recorded drum this hit plays (`<drum>_<layer>`, see [liveDrum];
+  /// the studio and metal kits), or null: [voice] synthesised.
+  final String? recording;
+
   /// The tuned part's pitch: the snare's body, the conga's note.
   final double pitchHz;
 
@@ -90,6 +96,7 @@ class PercHit {
     this.gain,
     this.voice, {
     this.variant = 0,
+    this.recording,
     this.pitchHz = 0,
     this.maxLen = 0.25,
   });
@@ -99,6 +106,7 @@ class PercHit {
     gain ?? this.gain,
     voice,
     variant: variant ?? this.variant,
+    recording: recording,
     pitchHz: pitchHz,
     maxLen: maxLen ?? this.maxLen,
   );
@@ -657,16 +665,188 @@ Float32List snare909(int variant, {double pitchHz = 195, int sr = 44100}) {
   return _matched(x, sr, 30);
 }
 
+// ------------------------------------------------------------- recordings
+
+/// The recorded drums of [Percussion.studio] and [Percussion.metal]: Big
+/// Rusty Drums by Karoryfer Samples (CC0 1.0, Audizer's Punchy mix), in
+/// assets/live_drums as `<drum>_<layer>.wav` (see tool/get_live_drums.dart).
+const kLiveDrums = [
+  'snare',
+  'rimshot',
+  'closed_hat',
+  'open_hat',
+  'loose_hat',
+  'crash',
+  'china',
+  'ride',
+  'ride_bell',
+  'tom_14',
+  'tom_15',
+  'tom_18',
+];
+
+/// The velocity layers the kits play, at their recorded levels (the
+/// pack's soft layer plays nowhere, so it doesn't ship).
+const kLiveLayers = ['medium', 'hard'];
+
+/// The most of a recording that plays, seconds (the shipped files hold no
+/// more: tool/get_live_drums.dart cuts them there). One that reaches it
+/// was cut there (the cymbals) and fades out over its last
+/// [kLiveFadeSec].
+const kLiveMaxSec = 2.0, kLiveFadeSec = 0.6;
+
+/// [name]'s recording (`<drum>_<layer>`) as interleaved stereo at [sr], at
+/// its recorded level, at most [kLiveMaxSec] long. Read from the files, not
+/// the asset bundle: Zaagify renders in an isolate. The installed app keeps
+/// them in data/flutter_assets next to it; tests and tools run from the
+/// Flutter project folder.
+Float32List _liveRecording(String name, int sr) {
+  final root = File(Platform.resolvedExecutable).parent.path;
+  final asset = 'assets/live_drums/$name.wav';
+  final installed = File('$root/data/flutter_assets/$asset');
+  final file = installed.existsSync() ? installed : File(asset);
+  if (!file.existsSync()) {
+    throw StateError(
+      'The recorded drums are missing ($asset): reinstall ViPER4Windows '
+      '(in a source checkout: dart tool/get_live_drums.dart).',
+    );
+  }
+  final bytes = file.readAsBytesSync();
+  final b = ByteData.sublistView(bytes);
+  int u16(int i) => b.getUint16(i, Endian.little);
+  int u32(int i) => b.getUint32(i, Endian.little);
+  Never invalid() =>
+      throw FormatException('Expected stereo 48 kHz PCM24 in $asset');
+  if (bytes.length < 44 || u32(0) != 0x46464952 || u32(8) != 0x45564157) {
+    invalid();
+  }
+  var valid = false, start = 0, frames = 0;
+  for (var p = 12; p + 8 <= bytes.length;) {
+    final size = u32(p + 4), data = p + 8;
+    if (data + size > bytes.length) invalid();
+    if (u32(p) == 0x20746d66 && size >= 16) {
+      final fmt = u16(data);
+      valid =
+          (fmt == 1 || (fmt == 65534 && size >= 40 && u16(data + 24) == 1)) &&
+          u16(data + 2) == 2 &&
+          u32(data + 4) == 48000 &&
+          u16(data + 12) == 6 &&
+          u16(data + 14) == 24;
+    } else if (u32(p) == 0x61746164) {
+      start = data;
+      frames = size ~/ 6;
+    }
+    p = data + size + (size & 1);
+  }
+  if (!valid || frames < 48) invalid();
+  // What plays (and the filter's taps just past it, in a longer file).
+  final maxFrames = (kLiveMaxSec * 48000).round();
+  final keep = math.min(frames, maxFrames);
+  final used = math.min(frames, keep + 24);
+  final input = Float32List(2 * used);
+  for (var i = 0; i < input.length; i++) {
+    final p = start + 3 * i;
+    input[i] =
+        (bytes[p] | bytes[p + 1] << 8 | b.getInt8(p + 2) << 16) / 8388608;
+  }
+  // Windowed sinc keeps cymbal transients clear when downsampling.
+  final n = keep * sr ~/ 48000;
+  final out = Float32List(n * 2);
+  final cutoff = 0.94 * math.min(1.0, sr / 48000);
+  final period = sr ~/ sr.gcd(48000);
+  final kernels = <int, Float64List>{};
+  for (var i = 0; i < n; i++) {
+    final center = i * 48000 ~/ sr;
+    final kernel = kernels.putIfAbsent(i % period, () {
+      final k = Float64List(48);
+      final frac = (i * 48000 % sr) / sr;
+      for (var j = 0; j < 48; j++) {
+        final x = j - 23 - frac;
+        final a = math.pi * x;
+        k[j] =
+            (a == 0 ? cutoff : math.sin(a * cutoff) / a) *
+            (0.5 + 0.5 * math.cos(a / 24));
+      }
+      return k;
+    });
+    var l = 0.0, r = 0.0;
+    for (var j = 0; j < 48; j++) {
+      final f = center + j - 23;
+      if (f < 0 || f >= used) continue;
+      l += input[2 * f] * kernel[j];
+      r += input[2 * f + 1] * kernel[j];
+    }
+    out[i * 2] = l;
+    out[i * 2 + 1] = r;
+  }
+  // A cymbal cut at [kLiveMaxSec] still rings: it fades out over the last
+  // [kLiveFadeSec] (raised cosine). One that ends by itself gets 5 ms.
+  final fade = math.min(
+    n,
+    ((frames >= maxFrames ? kLiveFadeSec : 0.005) * sr).round(),
+  );
+  for (var i = n - fade; i < n; i++) {
+    final g = 0.5 + 0.5 * math.cos(math.pi * (i - (n - fade) + 1) / fade);
+    out[2 * i] *= g;
+    out[2 * i + 1] *= g;
+  }
+  return out;
+}
+
+/// RMS of the first 40 ms of the interleaved stereo [x] (both channels).
+double _hitRmsOf(Float32List x, int sr) {
+  final w = math.min(x.length ~/ 2, (0.04 * sr).round());
+  var p = 0.0;
+  for (var i = 0; i < 2 * w; i++) {
+    p += x[i] * x[i];
+  }
+  return w > 0 ? math.sqrt(p / (2 * w)) : 0;
+}
+
+/// [name]'s recording (`<drum>_<layer>`, see [kLiveDrums]) at the level the
+/// kits play it: every layer of a drum by the gain that puts its medium
+/// layer's first 40 ms at the snare's hit loudness (like every synthesised
+/// voice, see [_matched]), so the hard layer keeps its recorded level
+/// over it. [read] gives a recording at its own level
+/// (cached by [percKit]).
+Float32List liveDrum(
+  String name, {
+  int sr = 44100,
+  Float32List Function(String name)? read,
+}) {
+  final get = read ?? (String n) => _liveRecording(n, sr);
+  final cut = name.lastIndexOf('_');
+  final drum = cut > 0 ? name.substring(0, cut) : name;
+  final ref = _hitRmsOf(get('${drum}_medium'), sr);
+  if (ref <= 1e-6) {
+    throw FormatException('A silent recording: ${drum}_medium');
+  }
+  final x = get(name);
+  final g = _hitRms / ref;
+  return Float32List.fromList([for (final v in x) v * g]);
+}
+
 /// The sound of each [PercHit], made on first use and kept ([semitones]:
 /// a fractional pitch shift the song got, e.g. "sped up", put on the tuned
-/// voices).
+/// voices; a recorded hit ([PercHit.recording]) plays as recorded, see
+/// [liveDrum]).
 Float32List Function(PercHit h) percKit({
   int sr = 44100,
   double semitones = 0,
 }) {
   final cache = <String, Float32List>{};
+  final recordings = <String, Float32List>{};
+  Float32List read(String name) =>
+      recordings.putIfAbsent(name, () => _liveRecording(name, sr));
   final ratio = math.pow(2, semitones / 12).toDouble();
   return (h) {
+    final sample = h.recording;
+    if (sample != null) {
+      return cache.putIfAbsent(
+        'rec:$sample',
+        () => liveDrum(sample, sr: sr, read: read),
+      );
+    }
     final hz = h.pitchHz * ratio;
     final v = h.variant & 1;
     return cache.putIfAbsent(
@@ -1132,6 +1312,20 @@ const kBackBeat = [4, 12];
 
 /// The kits by [Percussion].
 const percKits = <Percussion, PercKitSpec>{
+  Percussion.studio: PercKitSpec(
+    back: PercVoice.snare909,
+    hat: PercVoice.openHat,
+    hatGain: 0.53,
+    ghostSteps: [3, 9, 11],
+    crashEvery: 8,
+  ),
+  Percussion.metal: PercKitSpec(
+    back: PercVoice.snare909,
+    hat: PercVoice.ride,
+    hatGain: 0.35,
+    ghostSteps: [1, 7, 13],
+    crashEvery: 8,
+  ),
   Percussion.hardstyle: PercKitSpec(
     back: PercVoice.clap,
     hat: PercVoice.openHat,
@@ -1265,12 +1459,36 @@ List<PercHit> _planKit(
   }
 
   final out = <PercHit>[];
-  void add(double t, PercVoice v, double gain) {
+  final metal = part.mode == Percussion.metal;
+  final live = part.mode.recorded;
+  // A recorded kit's drum and velocity layer for each hit (see
+  // [liveDrum]): the backbeat and the crash hard, the rest medium; [drum]
+  // and [layer] where the caller picks them (the fills, the roll, an open
+  // hat or a bell on its step).
+  void add(double t, PercVoice v, double gain, {String? drum, String? layer}) {
+    String? recording;
+    if (live) {
+      final d =
+          drum ??
+          switch (v) {
+            PercVoice.snare909 => metal ? 'rimshot' : 'snare',
+            PercVoice.openHat => 'loose_hat',
+            PercVoice.closedHat => 'closed_hat',
+            PercVoice.ride => 'ride',
+            PercVoice.crash => metal ? 'china' : 'crash',
+            _ => throw StateError('No recording for $v'),
+          };
+      final l =
+          layer ??
+          (v == PercVoice.snare909 || v == PercVoice.crash ? 'hard' : 'medium');
+      recording = '${d}_$l';
+    }
     out.add(
       PercHit(
         t,
         gain,
         v,
+        recording: recording,
         pitchHz: v == PercVoice.snare909 ? snareHz : 0,
         maxLen: v.maxRing,
       ),
@@ -1289,9 +1507,19 @@ List<PercHit> _planKit(
       bars.add(Section(t0, t1));
     }
     void play(List<int> steps, PercVoice v, double gain) {
-      for (final (p, _) in percPositions(steps, bar, part.perBar)) {
+      for (final (p, step) in percPositions(steps, bar, part.perBar)) {
         final t = beatTime(barBeat + p * 4);
-        if (t < cut && playing(t)) add(t, v, gain);
+        if (!(t < cut && playing(t))) continue;
+        // Recorded: an open hat on the bar's last off-beat, the ride's
+        // bell on its first.
+        final drum = !live
+            ? null
+            : v == PercVoice.openHat && step == 14
+            ? 'open_hat'
+            : v == PercVoice.ride && step == 2
+            ? 'ride_bell'
+            : null;
+        add(t, v, gain, drum: drum);
       }
     }
 
@@ -1317,7 +1545,16 @@ List<PercHit> _planKit(
       for (var j = 0; j < last.length; j++) {
         final t = beatTime(barBeat + last[j].$1 * 4);
         final g = _fillFrom + (_fillTo - _fillFrom) * j / (last.length - 1);
-        if (t < cut && playing(t)) add(t, kit.back, kBackGain * g);
+        if (t < cut && playing(t)) {
+          // Recorded: down the toms, the last one hard.
+          add(
+            t,
+            kit.back,
+            kBackGain * g,
+            drum: live ? const ['tom_14', 'tom_15', 'tom_18'][j % 3] : null,
+            layer: live ? (j == last.length - 1 ? 'hard' : 'medium') : null,
+          );
+        }
       }
     }
   }
@@ -1373,7 +1610,14 @@ List<PercHit> _planKit(
         if (t < from - 1e-3 || inStop(t)) continue;
         final x = 1 - (left - 0.25) / n; // 0 .. 1 up the roll
         final g = _rollFrom * math.pow(_rollTo / _rollFrom, x).toDouble();
-        add(t, PercVoice.snare909, g);
+        // Recorded: the snare (in the metal kit too), hard on the 16ths.
+        add(
+          t,
+          PercVoice.snare909,
+          g,
+          drum: live ? 'snare' : null,
+          layer: live ? (left > 4 ? 'medium' : 'hard') : null,
+        );
       }
     }
   }
@@ -1585,8 +1829,9 @@ SongKitParts songKitPartsOf(List<double> g) {
 
 /// The percussion track for [hits] (interleaved stereo, [frames] long):
 /// each sound at its gain (the snare at [snareDb] more, and [hitDb] more
-/// where given), choked at its [PercHit.maxLen] with a 4 ms fade, then
-/// high-passed at 150 Hz so the layer adds no low end under the kicks.
+/// where given), choked at its [PercHit.maxLen] with a 4 ms fade (a
+/// recording, still ringing there: 15 ms), then high-passed at 150 Hz so
+/// the layer adds no low end under the kicks.
 Float32List buildPercTrack(
   List<PercHit> hits,
   Float32List Function(PercHit h) percFor,
@@ -1597,11 +1842,13 @@ Float32List buildPercTrack(
 }) {
   final track = Float32List(2 * frames);
   final fade = (0.004 * sr).round();
+  final liveFade = (0.015 * sr).round();
   final snareGain = math.pow(10, snareDb / 20).toDouble();
   for (final h in hits) {
     final s = percFor(h);
     final s0 = (h.t * sr).round();
     final len = math.min(s.length ~/ 2, (h.maxLen * sr).round());
+    final f = h.recording == null ? fade : math.max(1, math.min(liveFade, len));
     final extra = hitDb?.call(h) ?? 0.0;
     final g0 =
         h.gain *
@@ -1612,7 +1859,7 @@ Float32List buildPercTrack(
       if (i >= frames) break;
       if (i < 0) continue;
       var g = g0;
-      if (n > len - fade) g *= (len - n) / fade;
+      if (n > len - f) g *= (len - n) / f;
       track[2 * i] += s[2 * n] * g;
       track[2 * i + 1] += s[2 * n + 1] * g;
     }

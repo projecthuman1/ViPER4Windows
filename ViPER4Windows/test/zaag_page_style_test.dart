@@ -112,10 +112,23 @@ void main() {
       expect(find.text('Percussion'), findsOneWidget);
       expect(find.text('Perc level'), findsOneWidget);
       expect(find.byType(ComboBox<Percussion>), findsOneWidget);
-      // Every kit's name fits the menu (no overflow with the longest).
-      z.update((o) => o.perc = Percussion.hardstyle);
+      // Every kit's name fits the menu (no overflow with the longest), the
+      // recorded kits' too, picked and in the open menu.
+      for (final p in Percussion.menu) {
+        z.update((o) => o.perc = p);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull, reason: p.name);
+        expect(find.text(p.label), findsOneWidget, reason: p.name);
+      }
+      await t.ensureVisible(find.byType(ComboBox<Percussion>));
+      await t.tap(find.byType(ComboBox<Percussion>));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
+      expect(find.text(Percussion.studio.label), findsWidgets);
+      await t.tap(find.text(Percussion.metal.label).last);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(z.options.perc, Percussion.metal);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
     });

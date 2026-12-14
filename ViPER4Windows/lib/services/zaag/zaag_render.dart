@@ -507,7 +507,8 @@ enum StopAmount {
 /// rim, a shaker and 808-conga fills), or a drum kit that plays with the
 /// kicks (claps or snares on 2 and 4, hats or a ride, a crash where a drop
 /// comes in, a snare roll up a build). [style] plays the kit made for the
-/// style (see [styleKit]).
+/// style (see [styleKit]). [studio] and [metal] play recorded drums (see
+/// liveDrum in zaag_perc.dart), the other kits synthesised ones.
 enum Percussion {
   off('Off'),
   dembow('Dembow snare between the kicks'),
@@ -517,13 +518,18 @@ enum Percussion {
   uptempo('Uptempo: claps on 2 and 4, off-beat ride'),
   frenchcore('Frenchcore: snares on 2 and 4, off-beat open hats'),
   hardcore('Happy hardcore: off-beat open hats, claps, crashes'),
-  tekk('Tekk: 16th hats and claps');
+  tekk('Tekk: 16th hats and claps'),
+  studio('Studio: recorded snare, loose hats, tom fills'),
+  metal('Metal: recorded rimshots, ride, bell and china');
 
   final String label;
   const Percussion(this.label);
 
   /// The latin layer (the dembow snare, its fills), between the kicks.
   bool get latin => this == dembow || this == full;
+
+  /// A kit of recorded drums (the others are synthesised).
+  bool get recorded => this == studio || this == metal;
 
   /// The order the menus offer them in: off, the style's kit, then each
   /// kit by name.
@@ -537,6 +543,8 @@ enum Percussion {
     frenchcore,
     hardcore,
     tekk,
+    studio,
+    metal,
   ];
 }
 

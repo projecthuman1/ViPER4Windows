@@ -1097,6 +1097,8 @@ class _ZaagPageState extends State<ZaagPage> {
           Percussion.dembow => 'dembow snare between the kicks',
           Percussion.frenchcore => 'snares and hats',
           Percussion.uptempo => 'claps and ride',
+          Percussion.studio => 'recorded snare, hats and toms',
+          Percussion.metal => 'recorded rimshots and ride',
           _ => 'claps and hats',
         },
       if (o.ratio != TempoRatio.classic)

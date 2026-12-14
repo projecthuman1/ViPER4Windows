@@ -1323,7 +1323,8 @@ Future<ZaagResult> runZaagify({
     o,
     adaptiveMix: adaptiveMix,
     // The percussion is synthesised (tuned in the planner to the key the
-    // song plays in; "sped up" adds its fractional shift).
+    // song plays in; "sped up" adds its fractional shift), the studio and
+    // metal kits' recorded (played as they are).
     percFor: plan.perc.isEmpty
         ? null
         : percKit(
