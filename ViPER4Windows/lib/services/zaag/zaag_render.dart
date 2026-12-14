@@ -4192,11 +4192,13 @@ const kKickFreeBass = 1.0;
 const kOnHitBassMin = 6.0;
 
 /// The most steps the adaptive mix takes the music's low end under the
-/// kicks down for [kOnHitBassMin]: 0.5 dB of low shelf each (5 dB at
+/// kicks down for [kOnHitBassMin]: 0.5 dB of low shelf each (8 dB at
 /// most), the first 6 also a 0.025 deeper duck (+0.15 at most). Six
 /// left Zaag bounce and Drops only on Claim it 4.7-5.6 dB; the shelf
-/// alone takes them over in 8-10.
-const kOnHitBassMaxSteps = 10;
+/// alone takes them over in 8-10. Ten left a bass-heavy song's Drops
+/// only (and Downtempo) at 3.2-5.5 dB, kick and bass one blur; 12-14
+/// take them over, and the dubstep bass of "Morning" to 5.0 in 16.
+const kOnHitBassMaxSteps = 16;
 
 /// The last-kick ending's music fade under the final kick's ring, bars.
 const kLastKickFadeBars = 1.0;
