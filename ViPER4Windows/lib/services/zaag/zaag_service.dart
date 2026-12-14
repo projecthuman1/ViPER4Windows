@@ -1957,7 +1957,10 @@ class ZaagService extends ChangeNotifier {
         sfx = SfxSettings.fromJson(j['sfx']);
         // --- end Sound FX ---
         options = ZaagOptions.fromJson(
-          withStylePerc(j['options'] as Map? ?? const {}),
+          withStylePerc(
+            j['options'] as Map? ?? const {},
+            current: _percCurrent(j),
+          ),
         );
         kickChoice = j['kick'] as String? ?? 'auto';
         useBuiltIn = j['useBuiltIn'] as bool? ?? true;
@@ -2018,6 +2021,7 @@ class ZaagService extends ChangeNotifier {
       _file.parent.createSync(recursive: true);
       _file.writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
+          'percV': kPercVersion,
           'options': options.toJson(),
           'kick': kickChoice,
           'useBuiltIn': useBuiltIn,
@@ -3184,6 +3188,7 @@ class UserStyle {
 
   Map<String, dynamic> toJson() => {
     'name': name,
+    'percV': kPercVersion,
     'options': options,
     'styleMix': styleMix,
   };
@@ -3199,19 +3204,50 @@ class UserStyle {
     }
     return UserStyle(
       name,
-      ZaagOptions.fromJson(withStylePerc(options)).toJson(),
+      ZaagOptions.fromJson(
+        withStylePerc(options, current: _percCurrent(j)),
+      ).toJson(),
       _presetsOnly(j['styleMix']),
     );
   }
 }
 
+/// The percussion version the settings and each saved style are written
+/// with (as 'percV'): 2 since every style plays a kit of its own. Before
+/// (2.17.0, where Off was the percussion of every style but Latin zaag,
+/// and before that no percussion at all) an Off is not a choice.
+const kPercVersion = 2;
+
+/// Whether the settings or saved style [j] were written since the
+/// percussion kits ([kPercVersion]).
+bool _percCurrent(Map j) {
+  final v = j['percV'];
+  return v is num && v >= kPercVersion;
+}
+
 /// [options] (settings or a saved style) as read since the percussion
-/// kits: saved before percussion was a choice, the style's kit (every
-/// style plays one now). Saved edits and takes keep [ZaagOptions.fromJson]'s
-/// Off there, so they play as they did.
-Map withStylePerc(Map options) => options.containsKey('perc')
-    ? options
-    : {...options, 'perc': Percussion.style.name};
+/// kits. Written since ([current]): as saved, an Off too. Written before:
+/// an Off or no percussion at all (Off was the default then) plays the
+/// kit of the style the options come from ([ZaagOptions.style], when its
+/// preset plays one: the preset's own choice, so the style reads as not
+/// modified); no percussion and no built-in style, the kit by tempo and
+/// kick type ([Percussion.style]). A dembow or full saved then stays.
+/// Saved edits and takes don't come through here: they keep
+/// [ZaagOptions.fromJson]'s Off, so they play as they did.
+Map withStylePerc(Map options, {required bool current}) {
+  if (current) return options;
+  final perc = options['perc'];
+  final style = options['style'];
+  final preset = style is String ? presetNamed(style) : null;
+  if (preset != null && (perc == null || perc == Percussion.off.name)) {
+    final p = _presetOptions(preset);
+    if (p.percKit != Percussion.off) {
+      return {...options, 'perc': p.perc.name};
+    }
+  }
+  if (perc == null) return {...options, 'perc': Percussion.style.name};
+  return options;
+}
 
 /// The names in [mix] that are built-in styles.
 List<String> _presetsOnly(Object? mix) => [
@@ -3249,6 +3285,7 @@ ZaagOptions _presetOptions(ZaagPreset p) {
 bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
   for (final k in {...a.keys, ...b.keys}) {
     if (k == 'style') continue;
+    if (k == 'perc' && _samePerc(a, b)) continue;
     final x = a[k], y = b[k];
     if (x is num && y is num) {
       if ((x - y).abs() > 1e-6) return false;
@@ -3258,6 +3295,13 @@ bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
   }
   return true;
 }
+
+/// Whether saved options [a] and [b] play the same percussion: the same
+/// choice, or a style's kit and that kit by name (Latin zaag with the
+/// dembow, as 2.17.0 saved it, is Latin zaag as it comes).
+bool _samePerc(Map<String, dynamic> a, Map<String, dynamic> b) =>
+    a['perc'] == b['perc'] ||
+    ZaagOptions.fromJson(a).percKit == ZaagOptions.fromJson(b).percKit;
 
 /// Whether [o] has every option of [p] (its name aside).
 bool presetMatches(ZaagPreset p, ZaagOptions o) =>
@@ -3316,7 +3360,8 @@ List<String> presetDiff(ZaagOptions o, ZaagPreset p) =>
 
 List<String> _diff(ZaagOptions o, ZaagOptions from) {
   final a = o.toJson(), b = from.toJson();
-  bool differs(String k) => !_sameOptions({k: a[k]}, {k: b[k]});
+  bool differs(String k) =>
+      k == 'perc' ? !_samePerc(a, b) : !_sameOptions({k: a[k]}, {k: b[k]});
   return [
     if (differs('targetBpm'))
       'Kick tempo ${o.targetBpm.round()} BPM'

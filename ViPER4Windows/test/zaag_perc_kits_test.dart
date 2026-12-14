@@ -4,6 +4,8 @@
 // the same on every run; each style plays the kit made for it, and the
 // options save and load (old values too).
 
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -760,26 +762,20 @@ void main() {
         expect(back.percKit, o.percKit);
         expect(back.percDb, -3);
       }
-      // Settings saved before the kits: off, dembow and full load as they
-      // were. Before percussion existed: an edit or take plays without it,
-      // as it did; settings and saved styles play their style's kit.
+      // Edits and takes (read with fromJson alone) play as they were saved:
+      // off, dembow and full as they were, and without percussion (saved
+      // before it existed) off.
       for (final (name, want) in [
         ('off', Percussion.off),
         ('dembow', Percussion.dembow),
         ('full', Percussion.full),
       ]) {
-        final o = ZaagOptions.fromJson({'perc': name, 'style': 'Latin zaag'});
+        final o = ZaagOptions.fromJson({'perc': name, 'style': 'Hardstyle'});
         expect(o.perc, want);
         expect(o.percKit, want);
       }
       expect(ZaagOptions.fromJson(const {}).perc, Percussion.off);
       expect(ZaagOptions.fromJson({'perc': 'cowbell'}).perc, Percussion.off);
-      final old = {'style': 'Hardstyle'};
-      expect(ZaagOptions.fromJson(withStylePerc(old)).perc, Percussion.style);
-      expect(withStylePerc({'perc': 'off'})['perc'], 'off');
-      final u = UserStyle.fromJson({'name': 'Old', 'options': old})!;
-      expect(u.zaagOptions.perc, Percussion.style);
-      expect(u.zaagOptions.percKit, Percussion.hardstyle);
       // The editor's per-drop choice too.
       for (final p in Percussion.values) {
         final b = BlockEdit(perc: p);
@@ -819,6 +815,175 @@ void main() {
         Percussion.hardcore,
         Percussion.tekk,
       });
+    });
+  });
+
+  // 2.17.0 saved off, dembow or full, off for every style but Latin zaag
+  // (the default then): settings and saved styles written before the kits
+  // ('percV' below 2) play their style's kit for an off; written since, an
+  // off is the user's.
+  group('settings from before the kits', () {
+    late Directory dir;
+    final z = ZaagService.instance;
+
+    setUp(() {
+      dir = zaagTempDir('zaag_perc_settings_');
+      z
+        ..settingsPath = '${dir.path}\\zaag.json'
+        ..libraryDir = '${dir.path}\\library'
+        ..builtInDir = '${dir.path}\\builtin';
+    });
+
+    /// The options [style] had in 2.17.0 (its perc [perc], or none).
+    Map<String, dynamic> old(String style, String? perc) {
+      final o = ZaagOptions();
+      presetNamed(style)!.apply(o);
+      final j = o.toJson();
+      if (perc == null) {
+        j.remove('perc');
+      } else {
+        j['perc'] = perc;
+      }
+      return j;
+    }
+
+    ZaagOptions loaded(Map<String, dynamic> settings) {
+      File(z.settingsPath).writeAsStringSync(jsonEncode(settings));
+      z.load(force: true);
+      return z.options;
+    }
+
+    test('2.17 settings: a style with off plays its kit, as it comes', () {
+      for (final (style, kit) in [
+        ('Hardstyle', Percussion.hardstyle),
+        ('Uptempo', Percussion.uptempo),
+        ('Terror', Percussion.uptempo),
+        ('Zaagahton', Percussion.full),
+        ('Zaag bounce', Percussion.dembow),
+      ]) {
+        final o = loaded({'options': old(style, 'off')});
+        expect(o.perc, Percussion.style, reason: style);
+        expect(o.percKit, kit, reason: style);
+        expect(z.styleState.base, style);
+        expect(z.styleState.modified, isFalse, reason: style);
+      }
+      // A saved style too: it plays its kit and is still itself.
+      final saved = {
+        'name': 'Mine',
+        'options': old('Frenchcore', 'off')..['kickDb'] = 2.0,
+        'styleMix': <String>[],
+      };
+      loaded({
+        'options': old('Frenchcore', 'off')..['kickDb'] = 2.0,
+        'userStyles': [saved],
+        'userStyle': 'Mine',
+      });
+      final u = z.userStyles.single;
+      expect(u.zaagOptions.percKit, Percussion.frenchcore);
+      expect(z.options.percKit, Percussion.frenchcore);
+      expect(z.styleState.base, 'Mine');
+      expect(z.styleState.modified, isFalse);
+      // And the same read on its own.
+      expect(UserStyle.fromJson(saved)!.zaagOptions.perc, Percussion.style);
+    });
+
+    test('settings with no percussion play the kit', () {
+      final o = loaded({'options': old('Hardtekk', null)});
+      expect(o.perc, Percussion.style);
+      expect(o.percKit, Percussion.tekk);
+      expect(z.styleState.modified, isFalse);
+      // Without a built-in style: the kit by tempo and kick type.
+      final custom = old('Hardstyle', null)..['style'] = '';
+      expect(loaded({'options': custom}).percKit, Percussion.hardstyle);
+      final u = UserStyle.fromJson({
+        'name': 'Old',
+        'options': {'style': 'Hardstyle'},
+      })!;
+      expect(u.zaagOptions.perc, Percussion.style);
+      expect(u.zaagOptions.percKit, Percussion.hardstyle);
+    });
+
+    test('an off saved since stays off', () {
+      final o = ZaagOptions();
+      presetNamed('Hardstyle')!.apply(o);
+      z.options = o..perc = Percussion.off;
+      z.userStyles = [UserStyle('Quiet', o.toJson())];
+      z.save();
+      final saved = jsonDecode(File(z.settingsPath).readAsStringSync()) as Map;
+      expect(saved['percV'], kPercVersion);
+      expect((saved['userStyles'] as List).single['percV'], kPercVersion);
+      z.load(force: true);
+      expect(z.options.perc, Percussion.off);
+      expect(z.options.percKit, Percussion.off);
+      expect(z.styleState.modified, isTrue);
+      expect(z.userStyles.single.zaagOptions.perc, Percussion.off);
+      expect(
+        withStylePerc(old('Hardstyle', 'off'), current: true)['perc'],
+        'off',
+      );
+    });
+
+    test('2.17 Latin zaag with the dembow loads as it was, not modified', () {
+      // The settings as 2.17.0 wrote them.
+      final latin = {
+        'options': {
+          'targetBpm': 110.0,
+          'minBpm': 100.0,
+          'maxBpm': 120.0,
+          'feel': 'auto',
+          'pitchWithSpeed': false,
+          'amount': 'auto',
+          'kickDb': 0.0,
+          'sidechain': 0.65,
+          'builds': true,
+          'dropStops': true,
+          'followChords': true,
+          'variety': 'perDrop',
+          'fills': 'phrase',
+          'pattern': 'straight',
+          'ending': 'lastKick',
+          'variation': 'subtle',
+          'vocalDb': 4.0,
+          'kicks': 'slow',
+          'structure': 'built',
+          'pauses': 'some',
+          'tone': 'open',
+          'groove': 'onBeat',
+          'ratio': 'classic',
+          'switchUp': false,
+          'style': 'Latin zaag',
+          'randomize': 'some',
+          'intro': 'auto',
+          'opener': 'auto',
+          'buildStyle': 'auto',
+          'dropLen': 'auto',
+          'breakLen': 'auto',
+          'stopAmount': 'auto',
+          'perc': 'dembow',
+          'percDb': 0.0,
+          'kickSub': true,
+          'pump': 'hold',
+        },
+        'kick': 'auto',
+        'useBuiltIn': true,
+        'styleMix': <String>[],
+        'bpmHints': <String, double>{},
+        'userStyles': <Object>[],
+        'userStyle': '',
+        'sfx': {'v': 1, 'on': false, 'sounds': <Object>[]},
+      };
+      final o = loaded(latin);
+      expect(o.perc, Percussion.dembow);
+      expect(o.percKit, Percussion.dembow);
+      expect(o.toJson(), (latin['options'] as Map).cast<String, dynamic>());
+      expect(z.styleState.base, 'Latin zaag');
+      expect(z.styleState.modified, isFalse);
+      expect(styleDisplay(z.styleState), 'Latin zaag');
+      expect(z.changesFromStyle, isEmpty);
+      // Full stays too.
+      final full = old('Latin zaag', 'full');
+      expect(loaded({'options': full}).perc, Percussion.full);
+      expect(z.styleState.modified, isTrue);
     });
   });
 }

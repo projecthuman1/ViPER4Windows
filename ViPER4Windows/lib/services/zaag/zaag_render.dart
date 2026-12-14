@@ -684,8 +684,9 @@ class ZaagOptions {
   StopAmount stopAmount;
 
   /// The percussion layer (every built-in style plays its own kit,
-  /// [Percussion.style]; off in settings saved before it existed). See
-  /// [percKit] for what plays.
+  /// [Percussion.style]; off in edits and takes saved before it existed,
+  /// settings and saved styles from before the kits get their style's kit,
+  /// see withStylePerc in zaag_service.dart). See [percKit] for what plays.
   Percussion perc;
 
   /// The kit that plays: [perc], or with [Percussion.style] the kit of the
