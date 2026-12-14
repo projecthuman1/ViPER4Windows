@@ -9271,18 +9271,36 @@ RenderStats renderZaag(
   // same RMS gets its kick hits flattened (up to 2 dB of limiting where
   // the reference gets about 1): turn the master down until the hits get
   // no more than 1 dB, or the reference's own amount if that is more.
+  // Also no louder to the ear than [kMasterMaxK] (see there): that part of
+  // the change is not the limiter's, so not in [RenderStats.masterTrimDb].
   Float32List? trial;
   var trialMaster = 0.0;
+  var loudCutDb = 0.0;
   if (ref != null && enough) {
     final allowed = math.max(1.0, ref.limitDb);
+    final inKicks = Uint8List(frames);
+    for (final s in sections) {
+      inKicks.fillRange(
+        math.max(0, (s.start * sr).round()),
+        math.min(frames, (s.end * sr).round()),
+        1,
+      );
+    }
     for (var round = 0; round < 4; round++) {
       final gains = Float32List(frames);
       trial = Float32List.fromList(music);
       _limit(trial, sr, master, ceiling, gains: gains);
       trialMaster = master;
       final red = onHitRed(gains);
-      if (red <= allowed + 0.1) break;
-      master *= math.pow(10, -(red - allowed) / 20).toDouble();
+      final loud = _gatedDb(_kPower(trial, sr), sr, (i) => inKicks[i] == 1);
+      final limitCut = red > allowed + 0.1 ? red - allowed : 0.0;
+      final cut = math.max(
+        limitCut,
+        loud > kMasterMaxK + 0.1 ? loud - kMasterMaxK : 0.0,
+      );
+      if (cut == 0) break;
+      loudCutDb += cut - limitCut;
+      master *= math.pow(10, -cut / 20).toDouble();
     }
   }
 
@@ -9778,7 +9796,7 @@ RenderStats renderZaag(
     bodyLossDb: body == null ? 0 : _passedDb(body, 130, 300, hpHz) ?? 0,
     carveDb: carveDb,
     kickCorrDb: kickCorr,
-    masterTrimDb: 20 * math.log(master / master0) / math.ln10,
+    masterTrimDb: 20 * math.log(master / master0) / math.ln10 + loudCutDb,
     restCorrDb: restCorr,
     rawHitK: rawHitK,
     rawVoiceDb: rawVoice,
@@ -9827,6 +9845,15 @@ void naturalEndFade(
     music[2 * i + 1] *= g;
   }
 }
+
+/// The loudest the kick parts may be to the ear (dB K-weighted and gated,
+/// like a loudness meter, through the limiter at the master gain). The
+/// master brings them to -9 dBFS RMS; a style whose kicks carry less sub
+/// (Slowtempo, Zaagahton, Zaag bounce, at times Downtempo) is louder to
+/// the ear at that RMS: -6.3..-7.4 against -7.7..-9.2 for the other
+/// styles on four songs, and 0.8-1.8 LU louder in the output. Those come
+/// down to this; the others (Latin zaag -7.85..-8.14) keep the RMS rule.
+const kMasterMaxK = -7.5;
 
 /// How much a build rises over its course (LU, its last moments against
 /// its first quarter) at least: see [liftBuilds].
