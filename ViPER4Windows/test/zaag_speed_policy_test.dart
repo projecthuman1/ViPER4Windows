@@ -51,7 +51,10 @@ void main() {
       expect(p.semitones, 0);
       expect(p.atempo, 1.25);
       expect(p.kickBpm(128), 160);
-      expect(speedFilter(p.speed, p.semitones), 'atempo=1.25000');
+      expect(speedStages(p.speed, p.semitones), (
+        filter: 'anull',
+        stretch: 1.25,
+      ));
     });
 
     test('a song inside the range plays at exactly its own speed', () {
@@ -60,7 +63,10 @@ void main() {
       expect(p.kicksPerBeat, 1);
       expect(p.kickBpm(165), 165);
       expect(p.stretches, isFalse);
-      expect(speedFilter(p.speed, p.semitones), 'anull');
+      expect(speedStages(p.speed, p.semitones), (
+        filter: 'anull',
+        stretch: null,
+      ));
     });
 
     test('x2 at the song\'s own speed beats slowing it down', () {
@@ -258,32 +264,31 @@ void main() {
     });
   });
 
-  group('speed filter', () {
+  group('speed stages', () {
     test('resample for the semitones, then stretch the rest', () {
-      final f = speedFilter(1.391, 2);
-      expect(f, contains('asetrate=49501'));
-      expect(f, contains('atempo=1.239'));
-      expect(f.indexOf('asetrate'), lessThan(f.indexOf('atempo')));
-      expect(speedFilter(1.25, 0), 'atempo=1.25000');
-      expect(speedFilter(1.25), 'atempo=1.25000');
-      expect(speedFilter(1), 'anull');
+      final f = speedStages(1.391, 2);
+      expect(f.filter, contains('asetrate=49501'));
+      expect(f.stretch, closeTo(1.239, 1e-3));
+      expect(speedStages(1.25, 0), (filter: 'anull', stretch: 1.25));
+      expect(speedStages(1.25), (filter: 'anull', stretch: 1.25));
+      expect(speedStages(1), (filter: 'anull', stretch: null));
       for (var n = 1; n <= 2; n++) {
         final x = math.pow(2, n / 12).toDouble();
-        expect(speedFilter(x, n.toDouble()), isNot(contains('atempo')));
+        expect(speedStages(x, n.toDouble()).stretch, isNull);
         expect(TempoPlan(x, 1, n.toDouble()).stretches, isFalse);
       }
       // "Sped up" mode: the same pure resample as before.
-      expect(
-        speedFilter(1.5, 12 * log2(1.5)),
-        'aresample=44100,asetrate=66150,aresample=44100',
-      );
+      expect(speedStages(1.5, 12 * log2(1.5)), (
+        filter: 'aresample=44100,asetrate=66150,aresample=44100',
+        stretch: null,
+      ));
       expect(TempoPlan(1.5, 1, 12 * log2(1.5)).stretches, isFalse);
     });
 
     test('a pure resample never gets a stray stretch (slow speeds too)', () {
       for (var s = 0.5; s <= 2.0; s += 0.00037) {
         final st = 12 * log2(s);
-        expect(speedFilter(s, st), isNot(contains('atempo')), reason: '$s');
+        expect(speedStages(s, st).stretch, isNull, reason: '$s');
         expect(TempoPlan(s, 1, st).stretches, isFalse);
       }
     });

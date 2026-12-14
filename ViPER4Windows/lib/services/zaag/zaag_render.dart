@@ -874,8 +874,9 @@ class TempoPlan {
   /// The time-stretched part of [speed] (1 = no time-stretch at all).
   double get atempo => speed / math.pow(2, semitones / 12);
 
-  /// Whether the song goes through a time-stretch. That moves its hits by a
-  /// few ms, so the beat grid has to be lined up again afterwards.
+  /// Whether the song goes through a time-stretch (zaag_stretch.dart: it
+  /// keeps each hit at its time / the ratio, so the beat grid scales with
+  /// the speed as it does for a resample).
   bool get stretches => needsAtempo(atempo);
 
   @override

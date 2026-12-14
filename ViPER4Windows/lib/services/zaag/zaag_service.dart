@@ -140,7 +140,9 @@ class ZaagResult {
   final RenderStats stats;
   final List<double> kickTimes; // seconds, in the output
   final bool steadyTempo; // false: kicks follow a drifting (live) tempo
-  final double alignShiftMs; // timing fix applied after time-stretching
+  /// The timing fix applied after time-stretching: 0 now (the stretch keeps
+  /// each hit in place); results of earlier edits may carry one.
+  final double alignShiftMs;
 
   /// How well the beats sit on the song's hits (see [Analysis.beatLock]
   /// and [Analysis.lockOnHalf]), for reports.
@@ -720,52 +722,19 @@ Future<double?> measureTruePeak(
 }
 
 // ---------------------------------------------------------------- worker
-/// Downmix + halve the rate (for analysis only).
-Float32List _monoHalf(Float32List stereo) {
-  final n = stereo.length ~/ 4;
-  final out = Float32List(n);
-  for (var i = 0; i < n; i++) {
-    final j = i * 4;
-    out[i] = (stereo[j] + stereo[j + 1] + stereo[j + 2] + stereo[j + 3]) * 0.25;
-  }
-  return out;
-}
-
-/// The ffmpeg filter that plays a song at [speed] with its pitch moved by
-/// [semitones] (see [TempoPlan]): resampling for the pitch part, then a
-/// time-stretch (atempo) for whatever speed is left. A pure resample has no
-/// atempo stage, and an unchanged song gets none at all.
-String speedFilter(double speed, [double semitones = 0]) {
-  final (pitch, stretch) = _speedParts(speed, semitones);
-  final parts = [
-    if (pitch.isNotEmpty) pitch,
-    if (stretch != null) 'atempo=${stretch.toStringAsFixed(5)}',
-  ];
-  return parts.isEmpty ? 'anull' : parts.join(',');
-}
-
-/// The low end of a stretched song: the ffmpeg filter that decodes the song
-/// for it (see [lowStretchFilter]: the same resampling as [speedFilter],
-/// not stretched) and the ratio [lowStretch] then stretches its low end
-/// by, so the sub bass keeps its note. Null when [speedFilter] has no stretch (a
-/// resample keeps every note).
-({String filter, double ratio})? lowSpeedFilter(
+/// How a song plays at [speed] with its pitch moved by [semitones] (see
+/// [TempoPlan]): [filter], the ffmpeg filter that resamples it for the
+/// pitch part ('anull' for none), then [stretch], the ratio [timeStretch]
+/// plays whatever speed is left by at the same pitch (null for none). A
+/// pure resample has no stretch, and an unchanged song gets neither.
+({String filter, double? stretch}) speedStages(
   double speed, [
   double semitones = 0,
 ]) {
-  final (pitch, stretch) = _speedParts(speed, semitones);
-  return stretch == null
-      ? null
-      : (filter: lowStretchFilter(pitch), ratio: stretch);
-}
-
-/// [speedFilter]'s two stages: the resampling for [semitones] ('' for none)
-/// and the atempo ratio left for the stretch (null for none).
-(String, double?) _speedParts(double speed, double semitones) {
-  var pitch = '';
+  var pitch = 'anull';
   var rest = speed;
-  // The plan decides on the exact ratio; the filter follows it, so a tiny
-  // rate-rounding error never adds a stretch the plan doesn't align for.
+  // The plan decides on the exact ratio; the stages follow it, so a tiny
+  // rate-rounding error never adds a stretch the plan doesn't expect.
   final stretch = needsAtempo(speed / math.pow(2, semitones / 12));
   if (semitones != 0) {
     final rate = (zaagSampleRate * math.pow(2, semitones / 12)).round();
@@ -775,14 +744,13 @@ String speedFilter(double speed, [double semitones = 0]) {
     // The rounded rate is the real speed-up of this stage.
     rest = speed * zaagSampleRate / rate;
   }
-  return (pitch, stretch ? rest : null);
+  return (filter: pitch, stretch: stretch ? rest : null);
 }
 
 /// The song at [speed] with its pitch moved by [semitones] (see
-/// [speedFilter]), interleaved stereo at [zaagSampleRate]. A stretched song
-/// is decoded a second time for its low end ([lowSpeedFilter]) and the two
-/// are joined ([joinStretch]): plain atempo would play its sub bass up to a
-/// semitone off.
+/// [speedStages]), interleaved stereo at [zaagSampleRate]: resampled by
+/// ffmpeg, then time-stretched here ([timeStretch]: its notes, sub bass
+/// and stereo image kept, each hit at exactly its time / the ratio).
 Future<Float32List> decodeSong(
   String ffmpeg,
   String path, {
@@ -790,36 +758,17 @@ Future<Float32List> decodeSong(
   double semitones = 0,
   PidReport? onPid,
 }) async {
-  final a = await decodeFile(
+  final stages = speedStages(speed, semitones);
+  final song = await decodeFile(
     ffmpeg,
     path,
     sr: zaagSampleRate,
     channels: 2,
-    filter: speedFilter(speed, semitones),
+    filter: stages.filter,
     onPid: onPid,
   );
-  final low = lowSpeedFilter(speed, semitones);
-  if (low == null) return a;
-  final raw = await decodeFile(
-    ffmpeg,
-    path,
-    sr: kLowStretchRate,
-    channels: 2,
-    filter: low.filter,
-    onPid: onPid,
-  );
-  // B follows A's timeline (atempo moves each hit by a few ms), so the
-  // song's own sub stays under its click; where it holds no note, A's low
-  // end plays.
-  final tone = Float32List((raw.length ~/ 2 / low.ratio).round());
-  final b = lowStretch(
-    lowStretchInput(raw, kLowStretchRate),
-    kLowStretchRate,
-    low.ratio,
-    path: stretchPath(a, zaagSampleRate, raw, kLowStretchRate, low.ratio),
-    tone: tone,
-  );
-  return joinStretch(a, zaagSampleRate, b, kLowStretchRate, lag: 0, tone: tone);
+  final r = stages.stretch;
+  return r == null ? song : timeStretch(song, zaagSampleRate, r);
 }
 
 /// Puts the finished `[output].part.mp3` in [output]'s place in one step: a
@@ -1019,7 +968,7 @@ Future<ZaagResult> runZaagify({
   // Speed changes keep timing exact: scale the beats instead of analysing
   // the changed audio again (that would add drift). The bass frequency
   // moves by the exact speed when the pitch follows it.
-  var a = a0.scaled(
+  final a = a0.scaled(
     tp.speed,
     semitones: pitchShift.round(),
     pitchRatio: o.pitchWithSpeed ? tp.speed : null,
@@ -1036,18 +985,12 @@ Future<ZaagResult> runZaagify({
     onPid: onPid,
   );
 
-  // atempo moves hits by up to ~20 ms; find and undo that shift (resampling
-  // alone keeps them in place). The low end joined back in (decodeSong)
-  // leaves the shift as it was: on a click track with a held bass at
-  // 0.8-1.25, the offset found is the same as plain atempo's to within a
-  // millisecond (the clicks and most of each hit stay in A).
-  var shiftMs = 0.0;
-  if (tp.stretches) {
-    step('Lining up the beat', 0.5);
-    final d = alignOffset(a.beats, _monoHalf(music), zaagSampleRate ~/ 2);
-    a = a.shifted(d);
-    shiftMs = d * 1000;
-  }
+  // The beats need no lining up afterwards: the stretch keeps the timeline
+  // exact (a hit at t plays at t / the ratio, within a fraction of a
+  // millisecond), as resampling does. (ffmpeg's atempo moved each hit by
+  // about 20 ms, give or take 5-10 ms: the grid was found again on the
+  // stretched song.)
+
   // The editor's changes, if they were made for this song as analysed.
   // Read before the kick pools: a part switched to another style needs a
   // pool of that style's kicks.
@@ -1470,7 +1413,6 @@ Future<ZaagResult> runZaagify({
     stats: stats,
     kickTimes: [for (final h in plan.hits) h.t],
     steadyTempo: a.steady,
-    alignShiftMs: shiftMs,
     beatLock: a.beatLock,
     lockOnHalf: a.lockOnHalf,
     input: input,
