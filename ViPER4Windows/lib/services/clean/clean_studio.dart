@@ -25,8 +25,8 @@
 // mid ducked in 1-4 kHz bands only where the vocal sings and is masked.
 // Before the repairs, a stem that sits off the others in tuning (a sharp
 // synth part, a flat bass) is moved back to them (clean_stemtune.dart);
-// after them, the AI grain between the partials of the synths (and a
-// little of the vocal's) is cleaned (clean_degrain.dart), and the stems
+// after them, the AI grain between the partials of the synths is cleaned
+// (clean_degrain.dart), and the stems
 // are balanced against the genre's tonal target, dance music getting its
 // 70-200 Hz punch from the sub's harmonics (clean_tone.dart).
 // Remix: the vocal raised a little when the backing masks it; the

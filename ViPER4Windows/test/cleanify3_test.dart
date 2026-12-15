@@ -254,6 +254,11 @@ void main() {
       expect(hBand, greaterThan(_bandDb(bass, 79, 161) + 10));
       final quiet = subHarmonics(Float32List(2 * _sr), _sr);
       expect(quiet.every((v) => v == 0), isTrue);
+      // Out of the kick's way: nothing in the 50 ms after a kick.
+      final ducked = subHarmonics(bass, _sr, kicks: [_sr * 2]);
+      for (var i = 2 * _sr * 2; i < 2 * (_sr * 2 + _sr ~/ 20); i++) {
+        expect(ducked[i], 0);
+      }
     });
   });
 

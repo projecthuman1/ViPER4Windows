@@ -380,7 +380,11 @@ Float32List _smoothLin(Float32List v, int half) {
 /// level), is rectified (the even harmonics) and soft-clipped (the odd),
 /// band-passed and put back at the envelope's level. Mono (the low end
 /// is). A sub that plays nothing makes nothing.
-Float32List subHarmonics(Float32List stereo, int sr) {
+Float32List subHarmonics(
+  Float32List stereo,
+  int sr, {
+  List<int> kicks = const [],
+}) {
   final n = stereo.length ~/ 2;
   final sub = filterMono(monoOf(stereo), [
     Biquad.highpass(25, sr),
@@ -411,9 +415,25 @@ Float32List subHarmonics(Float32List stereo, int sr) {
     Biquad.lowpass(220, sr),
     Biquad.lowpass(220, sr),
   ]);
+  // Out of the kick's way: none for 50 ms from each kick, back over
+  // 100 ms (the kick's own punch stays clean; added under it, the
+  // harmonics beat with its body and the hit reads as a flam).
+  final duck = Float32List(n)..fillRange(0, n, 1);
+  final hold = (0.05 * sr).round(), back = (0.1 * sr).round();
+  for (final k in kicks) {
+    for (
+      var i = math.max(0, k - (0.005 * sr).round());
+      i < math.min(n, k + hold + back);
+      i++
+    ) {
+      final d = i - k - hold;
+      final g = d <= 0 ? 0.0 : 0.5 - 0.5 * math.cos(math.pi * d / back);
+      if (g < duck[i]) duck[i] = g;
+    }
+  }
   final out = Float32List(2 * n);
   for (var i = 0; i < n; i++) {
-    final v = h[i] * env[i];
+    final v = h[i] * env[i] * duck[i];
     out[2 * i] = v;
     out[2 * i + 1] = v;
   }
@@ -427,7 +447,7 @@ double _tanh(double x) {
 
 /// How much (power ratio, linear amplitude) of [h] to add so that the
 /// stems' 80 and 160 Hz bands over the full sections of [plan] rise by
-/// [wantDb]; never louder there than [stems]' bass stem's sub less 3 dB.
+/// [wantDb]; never louder there than [stems]' bass stem's sub less 6 dB.
 double harmonicsGain(
   List<Float32List> stems,
   Float32List h,
@@ -452,6 +472,6 @@ double harmonicsGain(
   }
   if (hh <= 0 || mix <= 0) return 0;
   var g2 = mix * (math.pow(10, wantDb / 10) - 1) / hh;
-  g2 = math.min(g2, sub * 0.5 / hh);
+  g2 = math.min(g2, sub * 0.25 / hh);
   return math.sqrt(math.max(0, g2));
 }

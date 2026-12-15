@@ -5,7 +5,9 @@
 // and 16.3-19.2 dB on human-made masters (18.1 on the pop control). That
 // grain is much of what is heard as "crunch" in a loud AI mix.
 //
-// On a stem (the synths, gently the vocal) the valleys are deepened:
+// On the synths the valleys are deepened (not on the vocal: there it cost
+// 2.6 dB of measured vocal clarity on Dream, its breath and consonants
+// live between the harmonics):
 // per frame and bin, the cell's level under the local peak envelope (the
 // loudest of +-5 bins in this frame and the frames either side) is
 // expanded downwards, [ratio] dB per dB past [knee], at most [maxCut].

@@ -142,7 +142,8 @@ bool wantKickReplace(KickStats k, KickPunchMode mode) => switch (mode) {
 /// Cleanify Studio (see clean_studio.dart) on [stereo] at [sr] (the
 /// model's rate): tuning, stems ([split]), per-stem repair, remix,
 /// master. [kickLibrary] gives the kicks for the replacement (only asked
-/// for when it is wanted).
+/// for when it is wanted). [tuneBassStem] false leaves the bass out of
+/// the per-stem tuning.
 Future<({Float32List audio, CleanReport report})> studioAudio(
   Float32List stereo,
   int sr,
@@ -153,6 +154,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   Future<void> Function()? checkpoint,
   bool levelIt = true,
   void Function(String line)? log,
+  bool tuneBassStem = true,
 }) async {
   final r = CleanReport()..studio = true;
   final s2 = StudioReport();
@@ -207,6 +209,8 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     if (ref != null) {
       const names = ['Vocals', 'Bass', 'Synths'];
       for (var s = 0; s < 3; s++) {
+        // The bass is a step of its own (a note-level bass fix may do it).
+        if (s == 1 && !tuneBassStem) continue;
         final corr = stemCorrection(
           tunings[s],
           ref,
@@ -314,12 +318,6 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     CleanStrength.auto => 0.75,
     CleanStrength.strong => 1.0,
   };
-  vocals = degrain(
-    vocals,
-    sr,
-    amount: grain * 0.4 * grainNeed(peakToValley(vocals, sr), clean: 16.5),
-    vocal: track,
-  );
   await step('Repairing the synths', 0.83);
   final carve = CarveBands.of(vocals, sr);
   other = repairOther(other, sr, o, track, carve, s2, r);
@@ -358,7 +356,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     if (pre.measured[1] >= t.level[1]) short = 0;
     final want = math.min(short * 0.8 * toneAmount, 7.0);
     if (want >= 0.5) {
-      final h = subHarmonics(bass, sr);
+      final h = subHarmonics(bass, sr, kicks: kicks.onsets);
       final g = harmonicsGain([drums, bass, other, vocals], h, sr, pre, want);
       if (g > 0) {
         for (var i = 0; i < len; i++) {
@@ -422,7 +420,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   var vGain = 0.0;
   if (clarity.isFinite && r.vocalShare > 0.05) {
     vGain =
-        ((StudioRef.vocalClarity - clarity) * 0.5).clamp(0.0, 2.0) *
+        ((StudioRef.vocalClarity - clarity) * 0.5).clamp(0.0, 3.5) *
         math.min(1.0, m);
   }
   s2.vocalGainDb = vGain;
