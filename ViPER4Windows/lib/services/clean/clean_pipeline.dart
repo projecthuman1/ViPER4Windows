@@ -7,11 +7,13 @@ import 'dart:typed_data';
 import 'clean_analysis.dart';
 import 'clean_degrain.dart';
 import 'clean_kick.dart';
+import 'clean_kickshape.dart';
 import 'clean_studio.dart';
 import 'clean_dsp.dart';
 import 'clean_dynamics.dart';
 import 'clean_pitch.dart';
 import 'clean_rebuild.dart';
+import 'clean_rebuild_notes.dart' show wrapCents;
 import 'clean_spectral.dart';
 import 'clean_stemtune.dart';
 import 'clean_tone.dart';
@@ -199,41 +201,110 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   );
 
   // ---- per-stem tuning: a part off the others is brought back to them
+  // (the bass's partials only: its sub is Rebuild's, note by note).
+  double? tuneRef;
+  double Function(double sec)? bassTarget;
+  var wholeBass = false;
   if (o.fixTuning) {
     await step('Tuning the stems', 0.715);
+    final bassSub0 = bassSub(bass, sr);
+    final bassHigh = Float32List(len);
+    for (var i = 0; i < len; i++) {
+      bassHigh[i] = bass[i] - bassSub0[i];
+    }
     final tunings = [
       vocalTuning(heldNotes(trackPitch(vocals, sr)), seconds),
-      peakTuning(bass, sr),
+      peakTuning(bassHigh, sr),
       peakTuning(other, sr),
     ];
-    final ref = referenceTuning(tunings);
+    final ref = tuneRef = referenceTuning(tunings);
     if (ref != null) {
       const names = ['Vocals', 'Bass', 'Synths'];
-      for (var s = 0; s < 3; s++) {
-        // The bass is a step of its own: Repetition Rebuild tunes it note
-        // by note when it is on.
-        if (s == 1 && (!tuneBassStem || o.rebuild > 0)) continue;
-        final corr = stemCorrection(
-          tunings[s],
-          ref,
-          minCents: s == 0 ? StemTuneRef.vocalMinCents : StemTuneRef.minCents,
-        );
-        final spans = correctedSpans(tunings[s], corr);
-        if (spans.isEmpty) continue;
+      final local = [
+        for (var s = 0; s < 3; s++) localReference(tunings, s, ref),
+      ];
+      final corr = <List<double>>[
+        for (var s = 0; s < 3; s++)
+          s == 1 && !tuneBassStem
+              ? List.filled(tunings[s].cents.length, 0.0)
+              : stemCorrection(
+                  tunings[s],
+                  ref,
+                  minCents: s == 0
+                      ? StemTuneRef.vocalMinCents
+                      : StemTuneRef.minCents,
+                  local: local[s],
+                ),
+      ];
+      corr.setAll(0, oneMovesPerWindow(corr));
+      final src = [vocals, bassHigh, other];
+      List<Float32List> shiftAll() => [
+        for (var s = 0; s < 3; s++)
+          applyStemTuning(src[s], sr, tunings[s], corr[s]),
+      ];
+      var shifted = shiftAll();
+      var settled = tunings;
+      // Checked: a stem is read again after its shift, against the others
+      // after theirs; a window the shift took further from them is given
+      // back (two readers can disagree; the parts must not).
+      if (corr.any((c) => c.any((v) => v != 0))) {
         await checkpoint?.call();
-        final shifted = applyStemTuning(
-          [vocals, bass, other][s],
-          sr,
-          tunings[s],
-          corr,
-        );
+        final after = [
+          for (var s = 0; s < 3; s++)
+            identical(shifted[s], src[s])
+                ? tunings[s]
+                : s == 0
+                ? vocalTuning(heldNotes(trackPitch(shifted[0], sr)), seconds)
+                : peakTuning(shifted[s], sr),
+        ];
+        var undone = 0;
+        for (var s = 0; s < 3; s++) {
+          if (identical(shifted[s], src[s])) continue;
+          final k = keepConsistent(
+            corr[s],
+            tunings[s],
+            after[s],
+            local[s],
+            localReference(after, s, ref),
+          );
+          corr[s] = k.corr;
+          undone += k.undone;
+        }
+        if (undone > 0) {
+          log?.call('stem tune: $undone windows given back (further off)');
+          shifted = shiftAll();
+        }
+        settled = [
+          for (var s = 0; s < 3; s++)
+            StemTuning(
+              tunings[s].times,
+              [
+                for (var i = 0; i < tunings[s].cents.length; i++)
+                  corr[s][i] != 0 && i < after[s].cents.length
+                      ? after[s].cents[i]
+                      : tunings[s].cents[i],
+              ],
+              [
+                for (var i = 0; i < tunings[s].cents.length; i++)
+                  corr[s][i] != 0 && i < after[s].cents.length
+                      ? after[s].strength[i]
+                      : tunings[s].strength[i],
+              ],
+            ),
+        ];
+      }
+      for (var s = 0; s < 3; s++) {
+        final spans = correctedSpans(tunings[s], corr[s]);
+        if (spans.isEmpty) continue;
         switch (s) {
           case 0:
-            vocals = shifted;
+            vocals = shifted[0];
           case 1:
-            bass = shifted;
+            for (var i = 0; i < len; i++) {
+              bass[i] = bassSub0[i] + shifted[1][i];
+            }
           default:
-            other = shifted;
+            other = shifted[2];
         }
         s2.stemTuned++;
         final where = spans
@@ -248,6 +319,43 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
           'stem tune ${names[s]} ref ${ref.toStringAsFixed(1)}: $where',
         );
       }
+      // The bass's partials still off the other parts all song (too far
+      // for the stem tuning to tell sharp from flat): the whole bass is
+      // off, and Rebuild moves it whole with its sub.
+      {
+        final others = localReference(settled, 1, ref);
+        final b = settled[1];
+        final c = <double>[], w = <double>[];
+        for (var i = 0; i < b.cents.length && i < others.length; i++) {
+          if (b.strength[i] <= 0) continue;
+          c.add(wrapCents(b.cents[i] - others[i]));
+          w.add(b.strength[i]);
+        }
+        if (c.length >= 6) {
+          final g = circularMean(c, w);
+          wholeBass = g.strength >= 0.5 && g.cents.abs() > StemTuneRef.maxCents;
+          if (wholeBass) {
+            log?.call(
+              'bass partials ${g.cents.toStringAsFixed(1)} cents off the '
+              'others all song: Rebuild moves the whole bass',
+            );
+          }
+        }
+      }
+      // The bass's sub (Rebuild) goes where the other parts play, as they
+      // are now (its own partials one of them: the sub is moved to them).
+      final all = localReference(settled, -1, ref);
+      final times = settled
+          .reduce((a, b) => a.times.length >= b.times.length ? a : b)
+          .times;
+      bassTarget = (sec) {
+        if (times.isEmpty) return ref;
+        var i = 0;
+        while (i + 1 < times.length && (times[i] + times[i + 1]) / 2 <= sec) {
+          i++;
+        }
+        return all[i];
+      };
     }
   }
 
@@ -257,7 +365,23 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   for (var i = 0; i < len; i++) {
     db[i] = drums[i] + bass[i];
   }
-  final kicks = findKicks(monoOf(db), sr);
+  // The kicks; how regular they are read on every hit too (the onset
+  // finder misses many of an AI kick's hits, swelling in, and with them
+  // the grid it is on).
+  final kicks0 = findKicks(monoOf(db), sr);
+  final hitReg = hitRegularity(
+    allKickHits(kickLowMono(db, sr), sr, kicks0.onsets, kicks0.bpm),
+    sr,
+    kicks0.bpm,
+  );
+  final kicks = KickStats(
+    kicks0.onsets,
+    kicks0.rises,
+    kicks0.bpm,
+    math.max(kicks0.regularity, hitReg),
+    kicks0.attackMs,
+    kicks0.crestDb,
+  );
   r
     ..kickAttackMs = kicks.attackMs
     ..kickCrestDb = kicks.crestDb
@@ -265,7 +389,8 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     ..hardDance = kicks.hardDance;
   log?.call(
     'kicks ${kicks.onsets.length} at ${kicks.bpm.toStringAsFixed(1)} BPM, '
-    'regular ${kicks.regularity.toStringAsFixed(2)}, rise '
+    'regular ${kicks0.regularity.toStringAsFixed(2)} (every hit '
+    '${hitReg.toStringAsFixed(2)}), rise '
     '${kicks.attackMs.toStringAsFixed(0)} ms, crest '
     '${kicks.crestDb.toStringAsFixed(1)} dB',
   );
@@ -282,6 +407,9 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
       o.rebuild,
       checkpoint: checkpoint,
       log: log,
+      refCents: tuneRef,
+      bassTarget: bassTarget,
+      wholeBass: wholeBass,
     );
     drums = rb.drums;
     bass = rb.bass;
@@ -289,11 +417,40 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     r.notes.addAll(rb.report.lines);
   }
   var replaced = false;
+  var hitAt = const <int>[];
+
   if (kickLibrary != null && wantKickReplace(kicks, o.kickPunch)) {
     final lib = await kickLibrary();
     await checkpoint?.call();
     final a = kickReplaceAmount(o.strength);
-    final res = replaceKicks(
+    // The punch the new attack should add: what the kick lacks against
+    // mixes of its kind (clean_kickshape.dart), read on every hit.
+    var raise = 0.0;
+    KickShape? shape0;
+    final kRef0 = kickRefFor(
+      bpm: kicks.bpm,
+      regularity: kicks.regularity,
+      hits: 32,
+    );
+    if (kRef0 != null) {
+      final dbNow = Float32List(len);
+      for (var i = 0; i < len; i++) {
+        dbNow[i] = drums[i] + bass[i];
+      }
+      final st = kickStarts(
+        monoOf(dbNow),
+        sr,
+        allKickHits(kickLowMono(dbNow, sr), sr, kicks.onsets, kicks.bpm),
+      );
+      final sh = measureKickShape(dbNow, sr, st);
+      if (sh.valid) {
+        raise = math.max(0.0, kRef0.tok - KickRef.tolerance - sh.tok);
+        shape0 = sh;
+      }
+    }
+    final drums0 = Float32List.fromList(drums),
+        bass0 = Float32List.fromList(bass);
+    var res = replaceKicks(
       drums,
       bass,
       sr,
@@ -302,11 +459,38 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
       lib,
       depth: a.depth,
       boostDb: a.boostDb,
+      raiseTokDb: raise,
       songRoot: () => analyze(monoOf(x), sr).key.root,
       log: log,
     );
+    // A new kick whose attack overshoots (its punch over 6 dB past both
+    // the reference and what was wanted) is a click the master would
+    // have to limit: the original kick is kept.
+    if (res.replaced > 0 && kRef0 != null && shape0 != null) {
+      final dbNow = Float32List(len);
+      for (var i = 0; i < len; i++) {
+        dbNow[i] = drums[i] + bass[i];
+      }
+      final after = measureKickShape(
+        dbNow,
+        sr,
+        kickStarts(monoOf(dbNow), sr, res.onsets),
+      );
+      final most = math.max(kRef0.tok, shape0.tok + raise) + 6;
+      if (after.valid && after.tok > most) {
+        log?.call(
+          'kick replacement undone: its attack overshoots (punch '
+          '${after.tok.toStringAsFixed(1)} dB, at most '
+          '${most.toStringAsFixed(1)})',
+        );
+        drums.setAll(0, drums0);
+        bass.setAll(0, bass0);
+        res = KickReplaceResult.none;
+      }
+    }
     if (res.replaced > 0) {
       replaced = true;
+      hitAt = res.onsets;
       s2.kickReplaced = res.replaced / math.max(1, res.hits);
       r.kickPunch = res.depth;
       r.notes.add(
@@ -317,6 +501,18 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
       );
       log?.call('kick replaced ${res.replaced}/${res.hits}');
     }
+  }
+  // Every hit of the kick, where it starts (for the bass harmonics and
+  // the kick shape below).
+  {
+    final dbNow = Float32List(len);
+    for (var i = 0; i < len; i++) {
+      dbNow[i] = drums[i] + bass[i];
+    }
+    if (hitAt.isEmpty) {
+      hitAt = allKickHits(kickLowMono(dbNow, sr), sr, kicks.onsets, kicks.bpm);
+    }
+    hitAt = kickStarts(monoOf(dbNow), sr, hitAt);
   }
   // The drums' own transients (the kick's low lift only when it was not
   // replaced: a library kick is punchy already).
@@ -365,8 +561,11 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     CleanStrength.strong => 1.2,
   };
   // Dance with a sub that is all fundamental: its harmonics fill the
-  // 70-200 Hz punch first (an EQ cannot lift what is not there).
-  if (dance) {
+  // 70-200 Hz punch first (an EQ cannot lift what is not there). Not in
+  // hard dance: there the sub is the kick's own tail, and its harmonics,
+  // held through every tail (or flamming under the hit), are the boom
+  // that muddies the kick.
+  if (dance && !kicks.hardDance) {
     final pre = planTone([drums, bass, other, vocals], sr, dance: true);
     final t = pre.target;
     // (Only when the 80 Hz band itself is short: the harmonics land there.)
@@ -377,7 +576,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     if (pre.measured[1] >= t.level[1]) short = 0;
     final want = math.min(short * 0.8 * toneAmount, 7.0);
     if (want >= 0.5) {
-      final h = subHarmonics(bass, sr, kicks: kicks.onsets);
+      final h = subHarmonics(bass, sr, kicks: hitAt);
       final g = harmonicsGain([drums, bass, other, vocals], h, sr, pre, want);
       if (g > 0) {
         for (var i = 0; i < len; i++) {
@@ -427,6 +626,61 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     say('presence and air', 7, 8);
     if (parts.isNotEmpty) {
       r.notes.add('Tone (${tone.target.name} balance): ${parts.join(', ')}');
+    }
+  }
+
+  // ---- the kick's shape against its kind's reference (after the tone:
+  // what is measured is what goes out)
+  final kRef = kickRefFor(
+    bpm: kicks.bpm,
+    regularity: kicks.regularity,
+    hits: hitAt.length,
+  );
+  if (kRef != null) {
+    await step('Shaping the kick', 0.86);
+    final dbNow = Float32List(len);
+    for (var i = 0; i < len; i++) {
+      dbNow[i] = drums[i] + bass[i];
+    }
+    final before = measureKickShape(dbNow, sr, hitAt);
+    final plan = planKickShape(before, kRef, switch (o.strength) {
+      CleanStrength.gentle => 0.5,
+      CleanStrength.auto => 0.8,
+      CleanStrength.strong => 1.0,
+    });
+    log?.call(
+      'kick shape: $before; ${kRef.name} reference tok '
+      '${kRef.tok.toStringAsFixed(1)}, boom ${kRef.boom.toStringAsFixed(1)}, '
+      'ring ${kRef.ring.toStringAsFixed(1)}; punch +'
+      '${plan.tokDb.toStringAsFixed(1)}, boom -${plan.boomDb.toStringAsFixed(1)}, '
+      'ring -${plan.ringDb.toStringAsFixed(1)} dB',
+    );
+    if (plan.any) {
+      // Hard dance: the kick's tail is in the bass stem too (it is the
+      // bass); elsewhere the bass between the kicks is a part of its own.
+      final hard = identical(kRef, KickRef.hardDance);
+      shapeKicks(drums, sr, hitAt, plan);
+      if (hard) shapeKicks(bass, sr, hitAt, plan);
+      if (log != null) {
+        for (var i = 0; i < len; i++) {
+          dbNow[i] = drums[i] + bass[i];
+        }
+        log('kick shape after: ${measureKickShape(dbNow, sr, hitAt)}');
+      }
+      s2.kickTok = plan.tokDb;
+      s2.kickBoom = plan.boomDb;
+      s2.kickRing = plan.ringDb;
+      final parts = [
+        if (plan.tokDb >= 0.5)
+          'attack punch +${plan.tokDb.toStringAsFixed(1)} dB',
+        if (plan.boomDb >= 0.5)
+          'tail boom -${plan.boomDb.toStringAsFixed(1)} dB',
+        if (plan.ringDb >= 0.5)
+          'tail ring -${plan.ringDb.toStringAsFixed(1)} dB',
+      ];
+      r.notes.add(
+        'Kick: shaped like a ${kRef.name} kick (${parts.join(', ')})',
+      );
     }
   }
 

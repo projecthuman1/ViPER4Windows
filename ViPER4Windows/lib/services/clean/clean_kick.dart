@@ -10,8 +10,12 @@
 //    kick averages away). Its tail's note ([heardTailHz]) is what the new
 //    kick is tuned to ([kickTuning], [heardSemisCheck], [prepareKick]).
 // 3. The new kick: of the library's kicks (the family of the tempo first),
-//    the one whose attack (its first 40 ms, in 8 octave bands) and body
-//    (0-250 ms envelope) are nearest the original's, tuned.
+//    the one whose attack (its first 40 ms, in 8 octave bands, over its
+//    low end) and body (0-250 ms envelope) are nearest the original's, its
+//    punch raised by what the song lacks (an attack short of the wanted
+//    one counts fully, past it a third), tuned; never louder over the
+//    attack than the hit plus the boost, its tail no louder than the share
+//    of the original's it stands in for.
 // 4. Each hit: the new kick lined up by cross-correlation with the hit
 //    itself (and its polarity), at the hit's own level; over the attack
 //    window the drums and bass are ducked by the replacement's depth and
@@ -179,7 +183,7 @@ double _dist(List<double> a, List<double> b) {
 
 /// The library family that suits [bpm] (scored first): uptempo and zaag
 /// kicks over 180 BPM, hardcore 160-180, hardstyle under.
-bool _family(String name, double bpm) {
+bool kickFamily(String name, double bpm) {
   final n = name.toLowerCase();
   if (bpm >= 180) return n.startsWith('kick ') || n.startsWith('tekk');
   if (bpm >= 160) return n.startsWith('oldschool') || n.startsWith('kick ');
@@ -194,7 +198,9 @@ double _midi(double hz) => 69 + 12 * math.log(hz / 440) / math.ln2;
 /// the best-fitting kick of [library]. [depth] (0..1): how much of the
 /// original's attack goes ([0.5]: half of it, the new kick on top: a
 /// reinforcement; 0.9: a replacement). [boostDb]: the new attack's level
-/// over the original's. [bpm]: the song's tempo.
+/// over the original's. [bpm]: the song's tempo. [raiseTokDb]: how much
+/// more punch (450 Hz-1.8 kHz) the new attack should have than the
+/// original's.
 KickReplaceResult replaceKicks(
   Float32List drums,
   Float32List bass,
@@ -204,6 +210,7 @@ KickReplaceResult replaceKicks(
   List<LibraryKick> library, {
   double depth = 0.8,
   double boostDb = 1.5,
+  double raiseTokDb = 0,
   int? Function()? songRoot,
   void Function(String)? log,
 }) {
@@ -217,45 +224,7 @@ KickReplaceResult replaceKicks(
   }
   final lp = _lowMono(both, sr, 300);
   final ms = sr / 1000;
-  final pre = (5 * ms).round();
-  final tLen = (35 * ms).round();
-  // 1. Refine the onsets (twice).
-  var hits = [...onsets];
-  for (var pass = 0; pass < 2; pass++) {
-    final t = Float32List(tLen);
-    var c = 0;
-    for (final o in hits) {
-      if (o - pre < 0 || o - pre + tLen > n) continue;
-      for (var i = 0; i < tLen; i++) {
-        t[i] += lp[o - pre + i];
-      }
-      c++;
-    }
-    if (c == 0) return KickReplaceResult.none;
-    hits = [
-      for (final o in hits) o + bestLag(lp, o - pre, t, (6 * ms).round()).lag,
-    ];
-  }
-  // Which hits are the kick: their low end matches the average.
-  final tmplLow = Float32List(tLen);
-  var tc = 0;
-  for (final o in hits) {
-    if (o - pre < 0 || o - pre + tLen > n) continue;
-    tc++;
-    for (var i = 0; i < tLen; i++) {
-      tmplLow[i] += lp[o - pre + i];
-    }
-  }
-  for (var i = 0; i < tLen; i++) {
-    tmplLow[i] /= math.max(1, tc);
-  }
-  // Every hit, also those the onset finder missed (an AI kick that swells
-  // instead of hitting rises too slowly for it): the average hit's low end
-  // matched along the whole song (normalised cross-correlation at an
-  // eighth of the rate), peaks of 0.6 or more at least 0.6 beats apart,
-  // each then placed to the sample.
-  final beat0 = 60 / bpm;
-  final good = scanHits(lp, tmplLow, pre, sr, beat0);
+  final good = allKickHits(lp, sr, onsets, bpm);
   if (good.length < 8) return KickReplaceResult.none;
   // 2. The original kick: the average hit, from [lead] before the onsets.
   final beat = 60 / bpm;
@@ -300,9 +269,21 @@ KickReplaceResult replaceKicks(
   var bestSemis = 0.0;
   final fam = [
     for (final k in library)
-      if (_family(k.name, bpm)) k,
+      if (kickFamily(k.name, bpm)) k,
   ];
-  for (final k in fam.isEmpty ? library : fam) {
+  final pool = fam.isEmpty ? library : fam;
+  // The attack it should have: the original's, its punch octaves (640 Hz
+  // and 1.3 kHz, over its 40-80 Hz low end) raised by [raiseTokDb] (what
+  // the song's kick lacks against mixes of its kind, see
+  // clean_kickshape.dart): a dull AI kick is not matched with the dullest
+  // kick of the library, but with one that has what it lacks.
+  final origRel = _overLows(origBands);
+  final want = [...origRel];
+  want[4] += raiseTokDb;
+  want[5] += raiseTokDb;
+  final origTok = kickTok(origBands);
+  final raised = raiseTokDb;
+  for (final k in pool) {
     final pc = k.keyPc ?? detectKickKey(k.audio, sr);
     var semis = 0.0;
     if (songPc != null && pc != null) {
@@ -317,8 +298,18 @@ KickReplaceResult replaceKicks(
     }
     final prep = prepareKick(k.audio, semis);
     if (prep.length < 2 * attack) continue;
+    // Its attack (over its low end) against the wanted one, octave by
+    // octave from 160 Hz (short of it counts fully, past it a third), and
+    // its body against the original's.
+    final kb = _bands(prep, sr, attack);
+    final rel = _overLows(kb);
+    var d2 = 0.0;
+    for (var i = 2; i < rel.length; i++) {
+      final d = rel[i] - want[i];
+      d2 += d < 0 ? d * d : d * d / 9;
+    }
     var score =
-        _dist(_bands(prep, sr, attack), origBands) +
+        math.sqrt(d2 / (rel.length - 2)) +
         0.5 * _dist(_body(prep, sr), origBody);
     if (kickTailSpread(prep, sr, beat) > 40) score += 1.5;
     if (score < bestScore) {
@@ -429,11 +420,20 @@ KickReplaceResult replaceKicks(
   log?.call(
     'kick ${best.name} ${bestSemis.toStringAsFixed(2)} st to pc '
     '${songPc ?? '-'} (tails read on $read of ${good.length}), '
-    'score ${bestScore.toStringAsFixed(2)}, starts '
+    'score ${bestScore.toStringAsFixed(2)} (attack punch '
+    '${origTok.toStringAsFixed(1)} dB, wanted +${raised.toStringAsFixed(1)}), '
+    'starts '
     '${(shift / ms).toStringAsFixed(2)} ms from the onsets, polarity '
     '${pol > 0 ? '+' : '-'} (corr ${polC.toStringAsFixed(2)}), window '
     '${(window / ms).toStringAsFixed(0)} ms',
   );
+  // A library kick whose low end does not line up with the original's
+  // either way round (correlation under 0.2) would flam against what
+  // stays of it: the original is kept (the kick shape fixes its attack).
+  if (polC < 0.2) {
+    log?.call('kick left: the library kick does not line up with it');
+    return KickReplaceResult.none;
+  }
   double lowEnergy(Float32List m, int from, int len) {
     var s = 0.0;
     for (var i = from; i < from + len && i < m.length; i++) {
@@ -469,6 +469,8 @@ KickReplaceResult replaceKicks(
       k2[i] = kick[i] + a * hi[i];
     }
   }
+  final bothMono = monoOf(both);
+  final kAll = lowEnergy(monoOf(k2), 0, window);
   final fade = (20 * ms).round();
   final kFrames = k2.length ~/ 2;
   final done = <int>[];
@@ -487,13 +489,30 @@ KickReplaceResult replaceKicks(
     if (hitE <= 0 || kE <= 0) continue;
     // The sum (what is left of the hit plus the new kick) at the hit's
     // level plus the boost.
-    final g =
-        pol *
+    // Matched on the low end; but over its attack window, all bands
+    // together, never more than the hit's own level plus the boost (a
+    // punchy kick put on a dull one, matched by its low end, would
+    // outgrow the mix by its mids).
+    var gl =
         math.max(0.2, boost - keep0 * math.max(0.0, al.corr)) *
         math.sqrt(hitE / kE);
+    final hitAll = lowEnergy(bothMono, o, window);
+    if (hitAll > 0 && kAll > 0) {
+      gl = math.min(gl, boost * math.sqrt(hitAll / kAll));
+    }
+    final g = pol * gl;
     final next = q + 1 < good.length ? good[q + 1] + shift : n;
     final end = math.min(next - (2 * ms).round(), o + kFrames);
     final ramp = math.max(1, (1.5 * ms).round());
+    // Past the window the new kick's tail stands in for the share of the
+    // original's it takes out, no louder (a library kick's tail can be
+    // far stronger than its head: matched on the head, it would boom).
+    var gt = g;
+    if (end - o > window) {
+      final oT = lowEnergy(lp, o + window, end - o - window);
+      final kT2 = lowEnergy(kLow, window, end - o - window);
+      if (kT2 > 0) gt = pol * math.min(gl, use * math.sqrt(oT / kT2));
+    }
     for (var i = math.max(0, o - ramp); i < end && i < n; i++) {
       final t = i - o;
       if (t < 0) {
@@ -522,7 +541,13 @@ KickReplaceResult replaceKicks(
       final keep = 1 - use * w * out;
       for (var ch = 0; ch < 2; ch++) {
         final j = 2 * i + ch;
-        drums[j] = drums[j] * keep + g * w * out * k2[2 * t + ch];
+        final gg = t < window
+            ? g
+            : t < window + fade
+            ? gt +
+                  (g - gt) * 0.5 * (1 + math.cos(math.pi * (t - window) / fade))
+            : gt;
+        drums[j] = drums[j] * keep + gg * w * out * k2[2 * t + ch];
         bass[j] *= keep;
       }
     }
@@ -682,4 +707,72 @@ List<int> scanHits(
     s0 = best + gap;
   }
   return out;
+}
+
+/// The low end (under 300 Hz, mono) that [allKickHits] reads: of the
+/// drums and bass stems added ([both], interleaved stereo at [sr]).
+Float32List kickLowMono(Float32List both, int sr) => _lowMono(both, sr, 300);
+
+/// Every hit of the kick found at [onsets] (from findKicks, at [bpm]) on
+/// [lp] ([kickLowMono]), also those the onset finder missed (an AI kick
+/// that swells instead of hitting rises too slowly for it): the onsets
+/// refined twice against their average low end, then that average
+/// matched along the whole song ([scanHits]). Empty when there is no kick
+/// to follow.
+List<int> allKickHits(Float32List lp, int sr, List<int> onsets, double bpm) {
+  final n = lp.length;
+  if (onsets.length < 8 || bpm <= 0) return const [];
+  final ms = sr / 1000;
+  final pre = (5 * ms).round();
+  final tLen = (35 * ms).round();
+  // 1. Refine the onsets (twice).
+  var hits = [...onsets];
+  for (var pass = 0; pass < 2; pass++) {
+    final t = Float32List(tLen);
+    var c = 0;
+    for (final o in hits) {
+      if (o - pre < 0 || o - pre + tLen > n) continue;
+      for (var i = 0; i < tLen; i++) {
+        t[i] += lp[o - pre + i];
+      }
+      c++;
+    }
+    if (c == 0) return const [];
+    hits = [
+      for (final o in hits) o + bestLag(lp, o - pre, t, (6 * ms).round()).lag,
+    ];
+  }
+  // Which hits are the kick: their low end matches the average.
+  final tmplLow = Float32List(tLen);
+  var tc = 0;
+  for (final o in hits) {
+    if (o - pre < 0 || o - pre + tLen > n) continue;
+    tc++;
+    for (var i = 0; i < tLen; i++) {
+      tmplLow[i] += lp[o - pre + i];
+    }
+  }
+  for (var i = 0; i < tLen; i++) {
+    tmplLow[i] /= math.max(1, tc);
+  }
+  // The average hit's low end matched along the whole song (normalised
+  // cross-correlation at an eighth of the rate), peaks of 0.6 or more at
+  // least 0.6 beats apart, each then placed to the sample.
+  return scanHits(lp, tmplLow, pre, sr, 60 / bpm);
+}
+
+/// The punch of an attack's octave bands (as `_bands` gives them, 40 Hz
+/// up): the 640 Hz and 1.3 kHz octaves over the 40 and 80 Hz ones (dB).
+double kickTok(List<double> bands) {
+  double p(int i) => math.pow(10, bands[i] / 10).toDouble();
+  return dbOf(p(4) + p(5)) - dbOf(p(0) + p(1));
+}
+
+/// [bands] (dB) over the power of their two lowest (40 and 80 Hz).
+List<double> _overLows(List<double> bands) {
+  final low = dbOf(
+    math.pow(10, bands[0] / 10).toDouble() +
+        math.pow(10, bands[1] / 10).toDouble(),
+  );
+  return [for (final b in bands) b - low];
 }

@@ -217,7 +217,16 @@ TonePlan planTone(
   final measured = frames == 0 ? List.filled(nb, 0.0) : toneShape(mixP);
   final corr = List.filled(nb, 0.0);
   final stemDb = List.generate(stems.length, (_) => List.filled(nb, 0.0));
-  if (pick.length >= 20) {
+  // A balance off its target in one band only is the mix's own character
+  // (a chiptune's 80 Hz, a pro master's heavy sub); an imbalance (an AI
+  // render's) is off in two bands or more, each by 1 dB past the
+  // tolerance. Only an imbalance is corrected.
+  var off = 0;
+  for (var b = 0; b < nb && pick.length >= 20; b++) {
+    final d = measured[b] - target.level[b];
+    if (d > target.above[b] + 1 || d < -target.below[b] - 1) off++;
+  }
+  if (pick.length >= 20 && off >= 2) {
     for (var b = 0; b < nb; b++) {
       final d = measured[b] - target.level[b];
       var c = 0.0;

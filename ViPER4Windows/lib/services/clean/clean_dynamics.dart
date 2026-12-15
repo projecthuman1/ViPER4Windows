@@ -123,11 +123,19 @@ KickStats findKicks(Float32List mono, int sr) {
     last = b;
   }
   // Tempo: the median gap between neighbouring kicks (0.25-0.6 s), and
-  // how many gaps are one or two of it.
-  final gaps = <double>[];
-  for (var i = 1; i < onsets.length; i++) {
-    final g = (onsets[i] - onsets[i - 1]) / sr;
-    if (g >= 0.25 && g <= 0.6) gaps.add(g);
+  // how many gaps are one or two of it. A slower kick (a hip-hop or
+  // ballad kick on every beat: too few gaps there) is read off its gaps
+  // of up to 1 s (60 BPM).
+  List<double> gapsUpTo(double most) => [
+    for (var i = 1; i < onsets.length; i++)
+      if ((onsets[i] - onsets[i - 1]) / sr >= 0.25 &&
+          (onsets[i] - onsets[i - 1]) / sr <= most)
+        (onsets[i] - onsets[i - 1]) / sr,
+  ];
+  var gaps = gapsUpTo(0.6);
+  if (gaps.length < 8 || gaps.length < (onsets.length - 1) ~/ 4) {
+    final slow = gapsUpTo(1.0);
+    if (slow.length >= 2 * gaps.length) gaps = slow;
   }
   var bpm = 0.0, reg = 0.0;
   if (gaps.length >= 8) {

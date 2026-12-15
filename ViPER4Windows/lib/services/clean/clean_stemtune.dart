@@ -271,6 +271,34 @@ StemTuning peakTuning(Float32List stereo, int sr) {
   return StemTuning(t, c, s);
 }
 
+/// Where a bass stem is split for its tuning (Hz): its sub under it is
+/// read note by note (Repetition Rebuild), its partials over it by their
+/// spectral peaks ([peakTuning] reads 150 Hz up). Each part is moved by
+/// its own reading only: an AI bass can hold a sub a fifth of a semitone
+/// off its own upper partials, and moving the whole stem by one reading
+/// puts the other part out of tune.
+const bassSplitHz = 150.0;
+
+/// [stereo]'s part under [bassSplitHz]: a Butterworth low-pass run
+/// forwards and backwards (zero phase, -6 dB at the split), so the stem
+/// less it is the rest with nothing of the sub left in it (a one-way
+/// filter's phase turn would leave the sub there), and the two add back
+/// up to the stem exactly.
+Float32List bassSub(Float32List stereo, int sr) {
+  Float32List reversed(Float32List x) {
+    final n = x.length ~/ 2;
+    final y = Float32List(x.length);
+    for (var i = 0; i < n; i++) {
+      y[2 * i] = x[2 * (n - 1 - i)];
+      y[2 * i + 1] = x[2 * (n - 1 - i) + 1];
+    }
+    return y;
+  }
+
+  final f = filterStereo(stereo, [Biquad.lowpass(bassSplitHz, sr)]);
+  return reversed(filterStereo(reversed(f), [Biquad.lowpass(bassSplitHz, sr)]));
+}
+
 /// The song's reference tuning: the strength-weighted circular mean of
 /// every stem's reliable windows (cents), or null when too few count.
 double? referenceTuning(List<StemTuning> stems) {
@@ -288,6 +316,84 @@ double? referenceTuning(List<StemTuning> stems) {
   return m.strength < 0.3 ? null : m.cents;
 }
 
+/// Per window of [stems] (on one window grid): where the stems other than
+/// [s] play (the strength-weighted circular mean of their reliable
+/// windows), the song's reference [ref] voting along at [refWeight] (it
+/// settles a window where the others disagree, and stands alone where
+/// none of them is heard). When the whole song bends (a pitch dive, every
+/// part with it) the window follows the bend: a part is never pulled off
+/// the parts it plays with towards the song's average. [s] -1: every stem
+/// votes (over the longest of their grids). A stem whose whole song sits
+/// past [StemTuneRef.maxCents] off [ref] does not vote: it is not moved
+/// itself (sharp or flat cannot be told), so it is no yardstick either.
+List<double> localReference(
+  List<StemTuning> stems,
+  int s,
+  double ref, {
+  double refWeight = 0.3,
+}) {
+  final n = s >= 0
+      ? stems[s].cents.length
+      : stems.fold(0, (m, t) => math.max(m, t.cents.length));
+  final votes = [
+    for (final t in stems)
+      () {
+        final c = <double>[], w = <double>[];
+        for (var i = 0; i < t.cents.length; i++) {
+          if (t.strength[i] <= 0) continue;
+          c.add(_wrap(t.cents[i] - ref));
+          w.add(t.strength[i]);
+        }
+        return c.length < 2 ||
+            circularMean(c, w).cents.abs() <= StemTuneRef.maxCents;
+      }(),
+  ];
+  return [
+    for (var i = 0; i < n; i++)
+      () {
+        final c = <double>[ref], w = <double>[refWeight];
+        for (var o = 0; o < stems.length; o++) {
+          if (!votes[o]) continue;
+          if (o == s || i >= stems[o].cents.length) continue;
+          if (stems[o].strength[i] <= 0) continue;
+          c.add(stems[o].cents[i]);
+          w.add(stems[o].strength[i]);
+        }
+        return ref + _wrap(circularMean(c, w).cents - ref);
+      }(),
+  ];
+}
+
+/// Of a stem's correction [corr] (per window of [before], its tuning
+/// before), the windows that brought it closer to the other stems: a
+/// window whose reading [after] the shift sits further off [localAfter]
+/// (the others' tuning there, after their own corrections) than it sat
+/// off [localBefore] by more than [slack] cents is given back (its
+/// correction set to 0). Returns the corrected correction and how many
+/// windows were given back.
+({List<double> corr, int undone}) keepConsistent(
+  List<double> corr,
+  StemTuning before,
+  StemTuning after,
+  List<double> localBefore,
+  List<double> localAfter, {
+  double slack = 2,
+}) {
+  final out = [...corr];
+  var undone = 0;
+  for (var i = 0; i < corr.length; i++) {
+    if (corr[i] == 0 || i >= after.cents.length) continue;
+    if (before.strength[i] <= 0 || after.strength[i] <= 0) continue;
+    final b = _wrap(before.cents[i] - localBefore[i]).abs();
+    final a = _wrap(after.cents[i] - localAfter[i]).abs();
+    if (a > b + slack) {
+      out[i] = 0;
+      undone++;
+    }
+  }
+  return (corr: out, undone: undone);
+}
+
 /// The correction (cents) per window of [st] against [ref]:
 /// 1. the stem's own offset from the reference (the circular mean of its
 ///    reliable windows); a stem whose offset is near half a semitone
@@ -299,25 +405,32 @@ double? referenceTuning(List<StemTuning> stems) {
 /// 4. corrected by the whole deviation where it is at least [minCents]
 ///    on two reliable windows in a row, at most 45 cents; a short gap
 ///    (up to three windows) between corrected windows is bridged.
+///
+/// With [local] (per window: where the other stems play there, see
+/// [localReference]) each window is measured against that instead of
+/// [ref]: a part is brought to the parts it plays with.
 List<double> stemCorrection(
   StemTuning st,
   double ref, {
   double minCents = StemTuneRef.minCents,
+  List<double>? local,
 }) {
   final n = st.cents.length;
   final out = List.filled(n, 0.0);
+  double refAt(int i) => local != null && i < local.length ? local[i] : ref;
   final rel = [
     for (var i = 0; i < n; i++)
       if (st.strength[i] > 0) i,
   ];
   if (rel.length < 2) return out;
   final g = circularMean(
-    [for (final i in rel) _wrap(st.cents[i] - ref)],
+    [for (final i in rel) _wrap(st.cents[i] - refAt(i))],
     [for (final i in rel) st.strength[i]],
   );
   if (g.strength < 0.5 || g.cents.abs() > StemTuneRef.maxCents) return out;
   final d = [
-    for (final i in rel) g.cents + _wrap(_wrap(st.cents[i] - ref) - g.cents),
+    for (final i in rel)
+      g.cents + _wrap(_wrap(st.cents[i] - refAt(i)) - g.cents),
   ];
   final m = rel.length;
   final sm = [
@@ -431,4 +544,24 @@ List<({double start, double end, double cents})> correctedSpans(
 String clockOf(double sec) {
   final s = sec.round();
   return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+}
+
+/// Of the stems' corrections [corr] (per stem, per window of one grid),
+/// in each window only the largest stays: the part furthest off the
+/// others is the one that moves (two parts each measured against the
+/// other would otherwise both move, and cross).
+List<List<double>> oneMovesPerWindow(List<List<double>> corr) {
+  final out = [for (final c in corr) List<double>.from(c)];
+  final n = corr.fold(0, (m, c) => math.max(m, c.length));
+  for (var i = 0; i < n; i++) {
+    var best = -1;
+    for (var s = 0; s < corr.length; s++) {
+      if (i >= corr[s].length || corr[s][i] == 0) continue;
+      if (best < 0 || corr[s][i].abs() > corr[best][i].abs()) best = s;
+    }
+    for (var s = 0; s < corr.length; s++) {
+      if (s != best && i < out[s].length) out[s][i] = 0;
+    }
+  }
+  return out;
 }

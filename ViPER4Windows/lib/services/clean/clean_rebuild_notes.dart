@@ -13,7 +13,8 @@
 // 3. Which move ([planBassShifts]): the bass as a whole decides. An AI
 //    bass often sits off the rest of the song (Dream Club nightmares: its
 //    notes 18 cents sharp of the synths' A440 for most of the song); then
-//    every note off the grid moves onto it. A bass in tune keeps its
+//    every note off the grid moves onto it. A bass in tune (its median:
+//    notes scattered around the grid are its playing) keeps its
 //    slides and bends.
 // 4. Moved: each moved note resampled at its shift, anchored at its
 //    start (its attack stays to the sample), cross-faded back into the
@@ -174,25 +175,32 @@ List<RbNote> bassNotes(Float32List mono, int sr) {
 
 /// Which of [notes] to move onto the grid A440 + [ref] cents (sets their
 /// [RbNote.shift]). The bass as a whole decides: when its notes' median
-/// deviation is under [minCents] and their typical distance under
-/// [minSpread], it is in tune and nothing moves (its slides and bends are
-/// the player's). Otherwise every note 100 ms or longer that is off by
-/// [minCents] or more moves onto the grid. Returns the bass's median
-/// deviation (cents) and how many notes move.
+/// deviation is under [minCents] it is in tune and nothing moves (notes
+/// scattered around a grid it sits on are the player's slides, bends and
+/// vibrato: a chiptune or a pro bass reads that way; an AI bass's fault
+/// is its whole sub sitting off). Otherwise every note 100 ms or longer
+/// that is off by [minCents] or more moves onto the grid. Returns the
+/// bass's median deviation (cents) and how many notes move.
+///
+/// [targetAt] (seconds to cents, optional): the grid at a note's middle
+/// in place of [ref] (where the other parts play there: a section the
+/// whole song bends in takes the bass along, not off it).
 ({double median, int moved}) planBassShifts(
   List<RbNote> notes, {
   double ref = 0,
   double minCents = 8,
-  double minSpread = 12,
+  double Function(double sec)? targetAt,
 }) {
   for (final n in notes) {
     n.shift = 0;
   }
   if (notes.length < 16) return (median: 0, moved: 0);
-  final dev = [for (final n in notes) wrapCents(n.cents - ref)];
+  final dev = [
+    for (final n in notes)
+      wrapCents(n.cents - (targetAt?.call((n.start + n.end) / 2) ?? ref)),
+  ];
   final med = percentile(dev, 0.5);
-  final spread = percentile([for (final d in dev) d.abs()], 0.5);
-  if (med.abs() < minCents && spread < minSpread) {
+  if (med.abs() < minCents) {
     return (median: med, moved: 0);
   }
   var moved = 0;

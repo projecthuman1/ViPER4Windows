@@ -216,6 +216,7 @@ class StudioReport {
   int stemTuned = 0; // stems re-tuned
   double subHarm = 0; // sub harmonics added (dB at 70-200 Hz)
   double otherGrain = 0; // synths' valleys deepened (dB)
+  double kickTok = 0, kickBoom = 0, kickRing = 0; // kick shape (dB)
   List<double> tone = const []; // tonal correction per band (dB)
 
   Map<String, double> toLog() => {
@@ -239,6 +240,9 @@ class StudioReport {
     'sTune': stemTuned.toDouble(),
     'subH': subHarm,
     'grain': otherGrain,
+    'kTok': kickTok,
+    'kBoom': kickBoom,
+    'kRing': kickRing,
     for (var i = 0; i < tone.length; i++) 't$i': tone[i],
   };
 }

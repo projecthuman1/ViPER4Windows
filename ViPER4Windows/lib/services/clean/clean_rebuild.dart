@@ -38,6 +38,7 @@ import 'clean_rebuild_consensus.dart';
 import 'clean_rebuild_drums.dart';
 import 'clean_rebuild_events.dart';
 import 'clean_rebuild_notes.dart';
+import 'clean_stemtune.dart' show bassSub;
 
 /// What Rebuild did.
 class RebuildReport {
@@ -86,6 +87,9 @@ rebuildStems(
   double amount, {
   Future<void> Function()? checkpoint,
   void Function(String line)? log,
+  double? refCents,
+  double Function(double sec)? bassTarget,
+  bool wholeBass = false,
 }) async {
   final rep = RebuildReport();
   final clock = Stopwatch()..start();
@@ -108,17 +112,33 @@ rebuildStems(
   );
   await checkpoint?.call();
 
-  // ---- bass notes onto the grid (the synths' tuning when it is clear).
-  final ref = tOther.strength >= 0.3 ? tOther.cents : 0.0;
+  // ---- the bass's sub notes onto the grid: where the other parts play
+  // ([bassTarget]), else the song's tuning ([refCents]), else the synths'
+  // when it is clear. Only the sub moves (under [bassSplitHz]: what the
+  // notes are read on); the partials over it are the stem tuning's,
+  // unless they are as far off as the stem tuning leaves alone
+  // ([wholeBass]: the whole bass moves, its notes as the sub reads them).
+  final ref = refCents ?? (tOther.strength >= 0.3 ? tOther.cents : 0.0);
   var b = bass;
   {
-    final notes = bassNotes(monoOf(bass), sr);
+    // Read on the sub itself (the upper partials, in tune or not, would
+    // pull the reading of the fundamental).
+    final sub = bassSub(bass, sr);
+    final notes = bassNotes(monoOf(sub), sr);
     rep.notes = notes.length;
-    final plan = planBassShifts(notes, ref: ref);
+    final plan = planBassShifts(notes, ref: ref, targetAt: bassTarget);
     rep
       ..bassCents = plan.median
       ..moved = plan.moved;
-    if (plan.moved > 0) b = shiftNotes(bass, sr, notes, amount: a);
+    if (plan.moved > 0 && wholeBass) {
+      b = shiftNotes(bass, sr, notes, amount: a);
+    } else if (plan.moved > 0) {
+      final moved = shiftNotes(sub, sr, notes, amount: a);
+      b = Float32List(bass.length);
+      for (var i = 0; i < b.length; i++) {
+        b[i] = bass[i] - sub[i] + moved[i];
+      }
+    }
     log?.call(
       'rebuild bass notes: ${rep.notes}, median ${rep.bassCents.toStringAsFixed(1)} '
       'cents off the grid (ref ${ref.toStringAsFixed(1)}), moved ${rep.moved}',
@@ -148,7 +168,9 @@ rebuildStems(
       mix[i] = drums[i] + bass[i] + other[i];
     }
     final kicks = findKicks(monoOf(drums), sr);
-    final hint = kicks.regularity >= 0.5 && kicks.bpm > 0 ? kicks.bpm : null;
+    // (A kick under 100 BPM, one on every beat of a slow song, is no
+    // hint: the bars are read at the beat tracker's own tempo there.)
+    final hint = kicks.regularity >= 0.5 && kicks.bpm >= 100 ? kicks.bpm : null;
     final an = analyze(monoOf(mix), sr, bpmHint: hint);
     final starts = <int>[
       for (var i = an.downbeat; i < an.beats.length; i += 4)
