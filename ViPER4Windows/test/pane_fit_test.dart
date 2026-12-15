@@ -29,7 +29,7 @@ Widget _app() => FluentApp(
         _nav(FluentIcons.microphone, 'Voice'),
         _nav(FluentIcons.speech, 'Text to speech'),
         _nav(FluentIcons.dialpad, 'Soundboard'),
-        _nav(FluentIcons.music_in_collection_fill, 'Remaster File'),
+        _nav(FluentIcons.music_in_collection_fill, 'Remaster & Cleanify'),
         _nav(FluentIcons.lightning_bolt, 'Zaagify'),
         _nav(FluentIcons.speakers, 'Devices'),
         _nav(FluentIcons.documentation, 'Presets'),
@@ -64,7 +64,7 @@ void main() {
     );
     expect(
       t.getRect(find.text('Soundboard')).top,
-      lessThan(t.getRect(find.text('Remaster File')).top),
+      lessThan(t.getRect(find.text('Remaster & Cleanify')).top),
     );
   });
 }

@@ -12,7 +12,7 @@ import 'package:viper4windows/pages/driver_page.dart';
 import 'package:viper4windows/pages/dynamics_page.dart';
 import 'package:viper4windows/pages/equalizer_page.dart';
 import 'package:viper4windows/pages/mixer_page.dart';
-import 'package:viper4windows/pages/remaster_page.dart';
+import 'package:viper4windows/pages/remaster_hub_page.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/pages/output_page.dart';
 import 'package:viper4windows/pages/preset_page.dart';
@@ -780,8 +780,8 @@ class _ShellState extends State<_Shell> with WindowListener {
               _nav(FluentIcons.dialpad, 'Soundboard', const SoundboardPage()),
               _nav(
                 FluentIcons.music_in_collection_fill,
-                'Remaster File',
-                const RemasterPage(),
+                'Remaster & Cleanify',
+                const RemasterHubPage(),
               ),
               _nav(FluentIcons.lightning_bolt, 'Zaagify', const ZaagPage()),
               _nav(FluentIcons.speakers, l.navDevices, const DevicesPage()),

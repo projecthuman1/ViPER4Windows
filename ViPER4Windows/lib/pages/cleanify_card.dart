@@ -6,12 +6,13 @@ import 'package:viper4windows/services/clean/clean_service.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
-/// Cleanify on the Zaagify page: repairs a song (AI-made ones above all)
+/// Cleanify's card (shown on CleanifyPage): repairs a song (AI-made ones
+/// above all)
 /// into "Song (Cleanify).mp3" next to it. One strength, a tuning switch and
 /// the kick punch; progress, cancel, and an A/B preview of the result
 /// against the original. The work happens in CleanifyService.
 class CleanifyCard extends StatefulWidget {
-  /// The song Zaagify has (offered as "Cleanify this song").
+  /// The song Zaagify has (offered as "Cleanify Zaagify's song").
   final String? currentSong;
 
   /// Tests pass their own service and player.
@@ -206,7 +207,7 @@ class _CleanifyCardState extends State<CleanifyCard> {
                   message: _name(song),
                   child: Button(
                     onPressed: busy ? null : () => _c.cleanify(song),
-                    child: const Text('Cleanify this song'),
+                    child: const Text("Cleanify Zaagify's song"),
                   ),
                 ),
             ],

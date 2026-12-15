@@ -491,7 +491,7 @@ void main() {
         await t.pump();
         expect(t.takeException(), isNull);
         expect(find.text('Cleanify a song…'), findsOneWidget);
-        expect(find.text('Cleanify this song'), findsOneWidget);
+        expect(find.text("Cleanify Zaagify's song"), findsOneWidget);
         expect(find.textContaining('Saved A very long'), findsOneWidget);
         expect(find.text('Preview'), findsOneWidget);
         // Strength: picked and saved (to the temp file only).
