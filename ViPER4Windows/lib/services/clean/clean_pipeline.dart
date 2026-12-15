@@ -5,12 +5,15 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'clean_analysis.dart';
+import 'clean_degrain.dart';
 import 'clean_kick.dart';
 import 'clean_studio.dart';
 import 'clean_dsp.dart';
 import 'clean_dynamics.dart';
 import 'clean_pitch.dart';
 import 'clean_spectral.dart';
+import 'clean_stemtune.dart';
+import 'clean_tone.dart';
 import 'clean_vocal.dart';
 import '../zaag/zaag_analysis.dart' show analyze;
 
@@ -192,6 +195,56 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     'is kept)',
   );
 
+  // ---- per-stem tuning: a part off the others is brought back to them
+  if (o.fixTuning) {
+    await step('Tuning the stems', 0.715);
+    final tunings = [
+      vocalTuning(heldNotes(trackPitch(vocals, sr)), seconds),
+      peakTuning(bass, sr),
+      peakTuning(other, sr),
+    ];
+    final ref = referenceTuning(tunings);
+    if (ref != null) {
+      const names = ['Vocals', 'Bass', 'Synths'];
+      for (var s = 0; s < 3; s++) {
+        final corr = stemCorrection(
+          tunings[s],
+          ref,
+          minCents: s == 0 ? StemTuneRef.vocalMinCents : StemTuneRef.minCents,
+        );
+        final spans = correctedSpans(tunings[s], corr);
+        if (spans.isEmpty) continue;
+        await checkpoint?.call();
+        final shifted = applyStemTuning(
+          [vocals, bass, other][s],
+          sr,
+          tunings[s],
+          corr,
+        );
+        switch (s) {
+          case 0:
+            vocals = shifted;
+          case 1:
+            bass = shifted;
+          default:
+            other = shifted;
+        }
+        s2.stemTuned++;
+        final where = spans
+            .map(
+              (p) =>
+                  '${clockOf(p.start)}-${clockOf(p.end)} '
+                  '${p.cents >= 0 ? '+' : ''}${p.cents.round()}',
+            )
+            .join(', ');
+        r.notes.add('${names[s]}: back in tune with the song ($where cents)');
+        log?.call(
+          'stem tune ${names[s]} ref ${ref.toStringAsFixed(1)}: $where',
+        );
+      }
+    }
+  }
+
   // ---- drums and bass: kicks first
   await step('Repairing the drums', 0.72);
   final db = Float32List(len);
@@ -256,9 +309,107 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   final track = vocalTrack(vocals, sr, stftHop);
   r.vocalShare = track.share(0, track.frames);
   vocals = repairVocals(vocals, sr, o, track, s2, r);
+  final grain = switch (o.strength) {
+    CleanStrength.gentle => 0.45,
+    CleanStrength.auto => 0.75,
+    CleanStrength.strong => 1.0,
+  };
+  vocals = degrain(
+    vocals,
+    sr,
+    amount: grain * 0.4 * grainNeed(peakToValley(vocals, sr), clean: 16.5),
+    vocal: track,
+  );
   await step('Repairing the synths', 0.83);
   final carve = CarveBands.of(vocals, sr);
   other = repairOther(other, sr, o, track, carve, s2, r);
+  final pvIn = peakToValley(other, sr);
+  other = degrain(other, sr, amount: grain * grainNeed(pvIn));
+  s2.otherGrain = peakToValley(other, sr) - pvIn;
+  if (s2.otherGrain >= 0.3) {
+    r.notes.add(
+      'Synths: AI grain between the notes cleaned '
+      '(valleys ${s2.otherGrain.toStringAsFixed(1)} dB deeper)',
+    );
+  }
+
+  // ---- tonal balance against the genre's target
+  await step('Balancing the tone', 0.85);
+  final dance =
+      kicks.onsets.length >= 32 &&
+      kicks.regularity >= 0.5 &&
+      kicks.bpm >= 110 &&
+      kicks.bpm <= 210;
+  final toneAmount = switch (o.strength) {
+    CleanStrength.gentle => 0.6,
+    CleanStrength.auto => 1.0,
+    CleanStrength.strong => 1.2,
+  };
+  // Dance with a sub that is all fundamental: its harmonics fill the
+  // 70-200 Hz punch first (an EQ cannot lift what is not there).
+  if (dance) {
+    final pre = planTone([drums, bass, other, vocals], sr, dance: true);
+    final t = pre.target;
+    // (Only when the 80 Hz band itself is short: the harmonics land there.)
+    var short = 0.0;
+    for (var b = 1; b <= 2; b++) {
+      short += math.max(0.0, t.level[b] - pre.measured[b]) / 2;
+    }
+    if (pre.measured[1] >= t.level[1]) short = 0;
+    final want = math.min(short * 0.8 * toneAmount, 7.0);
+    if (want >= 0.5) {
+      final h = subHarmonics(bass, sr);
+      final g = harmonicsGain([drums, bass, other, vocals], h, sr, pre, want);
+      if (g > 0) {
+        for (var i = 0; i < len; i++) {
+          bass[i] += g * h[i];
+        }
+        s2.subHarm = want;
+        r.notes.add(
+          'Bass: its harmonics brought out (punch at 70-200 Hz, '
+          '+${want.toStringAsFixed(1)} dB)',
+        );
+      }
+    }
+  }
+  final tone = planTone(
+    [drums, bass, other, vocals],
+    sr,
+    dance: dance,
+    amount: toneAmount,
+    vocalOk: s2.vocalHarsh <= StudioRef.vocalHarsh + 1,
+  );
+  s2.tone = tone.correction;
+  log?.call(
+    'tone ${tone.target.name}: measured '
+    '${tone.measured.map((v) => v.toStringAsFixed(1)).join(' ')}; '
+    'correction ${tone.correction.map((v) => v.toStringAsFixed(1)).join(' ')}',
+  );
+  if (tone.any) {
+    drums = applyTone(drums, sr, tone, 0);
+    bass = applyTone(bass, sr, tone, 1);
+    other = applyTone(other, sr, tone, 2);
+    vocals = applyTone(vocals, sr, tone, 3);
+    final parts = <String>[];
+    void say(String what, int a, int b) {
+      var c = 0.0;
+      for (var i = a; i <= b; i++) {
+        if (tone.correction[i].abs() > c.abs()) c = tone.correction[i];
+      }
+      if (c.abs() >= 0.5) {
+        parts.add('$what ${c > 0 ? '+' : ''}${c.toStringAsFixed(1)} dB');
+      }
+    }
+
+    say('sub', 0, 0);
+    say('punch (70-200 Hz)', 1, 2);
+    say('low mids (250-900 Hz)', 3, 4);
+    say('mids', 5, 6);
+    say('presence and air', 7, 8);
+    if (parts.isNotEmpty) {
+      r.notes.add('Tone (${tone.target.name} balance): ${parts.join(', ')}');
+    }
+  }
 
   // ---- remix
   await step('Remixing', 0.87);
@@ -293,12 +444,14 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   final mr = master(
     out,
     sr,
-    targetLufs: o.targetLufs,
+    targetLufs: o.studioTargetLufs,
     ceilingDb: cleanCeilingDb - 0.5,
-    maxLimitDb: o.maxLimitDb,
+    maxLimitDb: math.min(o.maxLimitDb, 2.0),
     raiseLimitScale: kicks.onsets.length >= 20 && !replaced
         ? 0.25 + 0.75 * kicks.crestWeakness
         : 1,
+    lookMs: 5,
+    releaseMs: 150,
   );
   r.lufsIn = mr.lufsIn;
   r.gainDb = mr.gainDb;

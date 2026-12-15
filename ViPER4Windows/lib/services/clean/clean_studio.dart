@@ -23,6 +23,12 @@
 // Other: harshness, HF artifacts, hiss, a little width over 300 Hz when it
 // is narrow (the mono sum stays as it was), and room for the voice: its
 // mid ducked in 1-4 kHz bands only where the vocal sings and is masked.
+// Before the repairs, a stem that sits off the others in tuning (a sharp
+// synth part, a flat bass) is moved back to them (clean_stemtune.dart);
+// after them, the AI grain between the partials of the synths (and a
+// little of the vocal's) is cleaned (clean_degrain.dart), and the stems
+// are balanced against the genre's tonal target, dance music getting its
+// 70-200 Hz punch from the sub's harmonics (clean_tone.dart).
 // Remix: the vocal raised a little when the backing masks it; the
 // separation's residual (mix minus stems) added back so nothing is lost;
 // glue compression; the master stage (clean_dynamics.dart).
@@ -207,6 +213,10 @@ class StudioReport {
   double kickReplaced = 0; // share of kicks
   String kickName = '';
   double kickSemis = 0, kickLagMs = 0;
+  int stemTuned = 0; // stems re-tuned
+  double subHarm = 0; // sub harmonics added (dB at 70-200 Hz)
+  double otherGrain = 0; // synths' valleys deepened (dB)
+  List<double> tone = const []; // tonal correction per band (dB)
 
   Map<String, double> toLog() => {
     'vH': vocalHarsh,
@@ -226,6 +236,10 @@ class StudioReport {
     'glue': glueDb,
     'clar': clarity,
     'kick': kickReplaced,
+    'sTune': stemTuned.toDouble(),
+    'subH': subHarm,
+    'grain': otherGrain,
+    for (var i = 0; i < tone.length; i++) 't$i': tone[i],
   };
 }
 

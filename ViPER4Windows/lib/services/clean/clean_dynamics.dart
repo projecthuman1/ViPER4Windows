@@ -286,6 +286,8 @@ MasterResult master(
   double ceilingDb = -1.3,
   double maxLimitDb = 2.5,
   double raiseLimitScale = 1,
+  double lookMs = 2,
+  double releaseMs = 120,
 }) {
   final lufs = integratedLufs(x, sr);
   var gainDb = lufs < targetLufs ? targetLufs - lufs : 0.0;
@@ -318,6 +320,8 @@ MasterResult master(
     gain: fromDb(gainDb),
     ceilingDb: ceilingDb,
     peaks: tp,
+    lookMs: lookMs,
+    releaseMs: releaseMs,
   );
   return MasterResult(lufs, gainDb, red);
 }

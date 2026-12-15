@@ -58,6 +58,17 @@ class CleanOptions {
     CleanStrength.strong => -9.5,
   };
 
+  /// Studio's loudness: lower than the fast mode's. Measured on AI
+  /// masters, the limiter's own distortion (its gain riding faster than
+  /// 50 ms) is about 10 dB lower at -11 LUFS than at -9.5 (-47 against
+  /// -37 dB on a hard-dance song): much of the crunch a loud AI song has
+  /// is that last push.
+  double get studioTargetLufs => switch (strength) {
+    CleanStrength.gentle => -12.5,
+    CleanStrength.auto => -11.5,
+    CleanStrength.strong => -11.0,
+  };
+
   /// The most the limiter may take off the loud end's peaks.
   double get maxLimitDb => switch (strength) {
     CleanStrength.gentle => 1.0,
