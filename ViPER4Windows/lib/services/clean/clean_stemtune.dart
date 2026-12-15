@@ -37,7 +37,7 @@ class StemTuneRef {
   static const vocalMinCents = 15.0;
 
   /// A stem offset over this is ambiguous (near half a semitone).
-  static const maxCents = 30.0;
+  static const maxCents = 25.0;
 
   /// Least strength for a window to count (vocal: its mean's length;
   /// others: [estimateTuning]'s).

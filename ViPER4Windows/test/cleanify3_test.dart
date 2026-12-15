@@ -160,13 +160,13 @@ void main() {
     });
 
     test('a whole stem off by a steady amount is moved by that amount', () {
-      final off = _tone(_melody(-28), 30);
+      final off = _tone(_melody(-22), 30);
       final st = peakTuning(off, _sr);
       final c = stemCorrection(st, 0);
       final on = c.where((v) => v != 0).toList();
       expect(on.length, greaterThan(c.length ~/ 2));
       for (final v in on) {
-        expect(v, closeTo(28, 4));
+        expect(v, closeTo(22, 4));
       }
     });
   });
