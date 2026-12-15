@@ -18,8 +18,10 @@ import '../zaag/zaag_service.dart'
         friendlyError,
         redactPaths,
         replaceWithPart;
+import 'clean_model.dart';
 import 'clean_render.dart';
 
+export 'clean_model.dart';
 export 'clean_render.dart';
 
 const _log = AppLogger('Cleanify');
@@ -28,11 +30,19 @@ class CleanifyService extends ChangeNotifier {
   CleanifyService._();
   static final CleanifyService instance = CleanifyService._();
 
-  /// A fresh service for tests (never the shared one).
+  /// A fresh service for tests (never the shared one): its model folder
+  /// is a temp one that does not exist until a test makes it (never the
+  /// real local data folder).
   @visibleForTesting
-  CleanifyService.forTest();
+  CleanifyService.forTest() {
+    modelStore = StemModelStore(
+      dir:
+          '${Directory.systemTemp.path}\\v4w-test-models-'
+          '${DateTime.now().microsecondsSinceEpoch}',
+    );
+  }
 
-  CleanOptions options = const CleanOptions();
+  CleanOptions options = const CleanOptions(studio: true);
 
   bool busy = false;
   String step = '';
@@ -43,6 +53,71 @@ class CleanifyService extends ChangeNotifier {
   /// The ffmpeg that decodes and encodes (tests point it at the installed
   /// one).
   String ffmpegPath = bundledFfmpeg;
+
+  static String get _appDir => File(Platform.resolvedExecutable).parent.path;
+
+  /// Studio mode's helper (next to the app) and the kick library (the
+  /// app's built-in kicks); tests point them elsewhere.
+  String stemsExe = '$_appDir\\v4w-stems.exe';
+  String kicksDir = '$_appDir\\kicks';
+
+  /// Where the stem model is kept (tests use a temp folder).
+  StemModelStore modelStore = StemModelStore();
+
+  /// Threads for the model (null: all physical cores).
+  int? stemThreads;
+
+  /// Studio mode can run: the model is downloaded and the helper there.
+  bool get studioReady => modelStore.present && File(stemsExe).existsSync();
+
+  // The model's download.
+  bool downloading = false;
+  double downloadProgress = 0;
+  String? downloadError;
+
+  /// Downloads the stem model ([url]: tests serve their own); true when
+  /// it is in place.
+  Future<bool> downloadModel({String? url}) async {
+    if (downloading || busy) return false;
+    downloading = true;
+    downloadProgress = 0;
+    downloadError = null;
+    notifyListeners();
+    var last = 0.0;
+    try {
+      await modelStore.download(
+        url: url,
+        progress: (p) {
+          downloadProgress = p;
+          if (p - last >= 0.005 || p >= 1) {
+            last = p;
+            notifyListeners();
+          }
+        },
+      );
+      _log.info('stem model downloaded and verified');
+      return true;
+    } on StemDownloadCancelled {
+      _log.info('stem model download cancelled');
+      return false;
+    } catch (e) {
+      downloadError = '$e';
+      _log.error('stem model download failed: ${redactPaths('$e')}');
+      return false;
+    } finally {
+      downloading = false;
+      notifyListeners();
+    }
+  }
+
+  void cancelDownload() => modelStore.cancel();
+
+  /// Deletes the downloaded model (Studio mode falls back to the fast one).
+  void removeModel() {
+    modelStore.remove();
+    _log.info('stem model removed');
+    notifyListeners();
+  }
 
   /// Where the options are kept: next to Zaagify's settings (so tests that
   /// point those at a temp folder never touch the real ones), unless set.
@@ -218,8 +293,12 @@ class CleanifyService extends ChangeNotifier {
         notifyListeners();
       }
     });
-    final opts = options;
+    // Studio only with its model there (else the fast mode).
+    final opts = options.copyWith(studio: options.studio && studioReady);
     final ffmpeg = ffmpegPath;
+    final studio = opts.studio
+        ? StudioFiles(stemsExe, modelStore.path, kicksDir, threads: stemThreads)
+        : null;
     final out = outputFor(song, tag: opts.tag);
     try {
       await beforeJob?.call();
@@ -242,6 +321,8 @@ class CleanifyService extends ChangeNotifier {
           if (_cancelled) c.send('cancel');
         },
         onPid: _onJobPid,
+        studio: studio,
+        onLog: (l) => _log.info('cleanify: $l'),
       );
       if (_cancelled) throw const CleanCancelled();
       replaceWithPart(out);

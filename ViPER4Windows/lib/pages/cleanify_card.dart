@@ -89,8 +89,142 @@ class _CleanifyCardState extends State<CleanifyCard> {
       allowedExtensions: _songExtensions,
     );
     final path = files.isNotEmpty ? files.first.path : null;
-    if (path != null) await _c.cleanify(path);
+    if (path != null) await _run(path);
   }
+
+  /// Cleanifies [song]; Studio mode without its model asks first whether
+  /// to download it (declined: the fast mode, and Studio is turned off).
+  Future<void> _run(String song) async {
+    if (_c.options.studio && !_c.studioReady) {
+      final ok = await _askDownload();
+      if (!mounted) return;
+      if (ok != true) {
+        _c.setOptions(_c.options.copyWith(studio: false));
+      } else if (!await _c.downloadModel()) {
+        return; // failed or cancelled: the card says so
+      }
+    }
+    if (mounted) await _c.cleanify(song);
+  }
+
+  /// The download question: what, how big, from where, where it goes.
+  Future<bool?> _askDownload() => showDialog<bool>(
+    context: context,
+    builder: (ctx) => ContentDialog(
+      title: const Text('Download the Studio stem model?'),
+      content: Text(
+        'Studio mode splits the song into vocals, drums, bass and the rest '
+        'with an AI stem model (Demucs htdemucs by Meta, converted to ONNX) '
+        'and repairs each part on its own.\n\n'
+        'The model is downloaded once: ${_c.modelStore.sizeMb} MB from Hugging '
+        'Face (huggingface.co/StemSplitio/htdemucs-onnx), checked, and saved '
+        'in ${_c.modelStore.dir}. After that it works offline. A song takes '
+        'about a minute and up to 5 GB of memory while the model runs.\n\n'
+        'Not now: Cleanify uses its fast mode (no model).',
+      ),
+      actions: [
+        Button(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Not now'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text('Download (${_c.modelStore.sizeMb} MB)'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _confirmRemoveModel() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: const Text('Remove the stem model?'),
+        content: Text(
+          'The Studio stem model (${_c.modelStore.sizeMb} MB) is deleted from '
+          '${_c.modelStore.dir}. Cleanify uses its fast mode until it is '
+          'downloaded again.',
+        ),
+        actions: [
+          Button(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) _c.removeModel();
+  }
+
+  Widget _studioRow(bool busy) {
+    final o = _c.options;
+    final ready = _c.studioReady;
+    final dl = _c.downloading;
+    return Wrap(
+      spacing: 12,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Tooltip(
+          message:
+              'Splits the song into vocals, drums, bass and synths with an AI '
+              'model and repairs each on its own (about a minute a song). Off: '
+              'the fast mode, on the whole mix',
+          child: ToggleSwitch(
+            checked: o.studio,
+            onChanged: busy || dl
+                ? null
+                : (v) => _c.setOptions(o.copyWith(studio: v)),
+            content: const Text(
+              'Studio mode (AI stems)',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+        ),
+        if (!dl)
+          Text(
+            ready
+                ? 'Stem model ready (${_c.modelStore.sizeMb} MB, offline)'
+                : 'Stem model not downloaded',
+            style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+        if (!dl && ready)
+          HyperlinkButton(
+            onPressed: busy ? null : _confirmRemoveModel,
+            child: const Text('Remove model', style: TextStyle(fontSize: 11)),
+          ),
+        if (!dl && !ready && o.studio)
+          HyperlinkButton(
+            onPressed: busy
+                ? null
+                : () async {
+                    if (await _askDownload() == true) await _c.downloadModel();
+                  },
+            child: Text(
+              'Download (${_c.modelStore.sizeMb} MB)',
+              style: const TextStyle(fontSize: 11),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _downloadRow() => Row(
+    children: [
+      Expanded(child: ProgressBar(value: _c.downloadProgress * 100)),
+      const SizedBox(width: 10),
+      Text(
+        'Downloading the stem model ${(_c.downloadProgress * 100).floor()}%',
+        style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      ),
+      const SizedBox(width: 10),
+      Button(onPressed: _c.cancelDownload, child: const Text('Cancel')),
+    ],
+  );
 
   Future<void> _preview(CleanResult r) async {
     if (_previewOf != r.output) {
@@ -135,9 +269,25 @@ class _CleanifyCardState extends State<CleanifyCard> {
             'and attacks, folds a wide sub to mono and masters it to -1 dBTP. '
             'It measures the song first and only fixes what it finds, and '
             'backs off wherever the vocal is, so a good mix is barely '
-            'touched. Saved as "Song (Cleanify).mp3" next to the song.',
+            'touched. Saved as "Song (Cleanify).mp3" next to the song. '
+            'Studio mode first splits the song into stems with an AI model and '
+            'repairs each on its own (clean vocals, punchy drums with a fresh '
+            'kick on hard dance, a tight mono bass, room for the voice): '
+            '"Song (Cleanify Studio).mp3".',
             style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
           ),
+          const SizedBox(height: 10),
+          _studioRow(busy),
+          if (_c.downloading) ...[const SizedBox(height: 8), _downloadRow()],
+          if (!_c.downloading && _c.downloadError != null) ...[
+            const SizedBox(height: 8),
+            InfoBar(
+              title: const Text('Stem model download failed'),
+              content: Text(_c.downloadError!),
+              severity: InfoBarSeverity.warning,
+              isLong: true,
+            ),
+          ],
           const SizedBox(height: 10),
           Wrap(
             spacing: 16,
@@ -189,7 +339,7 @@ class _CleanifyCardState extends State<CleanifyCard> {
             runSpacing: 8,
             children: [
               FilledButton(
-                onPressed: busy ? null : _choose,
+                onPressed: busy || _c.downloading ? null : _choose,
                 child: const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                   child: Row(
@@ -206,7 +356,7 @@ class _CleanifyCardState extends State<CleanifyCard> {
                 Tooltip(
                   message: _name(song),
                   child: Button(
-                    onPressed: busy ? null : () => _c.cleanify(song),
+                    onPressed: busy || _c.downloading ? null : () => _run(song),
                     child: const Text("Cleanify Zaagify's song"),
                   ),
                 ),

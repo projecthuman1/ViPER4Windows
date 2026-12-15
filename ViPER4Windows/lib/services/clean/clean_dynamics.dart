@@ -155,7 +155,7 @@ double _coef(double ms, int sr) => math.exp(-1 / (ms * sr / 1000));
 
 /// The attack gain (dB) of a band: fast minus slow envelope, times [k],
 /// at most [maxDb].
-Float32List _attackDb(Float32List band, int sr, double k, double maxDb) {
+Float32List attackDb(Float32List band, int sr, double k, double maxDb) {
   final n = band.length;
   final g = Float32List(n);
   if (k <= 0 || maxDb <= 0) return g;
@@ -222,7 +222,7 @@ Float32List sharpen(Float32List x, int sr, SharpenPlan p, VocalTrack vocal) {
     hm[i] = 0.5 * (high[2 * i] + high[2 * i + 1]);
   }
   final gl = Float32List(n);
-  final gh = _attackDb(hm, sr, 0.5 * p.high, 3 * p.high);
+  final gh = attackDb(hm, sr, 0.5 * p.high, 3 * p.high);
   final ms = sr / 1000;
   final lift = 3 * p.low, front = 2 * p.kickPunch, click = 3 * p.kickPunch;
   for (var q = 0; q < p.kicks.length; q++) {

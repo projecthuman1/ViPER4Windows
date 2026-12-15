@@ -32,10 +32,16 @@ class CleanOptions {
   final bool fixTuning;
   final KickPunchMode kickPunch;
 
+  /// Studio mode: the song split into stems by an AI model and each
+  /// repaired on its own (when the model is there; the app's saved
+  /// choice is on unless the user turned it off).
+  final bool studio;
+
   const CleanOptions({
     this.strength = CleanStrength.auto,
     this.fixTuning = true,
     this.kickPunch = KickPunchMode.auto,
+    this.studio = false,
   });
 
   /// How far every stage goes (Auto = 1).
@@ -60,27 +66,34 @@ class CleanOptions {
   };
 
   /// "Strong" in the file name ("Song (Cleanify Strong).mp3"); none for
-  /// Auto.
-  String get tag => switch (strength) {
-    CleanStrength.gentle => 'Gentle',
-    CleanStrength.auto => '',
-    CleanStrength.strong => 'Strong',
-  };
+  /// Auto. Studio mode: "Studio", "Studio Strong".
+  String get tag {
+    final s = switch (strength) {
+      CleanStrength.gentle => 'Gentle',
+      CleanStrength.auto => '',
+      CleanStrength.strong => 'Strong',
+    };
+    if (!studio) return s;
+    return s.isEmpty ? 'Studio' : 'Studio $s';
+  }
 
   CleanOptions copyWith({
     CleanStrength? strength,
     bool? fixTuning,
     KickPunchMode? kickPunch,
+    bool? studio,
   }) => CleanOptions(
     strength: strength ?? this.strength,
     fixTuning: fixTuning ?? this.fixTuning,
     kickPunch: kickPunch ?? this.kickPunch,
+    studio: studio ?? this.studio,
   );
 
   Map<String, dynamic> toJson() => {
     'strength': strength.name,
     'fixTuning': fixTuning,
     'kickPunch': kickPunch.name,
+    'studio': studio,
   };
 
   static CleanOptions fromJson(Object? j) {
@@ -91,6 +104,7 @@ class CleanOptions {
       strength: pick(CleanStrength.values, j['strength'], CleanStrength.auto),
       fixTuning: j['fixTuning'] is bool ? j['fixTuning'] as bool : true,
       kickPunch: pick(KickPunchMode.values, j['kickPunch'], KickPunchMode.auto),
+      studio: j['studio'] is bool ? j['studio'] as bool : true,
     );
   }
 }
@@ -164,6 +178,12 @@ class CleanReport {
   double sharpenLow = 0, sharpenHigh = 0, kickPunch = 0;
   double lufsIn = 0, gainDb = 0, limitDb = 0;
 
+  /// Studio mode ran (the stems), how long the separation took (s), and
+  /// what it measured and did (for the log).
+  bool studio = false;
+  double separateSec = 0;
+  Map<String, double> studioLog = {};
+
   /// Mean amounts of the dynamic stages (dB), for the log.
   Map<String, double> debug = {};
 
@@ -199,6 +219,9 @@ class CleanReport {
     'gainDb': gainDb,
     'limitDb': limitDb,
     'debug': debug,
+    'studio': studio,
+    'separateSec': separateSec,
+    'studioLog': studioLog,
   };
 
   static CleanReport fromJson(Map j) {
@@ -233,7 +256,13 @@ class CleanReport {
       ..kickPunch = d('kickPunch')
       ..lufsIn = d('lufsIn')
       ..gainDb = d('gainDb')
-      ..limitDb = d('limitDb');
+      ..limitDb = d('limitDb')
+      ..studio = j['studio'] == true
+      ..separateSec = d('separateSec')
+      ..studioLog = {
+        for (final e in (j['studioLog'] as Map? ?? const {}).entries)
+          '${e.key}': (e.value as num).toDouble(),
+      };
   }
 }
 

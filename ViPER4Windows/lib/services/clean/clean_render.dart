@@ -14,20 +14,28 @@
 // 5. Sharpen: kicks found, transients restored, kick punch on hard dance
 //    with soft kicks (clean_dynamics.dart).
 // 6. Master: up to a sensible loudness, true-peak limited to -1 dBTP.
+// Studio mode (the stem model downloaded): the song is read at 44.1 kHz
+// (the model's rate) and steps 3-5 are Cleanify Studio's instead
+// (clean_studio.dart: stems, per-stem repair, remix).
 // 7. Save as MP3 320k; a file whose true peak came out over -1 dBTP after
 //    encoding is turned down by the difference and saved again.
 
 import 'dart:async';
 import 'dart:isolate';
-import 'dart:io' show Process;
+import 'dart:io' show Directory, File, Process;
 import 'dart:typed_data';
 
+import '../zaag/zaag_kick_tune.dart' show trimKickHold;
+import '../zaag/zaag_render.dart' show keyFromName;
 import '../zaag/zaag_service.dart'
     show PidReport, decodeFile, encodeFile, measureTruePeak, friendlyError;
+import 'clean_kick.dart' show readWavStereo;
+import 'clean_stems.dart';
 import 'clean_dsp.dart' show fromDb;
 import 'clean_pipeline.dart';
 
 export 'clean_pipeline.dart';
+export 'clean_stems.dart' show stemSampleRate;
 
 /// The result of a Cleanify run.
 class CleanResult {
@@ -76,8 +84,117 @@ class CleanResult {
         '${r.hardDance ? ' hard' : ''}, sharpen ${r.sharpenLow.toStringAsFixed(2)}/'
         '${r.sharpenHigh.toStringAsFixed(2)} punch ${r.kickPunch.toStringAsFixed(2)}, '
         'level ${f(r.lufsIn)} LUFS ${r.gainDb >= 0 ? '+' : ''}${f(r.gainDb)} dB, '
-        'limit ${f(r.limitDb)} dB, ${seconds.toStringAsFixed(1)} s';
+        'limit ${f(r.limitDb)} dB, ${seconds.toStringAsFixed(1)} s'
+        '${r.studio ? ', studio (stems ${r.separateSec.toStringAsFixed(1)} s) ${r.studioLog.map((k, v) => MapEntry(k, v.toStringAsFixed(1)))}' : ''}';
   }
+}
+
+/// What Studio mode runs on: the stem helper (v4w-stems.exe), the model
+/// and the kick library's folder.
+class StudioFiles {
+  final String stemsExe, model, kicksDir;
+
+  /// Threads for the model (null: the helper's choice, the physical
+  /// cores).
+  final int? threads;
+  const StudioFiles(this.stemsExe, this.model, this.kicksDir, {this.threads});
+
+  bool get ready => File(stemsExe).existsSync() && File(model).existsSync();
+
+  Map<String, Object?> toJson() => {
+    'stemsExe': stemsExe,
+    'model': model,
+    'kicksDir': kicksDir,
+    'threads': threads,
+  };
+
+  static StudioFiles? fromJson(Object? j) => j is Map
+      ? StudioFiles(
+          j['stemsExe'] as String,
+          j['model'] as String,
+          j['kicksDir'] as String,
+          threads: j['threads'] as int?,
+        )
+      : null;
+}
+
+/// The song split by the model in its helper process (killed when the
+/// job is cancelled: [onPid] hears of it).
+Future<List<Float32List>> _separate(
+  Float32List song,
+  StudioFiles f,
+  void Function(double) progress,
+  Future<void> Function()? checkpoint,
+  PidReport? onPid,
+) async {
+  final model = await HelperStemModel.start(
+    f.stemsExe,
+    f.model,
+    threads: f.threads,
+    onPid: onPid,
+  );
+  var ok = false;
+  try {
+    final stems = await separateStems(
+      song,
+      model,
+      progress: progress,
+      checkpoint: checkpoint,
+    );
+    ok = true;
+    return stems;
+  } on StemModelError {
+    rethrow;
+  } catch (e) {
+    // The helper died under the job (or the job was cancelled).
+    final why = model.errors;
+    if (why.isNotEmpty && e is! CleanCancelled) {
+      throw StemModelError('Stem model: ${why.split('\n').last}');
+    }
+    rethrow;
+  } finally {
+    if (ok) {
+      await model.close();
+    } else {
+      model.kill();
+    }
+  }
+}
+
+/// The kicks in [dir] (the app's kick library) at [sr]: WAV files read
+/// directly, others through ffmpeg; without a long DC hold at the end
+/// (as Zaagify loads them).
+Future<List<LibraryKick>> loadKickLibrary(
+  String dir,
+  String ffmpeg,
+  int sr,
+  PidReport? onPid,
+) async {
+  final out = <LibraryKick>[];
+  final d = Directory(dir);
+  if (!d.existsSync()) return out;
+  final files = d.listSync().whereType<File>().toList()
+    ..sort((a, b) => a.path.compareTo(b.path));
+  for (final f in files) {
+    final file = f.path.split(RegExp(r'[\\/]')).last;
+    final dot = file.lastIndexOf('.');
+    if (dot <= 0) continue;
+    final ext = file.substring(dot + 1).toLowerCase();
+    if (!['wav', 'flac', 'mp3', 'ogg', 'aif', 'aiff'].contains(ext)) continue;
+    final name = file.substring(0, dot);
+    try {
+      final raw =
+          (ext == 'wav' ? readWavStereo(f.readAsBytesSync(), sr) : null) ??
+          await decodeFile(ffmpeg, f.path, sr: sr, channels: 2, onPid: onPid);
+      if (raw.length < 2 * (0.05 * sr).round()) continue;
+      out.add(LibraryKick(name, keyFromName(name), trimKickHold(raw, sr)));
+    } on CleanCancelled {
+      rethrow;
+    } catch (_) {
+      // an unreadable file: skipped
+    }
+  }
+  return out;
 }
 
 /// Cleans [input] into `[output].part.mp3` (the caller puts it in place).
@@ -89,26 +206,45 @@ Future<CleanResult> runCleanify({
   CleanProgress? progress,
   PidReport? onPid,
   Future<void> Function()? checkpoint,
+  StudioFiles? studio,
+  void Function(String line)? log,
 }) async {
   final clock = Stopwatch()..start();
+  // Studio mode only with its files there (else the fast mode).
+  final useStudio = options.studio && studio != null && studio.ready;
+  final sr = useStudio ? stemSampleRate : cleanSampleRate;
   progress?.call('Reading the song', 0.02);
-  final x = await decodeFile(
-    ffmpeg,
-    input,
-    sr: cleanSampleRate,
-    channels: 2,
-    onPid: onPid,
-  );
-  if (x.length < 2 * cleanSampleRate * 5) {
+  final x = await decodeFile(ffmpeg, input, sr: sr, channels: 2, onPid: onPid);
+  if (x.length < 2 * sr * 5) {
     throw StateError('The song is too short (needs at least 5 seconds).');
   }
-  final done = await cleanAudio(
-    x,
-    cleanSampleRate,
-    options,
-    progress: progress,
-    checkpoint: checkpoint,
-  );
+  final ({Float32List audio, CleanReport report}) done;
+  if (useStudio) {
+    done = await studioAudio(
+      x,
+      sr,
+      options,
+      (song, prog) => _separate(song, studio, prog, checkpoint, onPid),
+      kickLibrary: () => loadKickLibrary(studio.kicksDir, ffmpeg, sr, onPid),
+      progress: progress,
+      checkpoint: checkpoint,
+      log: log,
+    );
+  } else {
+    done = await cleanAudio(
+      x,
+      sr,
+      options.copyWith(studio: false),
+      progress: progress,
+      checkpoint: checkpoint,
+    );
+    if (options.studio) {
+      done.report.notes.insert(
+        0,
+        'Fast mode: Studio needs its stem model (not downloaded)',
+      );
+    }
+  }
   progress?.call('Saving', 0.92);
   await checkpoint?.call();
   final part = '$output.part.mp3';
@@ -119,7 +255,7 @@ Future<CleanResult> runCleanify({
   Future<void> save(Float32List a) => encodeFile(
     ffmpeg,
     a,
-    cleanSampleRate,
+    sr,
     part,
     title: title,
     metadataFrom: input,
@@ -141,7 +277,7 @@ Future<CleanResult> runCleanify({
   return CleanResult(
     input,
     output,
-    options,
+    options.copyWith(studio: useStudio),
     done.report,
     clock.elapsedMilliseconds / 1000,
   );
@@ -169,6 +305,8 @@ Future<CleanResult> runCleanifyInBackground({
   void Function(Isolate job)? onStart,
   void Function(SendPort control)? onControl,
   PidReport? onPid,
+  StudioFiles? studio,
+  void Function(String line)? onLog,
 }) async {
   final port = ReceivePort();
   final done = Completer<CleanResult>();
@@ -184,6 +322,8 @@ Future<CleanResult> runCleanifyInBackground({
           progress.send([m[1], m[2]]);
         case 'pid':
           onPid?.call(m[1] as int, m[2] as bool);
+        case 'log':
+          onLog?.call(m[1] as String);
         case 'control':
           onControl?.call(m[1] as SendPort);
         case 'done':
@@ -207,6 +347,7 @@ Future<CleanResult> runCleanifyInBackground({
           'input': input,
           'output': output,
           'options': options.toJson(),
+          'studio': studio?.toJson(),
         },
       ],
       onExit: port.sendPort,
@@ -245,6 +386,8 @@ Future<void> _cleanJob(List<Object?> message) async {
       input: a['input'] as String,
       output: a['output'] as String,
       options: CleanOptions.fromJson(a['options']),
+      studio: StudioFiles.fromJson(a['studio']),
+      log: (l) => send.send(['log', l]),
       progress: (s, f) => send.send(['step', s, f]),
       checkpoint: () async {
         // Lets a cancel that is waiting in the port come in.
