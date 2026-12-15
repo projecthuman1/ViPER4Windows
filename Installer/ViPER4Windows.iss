@@ -63,6 +63,13 @@ Source: "..\ViPER4WindowsAPO\build\Release\v4w-render.exe"; DestDir: "{app}"; Fl
 Source: "..\third_party\ffmpeg\bin\ffmpeg.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "..\third_party\ffmpeg\bin\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "..\third_party\ffmpeg\LICENSE.txt"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion skipifsourcedoesntexist
+; Cleanify Studio: the stem model runner and ONNX Runtime (MIT; the model
+; itself is downloaded by the app on first use, see Demucs-NOTICE.txt)
+Source: "..\ViPER4Windows\build\windows\x64\runner\Release\v4w-stems.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\ViPER4Windows\build\windows\x64\runner\Release\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\ViPER4Windows\windows\onnxruntime\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "ONNXRuntime-LICENSE.txt"; Flags: ignoreversion
+Source: "..\ViPER4Windows\windows\onnxruntime\ThirdPartyNotices.txt"; DestDir: "{app}\licenses"; DestName: "ONNXRuntime-ThirdPartyNotices.txt"; Flags: ignoreversion
+Source: "..\ViPER4Windows\windows\onnxruntime\Demucs-NOTICE.txt"; DestDir: "{app}\licenses"; DestName: "Demucs-NOTICE.txt"; Flags: ignoreversion
 ; Zaagify built-in kicks (plain names, metadata stripped)
 Source: "..\kicks\*.wav"; DestDir: "{app}\kicks"; Flags: ignoreversion
 ; RNNoise (BSD) is built into the audio driver (mic noise suppression)

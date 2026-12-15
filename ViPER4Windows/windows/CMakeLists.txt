@@ -106,3 +106,15 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# ONNX Runtime (MIT) for v4w-stems.exe, Cleanify Studio's stem model runner:
+# third_party/onnxruntime/onnxruntime.dll (tools/fetch-onnxruntime.ps1). The
+# CPU build needs no other ONNX Runtime DLL.
+set(ORT_DLL "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/onnxruntime/onnxruntime.dll")
+if(EXISTS "${ORT_DLL}")
+  install(FILES "${ORT_DLL}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+else()
+  message(WARNING "third_party/onnxruntime/onnxruntime.dll is missing: run "
+    "tools/fetch-onnxruntime.ps1 (Cleanify Studio needs it)")
+endif()

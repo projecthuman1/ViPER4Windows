@@ -73,3 +73,15 @@ set_target_properties(viper4windows_tts PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runner/$<CONFIG>"
 )
 add_dependencies(${BINARY_NAME} viper4windows_tts)
+
+# Cleanify Studio's stem model runner (ONNX Runtime, loaded at run time from
+# the onnxruntime.dll installed next to it; see ../CMakeLists.txt)
+add_executable(viper4windows_stems "v4w_stems.cpp")
+apply_standard_settings(viper4windows_stems)
+target_compile_definitions(viper4windows_stems PRIVATE "NOMINMAX" "UNICODE" "_UNICODE")
+target_include_directories(viper4windows_stems PRIVATE "${CMAKE_SOURCE_DIR}")
+set_target_properties(viper4windows_stems PROPERTIES
+  OUTPUT_NAME "v4w-stems"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runner/$<CONFIG>"
+)
+add_dependencies(${BINARY_NAME} viper4windows_stems)

@@ -11,7 +11,7 @@ UI_DIR    = ViPER4Windows
 VERSION_NAME ?= 2.4.0
 VERSION_CODE ?= 261201
 
-.PHONY: all app driver installer clean l10n assets ffmpeg
+.PHONY: all app driver installer clean l10n assets ffmpeg onnxruntime
 
 all: installer
 
@@ -22,13 +22,16 @@ driver:
 ffmpeg:
 	powershell -NoProfile -ExecutionPolicy Bypass -File tools\fetch-ffmpeg.ps1
 
+onnxruntime:
+	powershell -NoProfile -ExecutionPolicy Bypass -File tools\fetch-onnxruntime.ps1
+
 l10n:
 	cd $(UI_DIR) && $(FLUTTER) gen-l10n
 
 assets:
 	copy /y $(UI_DIR)\assets\app_icon.ico $(UI_DIR)\windows\runner\resources\app_icon.ico
 
-app: l10n assets
+app: l10n assets onnxruntime
 	@powershell -NoProfile -Command "(Get-Content '$(UI_DIR)\pubspec.yaml') -replace '^version: .*', 'version: $(VERSION_NAME)' | Set-Content '$(UI_DIR)\pubspec.yaml'"
 	cd $(UI_DIR) && $(FLUTTER) clean && $(FLUTTER) pub get && $(FLUTTER) build windows --release
 
