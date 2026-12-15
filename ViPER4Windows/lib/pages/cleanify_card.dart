@@ -213,6 +213,59 @@ class _CleanifyCardState extends State<CleanifyCard> {
     );
   }
 
+  /// Studio mode's Repetition Rebuild: on/off and how far.
+  Widget _rebuildRow(bool busy) {
+    final o = _c.options;
+    final on = o.rebuild > 0;
+    return Wrap(
+      spacing: 12,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Tooltip(
+          message:
+              'Rebuilds the song\'s repeated sounds from their repetitions: '
+              'every kick, clap and hat against the other hits of the same '
+              'sound, every bass and synth bar against the bars that repeat '
+              'it, and bass notes off the key moved onto it. Random AI damage '
+              'that differs from copy to copy is taken out. Vocals are not '
+              'touched; a song that sounds clean gets little',
+          child: ToggleSwitch(
+            checked: on,
+            onChanged: busy
+                ? null
+                : (v) => _c.setOptions(o.copyWith(rebuild: v ? 1.0 : 0.0)),
+            content: const Text(
+              'Repetition Rebuild',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+        ),
+        if (on)
+          SizedBox(
+            width: 160,
+            child: Slider(
+              value: o.rebuild.clamp(0.05, 1.0),
+              min: 0.05,
+              max: 1,
+              divisions: 19,
+              label: '${(o.rebuild * 100).round()}%',
+              onChanged: busy
+                  ? null
+                  : (v) => _c.setOptions(
+                      o.copyWith(rebuild: (v * 20).round() / 20),
+                    ),
+            ),
+          ),
+        if (on)
+          Text(
+            '${(o.rebuild * 100).round()}%',
+            style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+      ],
+    );
+  }
+
   Widget _downloadRow() => Row(
     children: [
       Expanded(child: ProgressBar(value: _c.downloadProgress * 100)),
@@ -278,6 +331,10 @@ class _CleanifyCardState extends State<CleanifyCard> {
           ),
           const SizedBox(height: 10),
           _studioRow(busy),
+          if (o.studio && _c.studioReady) ...[
+            const SizedBox(height: 8),
+            _rebuildRow(busy),
+          ],
           if (_c.downloading) ...[const SizedBox(height: 8), _downloadRow()],
           if (!_c.downloading && _c.downloadError != null) ...[
             const SizedBox(height: 8),

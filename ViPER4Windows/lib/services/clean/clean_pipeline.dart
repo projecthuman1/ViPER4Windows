@@ -10,6 +10,7 @@ import 'clean_studio.dart';
 import 'clean_dsp.dart';
 import 'clean_dynamics.dart';
 import 'clean_pitch.dart';
+import 'clean_rebuild.dart';
 import 'clean_spectral.dart';
 import 'clean_vocal.dart';
 import '../zaag/zaag_analysis.dart' show analyze;
@@ -210,6 +211,25 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     '${kicks.attackMs.toStringAsFixed(0)} ms, crest '
     '${kicks.crestDb.toStringAsFixed(1)} dB',
   );
+  // ---- Repetition Rebuild (clean_rebuild.dart): the repeated sounds
+  // rebuilt from their repetitions, before the per-stem repair (the kicks
+  // are read first: whether the kick is replaced is the song's own call).
+  if (o.rebuild > 0) {
+    await step('Rebuilding the repeats', 0.73);
+    final rb = await rebuildStems(
+      drums,
+      bass,
+      other,
+      sr,
+      o.rebuild,
+      checkpoint: checkpoint,
+      log: log,
+    );
+    drums = rb.drums;
+    bass = rb.bass;
+    other = rb.other;
+    r.notes.addAll(rb.report.lines);
+  }
   var replaced = false;
   if (kickLibrary != null && wantKickReplace(kicks, o.kickPunch)) {
     final lib = await kickLibrary();

@@ -37,11 +37,17 @@ class CleanOptions {
   /// choice is on unless the user turned it off).
   final bool studio;
 
+  /// Studio mode's Repetition Rebuild (clean_rebuild.dart): how far the
+  /// song's repeated sounds are rebuilt from their repetitions (0: off,
+  /// 1: all the way).
+  final double rebuild;
+
   const CleanOptions({
     this.strength = CleanStrength.auto,
     this.fixTuning = true,
     this.kickPunch = KickPunchMode.auto,
     this.studio = false,
+    this.rebuild = 0,
   });
 
   /// How far every stage goes (Auto = 1).
@@ -66,7 +72,8 @@ class CleanOptions {
   };
 
   /// "Strong" in the file name ("Song (Cleanify Strong).mp3"); none for
-  /// Auto. Studio mode: "Studio", "Studio Strong".
+  /// Auto. Studio mode: "Studio", "Studio Strong"; with Rebuild: "Studio
+  /// Rebuild", "Studio Strong Rebuild".
   String get tag {
     final s = switch (strength) {
       CleanStrength.gentle => 'Gentle',
@@ -74,7 +81,8 @@ class CleanOptions {
       CleanStrength.strong => 'Strong',
     };
     if (!studio) return s;
-    return s.isEmpty ? 'Studio' : 'Studio $s';
+    final t = s.isEmpty ? 'Studio' : 'Studio $s';
+    return rebuild > 0 ? '$t Rebuild' : t;
   }
 
   CleanOptions copyWith({
@@ -82,11 +90,13 @@ class CleanOptions {
     bool? fixTuning,
     KickPunchMode? kickPunch,
     bool? studio,
+    double? rebuild,
   }) => CleanOptions(
     strength: strength ?? this.strength,
     fixTuning: fixTuning ?? this.fixTuning,
     kickPunch: kickPunch ?? this.kickPunch,
     studio: studio ?? this.studio,
+    rebuild: rebuild ?? this.rebuild,
   );
 
   Map<String, dynamic> toJson() => {
@@ -94,6 +104,7 @@ class CleanOptions {
     'fixTuning': fixTuning,
     'kickPunch': kickPunch.name,
     'studio': studio,
+    'rebuild': rebuild,
   };
 
   static CleanOptions fromJson(Object? j) {
@@ -105,6 +116,9 @@ class CleanOptions {
       fixTuning: j['fixTuning'] is bool ? j['fixTuning'] as bool : true,
       kickPunch: pick(KickPunchMode.values, j['kickPunch'], KickPunchMode.auto),
       studio: j['studio'] is bool ? j['studio'] as bool : true,
+      rebuild: j['rebuild'] is num
+          ? (j['rebuild'] as num).toDouble().clamp(0.0, 1.0)
+          : 0,
     );
   }
 }
