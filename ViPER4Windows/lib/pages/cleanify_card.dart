@@ -266,6 +266,43 @@ class _CleanifyCardState extends State<CleanifyCard> {
     );
   }
 
+  /// Studio mode's kick style (hard dance only; other music keeps its
+  /// kick, which the hint says).
+  Widget _kickStyleRow(bool busy) {
+    final o = _c.options;
+    return Wrap(
+      spacing: 12,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Tooltip(
+          message:
+              'Clean classic: a fresh classic hardstyle kick made for the '
+              'song (a clear tok, a punchy body and a long clean tail on the '
+              'song\'s notes, no mud). Hard / raw: a harder, distorted kick. '
+              'Either replaces the song\'s kick hit for hit, on the beat',
+          child: _combo<KickStyle>(
+            'Kick style',
+            o.kickStyle,
+            KickStyle.values,
+            (k) => switch (k) {
+              KickStyle.auto => "Keep the song's kick (Auto)",
+              KickStyle.classic => 'Clean classic',
+              KickStyle.raw => 'Hard / raw',
+            },
+            busy ? null : (k) => _c.setOptions(o.copyWith(kickStyle: k)),
+            width: 210,
+          ),
+        ),
+        const Text(
+          'For hard dance (hardstyle, hardcore, uptempo: four on the floor '
+          'at 135-210 BPM); other songs keep their kick',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ],
+    );
+  }
+
   Widget _downloadRow() => Row(
     children: [
       Expanded(child: ProgressBar(value: _c.downloadProgress * 100)),
@@ -334,6 +371,8 @@ class _CleanifyCardState extends State<CleanifyCard> {
           if (o.studio && _c.studioReady) ...[
             const SizedBox(height: 8),
             _rebuildRow(busy),
+            const SizedBox(height: 8),
+            _kickStyleRow(busy),
           ],
           if (_c.downloading) ...[const SizedBox(height: 8), _downloadRow()],
           if (!_c.downloading && _c.downloadError != null) ...[
@@ -573,14 +612,15 @@ class _CleanifyCardState extends State<CleanifyCard> {
     T value,
     List<T> values,
     String Function(T) text,
-    void Function(T)? onChanged,
-  ) => Row(
+    void Function(T)? onChanged, {
+    double width = 110,
+  }) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
       Text(label, style: const TextStyle(fontSize: 12)),
       const SizedBox(width: 8),
       SizedBox(
-        width: 110,
+        width: width,
         child: ComboBox<T>(
           isExpanded: true,
           value: value,

@@ -58,6 +58,29 @@ class Biquad {
       ..a2 = ((amp + 1) - (amp - 1) * t.c - sq) / a0;
   }
 
+  /// A peaking EQ: [db] at [f], bandwidth set by [q].
+  factory Biquad.peaking(double f, double db, int sr, [double q = 1]) {
+    final amp = math.pow(10, db / 40).toDouble();
+    final t = _w(f, sr), al = t.s / (2 * q), a0 = 1 + al / amp;
+    return Biquad._()
+      ..b0 = (1 + al * amp) / a0
+      ..b1 = -2 * t.c / a0
+      ..b2 = (1 - al * amp) / a0
+      ..a1 = -2 * t.c / a0
+      ..a2 = (1 - al / amp) / a0;
+  }
+
+  /// A band-pass with 0 dB at its centre [f].
+  factory Biquad.bandpass(double f, int sr, [double q = 1]) {
+    final t = _w(f, sr), al = t.s / (2 * q), a0 = 1 + al;
+    return Biquad._()
+      ..b0 = al / a0
+      ..b1 = 0
+      ..b2 = -al / a0
+      ..a1 = -2 * t.c / a0
+      ..a2 = (1 - al) / a0;
+  }
+
   /// A filter from raw coefficients (already divided by a0).
   factory Biquad.raw(double b0, double b1, double b2, double a1, double a2) =>
       Biquad._()

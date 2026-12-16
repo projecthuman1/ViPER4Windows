@@ -26,6 +26,10 @@ enum CleanStrength { gentle, auto, strong }
 
 enum KickPunchMode { auto, on, off }
 
+/// Studio mode's kick on hard dance (clean_kicksynth.dart): the song's own
+/// (Auto), or swapped for a synthesized clean classic or hard raw one.
+enum KickStyle { auto, classic, raw }
+
 /// The user's choices.
 class CleanOptions {
   final CleanStrength strength;
@@ -42,12 +46,17 @@ class CleanOptions {
   /// 1: all the way).
   final double rebuild;
 
+  /// Studio mode's kick on hard dance (see [KickStyle]; any other music
+  /// keeps its kick whatever is chosen).
+  final KickStyle kickStyle;
+
   const CleanOptions({
     this.strength = CleanStrength.auto,
     this.fixTuning = true,
     this.kickPunch = KickPunchMode.auto,
     this.studio = false,
     this.rebuild = 0,
+    this.kickStyle = KickStyle.auto,
   });
 
   /// How far every stage goes (Auto = 1).
@@ -84,7 +93,8 @@ class CleanOptions {
 
   /// "Strong" in the file name ("Song (Cleanify Strong).mp3"); none for
   /// Auto. Studio mode: "Studio", "Studio Strong"; with Rebuild: "Studio
-  /// Rebuild", "Studio Strong Rebuild".
+  /// Rebuild", "Studio Strong Rebuild"; a kick style adds "Classic Kick"
+  /// or "Raw Kick" ("Studio Strong Rebuild Classic Kick").
   String get tag {
     final s = switch (strength) {
       CleanStrength.gentle => 'Gentle',
@@ -93,7 +103,12 @@ class CleanOptions {
     };
     if (!studio) return s;
     final t = s.isEmpty ? 'Studio' : 'Studio $s';
-    return rebuild > 0 ? '$t Rebuild' : t;
+    final r = rebuild > 0 ? '$t Rebuild' : t;
+    return switch (kickStyle) {
+      KickStyle.auto => r,
+      KickStyle.classic => '$r Classic Kick',
+      KickStyle.raw => '$r Raw Kick',
+    };
   }
 
   CleanOptions copyWith({
@@ -102,12 +117,14 @@ class CleanOptions {
     KickPunchMode? kickPunch,
     bool? studio,
     double? rebuild,
+    KickStyle? kickStyle,
   }) => CleanOptions(
     strength: strength ?? this.strength,
     fixTuning: fixTuning ?? this.fixTuning,
     kickPunch: kickPunch ?? this.kickPunch,
     studio: studio ?? this.studio,
     rebuild: rebuild ?? this.rebuild,
+    kickStyle: kickStyle ?? this.kickStyle,
   );
 
   Map<String, dynamic> toJson() => {
@@ -116,6 +133,7 @@ class CleanOptions {
     'kickPunch': kickPunch.name,
     'studio': studio,
     'rebuild': rebuild,
+    'kickStyle': kickStyle.name,
   };
 
   static CleanOptions fromJson(Object? j) {
@@ -130,6 +148,7 @@ class CleanOptions {
       rebuild: j['rebuild'] is num
           ? (j['rebuild'] as num).toDouble().clamp(0.0, 1.0)
           : 0,
+      kickStyle: pick(KickStyle.values, j['kickStyle'], KickStyle.auto),
     );
   }
 }

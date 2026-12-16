@@ -44,6 +44,18 @@ class ToneTarget {
     [5.0, 4.0, 3.0, 1.5, 1.5, 2.5, 2.5, 3.0, 3.5],
   );
 
+  /// Hard dance (hardstyle, hardcore, uptempo: four on the floor at
+  /// 135-210 BPM): a pro classic hardstyle master (its drops and the whole
+  /// song read alike: 12 dB of sub from the kick's long tonal tail, a
+  /// clean 160-315 Hz, the kick's tok at 630 Hz) weighed two to one with
+  /// [dance]. Its low mids sit 1.5-2 dB under dance's, its sub 6 over.
+  static const hardDance = ToneTarget(
+    'hard dance',
+    [9.0, 7.6, 3.3, 1.2, 3.3, 0.0, -1.9, -2.6, -4.6],
+    [4.0, 2.0, 2.0, 2.5, 2.5, 2.5, 2.5, 1.5, 3.0],
+    [4.0, 3.0, 2.0, 1.5, 1.5, 2.5, 2.5, 3.0, 3.5],
+  );
+
   /// Pop and everything else: a pink-ish slope with a natural vocal
   /// body (a human-mixed pop master sits inside it).
   static const pop = ToneTarget(
@@ -165,17 +177,24 @@ const _maxCut = [5.0, 2.0, 2.5, 3.0, 3.0, 2.0, 2.0, 2.0, 2.0];
 const _maxStemBoost = 8.0, _maxStemCut = 6.0;
 
 /// The tonal-balance plan for [stems] (drums, bass, other, vocals:
-/// interleaved stereo at [sr]): [dance] picks the target; [amount] scales
-/// it (Auto = 1); [vocalOk] lets the vocal take a share of the presence
-/// boost.
+/// interleaved stereo at [sr]): [dance] picks the target ([hardDance]: the
+/// hard-dance one); [amount] scales it (Auto = 1); [vocalOk] lets the
+/// vocal take a share of the presence boost; [maxPunchDb] caps the 70-200 Hz
+/// boost (a synthesized kick's low end is as it was made).
 TonePlan planTone(
   List<Float32List> stems,
   int sr, {
   required bool dance,
+  bool hardDance = false,
   double amount = 1,
   bool vocalOk = true,
+  double maxPunchDb = double.infinity,
 }) {
-  final target = dance ? ToneTarget.dance : ToneTarget.pop;
+  final target = !dance
+      ? ToneTarget.pop
+      : hardDance
+      ? ToneTarget.hardDance
+      : ToneTarget.dance;
   final nb = toneBands.length;
   final p = [for (final s in stems) bandPowers(s, sr)];
   final frames = p[0][0].length;
@@ -241,7 +260,30 @@ TonePlan planTone(
       if (!dance && b <= 1 && c < 0) c = math.max(c, b == 0 ? -3.0 : -1.5);
       c = c.clamp(-_maxCut[b], _maxBoost[b]) * amount;
       c = c.clamp(-_maxCut[b] * 1.25, _maxBoost[b] * 1.25);
+      if (b >= 1 && b <= 2) c = math.min(c, maxPunchDb);
       corr[b] = c;
+    }
+    // A low-end boost spills half way into the band under it (the gains
+    // are interpolated between band centres): where that band has no room
+    // left over its target, it is lowered by the spill (an AI hard-dance
+    // mix, all 40 Hz sub and no 80 Hz punch, gets the punch without more
+    // sub).
+    for (var b = 1; b <= 2; b++) {
+      if (corr[b] <= 0) continue;
+      final room =
+          target.level[b - 1] +
+          target.above[b - 1] -
+          (measured[b - 1] + corr[b - 1]);
+      final spill = 0.5 * corr[b];
+      if (spill > room) {
+        corr[b - 1] = math.max(
+          -_maxCut[b - 1] * 1.25,
+          corr[b - 1] - (spill - math.max(0.0, room)),
+        );
+      }
+    }
+    for (var b = 0; b < nb; b++) {
+      final c = corr[b];
       if (c.abs() < 0.2) continue;
       // The stems that take it, and the gain that moves the mix's band by
       // c when only they change.

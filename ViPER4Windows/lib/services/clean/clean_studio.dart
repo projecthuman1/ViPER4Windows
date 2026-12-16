@@ -63,6 +63,16 @@ class StudioRef {
   /// Other stem: side over mid above 300 Hz (dB).
   static const otherWidth = -7.0;
 
+  /// Other stem in hard dance: side over mid above 300 Hz (dB). A pro
+  /// classic hardstyle master's synths read about -1 (wide supersaws), AI
+  /// hard dance -6 to -13; the target leaves room for the genre's range.
+  static const otherWidthHard = -3.5;
+
+  /// Other stem in hard dance: 200-500 Hz over 500 Hz-5 kHz (dB,
+  /// long-term). The pro hardstyle master's synths read -6 (its drops
+  /// -6.6), AI hard dance -0.9 to -7.8 (a muddy drop +2).
+  static const otherLowMidHard = -6.0;
+
   /// Other stem: isolated HF cells (%).
   static const otherShimmer = 0.45;
 
@@ -206,7 +216,7 @@ double _median(List<double> v) => v.isEmpty ? double.nan : percentile(v, 0.5);
 /// What Studio measured on the stems (for the report and the log).
 class StudioReport {
   double vocalHarsh = 0, vocalAir = 0, vocalPresence = 0, vocalShimmer = 0;
-  double otherHarsh = 0, otherWidth = 0, otherShimmer = 0;
+  double otherHarsh = 0, otherWidth = 0, otherShimmer = 0, otherLowMid = 0;
   double bassMud = 0, hatCrest = 0, bassSide = 0;
   double vocalLowCutHz = 0, vocalGainDb = 0, residualDb = 0;
   double carveDb = 0, glueDb = 0, clarity = 0;
@@ -227,6 +237,7 @@ class StudioReport {
     'oH': otherHarsh,
     'oW': otherWidth,
     'oShim': otherShimmer,
+    'oLM': otherLowMid,
     'bMud': bassMud,
     'bSide': bassSide,
     'hat': hatCrest,
@@ -586,7 +597,9 @@ class CarveBands {
   }
 }
 
-/// The repaired "other" stem (synths, pads, guitars).
+/// The repaired "other" stem (synths, pads, guitars). [hardDance]: the
+/// song is hard dance (its synths are held to a pro hardstyle master's
+/// low mids and width).
 Float32List repairOther(
   Float32List x,
   int sr,
@@ -594,8 +607,9 @@ Float32List repairOther(
   VocalTrack vocal,
   CarveBands carve,
   StudioReport sr2,
-  CleanReport r,
-) {
+  CleanReport r, {
+  bool hardDance = false,
+}) {
   final m = o.amount;
   final st = measureSpectrum(x, sr);
   final n = st.frames;
@@ -650,17 +664,37 @@ Float32List repairOther(
     r.notes.add('Synths: artifacts and hiss cleaned');
   }
   // Width: side up over 300 Hz when narrow (the mono sum is untouched);
-  // the sub folded to mono.
-  final widen =
-      ((StudioRef.otherWidth - width) * 0.2).clamp(0.0, 1.0) * math.min(1.0, m);
+  // the sub folded to mono. Hard dance is held to its own (wider) width,
+  // further.
+  final widen = hardDance
+      ? ((StudioRef.otherWidthHard - width) * 0.35).clamp(0.0, 2.0) *
+            math.min(1.0, m)
+      : ((StudioRef.otherWidth - width) * 0.2).clamp(0.0, 1.0) *
+            math.min(1.0, m);
+  // Hard dance: low mids (200-500 Hz) over the pro master's by more than
+  // 2 dB are eased, most of the excess (a muddy synth stem under the
+  // kick's tail is the "to to to" mud).
+  final lowMid = dbOf(_band(st, 200, 500)) - dbOf(_band(st, 500, 5000));
+  sr2.otherLowMid = lowMid;
+  final lmCut = hardDance
+      ? ((lowMid - StudioRef.otherLowMidHard - 2) * 0.7).clamp(0.0, 5.0) *
+            math.min(1.0, m)
+      : 0.0;
+  if (lmCut >= 0.5) {
+    r.notes.add(
+      'Synths: low-mid mud eased ${lmCut.toStringAsFixed(1)} dB (200-500 Hz)',
+    );
+  }
   if (widen >= 0.3) {
     r.notes.add('Synths: ${widen.toStringAsFixed(1)} dB wider over 300 Hz');
   }
   final bins = stftSize ~/ 2 + 1;
   final binHz = sr / stftSize;
   final side = Float64List(bins), wHarsh = Float64List(bins);
+  final wMud = Float64List(bins);
   for (var b = 0; b < bins; b++) {
     final f = b * binHz;
+    wMud[b] = lmCut * ramp(f, 140, 200) * (1 - ramp(f, 500, 700));
     side[b] =
         (1 - 0.8 * (1 - ramp(f, 100, 160))) * fromDb(widen * ramp(f, 200, 400));
     wHarsh[b] = ramp(f, 1200, 2400) * (1 - ramp(f, 6000, 10000));
@@ -722,7 +756,7 @@ Float32List repairOther(
       }
     }
     for (var b = 0; b < bins; b++) {
-      var common = -harshDb[kp] * wHarsh[b];
+      var common = -harshDb[kp] * wHarsh[b] - wMud[b];
       if (denoise > 0 && b >= dn0) {
         final p = f.power(b);
         final nf = st.floor[b];

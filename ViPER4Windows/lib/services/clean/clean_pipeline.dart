@@ -8,6 +8,7 @@ import 'clean_analysis.dart';
 import 'clean_degrain.dart';
 import 'clean_kick.dart';
 import 'clean_kickshape.dart';
+import 'clean_kicksynth.dart';
 import 'clean_studio.dart';
 import 'clean_dsp.dart';
 import 'clean_dynamics.dart';
@@ -19,9 +20,10 @@ import 'clean_stemtune.dart';
 import 'clean_tone.dart';
 import 'clean_vocal.dart';
 import '../zaag/zaag_analysis.dart' show analyze;
+import '../zaag/zaag_kick_tune.dart' show heardTailHz;
 
 export 'clean_analysis.dart'
-    show CleanOptions, CleanStrength, KickPunchMode, CleanReport;
+    show CleanOptions, CleanStrength, KickPunchMode, KickStyle, CleanReport;
 export 'clean_kick.dart' show LibraryKick;
 
 /// Cleanify works at this rate (most AI songs come at 48 kHz).
@@ -146,7 +148,8 @@ bool wantKickReplace(KickStats k, KickPunchMode mode) => switch (mode) {
 /// model's rate): tuning, stems ([split]), per-stem repair, remix,
 /// master. [kickLibrary] gives the kicks for the replacement (only asked
 /// for when it is wanted). [tuneBassStem] false leaves the bass out of
-/// the per-stem tuning.
+/// the per-stem tuning. [onStems] is given the repaired stems (drums,
+/// bass, other, vocals) before the remix (for measuring tools).
 Future<({Float32List audio, CleanReport report})> studioAudio(
   Float32List stereo,
   int sr,
@@ -158,6 +161,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   bool levelIt = true,
   void Function(String line)? log,
   bool tuneBassStem = true,
+  void Function(List<Float32List> stems)? onStems,
 }) async {
   final r = CleanReport()..studio = true;
   final s2 = StudioReport();
@@ -416,10 +420,73 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     other = rb.other;
     r.notes.addAll(rb.report.lines);
   }
-  var replaced = false;
+  var replaced = false, swapped = false;
   var hitAt = const <int>[];
 
-  if (kickLibrary != null && wantKickReplace(kicks, o.kickPunch)) {
+  // ---- the kick style (clean_kicksynth.dart): on hard dance, the kick
+  // swapped for a synthesized one; other music keeps its own.
+  final voice = KickVoice.of(o.kickStyle);
+  if (voice != null) {
+    await step('Building the new kick', 0.735);
+    final dbNow = Float32List(len);
+    for (var i = 0; i < len; i++) {
+      dbNow[i] = drums[i] + bass[i];
+    }
+    final starts = kickStarts(
+      monoOf(dbNow),
+      sr,
+      allKickHits(kickLowMono(dbNow, sr), sr, kicks.onsets, kicks.bpm),
+    );
+    final kind = kickRefFor(
+      bpm: kicks.bpm,
+      regularity: kicks.regularity,
+      hits: starts.length,
+    );
+    if (identical(kind, KickRef.hardDance)) {
+      final key = analyze(monoOf(x), sr).key;
+      final res = swapKicks(
+        drums,
+        bass,
+        sr,
+        starts,
+        kicks.bpm,
+        voice,
+        keyRoot: key.root,
+        minor: key.minor,
+        readTail: (seg, beat) => heardTailHz(seg, sr, beat),
+        tuneCents: tuneRef ?? 0,
+        depth: kickSwapDepth(o.strength),
+        levelDb: switch (o.strength) {
+          CleanStrength.gentle => 0.0,
+          CleanStrength.auto => 0.5,
+          CleanStrength.strong => 1.0,
+        },
+        log: log,
+      );
+      if (res.swapped > 0) {
+        replaced = swapped = true;
+        hitAt = res.onsets;
+        s2.kickReplaced = res.swapped / math.max(1, res.hits);
+        const names = [
+          'C', 'C#', 'D', 'D#', 'E', 'F', //
+          'F#', 'G', 'G#', 'A', 'A#', 'B',
+        ];
+        r.notes.add(
+          'Kick: swapped for a synthesized ${voice.name} kick on '
+          '${res.swapped} of ${res.hits} hits (its tail on the song\'s '
+          'notes: ${res.notes.map((p) => names[p]).join(', ')}; '
+          '${key.toString()})',
+        );
+      }
+    } else {
+      r.notes.add(
+        'Kick: the song\'s own kept (the ${voice.name} kick is for hard '
+        'dance: four on the floor at 135-210 BPM)',
+      );
+    }
+  }
+
+  if (!swapped && kickLibrary != null && wantKickReplace(kicks, o.kickPunch)) {
     final lib = await kickLibrary();
     await checkpoint?.call();
     final a = kickReplaceAmount(o.strength);
@@ -537,7 +604,16 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   };
   await step('Repairing the synths', 0.83);
   final carve = CarveBands.of(vocals, sr);
-  other = repairOther(other, sr, o, track, carve, s2, r);
+  other = repairOther(
+    other,
+    sr,
+    o,
+    track,
+    carve,
+    s2,
+    r,
+    hardDance: kicks.hardDance,
+  );
   final pvIn = peakToValley(other, sr);
   other = degrain(other, sr, amount: grain * grainNeed(pvIn));
   s2.otherGrain = peakToValley(other, sr) - pvIn;
@@ -594,8 +670,10 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     [drums, bass, other, vocals],
     sr,
     dance: dance,
+    hardDance: kicks.hardDance,
     amount: toneAmount,
     vocalOk: s2.vocalHarsh <= StudioRef.vocalHarsh + 1,
+    maxPunchDb: swapped ? 1.5 : double.infinity,
   );
   s2.tone = tone.correction;
   log?.call(
@@ -636,7 +714,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     regularity: kicks.regularity,
     hits: hitAt.length,
   );
-  if (kRef != null) {
+  if (kRef != null && !swapped) {
     await step('Shaping the kick', 0.86);
     final dbNow = Float32List(len);
     for (var i = 0; i < len; i++) {
@@ -684,6 +762,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     }
   }
 
+  onStems?.call([drums, bass, other, vocals]);
   // ---- remix
   await step('Remixing', 0.87);
   final backing = Float32List(len);
@@ -739,3 +818,10 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   );
   return (audio: out, report: r);
 }
+
+/// How much of the old kick a kick style's swap takes out, per strength.
+double kickSwapDepth(CleanStrength s) => switch (s) {
+  CleanStrength.gentle => 0.85,
+  CleanStrength.auto => 0.92,
+  CleanStrength.strong => 0.97,
+};
