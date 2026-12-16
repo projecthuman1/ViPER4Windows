@@ -48,6 +48,11 @@ class StudioRef {
   /// Vocal stem: 2-6 kHz over 200 Hz-2 kHz (dB, median of sung frames).
   static const vocalHarsh = -14.5;
 
+  /// Vocal stem: the most 2-6 kHz over 200 Hz-2 kHz a sung frame gets on
+  /// an AI render (dB; a human pop vocal's 95th percentile, -1.7 after its
+  /// repair; AI vocals reach +2.5 to +3.6 there).
+  static const vocalHarshCeiling = -2.0;
+
   /// Vocal stem: 8-14 kHz over 1-4 kHz (dB, long-term).
   static const vocalAir = -10.0;
 
@@ -341,8 +346,9 @@ Float32List repairVocals(
   CleanOptions o,
   VocalTrack track,
   StudioReport sr2,
-  CleanReport r,
-) {
+  CleanReport r, {
+  double ai = 0,
+}) {
   final m = o.amount;
   final st = measureSpectrum(v, sr);
   final n = st.frames;
@@ -370,9 +376,29 @@ Float32List repairVocals(
   final staticH = ((harshMed - StudioRef.vocalHarsh) * 0.6).clamp(0.0, 4.0);
   final p90 = relV.isEmpty ? 0.0 : percentile(relV, 0.9);
   final harsh = Float32List(n);
+  // On an AI render ([ai]), a ceiling too: a sung frame whose 2-6 kHz
+  // goes past [StudioRef.vocalHarshCeiling] (where a human vocal's
+  // loudest twentieth sits) is brought nearly all the way back to it, at
+  // most 9 dB: the voice clearer, never piercing.
+  var ceilFrames = 0;
   for (var k = 0; k < n; k++) {
     final dyn = math.max(0.0, rel[k] - (p90 + 1)) * 0.5;
     harsh[k] = math.min((staticH + dyn) * m * pres(k), 3 * m + 1);
+    final over = rel[k] - StudioRef.vocalHarshCeiling;
+    if (ai > 0 && over > 0 && loud[k] && pres(k) > 0.3) {
+      final c = math.min(over * 0.9, 9.0) * ai * math.min(1.0, m) * pres(k);
+      if (c > harsh[k]) {
+        harsh[k] = c;
+        ceilFrames++;
+      }
+    }
+  }
+  if (ceilFrames > 0 && relV.isNotEmpty) {
+    r.notes.add(
+      'Vocals: their harshest moments held under a human vocal\'s ceiling '
+      '(2-6 kHz on ${(100 * ceilFrames / relV.length).toStringAsFixed(0)}% '
+      'of the sung frames)',
+    );
   }
   final harshDb = envelopeDb(harsh, 2, 15);
   // De-esser: 5-10 kHz over 300 Hz-3 kHz (both of the vocal itself). A
@@ -1125,4 +1151,18 @@ double sideOverMid(Float32List x, int sr, double lo, double hi) {
   }
   final out = stftPass(x, 0, (k, f, db) => applyMidSide(f, gM, gS));
   return (audio: out, db: most);
+}
+
+/// The vocal's harshest moments: the 95th percentile, over its loud sung
+/// frames, of 2-6 kHz over 200 Hz-2 kHz (dB; [StudioRef.vocalHarshCeiling]
+/// is where a human vocal's sits).
+double harshPeak(Float32List v, int sr, VocalTrack t) {
+  final st = measureSpectrum(v, sr);
+  final loud = st.loudFrames();
+  final rel = <double>[];
+  for (var k = 0; k < st.frames; k++) {
+    if (!loud[k] || t.presence[math.min(k, t.frames - 1)] < 0.5) continue;
+    rel.add(dbOf(st.pres[k]) - dbOf(st.body[k]));
+  }
+  return rel.length < 40 ? double.nan : percentile(rel, 0.95);
 }

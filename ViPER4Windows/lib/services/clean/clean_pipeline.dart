@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'clean_analysis.dart';
+import 'clean_attack.dart';
 import 'clean_degrain.dart';
 import 'clean_kick.dart';
 import 'clean_kickshape.dart';
@@ -19,6 +20,7 @@ import 'clean_spectral.dart';
 import 'clean_stemtune.dart';
 import 'clean_tone.dart';
 import 'clean_vocal.dart';
+import 'clean_voxfix.dart';
 import '../zaag/zaag_analysis.dart' show analyze;
 import '../zaag/zaag_kick_tune.dart' show heardTailHz;
 
@@ -188,6 +190,12 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   });
   r.separateSec = clock.elapsedMilliseconds / 1000;
   var drums = stems[0], bass = stems[1], other = stems[2], vocals = stems[3];
+  // How much the song sounds like an AI render (its synths' codec grain
+  // here, its snares' softness once the kicks are found; clean_voxfix.dart):
+  // the vocal and attack repairs act only that far.
+  final rawDrums = drums;
+  final otherPv = peakToValley(other, sr);
+  var ai = 0.0;
   final len = x.length;
   final residual = Float32List(len);
   var eMix = 0.0, eRes = 0.0;
@@ -409,6 +417,8 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
       other,
       sr,
       o.rebuild,
+      vocals: vocals,
+      vocalTrack: vocalTrack(vocals, sr, stftHop),
       checkpoint: checkpoint,
       log: log,
       refCents: tuneRef,
@@ -418,6 +428,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     drums = rb.drums;
     bass = rb.bass;
     other = rb.other;
+    vocals = rb.vocals ?? vocals;
     r.notes.addAll(rb.report.lines);
   }
   var replaced = false, swapped = false;
@@ -581,6 +592,17 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     }
     hitAt = kickStarts(monoOf(dbNow), sr, hitAt);
   }
+  {
+    final snaps = otherPv < 15
+        ? measureSnaps(rawDrums, sr, kicks: [...hitAt]..sort())
+        : AttackMeasure.none;
+    ai = aiRender(otherPv, snaps.crestDb);
+    log?.call(
+      "AI render: the synths' peak-to-valley ${otherPv.toStringAsFixed(1)} dB, "
+      "the snares' crest ${snaps.crestDb.toStringAsFixed(1)} dB, "
+      'score ${ai.toStringAsFixed(2)}',
+    );
+  }
   // The drums' own transients (the kick's low lift only when it was not
   // replaced: a library kick is punchy already).
   drums = repairDrums(
@@ -591,12 +613,82 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     s2,
     r,
   );
+  // The snares' and claps' attacks, where an AI render smeared them
+  // (clean_attack.dart); the kicks are left to the kick stages.
+  final strengthShare = switch (o.strength) {
+    CleanStrength.gentle => 0.5,
+    CleanStrength.auto => 0.8,
+    CleanStrength.strong => 1.0,
+  };
+  if (ai > 0) {
+    final at = restoreAttacks(
+      drums,
+      sr,
+      lo: 1500,
+      hi: 6000,
+      refCrest: AttackRef.snapCrest,
+      refRise: AttackRef.snapRise,
+      amount: ai * strengthShare,
+      kicks: [...hitAt]..sort(),
+    );
+    log?.call(
+      'snaps: ${at.before} -> ${at.after}'
+      '${at.undone ? ' (undone by the self-check)' : ''}',
+    );
+    if (at.changed) {
+      drums = at.audio;
+      r.notes.add(
+        'Drums: the snares\' and claps\' smeared attacks sharpened (their '
+        'rise ${at.before.riseMs.toStringAsFixed(1)} -> '
+        '${at.after.riseMs.toStringAsFixed(1)} ms; a pro master\'s is 3-6), '
+        'only the smear before each hit taken down; the kick left as it is',
+      );
+    } else if (at.undone) {
+      r.notes.add(
+        'Self-check: sharpening the snares\' attacks did not measure '
+        'sharper, so they were left as they were',
+      );
+    }
+  }
   await step('Repairing the bass', 0.76);
   bass = repairBass(bass, sr, o, s2, r);
   await step('Repairing the vocals', 0.79);
   final track = vocalTrack(vocals, sr, stftHop);
   r.vocalShare = track.share(0, track.frames);
-  vocals = repairVocals(vocals, sr, o, track, s2, r);
+  final hp0 = ai > 0 ? harshPeak(vocals, sr, track) : double.nan;
+  // The AI vocal's own artifacts (clean_voxfix.dart): synth bleed moved
+  // back to the synths, warble steadied, grain between the harmonics.
+  {
+    final vx = refineVocals(vocals, other, sr, track, ai * strengthShare);
+    vx.report.log.forEach(log ?? (_) {});
+    final back = vx.toOther;
+    if (back != null) {
+      final o2 = Float32List(len);
+      for (var i = 0; i < len; i++) {
+        o2[i] = other[i] + back[i];
+      }
+      other = o2;
+    }
+    vocals = vx.vocal;
+    r.notes.addAll(vx.report.notes);
+  }
+  vocals = repairVocals(vocals, sr, o, track, s2, r, ai: ai);
+  // Self-check: the vocal's harshest moments measured again.
+  if (hp0.isFinite) {
+    final hp1 = harshPeak(vocals, sr, track);
+    log?.call(
+      'vocal harshest moments: ${hp0.toStringAsFixed(1)} -> '
+      '${hp1.toStringAsFixed(1)} dB',
+    );
+    if (hp1.isFinite && hp0 - hp1 >= 0.5) {
+      r.notes.add(
+        'Self-check: the vocal\'s harshest moments measured again: 2-6 kHz '
+        '${hp0.toStringAsFixed(1)} -> ${hp1.toStringAsFixed(1)} dB against '
+        'its body (a human vocal\'s: '
+        '${StudioRef.vocalHarshCeiling.toStringAsFixed(0)})',
+      );
+    }
+  }
   final grain = switch (o.strength) {
     CleanStrength.gentle => 0.45,
     CleanStrength.auto => 0.75,

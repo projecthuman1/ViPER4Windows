@@ -16,8 +16,17 @@
 // - Bass (clean_rebuild_notes.dart, clean_rebuild_bars.dart): every note's
 //   pitch read; notes off the song's grid moved onto it, note by note;
 //   then every bar against the bars that repeat it.
-// - Synths ("other"): every bar against the bars that repeat it.
-// - Vocals: not rebuilt.
+// - Synths ("other"): every bar against the bars that repeat it, the
+//   same notes (their pitch classes, sixteenth by sixteenth) checked.
+// - Vocals: only bars sung again the same, at high confidence: the same
+//   spectrum, the same notes, the same words (the band levels' cepstrum,
+//   sixteenth by sixteenth), the same pitch line where the voice's pitch
+//   is read in both, and, frame by frame, band levels within 3.5 dB of
+//   each other (else the words differ); then a gentler consensus (each copy
+//   keeps its colour, its phase and its timing; only its random holes,
+//   the dropouts the other takes do not have, are filled; two takes are
+//   enough for that). Checked afterwards: a
+//   vocal the consensus did not make more consistent is kept as it was.
 //
 // Safety: how far the consensus goes is scaled by how damaged the song
 // sounds: the precision of its tuning (estimateTuning's strength on the
@@ -39,6 +48,7 @@ import 'clean_rebuild_drums.dart';
 import 'clean_rebuild_events.dart';
 import 'clean_rebuild_notes.dart';
 import 'clean_stemtune.dart' show bassSub;
+import 'clean_vocal.dart';
 
 /// What Rebuild did.
 class RebuildReport {
@@ -76,6 +86,7 @@ Future<
     Float32List drums,
     Float32List bass,
     Float32List other,
+    Float32List? vocals,
     RebuildReport report,
   })
 >
@@ -85,6 +96,8 @@ rebuildStems(
   Float32List other,
   int sr,
   double amount, {
+  Float32List? vocals,
+  VocalTrack? vocalTrack,
   Future<void> Function()? checkpoint,
   void Function(String line)? log,
   double? refCents,
@@ -94,7 +107,13 @@ rebuildStems(
   final rep = RebuildReport();
   final clock = Stopwatch()..start();
   if (amount <= 0) {
-    return (drums: drums, bass: bass, other: other, report: rep);
+    return (
+      drums: drums,
+      bass: bass,
+      other: other,
+      vocals: vocals,
+      report: rep,
+    );
   }
   final a = amount.clamp(0.0, 1.0);
   // Safety: the song's tuning precision.
@@ -154,6 +173,7 @@ rebuildStems(
   await checkpoint?.call();
 
   var d = drums, o = other;
+  var vo = vocals;
   if (rep.consensus > 0.02) {
     // ---- drums
     final dStats = RbConsensusStats();
@@ -179,7 +199,14 @@ rebuildStems(
     await checkpoint?.call();
     for (final stem in ['bass', 'other']) {
       final x = stem == 'bass' ? b : other;
-      final bars = barOccurrences(monoOf(x), sr, starts);
+      // The synths' bars: the same notes too.
+      final bars = barOccurrences(
+        monoOf(x),
+        sr,
+        starts,
+        minSimilarity: stem == 'other' ? rbSynthSimilarity : 0.8,
+        minChroma: stem == 'other' ? rbSynthChroma : null,
+      );
       final st = RbConsensusStats();
       final y = bars.linked >= 4
           ? consensusRebuild(
@@ -204,6 +231,27 @@ rebuildStems(
       }
       await checkpoint?.call();
     }
+    // ---- vocals: only bars sung again the same (see the top of this
+    // file), and gently.
+    if (vocals != null && vocalTrack != null) {
+      final v = rebuildVocalBars(
+        vocals,
+        sr,
+        starts,
+        vocalTrack,
+        rep.consensus * rbVocalAmount,
+        log: log,
+      );
+      rep.stems['vocals'] = v.stats;
+      if (v.undone) {
+        rep.lines.add(
+          'Self-check: the vocal\'s repeats came out no more consistent '
+          'than they went in, so the vocal is kept as it was',
+        );
+      }
+      vo = v.audio;
+      await checkpoint?.call();
+    }
     final parts = [
       for (final e in rep.stems.entries)
         if (e.value.changed > 0)
@@ -214,6 +262,14 @@ rebuildStems(
       rep.lines.add(
         'Rebuild: repeats made consistent (random difference between '
         'repetitions: ${parts.join(', ')})',
+      );
+    }
+    final vs = rep.stems['vocals'];
+    if (vs != null && vs.changed > 0) {
+      rep.lines.add(
+        'Rebuild: the vocal\'s repeated lines (sung again the same: same '
+        'words, notes and pitch) made consistent with their other takes '
+        '(each keeps its own timing and expression)',
       );
     }
     if (rep.coherentSounds > 0) {
@@ -231,7 +287,7 @@ rebuildStems(
   }
   rep.seconds = clock.elapsedMilliseconds / 1000;
   log?.call('rebuild done in ${rep.seconds.toStringAsFixed(1)} s');
-  return (drums: d, bass: b, other: o, report: rep);
+  return (drums: d, bass: b, other: o, vocals: vo, report: rep);
 }
 
 /// The drums: per band, the copies' average where a sound's hits are true
@@ -343,4 +399,126 @@ double bandDistance(Float32List a, Float32List b, int sr) {
     }
   }
   return cnt > 0 ? sum / cnt : 0;
+}
+
+/// The synths' bars: their notes (pitch classes per sixteenth) must
+/// match this well (cosine) to count as a repetition.
+const rbSynthChroma = 0.85;
+
+/// The synths' bars: their spectra must match this well (cosine; the
+/// notes are checked on their own).
+const rbSynthSimilarity = 0.75;
+
+/// The vocal's bars: spectrum, notes and words (cosines) must match
+/// this well to count as the same take sung again.
+const rbVocalSimilarity = 0.8, rbVocalChroma = 0.8, rbVocalTimbre = 0.8;
+
+/// The vocal's consensus: a take whose typical band is this far (dB)
+/// off its other takes, frame by frame, is not the same words (it is
+/// left as it is).
+const rbVocalTypicalDb = 3.5;
+
+/// The vocal's consensus, as a share of the drums' and synths'.
+const rbVocalAmount = 0.7;
+
+/// Whether bars [p] and [q] (from [starts], sample frames; [len] the
+/// song's) can carry the same pitch line in [t]: false where the voice's
+/// pitch is read in both, at a dozen frames or more, and differs by over
+/// 40 cents (median); the vocal guard misses much of a stem's singing, so
+/// where it reads too little, the notes ([rbVocalChroma]) decide.
+bool samePitchLine(VocalTrack t, List<int> starts, int p, int q, int len) {
+  final hop = t.hop;
+  final end = p + 1 < starts.length ? starts[p + 1] : len;
+  final frames = (end - starts[p]) ~/ hop;
+  if (frames < 8) return false;
+  final a0 = (starts[p] / hop).round(), b0 = (starts[q] / hop).round();
+  final d = <double>[];
+  for (var i = 0; i < frames; i++) {
+    final ka = a0 + i, kb = b0 + i;
+    if (ka < 0 || kb < 0 || ka >= t.frames || kb >= t.frames) break;
+    if (t.presence[ka] > 0.5 &&
+        t.f0[ka] > 0 &&
+        t.presence[kb] > 0.5 &&
+        t.f0[kb] > 0) {
+      d.add((1200 * math.log(t.f0[ka] / t.f0[kb]) / math.ln2).abs());
+    }
+  }
+  return d.length < 12 || percentile(d, 0.5) <= 40;
+}
+
+/// The vocal stem [v] (at [sr], bars at [starts], its guard [t]) with the
+/// bars it sings again the same pulled together at [amount] (see the top
+/// of this file): only the holes a take has and its other takes do not
+/// are filled; checked afterwards (a vocal the consensus did not make
+/// more consistent, measured again, is given back: [undone]).
+({Float32List audio, RbConsensusStats stats, int linked, bool undone})
+rebuildVocalBars(
+  Float32List v,
+  int sr,
+  List<int> starts,
+  VocalTrack t,
+  double amount, {
+  void Function(String line)? log,
+}) {
+  final len = v.length ~/ 2;
+  final st = RbConsensusStats();
+  final bars = barOccurrences(
+    monoOf(v),
+    sr,
+    starts,
+    minSimilarity: rbVocalSimilarity,
+    minChroma: rbVocalChroma,
+    minTimbre: rbVocalTimbre,
+    same: (p, q) => samePitchLine(t, starts, p, q, len),
+    minRefs: 1,
+  );
+  Float32List run(Float32List x, double a, RbConsensusStats s) =>
+      consensusRebuild(
+        x,
+        bars.occ,
+        n: rbBarN,
+        sampleRate: sr,
+        amount: a,
+        spread: 3,
+        keepColour: 1,
+        cutPeaks: 0,
+        minRefs: 1,
+        maxCutDb: 6,
+        maxFillDb: 4,
+        maxTypicalDb: rbVocalTypicalDb,
+        binLo: (150 * rbBarN / sr).round(),
+        binHi: (12000 * rbBarN / sr).round(),
+        stats: s,
+      );
+  var y = v;
+  var undone = false;
+  if (bars.linked >= 2 && amount > 0.02) {
+    y = run(v, amount, st);
+    finishStats(st);
+    // Self-check: the takes measured again against each other.
+    if (st.changed > 0) {
+      final chk = RbConsensusStats();
+      run(y, 0, chk);
+      finishStats(chk);
+      log?.call(
+        'rebuild vocals self-check: random difference '
+        '${st.randomBefore.toStringAsFixed(2)} -> '
+        '${chk.randomBefore.toStringAsFixed(2)} dB measured',
+      );
+      if (chk.randomBefore >= st.randomBefore - 0.01) {
+        y = v;
+        undone = true;
+        st.changed = 0;
+      } else {
+        st.randomAfter = chk.randomBefore;
+      }
+    } else {
+      y = v;
+    }
+  }
+  log?.call(
+    'rebuild vocals: ${bars.linked}/${bars.occ.length} bars sung again '
+    'the same (similarity ${bars.similarity.toStringAsFixed(2)}), $st',
+  );
+  return (audio: y, stats: st, linked: bars.linked, undone: undone);
 }

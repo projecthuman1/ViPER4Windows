@@ -1,12 +1,16 @@
-// Repetition Rebuild for tonal stems (bass, synths): every bar set against
-// the bars that repeat it.
+// Repetition Rebuild for tonal stems (bass, synths, vocals): every bar
+// set against the bars that repeat it.
 //
 // 1. Bars: from the song's beat grid (four beats each).
 // 2. Repetitions: each bar's fingerprint is its log spectrum in semitone
 //    bands (30 Hz - 8 kHz) over its 16 sixteenths, level removed; a bar's
 //    repetitions are the bars whose fingerprints correlate with its own by
 //    [minSimilarity] or more (the [maxRefs] closest). Semitone bands make
-//    a bar with other notes a different bar.
+//    a bar with other notes a different bar. The synths' and the vocal's
+//    bars are checked on their notes too (12 pitch classes per sixteenth:
+//    a spectrum can match where a chord differs), the vocal's on its
+//    words (the cepstrum of its band levels per sixteenth) and its pitch
+//    line as well.
 // 3. Lined up: each bar's start moved (within 15 ms) to where its 2 ms
 //    energy envelope best matches its repetitions' mean envelope.
 // 4. Rebuilt by the consensus ([consensusRebuild], 2048-point frames: 46
@@ -34,7 +38,12 @@ class RbBars {
 }
 
 /// The bars of [mono] (at [sr]) starting at [barStarts] (frames, sorted)
-/// as occurrences for [consensusRebuild] (frames of [n] / 4).
+/// as occurrences for [consensusRebuild] (frames of [n] / 4). A bar's
+/// repetitions also need, where given: their notes (pitch classes per
+/// sixteenth, cosine) within [minChroma], their timbre (the cepstrum of
+/// the band levels per sixteenth: the words of a vocal) within
+/// [minTimbre], and [same] to agree; a bar with [minRefs] of them or
+/// more is linked.
 RbBars barOccurrences(
   Float32List mono,
   int sr,
@@ -44,6 +53,10 @@ RbBars barOccurrences(
   double minSimilarity = 0.8,
   double loHz = 30,
   double hiHz = 8000,
+  double? minChroma,
+  double? minTimbre,
+  bool Function(int a, int b)? same,
+  int minRefs = 2,
 }) {
   final hop = n ~/ 4;
   final len = mono.length;
@@ -64,6 +77,24 @@ RbBars barOccurrences(
   final nBands = edges.length - 1;
   final re = Float64List(fn), im = Float64List(fn);
   final prints = <Float64List>[];
+  // The notes (12 pitch classes, 100 Hz - 5 kHz) and the timbre (the
+  // cepstrum of the band levels, 200 Hz - 6 kHz: a vowel, a word) of every
+  // sixteenth, for [minChroma] and [minTimbre].
+  final chromas = <Float64List>[], timbres = <Float64List>[];
+  final pcOf = Int32List(nBands);
+  final inChroma = List<bool>.filled(nBands, false);
+  final inTimbre = List<bool>.filled(nBands, false);
+  for (var q = 0; q < nBands; q++) {
+    final f = loHz * math.pow(2, (q + 0.5) / 12);
+    pcOf[q] = ((12 * math.log(f / 440) / math.ln2).round() % 12 + 12) % 12;
+    inChroma[q] = f >= 100 && f <= 5000;
+    inTimbre[q] = f >= 200 && f <= 6000;
+  }
+  final nT = [
+    for (var q = 0; q < nBands; q++)
+      if (inTimbre[q]) q,
+  ].length;
+  const nCep = 12;
   for (var b = 0; b < nb; b++) {
     final s0 = barStarts[b];
     final s1 = b + 1 < nb
@@ -86,6 +117,31 @@ RbBars barOccurrences(
         }
         v[k * nBands + q] = math.log(s / (z - a) + 1e-9);
       }
+    }
+    if (minChroma != null || minTimbre != null) {
+      final ch = Float64List(16 * 12), tb = Float64List(16 * nCep);
+      final lt = Float64List(nT);
+      for (var k = 0; k < 16; k++) {
+        var mx = -1e9;
+        for (var q = 0; q < nBands; q++) {
+          mx = math.max(mx, v[k * nBands + q]);
+        }
+        var t = 0;
+        for (var q = 0; q < nBands; q++) {
+          final l = math.max(v[k * nBands + q], mx - 9.2); // 40 dB
+          if (inChroma[q]) ch[k * 12 + pcOf[q]] += math.exp(l - mx);
+          if (inTimbre[q]) lt[t++] = l;
+        }
+        for (var c = 1; c <= nCep; c++) {
+          var s = 0.0;
+          for (var i = 0; i < nT; i++) {
+            s += lt[i] * math.cos(math.pi * c * (i + 0.5) / nT);
+          }
+          tb[k * nCep + c - 1] = s;
+        }
+      }
+      chromas.add(_unit(ch));
+      timbres.add(_unit(tb));
     }
     // Level removed, and a floor 50 dB (in natural log: 11.5) under the
     // bar's loudest, so silence does not decide.
@@ -122,12 +178,20 @@ RbBars barOccurrences(
       for (var i = 0; i < prints[b].length; i++) {
         s += prints[b][i] * prints[c][i];
       }
-      if (s >= minSimilarity) cand.add((s, c));
+      if (s < minSimilarity) continue;
+      if (minChroma != null && _dot(chromas[b], chromas[c]) < minChroma) {
+        continue;
+      }
+      if (minTimbre != null && _dot(timbres[b], timbres[c]) < minTimbre) {
+        continue;
+      }
+      if (same != null && !same(b, c)) continue;
+      cand.add((s, c));
     }
     cand.sort((a, z) => z.$1.compareTo(a.$1));
     final r = [for (final c in cand.take(maxRefs)) c.$2];
     refs.add(r);
-    if (r.length >= 2) {
+    if (r.length >= minRefs) {
       linked++;
       for (final c in cand.take(maxRefs)) {
         simSum += c.$1;
@@ -153,7 +217,7 @@ RbBars barOccurrences(
   for (var pass = 0; pass < 2; pass++) {
     final moved = [...starts];
     for (var b = 0; b < nb; b++) {
-      if (refs[b].length < 2) continue;
+      if (refs[b].length < minRefs) continue;
       final barLen = (b + 1 < nb ? starts[b + 1] : len) - starts[b];
       final steps = math.max(8, barLen ~/ blk - 2 * maxLag);
       final mean = Float64List(steps);
@@ -190,10 +254,33 @@ RbBars barOccurrences(
     occ.add(RbOcc(starts[b], math.max(0, ((next - starts[b]) / hop).floor())));
   }
   for (var b = 0; b < nb; b++) {
-    if (refs[b].length < 2) continue;
+    if (refs[b].length < minRefs) continue;
     for (final c in refs[b]) {
       occ[b].refs.add((index: c, lag: 0));
     }
   }
   return RbBars(occ, linked, simN > 0 ? simSum / simN : 0);
+}
+
+/// [v] scaled to unit length (zeros stay zeros).
+Float64List _unit(Float64List v) {
+  var s = 0.0;
+  for (final e in v) {
+    s += e * e;
+  }
+  s = math.sqrt(s);
+  if (s > 0) {
+    for (var i = 0; i < v.length; i++) {
+      v[i] /= s;
+    }
+  }
+  return v;
+}
+
+double _dot(Float64List a, Float64List b) {
+  var s = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    s += a[i] * b[i];
+  }
+  return s;
 }

@@ -77,7 +77,10 @@ class RbConsensusStats {
 /// towards its repetitions' (see the top of this file), in bins
 /// [binLo]..[binHi) of an [n]-point STFT (hop n / 4). [amount] (0..1)
 /// scales every change. [spread]: the deviation (dB) under which a random
-/// difference counts as damage.
+/// difference counts as damage. An occurrence needs [minRefs] repetitions
+/// (with one, the two takes' mean is the consensus: use [cutPeaks] 0 so
+/// only holes are filled), and falls back to itself where its typical
+/// band is [maxTypicalDb] or more off theirs.
 Float32List consensusRebuild(
   Float32List x,
   List<RbOcc> occ, {
@@ -93,6 +96,8 @@ Float32List consensusRebuild(
   int cutOnlyFrames = 0,
   double maxCutDb = 12,
   double maxFillDb = 12,
+  double maxTypicalDb = 6,
+  int minRefs = 2,
   RbConsensusStats? stats,
 }) {
   final len = x.length ~/ 2;
@@ -268,7 +273,7 @@ Float32List consensusRebuild(
       }
     }
 
-    if (rs.length < 2 || o.len <= 0) {
+    if (rs.length < minRefs || o.len <= 0) {
       passThrough();
       continue;
     }
@@ -319,7 +324,7 @@ Float32List consensusRebuild(
           if (v != null) vals[m++] = v[q] - off[k];
         }
         // Fewer than two repetitions here: nothing to go by.
-        if (m < 3) continue;
+        if (m < minRefs + 1) continue;
         final med = _median(vals, m);
         for (var k = 0; k < m; k++) {
           vals[k] = (vals[k] - med).abs();
@@ -334,9 +339,9 @@ Float32List consensusRebuild(
         }
       }
     }
-    // Safety: repetitions that are not this sound (the typical band 6 dB
-    // or more off) leave it as it is.
-    if (absDev.isEmpty || _medianList(absDev) > 6) {
+    // Safety: repetitions that are not this sound (the typical band
+    // [maxTypicalDb], 6 dB, or more off) leave it as it is.
+    if (absDev.isEmpty || _medianList(absDev) > maxTypicalDb) {
       st.fallbacks++;
       passThrough();
       continue;
