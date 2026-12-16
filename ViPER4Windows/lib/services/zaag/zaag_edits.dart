@@ -7,7 +7,10 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
+import 'zaag_kick_edits.dart';
 import 'zaag_render.dart';
+
+export 'zaag_kick_edits.dart';
 
 /// What happens at the end of a block.
 enum PartStop {
@@ -250,12 +253,19 @@ class ZaagEdits {
   final int pitch; // whole song, semitones
   final Map<int, BlockEdit> parts; // only blocks with changes
   final Arrangement? arrangement; // null = arranged around the pins
+
+  /// The user's changes to single kicks (marks, deleted, added, moved and
+  /// re-pitched kicks, and the bars Regenerate made). Saved under 'hits'
+  /// only when there are any, so edits without them read and write as
+  /// before.
+  final KickEdits kicks;
   const ZaagEdits({
     required this.input,
     required this.blocks,
     this.pitch = 0,
     this.parts = const {},
     this.arrangement,
+    this.kicks = KickEdits.none,
   });
 
   factory ZaagEdits.empty(String input, int blocks) =>
@@ -268,7 +278,8 @@ class ZaagEdits {
   int shiftAt(int b) => (pitch + (parts[b]?.pitch ?? 0)).clamp(-12, 12);
   PartStop stopAt(int b) => parts[b]?.stop ?? PartStop.auto;
 
-  bool get isEmpty => pitch == 0 && parts.isEmpty && arrangement == null;
+  bool get isEmpty =>
+      pitch == 0 && parts.isEmpty && arrangement == null && kicks.isEmpty;
   bool fits(String input, int blocks) =>
       this.input == input && this.blocks == blocks;
 
@@ -276,6 +287,7 @@ class ZaagEdits {
     int? pitch,
     Map<int, BlockEdit>? parts,
     Object? arrangement = _keep,
+    KickEdits? kicks,
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
@@ -284,6 +296,7 @@ class ZaagEdits {
     arrangement: identical(arrangement, _keep)
         ? this.arrangement
         : arrangement as Arrangement?,
+    kicks: kicks ?? this.kicks,
   );
 
   /// Changes the given blocks (out-of-range ones are ignored; blocks left
@@ -304,6 +317,7 @@ class ZaagEdits {
 
   ZaagEdits withPitch(int p) => _with(pitch: p.clamp(-12, 12));
   ZaagEdits withArrangement(Arrangement? a) => _with(arrangement: a);
+  ZaagEdits withKicks(KickEdits k) => _with(kicks: k);
 
   Map<String, dynamic> toJson() => {
     'v': version,
@@ -312,6 +326,7 @@ class ZaagEdits {
     'pitch': pitch,
     'parts': {for (final e in parts.entries) '${e.key}': e.value.toJson()},
     'arrangement': arrangement?.toJson(),
+    if (!kicks.isEmpty) 'hits': kicks.toJson(),
   };
 
   factory ZaagEdits.fromJson(Map j) {
@@ -335,6 +350,8 @@ class ZaagEdits {
       pitch: ((j['pitch'] as num?)?.toInt() ?? 0).clamp(-12, 12),
       parts: parts,
       arrangement: ar is Map ? Arrangement.fromJson(ar) : null,
+      // Kick changes that can't be read are left out (the rest stays).
+      kicks: KickEdits.fromJson(j['hits']),
     );
   }
 }

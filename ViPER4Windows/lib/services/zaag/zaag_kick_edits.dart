@@ -1,0 +1,406 @@
+// The user's changes to single kicks in the Zaagify editor: good / bad
+// marks, deleted kicks, added and moved ones, a kick's own semitones, and
+// the bars Regenerate wrote. Positions are in song beats from the first
+// downbeat (never seconds), so they hold whatever tempo the edit plays at.
+// Plain values: they cross into the render isolate as JSON with the rest
+// of the edits (see [ZaagEdits.kicks]), and the planner applies them last
+// ([applyKickEdits]), so the editor and the rendered file agree.
+
+import 'dart:math' as math;
+
+import 'zaag_analysis.dart';
+import 'zaag_render.dart' show KickHit, kChokeFade;
+
+/// What the user said about a kick: keep it (a green check: it stays as it
+/// is through Regenerate and guides it) or replace it (a red X).
+enum KickMark { none, keep, bad }
+
+/// Steps per beat of a kick's key ([tickOf]): 1/48 beat holds 16ths (12),
+/// triplets (16) and 32nds (6) apart.
+const kTicksPerBeat = 48;
+
+/// The key of a kick at [pos] (beats from the first downbeat).
+int tickOf(double pos) => (pos * kTicksPerBeat).round();
+
+/// The time of beat [pos] (a fractional index into [Analysis.beats]), as
+/// the planner places its kicks: on the song's own beats, past the last one
+/// at its last beat's length.
+double beatTimeOf(Analysis a, double pos) {
+  final b = a.beats;
+  if (b.length < 2) return pos * a.beatSec;
+  final i = pos.floor().clamp(0, b.length - 2);
+  return b[i] + (pos - i) * (b[i + 1] - b[i]);
+}
+
+/// The beat (a fractional index into [Analysis.beats]) playing at [t]: the
+/// inverse of [beatTimeOf].
+double beatPosOf(Analysis a, double t) {
+  final b = a.beats;
+  if (b.length < 2) return t / a.beatSec;
+  var lo = 0, hi = b.length - 2;
+  while (lo < hi) {
+    final mid = (lo + hi + 1) ~/ 2;
+    if (b[mid] <= t) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  final d = b[lo + 1] - b[lo];
+  return d <= 0 ? lo.toDouble() : lo + (t - b[lo]) / d;
+}
+
+/// Beats from the first downbeat to [t] (a kick's position).
+double kickPosOf(Analysis a, double t) => beatPosOf(a, t) - a.downbeat;
+
+/// The time of a kick at [pos] beats from the first downbeat.
+double kickTimeOf(Analysis a, double pos) => beatTimeOf(a, a.downbeat + pos);
+
+/// A kick as the planner made it (before its length and the parts' pitch):
+/// which kick of the pool, its note, filters, level and length cap. A kept
+/// kick plays exactly this, whatever the planner does around it.
+class KickSnap {
+  final int bank, step, rise;
+  final double gain, duck, cap, hp, lp, skip, gate, gateFade;
+  final bool lift;
+  const KickSnap({
+    this.bank = 0,
+    this.step = 0,
+    this.rise = 0,
+    this.gain = 1,
+    this.duck = 0,
+    this.cap = 0,
+    this.hp = 0,
+    this.lp = 0,
+    this.skip = 0,
+    this.gate = 0,
+    this.gateFade = kChokeFade,
+    this.lift = false,
+  });
+
+  /// [h] as planned ([ZaagPlan.planned]: its [KickHit.maxLen] is the cap).
+  factory KickSnap.of(KickHit h) => KickSnap(
+    bank: h.bank,
+    step: h.step,
+    rise: h.rise,
+    gain: h.gain,
+    duck: h.duck,
+    cap: h.maxLen,
+    hp: h.hp,
+    lp: h.lp,
+    skip: h.skip,
+    gate: h.gate,
+    gateFade: h.gateFade,
+    lift: h.lift,
+  );
+
+  /// The hit at [t] with [shift] semitones of its own.
+  KickHit hit(double t, {int shift = 0}) => KickHit(
+    t,
+    gain,
+    cap,
+    duck,
+    bank: bank,
+    step: step,
+    rise: rise,
+    hp: hp,
+    shift: shift,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+  );
+
+  KickSnap withStep(int s) => KickSnap(
+    bank: bank,
+    step: s,
+    rise: rise,
+    gain: gain,
+    duck: duck,
+    cap: cap,
+    hp: hp,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+  );
+
+  /// Semitones from the song's root to the note it plays (without the
+  /// user's semitones and the parts' pitch).
+  int get note => step + rise;
+
+  List<num> toJson() => [
+    bank,
+    step,
+    rise,
+    gain,
+    duck,
+    cap,
+    hp,
+    lp,
+    skip,
+    gate,
+    gateFade,
+    lift ? 1 : 0,
+  ];
+
+  /// null for anything that isn't a snapshot.
+  static KickSnap? fromJson(Object? j) {
+    if (j is! List || j.length < 12 || j.any((v) => v is! num)) return null;
+    double d(int i) {
+      final v = (j[i] as num).toDouble();
+      return v.isFinite ? v : 0;
+    }
+
+    int n(int i) => (j[i] as num).toInt();
+    return KickSnap(
+      bank: math.max(0, n(0)),
+      step: n(1).clamp(-12, 12),
+      rise: n(2).clamp(-24, 24),
+      gain: d(3).clamp(0.0, 4.0),
+      duck: d(4).clamp(0.0, 1.0),
+      cap: math.max(0, d(5)),
+      hp: math.max(0, d(6)),
+      lp: math.max(0, d(7)),
+      skip: math.max(0, d(8)),
+      gate: math.max(0, d(9)),
+      gateFade: math.max(0, d(10)),
+      lift: n(11) != 0,
+    );
+  }
+}
+
+const _keep = Object();
+
+/// One kick the user changed, at [pos] beats from the first downbeat.
+class KickEdit {
+  final double pos;
+  final KickMark mark;
+
+  /// Its sound when it is locked (kept, added, moved, re-pitched) or was
+  /// made by Regenerate ([gen]): it plays exactly this. null: the planner's
+  /// own hit at [pos] (only a mark, or [deleted]).
+  final KickSnap? snap;
+
+  /// Moved: where the planner's own hit was (that one is gone).
+  final double? from;
+
+  /// The planner's hit at [pos] is taken out.
+  final bool deleted;
+
+  /// Written by Regenerate: no mark of the user's, no guide for the next
+  /// Regenerate, and the next one may replace it.
+  final bool gen;
+
+  /// The kick's own semitones, on top of the parts' pitch.
+  final int semi;
+
+  /// Added by the user where the planner has none.
+  final bool added;
+
+  const KickEdit(
+    this.pos, {
+    this.mark = KickMark.none,
+    this.snap,
+    this.from,
+    this.deleted = false,
+    this.gen = false,
+    this.semi = 0,
+    this.added = false,
+  });
+
+  int get tick => tickOf(pos);
+  int get bar => (pos / 4).floor();
+  int get block => (pos / 16).floor();
+
+  /// Kept (a green check): it stays exactly as it is through Regenerate.
+  /// An edited kick without the check plays as edited until a Regenerate
+  /// replaces it.
+  bool get locked => snap != null && !gen && !deleted && mark == KickMark.keep;
+
+  /// Regenerate follows it (every kept kick).
+  bool get guide => locked;
+
+  bool get isEmpty =>
+      mark == KickMark.none && snap == null && !deleted && semi == 0;
+
+  KickEdit copyWith({
+    double? pos,
+    KickMark? mark,
+    Object? snap = _keep,
+    Object? from = _keep,
+    bool? deleted,
+    bool? gen,
+    int? semi,
+    bool? added,
+  }) => KickEdit(
+    pos ?? this.pos,
+    mark: mark ?? this.mark,
+    snap: identical(snap, _keep) ? this.snap : snap as KickSnap?,
+    from: identical(from, _keep) ? this.from : from as double?,
+    deleted: deleted ?? this.deleted,
+    gen: gen ?? this.gen,
+    semi: semi ?? this.semi,
+    added: added ?? this.added,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'p': pos,
+    if (mark != KickMark.none) 'm': mark.name,
+    if (snap != null) 's': snap!.toJson(),
+    if (from != null) 'f': from,
+    if (deleted) 'd': 1,
+    if (gen) 'g': 1,
+    if (semi != 0) 'n': semi,
+    if (added) 'a': 1,
+  };
+
+  /// null for an entry that can't be read.
+  static KickEdit? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final p = j['p'];
+    if (p is! num || !p.isFinite) return null;
+    final f = j['f'];
+    final s = j['s'];
+    final snap = KickSnap.fromJson(s);
+    if (s != null && snap == null) return null;
+    var mark = KickMark.none;
+    for (final m in KickMark.values) {
+      if (m.name == j['m']) mark = m;
+    }
+    final e = KickEdit(
+      p.toDouble(),
+      mark: mark,
+      snap: snap,
+      from: f is num && f.isFinite ? f.toDouble() : null,
+      deleted: j['d'] == 1 || j['d'] == true,
+      gen: j['g'] == 1 || j['g'] == true,
+      semi: snap == null ? 0 : ((j['n'] as num?)?.toInt() ?? 0).clamp(-24, 24),
+      added: snap != null && (j['a'] == 1 || j['a'] == true),
+    );
+    return e.isEmpty ? null : e;
+  }
+}
+
+/// Every kick the user changed (by [tickOf] their position), and the bars
+/// whose kicks Regenerate wrote ([owned]: the planner's own kicks there are
+/// replaced by the edits').
+class KickEdits {
+  static const none = KickEdits();
+  final Map<int, KickEdit> hits;
+  final Set<int> owned;
+  const KickEdits({this.hits = const {}, this.owned = const {}});
+
+  bool get isEmpty => hits.isEmpty && owned.isEmpty;
+
+  KickEdit? at(int tick) => hits[tick];
+
+  /// [e] in place of whatever was at its position (dropped when empty).
+  KickEdits put(KickEdit e) {
+    final next = {...hits}..remove(e.tick);
+    if (!e.isEmpty) next[e.tick] = e;
+    return KickEdits(hits: next, owned: owned);
+  }
+
+  KickEdits remove(int tick) {
+    if (!hits.containsKey(tick)) return this;
+    return KickEdits(hits: {...hits}..remove(tick), owned: owned);
+  }
+
+  KickEdits withOwned(Set<int> bars) => KickEdits(hits: hits, owned: bars);
+
+  /// The changes in blocks [from, to) only (a block's key for counting
+  /// what changed since the render).
+  String blockKey(int block) {
+    final b = StringBuffer();
+    for (final e
+        in hits.values.where((e) => e.block == block).toList()
+          ..sort((x, y) => x.tick.compareTo(y.tick))) {
+      // A mark alone changes nothing that is heard.
+      final heard = e.toJson()..remove('m');
+      if (heard.length > 1) b.write('$heard;');
+    }
+    for (var bar = 4 * block; bar < 4 * block + 4; bar++) {
+      if (owned.contains(bar)) b.write('o$bar;');
+    }
+    return '$b';
+  }
+
+  Map<String, dynamic> toJson() => {
+    'k': [
+      for (final e
+          in hits.values.toList()..sort((x, y) => x.tick.compareTo(y.tick)))
+        e.toJson(),
+    ],
+    if (owned.isNotEmpty) 'own': owned.toList()..sort(),
+  };
+
+  /// [none] for anything unreadable (an old file has none); entries that
+  /// can't be read are left out.
+  factory KickEdits.fromJson(Object? j) {
+    if (j is! Map) return none;
+    final hits = <int, KickEdit>{};
+    final list = j['k'];
+    if (list is List) {
+      for (final x in list) {
+        final e = KickEdit.fromJson(x);
+        if (e != null) hits[e.tick] = e;
+      }
+    }
+    final own = j['own'];
+    final owned = <int>{
+      if (own is List)
+        for (final b in own)
+          if (b is int && b >= 0) b,
+    };
+    if (hits.isEmpty && owned.isEmpty) return none;
+    return KickEdits(hits: hits, owned: owned);
+  }
+}
+
+/// Puts the user's kick changes [k] on the planner's [hits] (in place):
+/// deleted and moved-away kicks go, the bars Regenerate wrote lose the
+/// planner's own, and every kick with a sound of its own plays it where
+/// the user put it. Only where kicks play: in a block with kicks ([on]) or
+/// a bar the planner put kicks in (a build); never at or after [endTime]
+/// or outside the song.
+void applyKickEdits(
+  List<KickHit> hits,
+  KickEdits k,
+  Analysis a, {
+  required List<bool> on,
+  double? endTime,
+}) {
+  if (k.isEmpty) return;
+  bool blockOn(int b) => b >= 0 && b < on.length && on[b];
+  final posOf = [for (final h in hits) kickPosOf(a, h.t)];
+  final barHas = {for (final p in posOf) (p / 4).floor()};
+  final drop = <int>{};
+  for (final e in k.hits.values) {
+    if (e.deleted || e.snap != null) drop.add(e.tick);
+    final f = e.from;
+    if (f != null && e.snap != null) drop.add(tickOf(f));
+  }
+  final kept = <KickHit>[];
+  for (var i = 0; i < hits.length; i++) {
+    final p = posOf[i];
+    final bar = (p / 4).floor();
+    if (k.owned.contains(bar) && blockOn((p / 16).floor())) continue;
+    if (drop.contains(tickOf(p))) continue;
+    kept.add(hits[i]);
+  }
+  for (final e in k.hits.values) {
+    final s = e.snap;
+    if (s == null || e.deleted) continue;
+    if (!blockOn(e.block) && !barHas.contains(e.bar)) continue;
+    final t = kickTimeOf(a, e.pos);
+    if (t < 0 || t >= a.duration) continue;
+    if (endTime != null && t >= endTime - 0.005) continue;
+    kept.add(s.hit(t, shift: e.semi));
+  }
+  hits
+    ..clear()
+    ..addAll(kept);
+}

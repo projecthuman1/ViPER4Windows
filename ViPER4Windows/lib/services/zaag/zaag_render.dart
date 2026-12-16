@@ -2427,6 +2427,12 @@ class ZaagPlan {
   /// made by hand.
   final List<int> barNotes;
   final List<bool> barLoose;
+
+  /// [hits] as the planner made them, in the same order: before the parts'
+  /// pitch (their [KickHit.shift] is the kick's own, see [KickEdit.semi])
+  /// and their lengths ([KickHit.maxLen] is the cap, 0 = none). What the
+  /// editor keeps of a kick ([KickSnap.of]). Empty for plans made by hand.
+  final List<KickHit> planned;
   const ZaagPlan(
     this.hits,
     this.kickSections,
@@ -2472,6 +2478,7 @@ class ZaagPlan {
     this.holdSpans = const [],
     this.barNotes = const [],
     this.barLoose = const [],
+    this.planned = const [],
   });
 }
 
@@ -7082,11 +7089,20 @@ ZaagPlan planKicks(
       hits.add(KickHit(cut, 1.0, 0, o.sidechain, bank: bank, lp: lp));
     }
   }
+  // The user's changes to single kicks (deleted, added, moved, kept and
+  // regenerated ones): last, so they land exactly where the user put them.
+  final ke = e?.kicks;
+  if (ke != null && !ke.isEmpty) {
+    applyKickEdits(hits, ke, a, on: on, endTime: endTime);
+  }
   // No kicks start inside a pause (the drop kick at its end stays).
   hits.removeWhere(
     (h) => pauses.any((p) => h.t >= p.start - 0.002 && h.t < p.end - 0.002),
   );
   hits.sort((x, y) => x.t.compareTo(y.t));
+  // The hits as planned, before the parts' pitch and their lengths (what
+  // the editor keeps of a kick, see [ZaagPlan.planned]).
+  final planned = [...hits];
   // The user's kick pitch per block. Builds (rolls, sweeps) take the pitch
   // of the drop they lead into; other kicks outside a drop (a drop's last
   // ring, the ending) the drop before.
@@ -7105,7 +7121,7 @@ ZaagPlan planKicks(
         }
       }
       final s = e.shiftAt(b);
-      if (s != 0) hits[h] = hits[h].withShift(s);
+      if (s != 0) hits[h] = hits[h].withShift(hits[h].shift + s);
     }
   }
   // Each kick rings until the next one (its tail fills a cut or gap), or
@@ -7247,6 +7263,7 @@ ZaagPlan planKicks(
   ];
   return ZaagPlan(
     hits,
+    planned: planned,
     sections,
     o.dropStops ? drops : const [],
     kb,
