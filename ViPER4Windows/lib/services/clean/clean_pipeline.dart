@@ -624,6 +624,27 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     );
   }
 
+  // ---- the top end's stereo smear (side over mid, out of phase)
+  {
+    final said = <String>[];
+    final most = 6.0 * math.min(1.0, m);
+    final v = focusSmear(vocals, sr, maxDb: most);
+    final o2 = focusSmear(other, sr, maxDb: most);
+    final d2 = focusSmear(drums, sr, maxDb: most);
+    vocals = v.audio;
+    other = o2.audio;
+    drums = d2.audio;
+    if (v.db >= 0.5) said.add('vocals -${v.db.toStringAsFixed(1)}');
+    if (o2.db >= 0.5) said.add('synths -${o2.db.toStringAsFixed(1)}');
+    if (d2.db >= 0.5) said.add('drums -${d2.db.toStringAsFixed(1)}');
+    if (said.isNotEmpty) {
+      r.notes.add(
+        'Stereo: the phasey smear on the top end focused (side over '
+        '2 kHz: ${said.join(', ')} dB); it holds up in mono now',
+      );
+    }
+  }
+
   // ---- tonal balance against the genre's target
   await step('Balancing the tone', 0.85);
   final dance =
@@ -666,7 +687,7 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
       }
     }
   }
-  final tone = planTone(
+  TonePlan toneFor(Set<int> skip) => planTone(
     [drums, bass, other, vocals],
     sr,
     dance: dance,
@@ -674,7 +695,9 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     amount: toneAmount,
     vocalOk: s2.vocalHarsh <= StudioRef.vocalHarsh + 1,
     maxPunchDb: swapped ? 1.5 : double.infinity,
+    skipSections: skip,
   );
+  var tone = toneFor(const {});
   s2.tone = tone.correction;
   log?.call(
     'tone ${tone.target.name}: measured '
@@ -682,28 +705,65 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
     'correction ${tone.correction.map((v) => v.toStringAsFixed(1)).join(' ')}',
   );
   if (tone.any) {
-    drums = applyTone(drums, sr, tone, 0);
-    bass = applyTone(bass, sr, tone, 1);
-    other = applyTone(other, sr, tone, 2);
-    vocals = applyTone(vocals, sr, tone, 3);
-    final parts = <String>[];
-    void say(String what, int a, int b) {
-      var c = 0.0;
-      for (var i = a; i <= b; i++) {
-        if (tone.correction[i].abs() > c.abs()) c = tone.correction[i];
-      }
-      if (c.abs() >= 0.5) {
-        parts.add('$what ${c > 0 ? '+' : ''}${c.toStringAsFixed(1)} dB');
-      }
+    await step('Checking the tone', 0.855);
+    final pre = [drums, bass, other, vocals];
+    List<Float32List> applied(TonePlan t) => [
+      for (var s = 0; s < 4; s++) applyTone(pre[s], sr, t, s),
+    ];
+    var done = applied(tone);
+    // Self-check: the stems measured again; a section whose own fix came
+    // out further off its target than it was keeps the song's.
+    var chk = checkTone(tone, done, sr);
+    if (chk.worse.isNotEmpty) {
+      final undone = [
+        for (final sc in tone.sections)
+          if (chk.worse.contains(sc.start))
+            '${clockOf(sc.start * tone.hopSec)}-'
+                '${clockOf(sc.end * tone.hopSec)}',
+      ];
+      tone = toneFor(chk.worse);
+      done = applied(tone);
+      chk = checkTone(tone, done, sr);
+      r.notes.add(
+        'Self-check: the tone fix for ${undone.join(', ')} came out '
+        'further off target than it went in, so there the song keeps its '
+        'overall balance',
+      );
+      log?.call('tone self-check: undone ${undone.join(', ')}');
     }
-
-    say('sub', 0, 0);
-    say('punch (70-200 Hz)', 1, 2);
-    say('low mids (250-900 Hz)', 3, 4);
-    say('mids', 5, 6);
-    say('presence and air', 7, 8);
+    drums = done[0];
+    bass = done[1];
+    other = done[2];
+    vocals = done[3];
+    log?.call(
+      'tone self-check: off target ${chk.before.toStringAsFixed(2)} -> '
+      '${chk.after.toStringAsFixed(2)} dB',
+    );
+    if (chk.before - chk.after >= 0.2) {
+      r.notes.add(
+        'Self-check: tone measured again after the fix: '
+        '${chk.before.toStringAsFixed(1)} dB off the ${tone.target.name} '
+        'balance before, ${chk.after.toStringAsFixed(1)} dB after',
+      );
+    }
+    final parts = toneWords(tone.correction);
     if (parts.isNotEmpty) {
       r.notes.add('Tone (${tone.target.name} balance): ${parts.join(', ')}');
+    }
+    for (final sc in tone.sections) {
+      final t0 = sc.start * tone.hopSec, t1 = sc.end * tone.hopSec;
+      log?.call(
+        'tone section ${clockOf(t0)}-${clockOf(t1)}: measured '
+        '${sc.measured.map((v) => v.toStringAsFixed(1)).join(' ')}; '
+        'correction ${sc.correction.map((v) => v.toStringAsFixed(1)).join(' ')}',
+      );
+      final w = toneWords(sc.correction);
+      if (w.isEmpty) continue;
+      r.notes.add(
+        'Tone: ${clockOf(t0)}-${clockOf(t1)} balanced on its own, as its '
+        'balance differs from the rest (${w.join(', ')})'
+        '${sc.levelDb.abs() >= 0.3 ? '; its loudness kept' : ''}',
+      );
     }
   }
 
@@ -786,34 +846,89 @@ Future<({Float32List audio, CleanReport report})> studioAudio(
   for (var i = 0; i < len; i++) {
     out[i] = backing[i] + gv * vocals[i] + residual[i];
   }
-  s2.glueDb = glue(out, sr, maxDb: 1 + 0.5 * m);
+  // The kick's part of the mix (the drums and bass), glued alike.
+  final kickPart = Float32List(len);
+  for (var i = 0; i < len; i++) {
+    kickPart[i] = drums[i] + bass[i];
+  }
+  s2.glueDb = glue(out, sr, maxDb: 1 + 0.5 * m, also: kickPart);
+  // Self-check: the mix's top end in mono, before (the song as it came)
+  // and after.
+  {
+    final was = sideOverMid(x, sr, 2000, 20000);
+    final now = sideOverMid(out, sr, 2000, 20000);
+    log?.call(
+      'mono check: side over 2 kHz ${was.toStringAsFixed(1)} -> '
+      '${now.toStringAsFixed(1)} dB under the mid',
+    );
+    if (was - now >= 0.5) {
+      r.notes.add(
+        'Self-check: the top end folds to mono better (its out-of-phase '
+        'side ${(-was).toStringAsFixed(1)} -> ${(-now).toStringAsFixed(1)} dB '
+        'under the mid)',
+      );
+    }
+  }
   r.studioLog = s2.toLog();
   log?.call(
     'studio ${s2.toLog().map((k, v) => MapEntry(k, v.toStringAsFixed(2)))}',
   );
   if (!levelIt) return (audio: out, report: r);
   await step('Mastering', 0.9);
+  final limitScale = kicks.onsets.length >= 20 && !replaced
+      ? 0.25 + 0.75 * kicks.crestWeakness
+      : 1.0;
+  final dp = holdDrumPeaks(
+    out,
+    kickPart,
+    sr,
+    targetLufs: o.studioTargetLufs,
+    ceilingDb: cleanCeilingDb - 0.5,
+    limitRoomDb: math.min(o.maxLimitDb, 2.0) * limitScale,
+    maxDb:
+        (kicks.hardDance
+            ? 3.0
+            : dance
+            ? 2.0
+            : 1.0) *
+        limitScale *
+        math.min(1.0, m),
+  );
+  if (dp.mostDb >= 0.3) {
+    r.notes.add(
+      'Drums: their peaks held on the drum bus (up to '
+      '${dp.mostDb.toStringAsFixed(1)} dB, '
+      '${(dp.share * 100).toStringAsFixed(0)}% of the time), so the song '
+      'gets loud without the limiter ducking the vocal and synths on '
+      'every hit',
+    );
+  }
   final mr = master(
     out,
     sr,
     targetLufs: o.studioTargetLufs,
     ceilingDb: cleanCeilingDb - 0.5,
     maxLimitDb: math.min(o.maxLimitDb, 2.0),
-    raiseLimitScale: kicks.onsets.length >= 20 && !replaced
-        ? 0.25 + 0.75 * kicks.crestWeakness
-        : 1,
+    raiseLimitScale: limitScale,
     lookMs: 5,
     releaseMs: 150,
   );
   r.lufsIn = mr.lufsIn;
   r.gainDb = mr.gainDb;
   r.limitDb = mr.limitDb;
+  log?.call(
+    'master: drum peaks -${dp.mostDb.toStringAsFixed(1)} dB '
+    '(${(dp.share * 100).toStringAsFixed(1)}%), gain '
+    '${mr.gainDb.toStringAsFixed(1)}, limiter mean '
+    '${mr.meanLimitDb.toStringAsFixed(2)} most ${mr.limitDb.toStringAsFixed(1)} dB',
+  );
   r.notes.add(
     mr.gainDb.abs() >= 0.5
         ? 'Level: ${mr.gainDb > 0 ? 'up' : 'down'} '
               '${mr.gainDb.abs().toStringAsFixed(1)} dB '
               '(it was ${mr.lufsIn.toStringAsFixed(1)} LUFS), peaks held '
-              'under -1 dBTP'
+              'under -1 dBTP (the limiter working '
+              '${(-mr.meanLimitDb).toStringAsFixed(1)} dB on average)'
         : 'Level: kept, peaks held under -1 dBTP',
   );
   return (audio: out, report: r);
@@ -825,3 +940,25 @@ double kickSwapDepth(CleanStrength s) => switch (s) {
   CleanStrength.auto => 0.92,
   CleanStrength.strong => 0.97,
 };
+
+/// A tone correction (dB per band of toneBands) in words: the largest
+/// move per region.
+List<String> toneWords(List<double> corr) {
+  final parts = <String>[];
+  void say(String what, int a, int b) {
+    var c = 0.0;
+    for (var i = a; i <= b; i++) {
+      if (corr[i].abs() > c.abs()) c = corr[i];
+    }
+    if (c.abs() >= 0.5) {
+      parts.add('$what ${c > 0 ? '+' : ''}${c.toStringAsFixed(1)} dB');
+    }
+  }
+
+  say('sub', 0, 0);
+  say('punch (70-200 Hz)', 1, 2);
+  say('low mids (250-900 Hz)', 3, 4);
+  say('mids', 5, 6);
+  say('presence and air', 7, 8);
+  return parts;
+}

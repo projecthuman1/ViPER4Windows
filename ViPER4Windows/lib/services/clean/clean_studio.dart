@@ -1004,8 +1004,9 @@ double vocalClarity(
 
 /// A gentle bus compressor (glue), in place: 1.5:1 over the song's loud
 /// level less 3 dB, RMS over ~30 ms, at most [maxDb]. Returns the mean
-/// gain reduction over the loud part (dB, >= 0).
-double glue(Float32List x, int sr, {double maxDb = 1.5}) {
+/// gain reduction over the loud part (dB, >= 0). [also] (a part of [x])
+/// gets the same gain.
+double glue(Float32List x, int sr, {double maxDb = 1.5, Float32List? also}) {
   final n = x.length ~/ 2;
   final blk = (0.01 * sr).round();
   final e = <double>[];
@@ -1038,6 +1039,90 @@ double glue(Float32List x, int sr, {double maxDb = 1.5}) {
     final a = fromDb(-g[i]);
     x[2 * i] *= a;
     x[2 * i + 1] *= a;
+    if (also != null) {
+      also[2 * i] *= a;
+      also[2 * i + 1] *= a;
+    }
   }
   return cnt == 0 ? 0 : sum / cnt;
+}
+
+/// Side over mid (dB) of [x] (interleaved stereo at [sr]) between [lo]
+/// and [hi] Hz, over the whole stem.
+double sideOverMid(Float32List x, int sr, double lo, double hi) {
+  final n = x.length ~/ 2;
+  final m = Float32List(n), s = Float32List(n);
+  for (var i = 0; i < n; i++) {
+    m[i] = 0.5 * (x[2 * i] + x[2 * i + 1]);
+    s[i] = 0.5 * (x[2 * i] - x[2 * i + 1]);
+  }
+  List<Biquad> f() => [
+    Biquad.highpass(lo, sr),
+    Biquad.highpass(lo, sr),
+    if (hi < sr / 2 * 0.9) ...[Biquad.lowpass(hi, sr), Biquad.lowpass(hi, sr)],
+  ];
+  final mf = filterMono(m, f()), sf = filterMono(s, f());
+  var em = 0.0, es = 0.0;
+  for (var i = 0; i < n; i++) {
+    em += mf[i] * mf[i];
+    es += sf[i] * sf[i];
+  }
+  return dbOf(es) - dbOf(em);
+}
+
+/// The stereo smear of an AI render's top end: above 2 kHz its side
+/// louder than its mid (out of phase: it cancels in mono, and sounds
+/// phasey), rising with frequency past the stem's own width in its mids
+/// (a wide part is wide all over; the smear is a codec's, at the top).
+/// Per band, the side taken down to [ceilDb] over the mid where it sits
+/// higher and at least 4 dB over the stem's 600 Hz-2.5 kHz width, at most
+/// [maxDb]. Returns the stem (itself when nothing is off) and the most
+/// taken off.
+({Float32List audio, double db}) focusSmear(
+  Float32List x,
+  int sr, {
+  double ceilDb = -1,
+  double maxDb = 6,
+}) {
+  if (maxDb <= 0 || x.length < sr) return (audio: x, db: 0.0);
+  const edges = <double>[2000, 3000, 4500, 7000, 10000, 14000, 20000];
+  final base = sideOverMid(x, sr, 600, 2500);
+  final cut = <double>[];
+  for (var b = 0; b + 1 < edges.length; b++) {
+    final sm = sideOverMid(x, sr, edges[b], edges[b + 1]);
+    final c = sm > ceilDb && sm - base >= 4 ? sm - ceilDb : 0.0;
+    cut.add(math.min(c, maxDb));
+  }
+  final most = cut.reduce(math.max);
+  if (most < 0.5) return (audio: x, db: 0.0);
+  final bins = stftSize ~/ 2 + 1;
+  final binHz = sr / stftSize;
+  final gM = Float64List(bins)..fillRange(0, bins, 1);
+  final gS = Float64List(bins);
+  // Per bin: the band's cut, log-interpolated between band centres,
+  // eased in from 1.5 kHz.
+  final centres = [
+    for (var b = 0; b + 1 < edges.length; b++)
+      math.sqrt(edges[b] * edges[b + 1]),
+  ];
+  for (var k = 0; k < bins; k++) {
+    final f = math.max(1.0, k * binHz);
+    double c;
+    if (f <= centres.first) {
+      c = cut.first * ramp(f, 1500, centres.first);
+    } else if (f >= centres.last) {
+      c = cut.last;
+    } else {
+      var i = 0;
+      while (centres[i + 1] < f) {
+        i++;
+      }
+      final t =
+          math.log(f / centres[i]) / math.log(centres[i + 1] / centres[i]);
+      c = cut[i] + (cut[i + 1] - cut[i]) * t;
+    }
+    gS[k] = fromDb(-c);
+  }
+  final out = stftPass(x, 0, (k, f, db) => applyMidSide(f, gM, gS));
+  return (audio: out, db: most);
 }

@@ -10,6 +10,12 @@
 // highs held back under the vocal guard so consonants never turn spiky.
 // Every boost is added as a scaled copy of its band: where nothing is
 // boosted the output is the input, sample for sample.
+//
+// Before the master (Studio): where the song needs more gain than its
+// limiter can give lightly, the drum bus (drums and bass) is held under
+// the line on the hits that make the peaks ([holdDrumPeaks]): the kick
+// gives up a few dB of its first milliseconds, the vocal and synths are
+// not ducked on every beat by a limiter on the whole mix.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -278,7 +284,15 @@ Float32List sharpen(Float32List x, int sr, SharpenPlan p, VocalTrack vocal) {
 /// What the master stage did.
 class MasterResult {
   final double lufsIn, gainDb, limitDb;
-  const MasterResult(this.lufsIn, this.gainDb, this.limitDb);
+
+  /// The limiter's mean gain reduction over the song (dB, <= 0).
+  final double meanLimitDb;
+  const MasterResult(
+    this.lufsIn,
+    this.gainDb,
+    this.limitDb, [
+    this.meanLimitDb = 0,
+  ]);
 }
 
 /// The final level, in place: up to [targetLufs] (a song already louder
@@ -322,6 +336,7 @@ MasterResult master(
     final over = p99 + gainDb - ceilingDb;
     if (over > maxLimitDb) gainDb -= over - maxLimitDb;
   }
+  final mean = <double>[];
   final red = limitTruePeak(
     x,
     sr,
@@ -330,6 +345,118 @@ MasterResult master(
     peaks: tp,
     lookMs: lookMs,
     releaseMs: releaseMs,
+    meanDb: mean,
   );
-  return MasterResult(lufs, gainDb, red);
+  return MasterResult(lufs, gainDb, red, mean.first);
+}
+
+/// What [drumPeaks] did.
+class DrumPeakResult {
+  /// The most taken off the drums (dB, >= 0) and the share of the song's
+  /// time they were taken down at all.
+  final double mostDb, share;
+  const DrumPeakResult(this.mostDb, this.share);
+  static const none = DrumPeakResult(0, 0);
+}
+
+/// The drum bus held under [threshold] (linear, in [mix]'s scale) where
+/// it carries the mix's peak, in place: [mix] (interleaved stereo at
+/// [sr]) holds [drums] (the drums and bass: the kick), and only that part
+/// goes down where the mix peaks past [threshold], with the same sign
+/// (the kick is the peak), at most [maxDb], over [lookMs] ahead and back
+/// over [releaseMs]. The vocal and synths keep their level at every kick
+/// (a limiter on the whole mix would duck them, a pump on every beat).
+DrumPeakResult drumPeaks(
+  Float32List mix,
+  Float32List drums,
+  int sr,
+  double threshold, {
+  double maxDb = 3,
+  double lookMs = 1.5,
+  double releaseMs = 40,
+}) {
+  final n = mix.length ~/ 2;
+  if (n == 0 || threshold <= 0) return DrumPeakResult.none;
+  final floor = fromDb(-maxDb);
+  final need = Float64List(n);
+  var any = false;
+  for (var i = 0; i < n; i++) {
+    var g = 1.0;
+    for (var c = 0; c < 2; c++) {
+      final m = mix[2 * i + c], d = drums[2 * i + c];
+      final over = m.abs() - threshold;
+      if (over <= 0 || d == 0 || (m > 0) != (d > 0)) continue;
+      g = math.min(g, 1 - over / d.abs());
+    }
+    need[i] = g.clamp(floor, 1.0);
+    if (need[i] < 1) any = true;
+  }
+  if (!any) return DrumPeakResult.none;
+  final look = math.max(1, (lookMs * sr / 1000).round());
+  // Sliding minimum over [i, i + look], then a moving average over the
+  // look (the gain is down by the peak, smoothly).
+  final mn = Float64List(n);
+  final dq = Int32List(n + 1);
+  var h = 0, t = 0;
+  for (var j = n - 1; j >= 0; j--) {
+    while (t > h && need[dq[t - 1]] >= need[j]) {
+      t--;
+    }
+    dq[t++] = j;
+    while (dq[h] > j + look) {
+      h++;
+    }
+    mn[j] = need[dq[h]];
+  }
+  final rel = math.exp(-1 / (releaseMs * sr / 1000));
+  var acc = 0.0, cur = 1.0, most = 1.0;
+  var down = 0;
+  for (var i = 0; i < n; i++) {
+    acc += mn[i];
+    if (i >= look) acc -= mn[i - look];
+    final target = acc / math.min(i + 1, look);
+    cur = target < cur ? target : target + (cur - target) * rel;
+    if (cur < most) most = cur;
+    if (cur < 0.989) down++; // 0.1 dB
+    final k = 1 - cur;
+    if (k == 0) continue;
+    for (var c = 0; c < 2; c++) {
+      mix[2 * i + c] -= k * drums[2 * i + c];
+    }
+  }
+  return DrumPeakResult(-ampDb(most), down / n);
+}
+
+/// Before [master] (same [targetLufs] and [ceilingDb]; [limitRoomDb]: the
+/// room its limiter has): where the song's peaks would leave the limiter
+/// more than half its room at the gain the song needs, the drum bus
+/// ([drums], a part of [mix]) is held under that line ([drumPeaks], at
+/// most [maxDb]), so the song reaches its level with the limiter working
+/// lightly. A song already loud enough, or peaking elsewhere, is left.
+DrumPeakResult holdDrumPeaks(
+  Float32List mix,
+  Float32List drums,
+  int sr, {
+  required double targetLufs,
+  required double ceilingDb,
+  required double limitRoomDb,
+  required double maxDb,
+}) {
+  if (maxDb < 0.3) return DrumPeakResult.none;
+  final want = targetLufs - integratedLufs(mix, sr);
+  if (want <= 0) return DrumPeakResult.none;
+  final tp = truePeaks(mix);
+  final blk = (0.01 * sr).round();
+  final peaks = <double>[];
+  for (var o = 0; o + blk <= tp.length; o += blk) {
+    var m = 0.0;
+    for (var i = o; i < o + blk; i++) {
+      if (tp[i] > m) m = tp[i];
+    }
+    if (m > 0) peaks.add(m);
+  }
+  if (peaks.isEmpty) return DrumPeakResult.none;
+  final line = ceilingDb + 0.5 * limitRoomDb - want;
+  if (ampDb(percentile(peaks, 0.99)) <= line) return DrumPeakResult.none;
+  return drumPeaks(mix, drums, sr, fromDb(line), maxDb: maxDb);
 }

@@ -15,6 +15,14 @@
 // boost only goes where its stem is playing in that band (a breakdown
 // without a kick gets no kick body). The gains change slowly (seconds), so
 // nothing pumps.
+//
+// Section by section: the song is cut where its level or balance turns
+// (a drop, a break, a build); a full section whose own balance is off
+// (an AI second drop that lost the punch the first one has) gets its own
+// correction by the same rules, its loudness kept, changing over ~0.6 s
+// at its edges. After it is applied the stems are measured again
+// ([checkTone]); a section that came out further off its target keeps
+// the song's correction.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -85,6 +93,17 @@ class TonePlan {
   final Float32List full;
   final double hopSec;
 
+  /// Per stem, per band, per frame: the gain (dB, at a full section) where
+  /// a section has its own correction ([sections]); empty when none has.
+  final List<List<Float32List>> sectionDb;
+
+  /// Per frame: the level made up in a section corrected on its own (dB,
+  /// every band of every stem).
+  final Float32List? sectionLevel;
+
+  /// The sections corrected on their own.
+  final List<ToneSection> sections;
+
   const TonePlan(
     this.target,
     this.measured,
@@ -92,10 +111,31 @@ class TonePlan {
     this.stemDb,
     this.active,
     this.full,
-    this.hopSec,
-  );
+    this.hopSec, {
+    this.sectionDb = const [],
+    this.sectionLevel,
+    this.sections = const [],
+  });
 
-  bool get any => stemDb.any((s) => s.any((g) => g.abs() >= 0.2));
+  bool get any =>
+      stemDb.any((s) => s.any((g) => g.abs() >= 0.2)) || sections.isNotEmpty;
+}
+
+/// A section of the song (tone frames [start, end)) with its own balance
+/// and correction.
+class ToneSection {
+  final int start, end;
+  final List<double> measured, correction;
+
+  /// The level made up over it (dB).
+  final double levelDb;
+  const ToneSection(
+    this.start,
+    this.end,
+    this.measured,
+    this.correction, [
+    this.levelDb = 0,
+  ]);
 }
 
 const _n = 8192;
@@ -180,7 +220,8 @@ const _maxStemBoost = 8.0, _maxStemCut = 6.0;
 /// interleaved stereo at [sr]): [dance] picks the target ([hardDance]: the
 /// hard-dance one); [amount] scales it (Auto = 1); [vocalOk] lets the
 /// vocal take a share of the presence boost; [maxPunchDb] caps the 70-200 Hz
-/// boost (a synthesized kick's low end is as it was made).
+/// boost (a synthesized kick's low end is as it was made). [skipSections]: the
+/// sections (by their first frame) that keep the song's correction.
 TonePlan planTone(
   List<Float32List> stems,
   int sr, {
@@ -189,6 +230,7 @@ TonePlan planTone(
   double amount = 1,
   bool vocalOk = true,
   double maxPunchDb = double.infinity,
+  Set<int> skipSections = const {},
 }) {
   final target = !dance
       ? ToneTarget.pop
@@ -234,83 +276,154 @@ TonePlan planTone(
   final mixP = sumOver(mix);
   final stemP = [for (final s in p) sumOver(s)];
   final measured = frames == 0 ? List.filled(nb, 0.0) : toneShape(mixP);
-  final corr = List.filled(nb, 0.0);
-  final stemDb = List.generate(stems.length, (_) => List.filled(nb, 0.0));
-  // A balance off its target in one band only is the mix's own character
-  // (a chiptune's 80 Hz, a pro master's heavy sub); an imbalance (an AI
-  // render's) is off in two bands or more, each by 1 dB past the
-  // tolerance. Only an imbalance is corrected.
-  var off = 0;
-  for (var b = 0; b < nb && pick.length >= 20; b++) {
-    final d = measured[b] - target.level[b];
-    if (d > target.above[b] + 1 || d < -target.below[b] - 1) off++;
-  }
-  if (pick.length >= 20 && off >= 2) {
-    for (var b = 0; b < nb; b++) {
-      final d = measured[b] - target.level[b];
-      var c = 0.0;
-      final k = b <= 2 || b == 7 ? 0.85 : 0.7;
-      if (d > target.above[b]) c = -(d - target.above[b]) * k;
-      if (d < -target.below[b]) c = (-target.below[b] - d) * k;
-      // Punch under 200 Hz is added for dance only (a ballad's low end is
-      // its own).
-      if (!dance && b <= 2 && c > 0) c = 0;
-      // Nor is a heavy sub taken far down outside dance (an 808 is a
-      // style, a mud it is not).
-      if (!dance && b <= 1 && c < 0) c = math.max(c, b == 0 ? -3.0 : -1.5);
-      c = c.clamp(-_maxCut[b], _maxBoost[b]) * amount;
-      c = c.clamp(-_maxCut[b] * 1.25, _maxBoost[b] * 1.25);
-      if (b >= 1 && b <= 2) c = math.min(c, maxPunchDb);
-      corr[b] = c;
+  final corr =
+      (pick.length >= 20
+          ? _correction(measured, target, dance, amount, maxPunchDb)
+          : null) ??
+      List.filled(nb, 0.0);
+  final stemDb = _stemGains(corr, mixP, stemP, vocalOk);
+  // Section by section (clean_tone.dart, [toneSections]): a full section
+  // whose own balance is off (an AI drop that lost its punch while the
+  // first drop kept it) gets its own correction, by the same rules; the
+  // rest keeps the song's. Only where the section differs from the song.
+  final secDb = <List<Float32List>>[];
+  final secNotes = <ToneSection>[];
+  final secRefs = <({int start, int end, List<List<double>> level})>[];
+  final secLevel = Float32List(frames);
+  if (pick.length >= 20) {
+    // Neighbours that sound alike (balance within 2.5 dB RMS over their
+    // loud frames) are one section: a drop cut in two by a fill stays one.
+    List<double> shapeOf(ToneSpan sc) {
+      var ks = [
+        for (var k = sc.start; k < sc.end; k++)
+          if (sec[k] >= loud - 4) k,
+      ];
+      if (ks.isEmpty) ks = [for (var k = sc.start; k < sc.end; k++) k];
+      return toneShape([
+        for (var b = 0; b < nb; b++)
+          ks.fold<double>(0, (a, k) => a + mix[b][k]),
+      ]);
     }
-    // A low-end boost spills half way into the band under it (the gains
-    // are interpolated between band centres): where that band has no room
-    // left over its target, it is lowered by the spill (an AI hard-dance
-    // mix, all 40 Hz sub and no 80 Hz punch, gets the punch without more
-    // sub).
-    for (var b = 1; b <= 2; b++) {
-      if (corr[b] <= 0) continue;
-      final room =
-          target.level[b - 1] +
-          target.above[b - 1] -
-          (measured[b - 1] + corr[b - 1]);
-      final spill = 0.5 * corr[b];
-      if (spill > room) {
-        corr[b - 1] = math.max(
-          -_maxCut[b - 1] * 1.25,
-          corr[b - 1] - (spill - math.max(0.0, room)),
-        );
-      }
-    }
-    for (var b = 0; b < nb; b++) {
-      final c = corr[b];
-      if (c.abs() < 0.2) continue;
-      // The stems that take it, and the gain that moves the mix's band by
-      // c when only they change.
-      final who = c > 0 ? _boostStems[b] : _cutStems[b];
-      var inS = 0.0;
-      for (var s = 0; s < stems.length; s++) {
-        if (who[s]) inS += stemP[s][b] * (s == 3 ? 0.5 : 1);
-      }
-      if (inS <= mixP[b] * 0.05) continue; // nothing there to move
-      final want = fromDb(c) * fromDb(c); // power ratio
-      final g = 1 + (want - 1) * mixP[b] / inS;
-      var gDb = g <= 0.01 ? -_maxStemCut : dbOf(g);
-      gDb = gDb.clamp(-_maxStemCut, _maxStemBoost);
-      for (var s = 0; s < stems.length; s++) {
-        if (!who[s]) continue;
-        var v = gDb;
-        if (s == 3) {
-          // The vocal: half, and its presence only when allowed.
-          v = c > 0 && !vocalOk ? 0 : gDb * 0.5;
-          v = v.clamp(-1.5, 1.5);
+
+    final secs = <ToneSpan>[];
+    for (final sc in toneSections(mix, hopSec)) {
+      if (secs.isNotEmpty) {
+        final a = shapeOf(secs.last), b2 = shapeOf(sc);
+        var d = 0.0;
+        for (var b = 0; b < nb; b++) {
+          d += (a[b] - b2[b]) * (a[b] - b2[b]);
         }
-        stemDb[s][b] = v;
+        if (math.sqrt(d / nb) < 2.5) {
+          secs.last = ToneSpan(secs.last.start, sc.end);
+          continue;
+        }
+      }
+      secs.add(sc);
+    }
+    List<List<double>>? perFrame;
+    for (final sc in secs) {
+      final sPick = [
+        for (var k = sc.start; k < sc.end; k++)
+          if (sec[k] >= loud - 4) k,
+      ];
+      if (sPick.length < (4 / hopSec) || sPick.length < 0.7 * sc.length) {
+        continue;
+      }
+      List<double> over(List<Float32List> bands) => [
+        for (var b = 0; b < nb; b++)
+          sPick.fold<double>(0, (a, k) => a + bands[b][k]),
+      ];
+      final sMix = over(mix);
+      final sMeasured = toneShape(sMix);
+      final c = _correction(sMeasured, target, dance, amount, maxPunchDb);
+      if (c == null || skipSections.contains(sc.start)) continue;
+      // Only a section that stands out from the song: one that is most of
+      // its full part, or sounds like the song as a whole (within 2 dB RMS
+      // over the bands), is the song's own character (a pro track left
+      // alone keeps it).
+      if (sPick.length > 0.6 * pick.length) continue;
+      // Only a section well off its target (2 dB RMS past the tolerance
+      // over the bands; a pro track's builds and breaks sit near it).
+      if (toneOff(sMeasured, target) < 2) continue;
+      // Nor an intro or outro (how the song begins and ends is its own), nor
+      // a section where the bass or the synths sit out (a break): only a
+      // full arrangement is held to the target.
+      if (sc.start == 0 || sc.end >= frames) continue;
+      var thin = false;
+      final mixAll = mixP.fold<double>(0, (a, v) => a + v);
+      for (final s in const [1, 2]) {
+        if (s >= stems.length) continue;
+        final song = stemP[s].fold<double>(0, (a, v) => a + v) / pick.length;
+        if (song < mixAll / pick.length * 1e-3) continue;
+        var here = 0.0;
+        for (var b = 0; b < nb; b++) {
+          for (final k in sPick) {
+            here += p[s][b][k];
+          }
+        }
+        if (dbOf(here / sPick.length) < dbOf(song) - 6) thin = true;
+      }
+      if (thin) continue;
+      var dev = 0.0;
+      for (var b = 0; b < nb; b++) {
+        dev += (sMeasured[b] - measured[b]) * (sMeasured[b] - measured[b]);
+      }
+      if (math.sqrt(dev / nb) < 2) continue;
+      // Only a section that needs something else than the song (a band
+      // at least 1.5 dB apart).
+      var apart = 0.0;
+      for (var b = 0; b < nb; b++) {
+        apart = math.max(apart, (c[b] - corr[b]).abs());
+      }
+      if (apart < 1.5) continue;
+      final sStem = [for (final s in p) over(s)];
+      final g = _stemGains(c, sMix, sStem, vocalOk);
+      secRefs.add((
+        start: sc.start,
+        end: sc.end,
+        level: [
+          for (final s in sStem) [for (final v in s) dbOf(v / sPick.length)],
+        ],
+      ));
+      perFrame ??= List.generate(
+        stems.length * nb,
+        (i) => List.filled(frames, stemDb[i ~/ nb][i % nb]),
+      );
+      for (var s = 0; s < stems.length; s++) {
+        for (var b = 0; b < nb; b++) {
+          for (var k = sc.start; k < sc.end; k++) {
+            perFrame[s * nb + b][k] = g[s][b];
+          }
+        }
+      }
+      // Its loudness kept: the fix changes its balance, not its level (a
+      // drop whose sub comes down would end quieter than the song's other
+      // drops); the change read through the loudness weighting, made up
+      // in every band, at most 1.5 dB.
+      var was = 0.0, now = 0.0;
+      for (var b = 0; b < nb; b++) {
+        final w = sMix[b] * math.pow(10, _kWeightDb[b] / 10);
+        was += w;
+        now += w * math.pow(10, c[b] / 10);
+      }
+      final make = (dbOf(was) - dbOf(now)).clamp(-1.5, 1.5);
+      for (var k = sc.start; k < sc.end; k++) {
+        secLevel[k] = make;
+      }
+      secNotes.add(ToneSection(sc.start, sc.end, sMeasured, c, make));
+    }
+    if (perFrame != null) {
+      for (var s = 0; s < stems.length; s++) {
+        secDb.add([
+          for (var b = 0; b < nb; b++)
+            Float32List.fromList(perFrame[s * nb + b]),
+        ]);
       }
     }
   }
   // A stem plays in a band when its level there (~2 s) is within 12 dB of
-  // its level there in the full sections.
+  // its level there in the full sections (in a section corrected on its
+  // own, in that section's full part).
   final active = <List<Float32List>>[];
   for (var s = 0; s < stems.length; s++) {
     final per = <Float32List>[];
@@ -321,11 +434,28 @@ TonePlan planTone(
       for (var k = 0; k < frames; k++) {
         a[k] = ((lv[k] - (ref - 12)) / 6).clamp(0.0, 1.0);
       }
+      for (final sc in secRefs) {
+        final r = sc.level[s][b];
+        for (var k = sc.start; k < sc.end; k++) {
+          a[k] = ((lv[k] - (r - 12)) / 6).clamp(0.0, 1.0);
+        }
+      }
       per.add(a);
     }
     active.add(per);
   }
-  return TonePlan(target, measured, corr, stemDb, active, full, hopSec);
+  return TonePlan(
+    target,
+    measured,
+    corr,
+    stemDb,
+    active,
+    full,
+    hopSec,
+    sectionDb: secDb,
+    sectionLevel: secLevel,
+    sections: secNotes,
+  );
 }
 
 /// Per-frame dB of [p] averaged over 2 * [half] + 1 frames.
@@ -363,7 +493,8 @@ double toneCurveAt(List<double> g, double f) {
 /// by the stem playing there, smoothed over ~1 s.
 Float32List applyTone(Float32List x, int sr, TonePlan plan, int s) {
   final g = plan.stemDb[s];
-  if (g.every((v) => v.abs() < 0.2)) return x;
+  final bySection = plan.sectionDb.isNotEmpty;
+  if (!bySection && g.every((v) => v.abs() < 0.2)) return x;
   final nb = toneBands.length;
   final bins = stftSize ~/ 2 + 1;
   final binHz = sr / stftSize;
@@ -377,6 +508,7 @@ Float32List applyTone(Float32List x, int sr, TonePlan plan, int s) {
   final frames = plan.full.length;
   // Per tone frame, band gain (dB) now, smoothed (~1 s each way).
   final now = List.generate(nb, (b) {
+    if (bySection) return _sectionGain(plan, s, b);
     final v = Float32List(math.max(1, frames));
     for (var k = 0; k < frames; k++) {
       final a = g[b] >= 0 ? plan.active[s][b][k] : plan.full[k];
@@ -526,3 +658,258 @@ double harmonicsGain(
   g2 = math.min(g2, sub * 0.25 / hh);
   return math.sqrt(math.max(0, g2));
 }
+
+/// The correction (dB per band) that brings [measured] toward [target]
+/// (see [planTone]); null when the balance is the mix's own character
+/// (off in fewer than two bands).
+List<double>? _correction(
+  List<double> measured,
+  ToneTarget target,
+  bool dance,
+  double amount,
+  double maxPunchDb,
+) {
+  final nb = toneBands.length;
+  // A balance off its target in one band only is the mix's own character
+  // (a chiptune's 80 Hz, a pro master's heavy sub); an imbalance (an AI
+  // render's) is off in two bands or more, each by 1 dB past the
+  // tolerance. Only an imbalance is corrected.
+  var off = 0;
+  for (var b = 0; b < nb; b++) {
+    final d = measured[b] - target.level[b];
+    if (d > target.above[b] + 1 || d < -target.below[b] - 1) off++;
+  }
+  if (off < 2) return null;
+  final corr = List.filled(nb, 0.0);
+  for (var b = 0; b < nb; b++) {
+    final d = measured[b] - target.level[b];
+    var c = 0.0;
+    final k = b <= 2 || b == 7 ? 0.85 : 0.7;
+    if (d > target.above[b]) c = -(d - target.above[b]) * k;
+    if (d < -target.below[b]) c = (-target.below[b] - d) * k;
+    // Punch under 200 Hz is added for dance only (a ballad's low end is
+    // its own).
+    if (!dance && b <= 2 && c > 0) c = 0;
+    // Nor is a heavy sub taken far down outside dance (an 808 is a
+    // style, a mud it is not).
+    if (!dance && b <= 1 && c < 0) c = math.max(c, b == 0 ? -3.0 : -1.5);
+    c = c.clamp(-_maxCut[b], _maxBoost[b]) * amount;
+    c = c.clamp(-_maxCut[b] * 1.25, _maxBoost[b] * 1.25);
+    if (b >= 1 && b <= 2) c = math.min(c, maxPunchDb);
+    corr[b] = c;
+  }
+  // A low-end boost spills half way into the band under it (the gains
+  // are interpolated between band centres): where that band has no room
+  // left over its target, it is lowered by the spill (an AI hard-dance
+  // mix, all 40 Hz sub and no 80 Hz punch, gets the punch without more
+  // sub).
+  for (var b = 1; b <= 2; b++) {
+    if (corr[b] <= 0) continue;
+    final room =
+        target.level[b - 1] +
+        target.above[b - 1] -
+        (measured[b - 1] + corr[b - 1]);
+    final spill = 0.5 * corr[b];
+    if (spill > room) {
+      corr[b - 1] = math.max(
+        -_maxCut[b - 1] * 1.25,
+        corr[b - 1] - (spill - math.max(0.0, room)),
+      );
+    }
+  }
+  return corr;
+}
+
+/// Per stem, per band: the gain (dB) that moves the mix's band ([mixP],
+/// summed powers) by [corr] when only the stems that take it ([stemP])
+/// change.
+List<List<double>> _stemGains(
+  List<double> corr,
+  List<double> mixP,
+  List<List<double>> stemP,
+  bool vocalOk,
+) {
+  final nb = toneBands.length;
+  final stemDb = List.generate(stemP.length, (_) => List.filled(nb, 0.0));
+  for (var b = 0; b < nb; b++) {
+    final c = corr[b];
+    if (c.abs() < 0.2) continue;
+    final who = c > 0 ? _boostStems[b] : _cutStems[b];
+    var inS = 0.0;
+    for (var s = 0; s < stemP.length; s++) {
+      if (who[s]) inS += stemP[s][b] * (s == 3 ? 0.5 : 1);
+    }
+    if (inS <= mixP[b] * 0.05) continue; // nothing there to move
+    final want = fromDb(c) * fromDb(c); // power ratio
+    final g = 1 + (want - 1) * mixP[b] / inS;
+    var gDb = g <= 0.01 ? -_maxStemCut : dbOf(g);
+    gDb = gDb.clamp(-_maxStemCut, _maxStemBoost);
+    for (var s = 0; s < stemP.length; s++) {
+      if (!who[s]) continue;
+      var v = gDb;
+      if (s == 3) {
+        // The vocal: half, and its presence only when allowed.
+        v = c > 0 && !vocalOk ? 0 : gDb * 0.5;
+        v = v.clamp(-1.5, 1.5);
+      }
+      stemDb[s][b] = v;
+    }
+  }
+  return stemDb;
+}
+
+/// A stretch of tone frames, [start, end).
+class ToneSpan {
+  final int start, end;
+  const ToneSpan(this.start, this.end);
+  int get length => end - start;
+}
+
+/// The song's sections in [mix] (powers per band, per frame of [hopSec]):
+/// cut where its level or balance turns (a drop, a breakdown, a build),
+/// each at least 6 s long. The turn is read as the RMS (over the bands)
+/// of the change in level between the 2 s before and the 2 s after; a
+/// turn of 3 dB or more cuts, the strongest first.
+List<ToneSpan> toneSections(List<Float32List> mix, double hopSec) {
+  final nb = mix.length;
+  final frames = nb == 0 ? 0 : mix[0].length;
+  if (frames == 0) return const [];
+  final minLen = (6 / hopSec).round();
+  final win = (2 / hopSec).round();
+  if (frames < 2 * minLen) return [ToneSpan(0, frames)];
+  // Per band level (dB, ~1 s), floored 50 dB under its loud level (a band
+  // that falls silent counts as a 50 dB turn, not 200).
+  final cum = <Float64List>[];
+  for (var b = 0; b < nb; b++) {
+    final d = _smoothDb(mix[b], (0.5 / hopSec).round());
+    final top = percentile([...d], 0.95);
+    final c = Float64List(frames + 1);
+    for (var k = 0; k < frames; k++) {
+      c[k + 1] = c[k] + math.max(d[k], top - 50);
+    }
+    cum.add(c);
+  }
+  final turn = Float64List(frames);
+  for (var k = win; k + win <= frames; k++) {
+    var s = 0.0;
+    for (var b = 0; b < nb; b++) {
+      final before = (cum[b][k] - cum[b][k - win]) / win;
+      final after = (cum[b][k + win] - cum[b][k]) / win;
+      s += (after - before) * (after - before);
+    }
+    turn[k] = math.sqrt(s / nb);
+  }
+  // The turns, strongest first, each a local peak, kept apart.
+  final cand = <int>[
+    for (var k = math.max(1, minLen); k < frames - minLen; k++)
+      if (turn[k] >= 3 && turn[k] >= turn[k - 1] && turn[k] >= turn[k + 1]) k,
+  ]..sort((a, b) => turn[b].compareTo(turn[a]));
+  final cuts = <int>[];
+  for (final k in cand) {
+    if (cuts.every((c) => (c - k).abs() >= minLen)) cuts.add(k);
+  }
+  cuts.sort();
+  final out = <ToneSpan>[];
+  var a = 0;
+  for (final c in cuts) {
+    out.add(ToneSpan(a, c));
+    a = c;
+  }
+  out.add(ToneSpan(a, frames));
+  return out;
+}
+
+/// Stem [s]'s gain (dB) in band [b] per tone frame where sections have
+/// their own correction: the section's gain, changing over ~0.6 s at a
+/// section's edge (on the turn, not a second before it), times how much
+/// of it applies (as in [applyTone], smoothed ~1 s each way).
+Float32List _sectionGain(TonePlan plan, int s, int b) {
+  final frames = plan.full.length;
+  final g = _smoothLin(plan.sectionDb[s][b], (0.3 / plan.hopSec).round());
+  final up = Float32List(math.max(1, frames)), cut = Float32List(frames);
+  for (var k = 0; k < frames; k++) {
+    up[k] = math.min(plan.active[s][b][k], plan.full[k] + 0.3);
+    cut[k] = plan.full[k];
+  }
+  final half = (1 / plan.hopSec).round();
+  final upS = _smoothLin(up, half), cutS = _smoothLin(cut, half);
+  final lv = plan.sectionLevel == null
+      ? null
+      : _smoothLin(plan.sectionLevel!, (0.3 / plan.hopSec).round());
+  final out = Float32List(math.max(1, frames));
+  for (var k = 0; k < frames; k++) {
+    out[k] = g[k] * (g[k] >= 0 ? upS[k] : cutS[k]) + (lv?[k] ?? 0);
+  }
+  return out;
+}
+
+/// How far [measured] (as [ToneTarget.level]) sits outside [t]'s
+/// tolerance: the RMS over the bands of what lies past it (dB).
+double toneOff(List<double> measured, ToneTarget t) {
+  var s = 0.0;
+  for (var b = 0; b < measured.length; b++) {
+    final d = measured[b] - t.level[b];
+    final o = d > t.above[b]
+        ? d - t.above[b]
+        : d < -t.below[b]
+        ? -t.below[b] - d
+        : 0.0;
+    s += o * o;
+  }
+  return math.sqrt(s / measured.length);
+}
+
+/// The self-check of [plan] once applied: [stems] (as given to
+/// [planTone], after [applyTone]) measured again over the same frames.
+/// The song's balance before and after (off its target, [toneOff]), and
+/// the sections corrected on their own that came out further off their
+/// target than they were (by their first frame).
+({double before, double after, Set<int> worse}) checkTone(
+  TonePlan plan,
+  List<Float32List> stems,
+  int sr,
+) {
+  final nb = toneBands.length;
+  final p = [for (final s in stems) bandPowers(s, sr)];
+  final frames = p[0][0].length;
+  final mix = List.generate(nb, (b) {
+    final m = Float32List(frames);
+    for (final s in p) {
+      for (var k = 0; k < frames; k++) {
+        m[k] += s[b][k];
+      }
+    }
+    return m;
+  });
+  final tot = Float32List(frames);
+  for (var k = 0; k < frames; k++) {
+    for (var b = 0; b < nb; b++) {
+      tot[k] += mix[b][k];
+    }
+  }
+  final sec = _smoothDb(tot, (3 / plan.hopSec).round());
+  final loud = frames == 0 ? 0.0 : percentile([...sec], 0.9);
+  List<double> over(int a, int e) {
+    final ks = [
+      for (var k = a; k < e && k < frames; k++)
+        if (sec[k] >= loud - 4) k,
+    ];
+    return toneShape([
+      for (var b = 0; b < nb; b++) ks.fold<double>(0, (s, k) => s + mix[b][k]),
+    ]);
+  }
+
+  final worse = <int>{};
+  for (final sc in plan.sections) {
+    final now = toneOff(over(sc.start, sc.end), plan.target);
+    if (now > toneOff(sc.measured, plan.target) + 0.1) worse.add(sc.start);
+  }
+  return (
+    before: toneOff(plan.measured, plan.target),
+    after: frames == 0 ? 0.0 : toneOff(over(0, frames), plan.target),
+    worse: worse,
+  );
+}
+
+/// The loudness weighting (BS.1770's K filter) at [toneBands] (dB).
+const _kWeightDb = [-3.0, -0.8, -0.2, 0.0, 0.0, 0.7, 2.6, 3.8, 4.0];

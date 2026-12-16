@@ -459,10 +459,14 @@ double limitTruePeak(
   double lookMs = 2,
   double releaseMs = 120,
   Float32List? peaks,
+  // Given: the mean gain reduction over the whole song (dB, <= 0) is
+  // added to it.
+  List<double>? meanDb,
 }) {
   final n = x.length ~/ 2;
   if (n == 0) return 0;
   final ceil = fromDb(ceilingDb);
+  var sumDb = 0.0;
   final tp = peaks ?? truePeaks(x);
   final look = math.max(1, (lookMs * sr / 1000).round());
   final need = Float64List(n);
@@ -500,10 +504,12 @@ double limitTruePeak(
     cur = target < cur ? target : target + (cur - target) * rel;
     if (cur > target) cur = target;
     if (cur < most) most = cur;
+    if (meanDb != null && cur < 1) sumDb += ampDb(cur);
     final gg = gain * cur;
     x[2 * i] = (x[2 * i] * gg).clamp(-ceil, ceil);
     x[2 * i + 1] = (x[2 * i + 1] * gg).clamp(-ceil, ceil);
   }
+  meanDb?.add(sumDb / n);
   return ampDb(most);
 }
 
