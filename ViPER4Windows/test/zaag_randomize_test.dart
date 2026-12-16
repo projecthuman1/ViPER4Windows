@@ -201,6 +201,25 @@ void _expectNotesTrue(
           isTrue,
           reason: b,
         );
+      } else if (bit.startsWith('long kicks')) {
+        final first = plan.longKicks.firstWhere(
+          (l) => l.start > secs[si].start - eps && l.start < secs[si].end,
+        );
+        expect(
+          plan.hits.any(
+            (h) =>
+                h.hold != null && h.t >= first.start - eps && h.t < first.end,
+          ),
+          isTrue,
+          reason: b,
+        );
+        expect(
+          bit,
+          (first.start - t).abs() < eps
+              ? 'long kicks first'
+              : 'long kicks from ${_clock(first.start)}',
+          reason: b,
+        );
       } else if (bit.endsWith('in the second half')) {
         expect(plan.switchPlans[si], SwitchPlan.secondHalf, reason: b);
       } else if (bit.endsWith('in the last phrase')) {

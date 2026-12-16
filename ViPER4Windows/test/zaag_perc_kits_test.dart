@@ -1173,7 +1173,11 @@ void main() {
       final o = loaded(latin);
       expect(o.perc, Percussion.dembow);
       expect(o.percKit, Percussion.dembow);
-      expect(o.toJson(), (latin['options'] as Map).cast<String, dynamic>());
+      // (Long kicks came later: at their default.)
+      expect(o.toJson(), {
+        ...(latin['options'] as Map).cast<String, dynamic>(),
+        'longKicks': 'auto',
+      });
       expect(z.styleState.base, 'Latin zaag');
       expect(z.styleState.modified, isFalse);
       expect(styleDisplay(z.styleState), 'Latin zaag');

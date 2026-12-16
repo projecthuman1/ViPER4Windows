@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
 import 'zaag_kick_tune.dart';
+import 'zaag_long_kick.dart';
 import 'zaag_render.dart';
 import 'zaag_service.dart';
 
@@ -31,6 +32,7 @@ class ZaagHitPreview {
   final _pcs = <String, int?>{};
   final _prepared = <String, Float32List>{};
   final _heard = <String, double>{};
+  final _holds = HoldCache();
 
   Future<Float32List> _decode(ZaagKick k) =>
       _decodeFn?.call(k) ??
@@ -73,8 +75,14 @@ class ZaagHitPreview {
         () => prepareKick(raw, semis),
       );
 
-  /// The kick [h] plays, tuned (see the render's kickFor).
-  Future<Float32List?> _tuned(ZaagResult r, Analysis a, KickHit h) async {
+  /// The kick [h] plays, tuned (see the render's kickFor), [sub] with its
+  /// sine sub, and held if it is a long one.
+  Future<Float32List?> _tuned(
+    ZaagResult r,
+    Analysis a,
+    KickHit h, {
+    required bool sub,
+  }) async {
     final k = await _kick(r, h.bank);
     if (k == null) return null;
     final (name, raw) = k;
@@ -91,6 +99,7 @@ class ZaagHitPreview {
     var semis =
         kickSemis(kickPc: pc, notePc: note, pitchShift: r.songSemitones, h: h) +
         r.kickCents / 100;
+    final planned = semis;
     if (pc != null && pc + semis <= kRiffTailSemis) {
       final s0 = semis;
       semis = _heard.putIfAbsent(
@@ -104,10 +113,25 @@ class ZaagHitPreview {
         ).semis,
       );
     }
-    return _prep(name, raw, semis);
+    var kick = _prep(name, raw, semis);
+    if (sub) kick = kickSubLayer(kick, sr);
+    if (h.hold == null) return kick;
+    // (The sub layer is a new buffer every time: nothing to keep it for.)
+    return (sub ? HoldCache() : _holds).of(
+      kick,
+      sr,
+      h,
+      holdHz(
+        kickPc: pc,
+        semis: planned,
+        notePc: note + h.rise + h.shift + r.songSemitones,
+        cents: r.kickCents,
+      ),
+    );
   }
 
-  /// [h] on its own (48 kHz stereo), ringing at most [maxSec].
+  /// [h] on its own (48 kHz stereo), ringing at most [maxSec] (a long kick
+  /// as long as it plays).
   Future<Float32List?> hit(
     ZaagResult r,
     Analysis a,
@@ -115,10 +139,11 @@ class ZaagHitPreview {
     bool sub = false,
     double maxSec = 1.2,
   }) async {
-    var kick = await _tuned(r, a, h);
+    // A long kick sounds for as long as it plays.
+    final most = h.hold == null ? maxSec : math.max(maxSec, h.hold!.len);
+    final kick = await _tuned(r, a, h, sub: sub);
     if (kick == null) return null;
-    if (sub) kick = kickSubLayer(kick, sr);
-    final len = math.min(h.maxLen > 0 ? h.maxLen : maxSec, maxSec);
+    final len = math.min(h.maxLen > 0 ? h.maxLen : most, most);
     final out = Float32List(2 * ((len + 0.02) * sr).ceil());
     placeHit(out, 0, kick, h, len, sr);
     _normalize(out, 0.8);
@@ -144,12 +169,17 @@ class ZaagHitPreview {
     final out = Float32List(2 * ((to - from + 0.5) * sr).ceil());
     var any = false;
     for (final h in inside) {
-      var kick = await _tuned(r, a, h);
+      final kick = await _tuned(
+        r,
+        a,
+        h,
+        sub: subSpans.any((s) => h.t >= s.start && h.t < s.end),
+      );
       if (kick == null) continue;
-      if (subSpans.any((s) => h.t >= s.start && h.t < s.end)) {
-        kick = kickSubLayer(kick, sr);
-      }
-      final len = math.min(h.maxLen > 0 ? h.maxLen : 1.0, 4.0);
+      final len = math.min(
+        h.maxLen > 0 ? h.maxLen : 1.0,
+        math.max(4.0, h.hold?.len ?? 0),
+      );
       placeHit(out, ((h.t - from) * sr).round(), kick, h, len, sr);
       any = true;
     }

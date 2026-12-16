@@ -78,7 +78,11 @@ abstract final class DiceTag {
       rotation = 30,
       breakdown = 31,
       tease = 32,
-      perc = 33; // the percussion script: 0 intro, 1 tease, 2 extras
+      perc =
+          33, // the percussion script: 0 intro, 1 tease, 2 extras
+      longPart = 35; // its long kicks (see planLongKicks)
+  // Long kicks: whether the take has any (0), in which drop at least (1).
+  static const longTake = 34;
 }
 
 /// The structure dice of one take. Off (take 0 or Randomize.off) never
@@ -1706,6 +1710,15 @@ List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
     }
     if (si >= 0) {
       final sec = secs[si];
+      for (final s in plan.longKicks) {
+        if (s.start < sec.start - eps || s.start >= sec.end - eps) continue;
+        bits.add(
+          s.start < sec.start + eps
+              ? 'long kicks first'
+              : 'long kicks from ${clock(s.start)}',
+        );
+        break;
+      }
       // Only where the take placed the stops (the planner's own grid can
       // lose one to an overlap or the ending; that is no news).
       if (si < plan.gridStops.length && plan.script.part(si).stops != null) {

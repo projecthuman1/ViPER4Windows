@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
@@ -76,10 +77,13 @@ ZaagPlan goldenPlan(
   ZaagPreset p,
   int take, {
   Randomize randomize = Randomize.off,
+  LongKicks longKicks = LongKicks.auto,
 }) {
   final o = ZaagOptions();
   p.apply(o);
-  o.randomize = randomize;
+  o
+    ..randomize = randomize
+    ..longKicks = longKicks;
   return planKicks(
     a,
     tempoPlanFor(a.bpm, o).kickRatio,
@@ -115,6 +119,8 @@ void main() {
     expect(got.length, _golden.length);
   });
 
+  // Recorded before there were long kicks: without them, every dice draw
+  // must still fall the same.
   test('every preset plans the same at Some and Lots as recorded', () {
     final got = <String, String>{
       for (final s in goldenSongs.entries)
@@ -122,7 +128,15 @@ void main() {
           for (final r in [Randomize.some, Randomize.lots])
             for (var t = 1; t <= 3; t++)
               '${s.key}|${p.name}|${r.name}|$t': fnv64(
-                planKey(goldenPlan(s.value, p, t, randomize: r)),
+                planKey(
+                  goldenPlan(
+                    s.value,
+                    p,
+                    t,
+                    randomize: r,
+                    longKicks: LongKicks.off,
+                  ),
+                ),
               ),
     };
     if (Platform.environment['ZAAG_GOLDEN_UPDATE'] == '1') {
@@ -141,6 +155,54 @@ void main() {
     ];
     expect(moved, isEmpty, reason: 'plans moved: ${moved.join(', ')}');
     expect(got.length, _goldenRandom.length);
+  });
+
+  test('long kicks change nothing outside the bars they play in', () {
+    String hit(KickHit h) =>
+        '${h.t} ${h.gain} ${h.maxLen} ${h.duck} ${h.bank} ${h.step} '
+        '${h.rise} ${h.hp} ${h.lp} ${h.skip} ${h.shift} ${h.hold != null}';
+    var with_ = 0, without = 0;
+    for (final s in goldenSongs.entries) {
+      for (final p in zaagPresets) {
+        for (final r in [Randomize.some, Randomize.lots]) {
+          for (var t = 0; t <= 3; t++) {
+            final why = '${s.key}|${p.name}|${r.name}|$t';
+            final auto = goldenPlan(s.value, p, t, randomize: r);
+            final off = goldenPlan(
+              s.value,
+              p,
+              t,
+              randomize: r,
+              longKicks: LongKicks.off,
+            );
+            if (auto.longKicks.isEmpty) {
+              without++;
+              expect(planKey(auto), planKey(off), reason: why);
+              continue;
+            }
+            with_++;
+            expect(t, greaterThan(0), reason: '$why: take 0 rolls no dice');
+            // (The kick before a span may ring up to its first one.)
+            List<String> rest(ZaagPlan x) => [
+              for (final h in x.hits)
+                if (!auto.longKicks.any(
+                  (s) => h.t > s.start - 1.6 && h.t < s.end - 1e-3,
+                ))
+                  hit(h),
+            ];
+            expect(rest(auto), rest(off), reason: why);
+            expect(auto.blockOn, off.blockOn, reason: why);
+            expect(
+              [for (final x in auto.pauses) (x.start, x.end, x.cutMusic)],
+              [for (final x in off.pauses) (x.start, x.end, x.cutMusic)],
+              reason: why,
+            );
+          }
+        }
+      }
+    }
+    expect(with_, greaterThan(20));
+    expect(without, greaterThan(20));
   });
 
   // Off with any take: no script, take 0's arrangement, the recorded plan.

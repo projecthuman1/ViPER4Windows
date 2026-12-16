@@ -7,6 +7,7 @@ import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -56,6 +57,7 @@ void main() {
         stopAmount: StopAmount.more,
         perc: Percussion.full,
         percDb: 5,
+        longKicks: LongKicks.always,
       );
       final b = ZaagOptions();
       p.apply(a);
@@ -608,7 +610,8 @@ void main() {
       expect(find.text('Set by you'), findsOneWidget);
 
       // Kick pitch up a semitone in this part.
-      await t.tap(find.text('+').first);
+      // (The first + is the zoom's, under the timeline.)
+      await t.tap(find.text('+').at(1));
       await t.pump();
       expect(find.text('+1 st'), findsOneWidget);
       expect(z.edits!.shiftAt(first), 1);

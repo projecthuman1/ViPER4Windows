@@ -10,6 +10,7 @@ import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
@@ -1286,6 +1287,20 @@ Future<ZaagResult> runZaagify({
     return prepared(r.semis);
   }
 
+  // The note a long kick holds: the one [kickFor] tunes the hit to.
+  double holdNote(KickHit h) {
+    final pc = chosen[h.bank % chosen.length].$3;
+    final note = (a0.key.root + h.step + 12) % 12;
+    return holdHz(
+      kickPc: pc,
+      semis:
+          kickSemis(kickPc: pc, notePc: note, pitchShift: pitchShift, h: h) +
+          cents / 100,
+      notePc: note + h.rise + h.shift + pitchShift,
+      cents: cents,
+    );
+  }
+
   step('Placing the kicks', 0.65);
   final plan = planKicks(
     a,
@@ -1321,6 +1336,7 @@ Future<ZaagResult> runZaagify({
     plan,
     kickFor,
     o,
+    noteHz: holdNote,
     adaptiveMix: adaptiveMix,
     // The percussion is synthesised (tuned in the planner to the key the
     // song plays in; "sped up" adds its fractional shift), the studio and
@@ -1958,9 +1974,11 @@ class ZaagService extends ChangeNotifier {
         sfx = SfxSettings.fromJson(j['sfx']);
         // --- end Sound FX ---
         options = ZaagOptions.fromJson(
-          withStylePerc(
-            j['options'] as Map? ?? const {},
-            current: _percCurrent(j),
+          withLongKicks(
+            withStylePerc(
+              j['options'] as Map? ?? const {},
+              current: _percCurrent(j),
+            ),
           ),
         );
         kickChoice = j['kick'] as String? ?? 'auto';
@@ -2832,6 +2850,7 @@ void Function(ZaagOptions) _style({
   double percDb = 0,
   bool kickSub = false,
   Pump pump = Pump.quick,
+  LongKicks longKicks = LongKicks.auto,
 }) =>
     (o) => o
       ..setKickTempo(bpm)
@@ -2868,7 +2887,8 @@ void Function(ZaagOptions) _style({
       ..perc = perc
       ..percDb = percDb
       ..kickSub = kickSub
-      ..pump = pump;
+      ..pump = pump
+      ..longKicks = longKicks;
 
 /// The styles one kick part can be switched to in the editor, by name:
 /// every preset but Switch-up (a mix of styles, not one part's sound).
@@ -3220,7 +3240,7 @@ class UserStyle {
     return UserStyle(
       name,
       ZaagOptions.fromJson(
-        withStylePerc(options, current: _percCurrent(j)),
+        withLongKicks(withStylePerc(options, current: _percCurrent(j))),
       ).toJson(),
       _presetsOnly(j['styleMix']),
     );
@@ -3263,6 +3283,13 @@ Map withStylePerc(Map options, {required bool current}) {
   if (perc == null) return {...options, 'perc': Percussion.style.name};
   return options;
 }
+
+/// [options] (settings or a saved style) from before the long kicks, with
+/// them left to the take's dice, as every style has them. (Saved edits and
+/// takes keep [ZaagOptions.fromJson]'s off, as with [withStylePerc].)
+Map withLongKicks(Map options) => options.containsKey('longKicks')
+    ? options
+    : {...options, 'longKicks': LongKicks.auto.name};
 
 /// The names in [mix] that are built-in styles.
 List<String> _presetsOnly(Object? mix) => [
@@ -3347,6 +3374,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'stopAmount': (o) => 'Stops and chops: ${o.stopAmount.label}',
   'kicks': (o) => 'Kick type: ${o.kicks.label}',
   'pattern': (o) => 'Kick pattern: ${o.pattern.label}',
+  'longKicks': (o) => 'Long kicks: ${o.longKicks.label}',
   'groove': (o) => 'Groove: ${o.groove.label}',
   'perc': (o) => 'Percussion: ${o.perc.label}',
   'percDb': (o) => 'Percussion level ${_signedDb(o.percDb)}',

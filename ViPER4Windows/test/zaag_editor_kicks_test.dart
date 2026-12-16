@@ -327,4 +327,81 @@ void main() {
     expect(z.edits!.toJson().toString(), kept);
     await done(t);
   });
+
+  testWidgets('drag a kick\'s right end, Shift+arrows: a long kick', (t) async {
+    final tl = await pump(t);
+    final ks = kicksNow();
+    final k = ks.firstWhere((k) => (k.pos - 36).abs() < 0.01); // bar 10's 1
+    final beatPx = tl.width / a.duration * a.beatSec;
+    await t.tapAt(at(tl, k));
+    await t.pump();
+    // Just past its bar is its end: 3 beats and a bit, to the 16th grid.
+    await t.dragFrom(
+      at(tl, k) + const Offset(5, 0),
+      Offset(3.06 * beatPx, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await t.pump();
+    var e = z.edits!.kicks.at(k.tick)!;
+    expect(e.snap!.hold!.beats, 3);
+    expect(e.mark, KickMark.keep);
+    expect(preview.heard, hasLength(2)); // the click, then the new length
+    expect(find.textContaining('long, 3 beats'), findsWidgets);
+    // Drawn as long as it rings, and a click anywhere on it takes it.
+    var now = kicksNow();
+    expect(
+      now.where((x) => x.pos > k.pos + 0.01 && x.pos < k.pos + 2.9),
+      isEmpty,
+    );
+    final c = ZaagEditorController(z);
+    final g = TimelineGeometry(tl.width / a.duration, c.starts, a.duration);
+    final r = kickRect(c, g, c.kickAt(k.tick)!);
+    expect(r.width, closeTo(3 * beatPx, 8));
+    final first = kickRect(c, g, c.kicks.first);
+    expect(first.width, lessThan(10));
+    c.dispose();
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump();
+    expect(find.textContaining('Click a green kick'), findsWidgets);
+    await t.tapAt(at(tl, k) + Offset(1.8 * beatPx, 0));
+    await t.pump();
+    expect(find.textContaining('long, 3 beats'), findsWidgets);
+
+    // Its drawn end drags it shorter again.
+    await t.dragFrom(
+      at(tl, k) + Offset(3 * beatPx - 2, 0),
+      Offset(-beatPx, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await t.pump();
+    expect(z.edits!.kicks.at(k.tick)!.snap!.hold!.beats, 2);
+
+    Future<void> shift(LogicalKeyboardKey key) async {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyEvent(key);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.pump();
+    }
+
+    await shift(LogicalKeyboardKey.arrowRight);
+    expect(z.edits!.kicks.at(k.tick)!.snap!.hold!.beats, 2.25);
+    await shift(LogicalKeyboardKey.arrowLeft);
+    await shift(LogicalKeyboardKey.arrowLeft);
+    expect(z.edits!.kicks.at(k.tick)!.snap!.hold!.beats, 1.75);
+    await t.tap(find.byKey(const ValueKey('zaag-kick-longer')));
+    await t.pump();
+    expect(z.edits!.kicks.at(k.tick)!.snap!.hold!.beats, 2);
+
+    // One Undo step each: back to the planner's own kicks.
+    for (var i = 0; i < 6; i++) {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pump();
+    }
+    expect(z.edits!.kicks.isEmpty, isTrue);
+    now = kicksNow();
+    expect(now.map((x) => x.tick), ks.map((x) => x.tick));
+    await done(t);
+  });
 }

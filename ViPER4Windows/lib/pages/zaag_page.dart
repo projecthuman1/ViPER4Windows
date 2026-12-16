@@ -6,6 +6,7 @@ import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -84,6 +85,8 @@ List<String> arrangementSummary(
     ],
     if (stops && o.stopAmount == StopAmount.fewer) 'fewer stops',
     if (stops && o.stopAmount == StopAmount.more) 'more stops',
+    if (o.longKicks == LongKicks.off && o.randomize != Randomize.off)
+      'no long kicks',
   ];
 }
 
@@ -753,6 +756,29 @@ class _ZaagPageState extends State<ZaagPage> {
                 style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
               ),
             ),
+            _comboRow<LongKicks>(
+              'Long kicks',
+              o.longKicks,
+              LongKicks.values,
+              (l) => l == LongKicks.auto
+                  ? (o.randomize == Randomize.off ||
+                            o.structure == Structure.off
+                        ? 'Auto (none: Randomize is off)'
+                        : 'Auto (on some takes)')
+                  : l.label,
+              busy ? null : (v) => _z.update((o) => o.longKicks = v),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                'Kicks that hold their note and growl for up to two bars, in '
+                'a section of a drop. Auto lets Randomize put them in some '
+                'takes; Always puts them in every drop. The Latin chops '
+                'program plays none by itself; in the editor any kick can '
+                'be made longer.',
+                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+              ),
+            ),
             _comboRow<KickTone>(
               'Kick tone',
               o.tone,
@@ -1068,6 +1094,7 @@ class _ZaagPageState extends State<ZaagPage> {
             ? 'quiet intro'
             : 'quiet intro and breaks',
       ...arrangementSummary(o, _z.styleMix, _editedParts),
+      if (o.longKicks == LongKicks.always) 'long kicks in every drop',
       if (o.switchUp) 'a new kick style each drop',
       if (o.pauses != Pauses.off)
         switch (o.pauses) {

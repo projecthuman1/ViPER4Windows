@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
@@ -115,6 +116,7 @@ void main() {
       'percDb': (o) => o.percDb = -4,
       'kickSub': (o) => o.kickSub = true,
       'pump': (o) => o.pump = Pump.hold,
+      'longKicks': (o) => o.longKicks = LongKicks.always,
     };
     expect(
       change.keys.toSet(),

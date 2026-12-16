@@ -13,6 +13,7 @@ import 'dart:math' as math;
 import 'zaag_analysis.dart';
 import 'zaag_kick_edits.dart';
 import 'zaag_key.dart' show majorSteps, minorSteps;
+import 'zaag_long_kick.dart' show kMaxHoldBeats;
 import 'zaag_render.dart' show KickHit, ZaagPlan;
 
 /// A kick of a plan as the editor reads it.
@@ -39,6 +40,18 @@ List<PlanKick> planKicksOf(ZaagPlan p, Analysis a) {
     for (var i = 0; i < p.hits.length; i++)
       PlanKick(i, kickPosOf(a, p.hits[i].t), p.hits[i], planned[i]),
   ];
+}
+
+/// Whether a long kick of a bar before [bar] rings into it ([byBar]: a
+/// plan's kicks): a bar of its own that plays, with no kick in it.
+bool ringsInto(Map<int, List<PlanKick>> byBar, int bar) {
+  for (var b = bar - 1; b >= bar - kMaxHoldBeats ~/ 4; b--) {
+    final ks = byBar[b];
+    if (ks == null || ks.isEmpty) continue;
+    final h = ks.last.planned.hold;
+    return h != null && ks.last.pos + h.beats > 4 * bar + 0.01;
+  }
+  return false;
 }
 
 int _pc(int x) => (x % 12 + 12) % 12;
@@ -155,8 +168,11 @@ List<_Fig> _figOf(List<PlanKick> ks, int bar) => [
     _Fig(k.pos - 4 * bar, KickSnap.of(k.planned), k.planned.shift),
 ];
 
-String _sig(List<_Fig> f) =>
-    [for (final x in f) '${x.tick}:${x.rel}:${x.snap.bank}'].join(',');
+String _sig(List<_Fig> f) => [
+  for (final x in f)
+    '${x.tick}:${x.rel}:${x.snap.bank}'
+        '${x.snap.hold == null ? '' : ':${x.snap.hold!.toJson()}'}',
+].join(',');
 
 /// What Regenerate made: the new kick edits and how many bars changed.
 class RegenResult {
@@ -211,7 +227,11 @@ RegenResult regenerateKicks({
   }
 
   final target = bars
-      .where((b) => (byBar[b] ?? const []).isNotEmpty && blockOn(b))
+      .where(
+        (b) =>
+            ((byBar[b] ?? const []).isNotEmpty || ringsInto(byBar, b)) &&
+            blockOn(b),
+      )
       .toSet();
 
   // The guides: their notes and the bars they sit in.
@@ -285,6 +305,19 @@ RegenResult regenerateKicks({
         : b;
   }
 
+  // A long kick stops where the song moves to another note.
+  KickSnap fitted(_Fig x, int b) {
+    final h = x.snap.hold;
+    if (h == null) return x.snap;
+    final notes = plan.barNotes;
+    for (var c = b + 1; 4.0 * (c - b) < x.at + h.beats - 0.01; c++) {
+      if (c < notes.length && notes[c] != notes[b]) {
+        return x.snap.withHold(h.copyWith(beats: 4.0 * (c - b) - x.at));
+      }
+    }
+    return x.snap;
+  }
+
   var next = edits;
   // In the target only kept kicks and deleted spots stay: bad marks are
   // used up, and earlier Regenerate kicks and unkept edits are replaced.
@@ -310,7 +343,9 @@ RegenResult regenerateKicks({
 
   // How well figure [f] fits bar [b] (higher is better).
   double score(int b, List<_Fig>? f, Set<int> ok, int curLen, String curSig) {
-    if (f == null || f.isEmpty) return -3;
+    if (f == null) return -3;
+    // (A long kick rings on over it.)
+    if (f.isEmpty) return _sig(f) == curSig ? 0.5 : 1.5;
     var s = 0.0;
     final fit = f.where((x) => ok.contains(_pc(a.key.root + x.rel)));
     s += 2.0 * fit.length / f.length;
@@ -354,7 +389,7 @@ RegenResult regenerateKicks({
     final info = {
       for (final b in group)
         b: () {
-          final cur = byBar[b]!;
+          final cur = byBar[b] ?? const <PlanKick>[];
           final step = barStep(cur);
           final curFig = _figOf(cur, b);
           return (
@@ -375,7 +410,14 @@ RegenResult regenerateKicks({
         ({for (final b in group) b: info[b]!.cur}, 0),
         for (final m in ideaBars)
           (
-            {for (final b in group) b: m[b] == null ? null : _figOf(m[b]!, b)},
+            {
+              for (final b in group)
+                b: m[b] != null
+                    ? _figOf(m[b]!, b)
+                    : ringsInto(m, b)
+                    ? const <_Fig>[]
+                    : null,
+            },
             0,
           ),
         if (phrase.isNotEmpty)
@@ -438,7 +480,9 @@ RegenResult regenerateKicks({
       for (final x in pick) {
         final pos = 4 * b + x.at;
         if (fixedNear(tickOf(pos))) continue;
-        next = next.put(KickEdit(pos, snap: x.snap, semi: x.semi, gen: true));
+        next = next.put(
+          KickEdit(pos, snap: fitted(x, b), semi: x.semi, gen: true),
+        );
       }
     }
   }

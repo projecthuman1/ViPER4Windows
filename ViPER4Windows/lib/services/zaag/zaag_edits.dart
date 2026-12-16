@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
 import 'zaag_kick_edits.dart';
+import 'zaag_long_kick.dart' show LongKicks;
 import 'zaag_render.dart';
 
 export 'zaag_kick_edits.dart';
@@ -65,6 +66,9 @@ class BlockEdit {
   /// The percussion layer in this part (null = as the style plays it).
   final Percussion? perc;
 
+  /// Long kicks in this part (null = the take's own).
+  final LongKicks? longKicks;
+
   const BlockEdit({
     this.kicks,
     this.pitch = 0,
@@ -79,6 +83,7 @@ class BlockEdit {
     this.open = DropOpen.auto,
     this.stopCount,
     this.perc,
+    this.longKicks,
   });
 
   bool get isEmpty =>
@@ -94,7 +99,8 @@ class BlockEdit {
       reroll == 0 &&
       open == DropOpen.auto &&
       stopCount == null &&
-      perc == null;
+      perc == null &&
+      longKicks == null;
 
   BlockEdit copyWith({
     Object? kicks = _keep,
@@ -110,6 +116,7 @@ class BlockEdit {
     DropOpen? open,
     Object? stopCount = _keep,
     Object? perc = _keep,
+    Object? longKicks = _keep,
   }) => BlockEdit(
     kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
     pitch: pitch ?? this.pitch,
@@ -124,6 +131,9 @@ class BlockEdit {
     open: open ?? this.open,
     stopCount: identical(stopCount, _keep) ? this.stopCount : stopCount as int?,
     perc: identical(perc, _keep) ? this.perc : perc as Percussion?,
+    longKicks: identical(longKicks, _keep)
+        ? this.longKicks
+        : longKicks as LongKicks?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -140,6 +150,7 @@ class BlockEdit {
     if (open != DropOpen.auto) 'op': open.name,
     if (stopCount != null) 'sc': stopCount,
     if (perc != null) 'pc': perc!.name,
+    if (longKicks != null) 'lk': longKicks!.name,
   };
 
   factory BlockEdit.fromJson(Map j) {
@@ -170,13 +181,14 @@ class BlockEdit {
       open: named(DropOpen.values, j['op']) ?? DropOpen.auto,
       stopCount: sc is int ? sc.clamp(0, 4) : null,
       perc: named(Percussion.values, j['pc']),
+      longKicks: named(LongKicks.values, j['lk']),
     );
   }
 }
 
 /// Per field, the first non-default run-level value (style, pattern,
 /// fills, groove, kick level, build, reroll, opening, stop count,
-/// percussion) in blocks [from, to). The block-level fields (kicks, pitch,
+/// percussion, long kicks) in blocks [from, to). The block-level fields (kicks, pitch,
 /// stop) are left at their defaults.
 BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   if (e == null) return const BlockEdit();
@@ -186,6 +198,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   Groove? groove;
   int? stopCount;
   Percussion? perc;
+  LongKicks? longKicks;
   var kickDb = 0, reroll = 0;
   var build = BuildStyle.auto;
   var open = DropOpen.auto;
@@ -198,6 +211,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     groove ??= b.groove;
     stopCount ??= b.stopCount;
     perc ??= b.perc;
+    longKicks ??= b.longKicks;
     if (kickDb == 0) kickDb = b.kickDb;
     if (build == BuildStyle.auto) build = b.build;
     if (reroll == 0) reroll = b.reroll;
@@ -214,6 +228,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     open: open,
     stopCount: stopCount,
     perc: perc,
+    longKicks: longKicks,
   );
 }
 

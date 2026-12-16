@@ -9,6 +9,7 @@
 import 'dart:math' as math;
 
 import 'zaag_analysis.dart';
+import 'zaag_long_kick.dart' show KickHold, kHoldFade;
 import 'zaag_render.dart' show KickHit, kChokeFade;
 
 /// What the user said about a kick: keep it (a green check: it stays as it
@@ -63,6 +64,10 @@ class KickSnap {
   final int bank, step, rise;
   final double gain, duck, cap, hp, lp, skip, gate, gateFade;
   final bool lift;
+
+  /// A long kick's hold (its length in beats; [cap] is the planner's
+  /// seconds), null for any other kick.
+  final KickHold? hold;
   const KickSnap({
     this.bank = 0,
     this.step = 0,
@@ -76,6 +81,7 @@ class KickSnap {
     this.gate = 0,
     this.gateFade = kChokeFade,
     this.lift = false,
+    this.hold,
   });
 
   /// [h] as planned ([ZaagPlan.planned]: its [KickHit.maxLen] is the cap).
@@ -92,13 +98,15 @@ class KickSnap {
     gate: h.gate,
     gateFade: h.gateFade,
     lift: h.lift,
+    hold: h.hold,
   );
 
-  /// The hit at [t] with [shift] semitones of its own.
-  KickHit hit(double t, {int shift = 0}) => KickHit(
+  /// The hit at [t] with [shift] semitones of its own; [beatSec]: the
+  /// song's beat, seconds (a long kick's length is in beats).
+  KickHit hit(double t, {int shift = 0, double? beatSec}) => KickHit(
     t,
     gain,
-    cap,
+    _holdAt(beatSec)?.len ?? cap,
     duck,
     bank: bank,
     step: step,
@@ -110,6 +118,26 @@ class KickSnap {
     gate: gate,
     gateFade: gateFade,
     lift: lift,
+    hold: _holdAt(beatSec),
+  );
+
+  KickHold? _holdAt(double? beatSec) => hold?.copyWith(beatSec: beatSec);
+
+  /// This kick as a long one ([h]), or (null) as an ordinary one that
+  /// rings until the next.
+  KickSnap withHold(KickHold? h) => KickSnap(
+    bank: bank,
+    step: step,
+    rise: rise,
+    gain: gain,
+    duck: duck,
+    cap: h?.len ?? 0,
+    hp: h == null ? hp : 0,
+    lp: lp,
+    skip: h == null ? skip : 0,
+    gateFade: h == null ? kChokeFade : kHoldFade,
+    lift: lift,
+    hold: h,
   );
 
   KickSnap withStep(int s) => KickSnap(
@@ -124,6 +152,23 @@ class KickSnap {
     skip: skip,
     gate: gate,
     gateFade: gateFade,
+    lift: lift,
+    hold: hold,
+  );
+
+  /// This kick ringing at most [seconds].
+  KickSnap withCap(double seconds) => KickSnap(
+    bank: bank,
+    step: step,
+    rise: rise,
+    gain: gain,
+    duck: duck,
+    cap: seconds,
+    hp: hp,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: 0.008,
     lift: lift,
   );
 
@@ -144,6 +189,8 @@ class KickSnap {
     gate,
     gateFade,
     lift ? 1 : 0,
+    // (Only on a long kick: the others read and write as before.)
+    ...?hold?.toJson(),
   ];
 
   /// null for anything that isn't a snapshot.
@@ -168,6 +215,7 @@ class KickSnap {
       gate: math.max(0, d(9)),
       gateFade: math.max(0, d(10)),
       lift: n(11) != 0,
+      hold: j.length >= 16 ? KickHold.fromJson(j.sublist(12, 16)) : null,
     );
   }
 }
@@ -398,7 +446,7 @@ void applyKickEdits(
     final t = kickTimeOf(a, e.pos);
     if (t < 0 || t >= a.duration) continue;
     if (endTime != null && t >= endTime - 0.005) continue;
-    kept.add(s.hit(t, shift: e.semi));
+    kept.add(s.hit(t, shift: e.semi, beatSec: a.beatSec));
   }
   hits
     ..clear()

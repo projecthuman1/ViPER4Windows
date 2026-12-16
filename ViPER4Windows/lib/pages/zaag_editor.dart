@@ -18,6 +18,7 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_hit_preview.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_regen.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -31,6 +32,8 @@ const _kickColor = Color(0xFF00E676);
 const _waveColor = Color(0xFF5C6B8A);
 const _flashColor = Color(0xFFFFC107);
 const _genColor = Color(0xFF64FFDA); // kicks Regenerate made
+const _ringAlpha = 0.55; // a long kick after its hit
+const _clear = Color(0x00000000);
 const _keepColor = Color(0xFF69F0AE);
 const _badColor = Color(0xFFFF5252);
 
@@ -56,7 +59,7 @@ abstract final class _Keys {
   static const parts = _Key('← / →', 'Previous / next part');
   static const extend = _Key(
     'Shift+← / →',
-    'Selection one block longer / shorter',
+    'Selection one block shorter / longer; no kick selected',
   );
   static const all = _Key('Ctrl+A', 'Select every block');
   static const whole = _Key('Esc', 'Back to the whole song');
@@ -100,6 +103,14 @@ abstract final class _Keys {
     'Drag a kick',
     'Move it; up / down changes its note (Alt: off the 16th grid)',
   );
+  static const stretch = _Key(
+    'Drag a kick\'s right end',
+    'Make it longer or shorter (a selected kick or a long one)',
+  );
+  static const longer = _Key(
+    'Shift+← / →',
+    'Selected kicks: a 16th shorter / longer (with Ctrl: a beat)',
+  );
   static const regen = _Key('G / Shift+G', 'Regenerate the section / song');
   static const help = _Key('?', 'These shortcuts');
   static const undo = _Key('Ctrl+Z', 'Undo');
@@ -138,6 +149,8 @@ abstract final class _Keys {
     hear,
     add,
     drag,
+    stretch,
+    longer,
     regen,
     undo,
     redo,
@@ -277,6 +290,8 @@ class _ZaagEditorState extends State<ZaagEditor>
   Offset? _boxFrom;
   bool _boxAdd = false;
   bool _kickDragging = false;
+  double? _endGrab; // px from the pressed kick's end: it is resized
+  bool _endHover = false; // the pointer is on a kick's right end
   bool _boxing = false;
   bool _suppressTap = false; // the up of a drag or box is no click
   bool _dragIgnored = false; // the timeline's own drag (scrub, select)
@@ -576,6 +591,12 @@ class _ZaagEditorState extends State<ZaagEditor>
   }
 
   /// Plays the first selected kick again.
+  /// The selected kicks [beats] longer (or shorter), and how that sounds.
+  void _stretch(double beats) {
+    c.resizeKicks(beats);
+    _hearSelected();
+  }
+
   void _hearSelected() {
     final sel = c.selectedKicks;
     if (sel.isNotEmpty) _hear(sel.first);
@@ -641,6 +662,16 @@ class _ZaagEditorState extends State<ZaagEditor>
     final ctrl = kb.isControlPressed;
     final k = e.logicalKey;
     void run(void Function() f) => f();
+    if (kb.isShiftPressed &&
+        c.hasKickSelection &&
+        (k == LogicalKeyboardKey.arrowLeft ||
+            k == LogicalKeyboardKey.arrowRight)) {
+      _stretch(
+        (k == LogicalKeyboardKey.arrowLeft ? -1 : 1) *
+            (ctrl ? 1 : ZaagEditorController.sixteenth),
+      );
+      return KeyEventResult.handled;
+    }
     if (ctrl) {
       if (k == LogicalKeyboardKey.keyZ) {
         kb.isShiftPressed ? c.redo() : c.undo();
@@ -906,37 +937,39 @@ class _ZaagEditorState extends State<ZaagEditor>
                     severity: InfoBarSeverity.error,
                   ),
                 ),
-              AbsorbPointer(
-                absorbing: remaking,
-                child: Opacity(
-                  opacity: remaking ? 0.5 : 1,
-                  child: LayoutBuilder(
-                    builder: (context, box) {
-                      if (box.maxWidth >= 940) {
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(child: _timelineArea()),
-                            const SizedBox(width: 16),
-                            SizedBox(width: 300, child: _panel()),
-                          ],
-                        );
-                      }
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _timelineArea(),
-                          const SizedBox(height: 12),
-                          _panel(),
-                        ],
-                      );
-                    },
-                  ),
-                ),
+              LayoutBuilder(
+                builder: (context, box) {
+                  Widget rest(Widget child) => AbsorbPointer(
+                    absorbing: remaking,
+                    child: Opacity(opacity: remaking ? 0.5 : 1, child: child),
+                  );
+                  // Play, Undo and Remake right under the timeline: under a
+                  // drop's long panel they would be off the screen.
+                  final left = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      rest(_timelineArea()),
+                      const SizedBox(height: 10),
+                      remaking ? _progress() : _bottomBar(),
+                      _statusLine(),
+                    ],
+                  );
+                  if (box.maxWidth >= 940) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: left),
+                        const SizedBox(width: 16),
+                        SizedBox(width: 300, child: rest(_panel())),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [left, const SizedBox(height: 8), rest(_panel())],
+                  );
+                },
               ),
-              const SizedBox(height: 10),
-              remaking ? _progress() : _bottomBar(),
-              _statusLine(),
             ],
           ],
         ),
@@ -1025,6 +1058,7 @@ class _ZaagEditorState extends State<ZaagEditor>
         item(_stopColor, 'Kick stop', outline: true),
         item(_stopColor, 'Silence'),
         item(_kickColor, 'Kicks (higher = higher note; click to hear)'),
+        if (c.longestRing > 0) _longLegend(),
         _markLegend(true, 'Kept'),
         _markLegend(false, 'Bad (to replace)'),
         item(_genColor, 'New from Regenerate'),
@@ -1042,6 +1076,20 @@ class _ZaagEditorState extends State<ZaagEditor>
       ],
     );
   }
+
+  Widget _longLegend() => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(width: 4, height: 10, color: _kickColor),
+      Container(
+        width: 18,
+        height: 6,
+        color: _kickColor.withValues(alpha: _ringAlpha),
+      ),
+      const SizedBox(width: 5),
+      const Text('Long kick', style: TextStyle(fontSize: 11)),
+    ],
+  );
 
   Widget _markLegend(bool keep, String s) => Row(
     mainAxisSize: MainAxisSize.min,
@@ -1099,7 +1147,7 @@ class _ZaagEditorState extends State<ZaagEditor>
                     child: FlyoutTarget(
                       controller: _menu,
                       child: MouseRegion(
-                        cursor: _edgeHover
+                        cursor: _edgeHover || _endHover || _endGrab != null
                             ? SystemMouseCursors.resizeColumn
                             : _kickDragging
                             ? SystemMouseCursors.grabbing
@@ -1110,6 +1158,7 @@ class _ZaagEditorState extends State<ZaagEditor>
                         onExit: (_) {
                           if (_edgeHover) setState(() => _edgeHover = false);
                           if (_kickHover) setState(() => _kickHover = false);
+                          if (_endHover) setState(() => _endHover = false);
                           _kickUi.value = _kickUi.value.copyWith(hover: -1);
                         },
                         child: Listener(
@@ -1300,6 +1349,8 @@ class _ZaagEditorState extends State<ZaagEditor>
         : null;
     final over = i != null;
     if (over != _kickHover) setState(() => _kickHover = over);
+    final end = kickEndAt(c, g, p) != null;
+    if (end != _endHover) setState(() => _endHover = end);
     final ui = _kickUi.value;
     if ((i ?? -1) != ui.hover) {
       _kickUi.value = ui.copyWith(
@@ -1314,11 +1365,18 @@ class _ZaagEditorState extends State<ZaagEditor>
   double get _pxPerBeat => _pxPerSec * c.a.beatSec;
 
   void _kickDown(TimelineGeometry g, PointerDownEvent e) {
+    // (A drag whose release was no tap must not eat the next click.)
+    _suppressTap = false;
     _kickReset();
     if (e.buttons != kPrimaryButton) return;
     final p = e.localPosition;
     if (TimelineGeometry.laneAt(p.dy) != TimelineLane.kicks) return;
-    final i = kickIndexAt(c, g, p);
+    final end = kickEndAt(c, g, p);
+    final i = end ?? kickIndexAt(c, g, p);
+    if (end != null) {
+      final h = c.kicks[end].hit;
+      _endGrab = p.dx - g.timeToX(h.hold == null ? h.t : h.t + h.maxLen);
+    }
     if (i != null) {
       _pressTick = c.kicks[i].tick;
       _pressAt = p;
@@ -1339,6 +1397,11 @@ class _ZaagEditorState extends State<ZaagEditor>
         ZaagEditorController.sixteenth;
   }
 
+  /// Beats kick [k] gets longer with its right end dragged to [p].
+  double _endBeats(TimelineGeometry g, PlanKick k, Offset p) =>
+      (p.dx - _endGrab! - g.timeToX(k.hit.t)) / math.max(1e-6, _pxPerBeat) -
+      c.lengthOf(k);
+
   void _kickMove(TimelineGeometry g, PointerMoveEvent e) {
     final at = _pressAt, box = _boxFrom;
     final p = e.localPosition;
@@ -1353,6 +1416,15 @@ class _ZaagEditorState extends State<ZaagEditor>
       }
       final k = c.kickAt(_pressTick!);
       if (k == null) return;
+      if (_endGrab != null) {
+        final len = c.resizedLength(k, _endBeats(g, k, p));
+        _kickUi.value = _kickUi.value.copyWith(
+          hover: -1,
+          stretch: len - c.lengthOf(k),
+          dragLabel: ZaagEditorController.beatsLabel(len),
+        );
+        return;
+      }
       final beats = _dragBeats(p.dx - at.dx);
       final semi = c.snapSemi(
         k,
@@ -1393,7 +1465,15 @@ class _ZaagEditorState extends State<ZaagEditor>
   }
 
   void _kickUp(TimelineGeometry g, PointerUpEvent e) {
-    if (_kickDragging) {
+    if (_kickDragging && _endGrab != null) {
+      _suppressTap = true;
+      final k = c.kickAt(_pressTick!);
+      if (k != null) {
+        _stretch(
+          c.resizedLength(k, _endBeats(g, k, e.localPosition)) - c.lengthOf(k),
+        );
+      }
+    } else if (_kickDragging) {
       _suppressTap = true;
       final d = _kickUi.value.drag ?? Offset.zero;
       final at = _pressAt!;
@@ -1413,7 +1493,10 @@ class _ZaagEditorState extends State<ZaagEditor>
       if (r != null) {
         c.selectKicks([
           for (final k in c.kicks)
-            if (r.contains(kickRect(c, g, k).center)) k.tick,
+            if (r.contains(
+              Offset(g.timeToX(k.hit.t), kickRect(c, g, k).center.dy),
+            ))
+              k.tick,
         ], add: _boxAdd);
       }
     }
@@ -1426,10 +1509,16 @@ class _ZaagEditorState extends State<ZaagEditor>
     _pressAt = null;
     _boxFrom = null;
     _kickDragging = false;
+    _endGrab = null;
     _boxing = false;
     final ui = _kickUi.value;
-    if (ui.drag != null || ui.box != null) {
-      _kickUi.value = ui.copyWith(drag: null, box: null, dragLabel: null);
+    if (ui.drag != null || ui.box != null || ui.stretch != null) {
+      _kickUi.value = ui.copyWith(
+        drag: null,
+        box: null,
+        dragLabel: null,
+        stretch: null,
+      );
     }
     if (was && mounted) setState(() {});
   }
@@ -1573,6 +1662,11 @@ class _ZaagEditorState extends State<ZaagEditor>
     ),
   );
 
+  /// A link's text: grey when it has nothing to do (the theme's own is
+  /// almost the colour of the panel).
+  TextStyle _linkStyle(bool on, {double? size}) =>
+      TextStyle(fontSize: size, color: on ? null : const Color(0x66FFFFFF));
+
   Widget _pitchRow(int value, {required bool part}) {
     final root = c.a.key.root;
     final note = noteNames[((root + value) % 12 + 12) % 12];
@@ -1617,7 +1711,7 @@ class _ZaagEditorState extends State<ZaagEditor>
             const SizedBox(width: 8),
             HyperlinkButton(
               onPressed: value != 0 ? c.resetPitch : null,
-              child: const Text('Reset'),
+              child: Text('Reset', style: _linkStyle(value != 0)),
             ),
           ],
         ),
@@ -1910,6 +2004,14 @@ class _ZaagEditorState extends State<ZaagEditor>
     final style = run.style ?? '';
     final presets = presetLibrary().keys;
     final own = c.pinnableSongStyle;
+    final ownSound =
+        run.style != null ||
+        run.pattern != null ||
+        run.fills != null ||
+        run.groove != null ||
+        run.perc != null ||
+        run.longKicks != null ||
+        db != 0;
     return [
       _section('SOUND OF THIS DROP'),
       _partCombo<String>('Style', style, [
@@ -1950,6 +2052,16 @@ class _ZaagEditorState extends State<ZaagEditor>
         run.perc?.index ?? -1,
         _enumItems(Percussion.menu, (p) => p.label),
         (i) => c.setPartPerc(i < 0 ? null : Percussion.values[i]),
+      ),
+      _partCombo<int>(
+        'Long kicks',
+        run.longKicks?.index ?? -1,
+        [
+          (-1, 'From the song'),
+          for (final l in LongKicks.values) (l.index, l.label),
+        ],
+        (i) => c.setPartLongKicks(i < 0 ? null : LongKicks.values[i]),
+        key: const ValueKey('zaag-part-long'),
       ),
       Row(
         children: [
@@ -1992,16 +2104,8 @@ class _ZaagEditorState extends State<ZaagEditor>
           ),
           const SizedBox(width: 6),
           HyperlinkButton(
-            onPressed:
-                run.style == null &&
-                    run.pattern == null &&
-                    run.fills == null &&
-                    run.groove == null &&
-                    run.perc == null &&
-                    db == 0
-                ? null
-                : c.resetPartSound,
-            child: const Text('Reset sound', style: TextStyle(fontSize: 11)),
+            onPressed: ownSound ? c.resetPartSound : null,
+            child: Text('Reset sound', style: _linkStyle(ownSound, size: 11)),
           ),
         ],
       ),
@@ -2161,6 +2265,19 @@ class _ZaagEditorState extends State<ZaagEditor>
           text: Tooltip(message: tip, child: Text(text)),
           onPressed: f,
         );
+    final holds = [for (final k in sel) ?k.planned.hold];
+    MenuFlyoutItem pick(String text, bool on, VoidCallback f) => MenuFlyoutItem(
+      leading: Icon(
+        FluentIcons.check_mark,
+        size: 12,
+        color: on ? null : _clear,
+      ),
+      text: Text(text),
+      onPressed: () {
+        f();
+        _hearSelected();
+      },
+    );
     final hasKicks = c.kicks.isNotEmpty;
     final changes = !c.edits.kicks.isEmpty;
     final String info;
@@ -2169,7 +2286,7 @@ class _ZaagEditorState extends State<ZaagEditor>
       final ghosts = n - sel.length;
       info = n == 1 && sel.length == 1
           ? '${names.first} · K keep, X bad, C clear, Del delete, ↑↓ note, '
-                'drag to move'
+                'Shift+←→ length, drag to move'
           : '$n kick${n == 1 ? '' : 's'} selected'
                 '${ghosts > 0 ? ' ($ghosts deleted: C brings them back)' : ''}'
                 '${names.isEmpty ? '' : ': ${names.join('; ')}${sel.length > 3 ? '…' : ''}'}';
@@ -2177,7 +2294,7 @@ class _ZaagEditorState extends State<ZaagEditor>
       info =
           'Click a green kick to hear it and pick it · Ctrl/Shift-click or '
           'drag a box for more · double-click to add one · drag a kick to move '
-          'it (up/down = note)';
+          'it (up/down = note), its right end to make it longer';
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2227,12 +2344,22 @@ class _ZaagEditorState extends State<ZaagEditor>
               has ? c.deleteKicks : null,
               key: const ValueKey('zaag-kick-delete'),
             ),
-            Container(
-              width: 1,
-              height: 22,
-              margin: const EdgeInsets.symmetric(horizontal: 4),
-              color: AppColors.cardBorder,
-            ),
+            for (final d in const [-1, 1])
+              Tooltip(
+                message: _Keys.longer.tip(
+                  d < 0
+                      ? 'Selected kicks a 16th shorter'
+                      : 'Selected kicks a 16th longer: past half a beat a '
+                            'kick holds its note (a long kick)',
+                ),
+                child: Button(
+                  key: ValueKey('zaag-kick-${d < 0 ? 'shorter' : 'longer'}'),
+                  onPressed: sel.isEmpty
+                      ? null
+                      : () => _stretch(d * ZaagEditorController.sixteenth),
+                  child: Text(d < 0 ? 'Shorter' : 'Longer'),
+                ),
+              ),
             Tooltip(
               message: _Keys.regen.tip(
                 'New kicks for $scope: kept kicks stay, bad and unmarked ones '
@@ -2305,6 +2432,25 @@ class _ZaagEditorState extends State<ZaagEditor>
                       ? null
                       : () => c.copyKicksToOtherDrops(fallback: _playheadBlock),
                 ),
+                if (holds.isNotEmpty)
+                  MenuFlyoutSubItem(
+                    text: const Text('Sound of the long kick'),
+                    items: (_) => [
+                      for (final g in HoldGrowl.values)
+                        pick(
+                          g.label,
+                          holds.every((h) => h.growl == g),
+                          () => c.setHold(growl: g),
+                        ),
+                      const MenuFlyoutSeparator(),
+                      for (final e in HoldEnd.values)
+                        pick(
+                          'End: ${e.label.toLowerCase()}',
+                          holds.every((h) => h.end == e),
+                          () => c.setHold(end: e),
+                        ),
+                    ],
+                  ),
                 const MenuFlyoutSeparator(),
                 item(
                   _soloing ? 'Stop the kicks' : 'Hear the kicks alone',
@@ -2385,6 +2531,7 @@ class _ZaagEditorState extends State<ZaagEditor>
               },
             ),
           ),
+          const SizedBox(width: 6),
           SizedBox(
             width: 34,
             child: Text(
@@ -2991,20 +3138,48 @@ class TimelinePainter extends CustomPainter {
                   (h.hp > 0 ? 0.5 : 1) *
                   (h.lp > 0 && h.lp < 4000 ? 0.6 : 1),
       );
-      canvas.drawRect(r, kp);
-      if (picked) canvas.drawRect(r.inflate(1.5), outline);
+      final x = g.timeToX(h.t);
+      if (h.hold != null) {
+        // A long kick: its hit, then as long as it rings.
+        final hit = kickWidth(c, g);
+        canvas.drawRect(
+          Rect.fromLTRB(r.left, r.top, x + hit / 2, r.bottom),
+          kp,
+        );
+        kp.color = kp.color.withValues(alpha: kp.color.a * _ringAlpha);
+        canvas.drawRect(
+          Rect.fromLTRB(x + hit / 2, r.top + 1, r.right, r.bottom - 1),
+          kp,
+        );
+      } else {
+        canvas.drawRect(r, kp);
+      }
+      if (picked) {
+        canvas.drawRect(r.inflate(1.5), outline);
+        // The grip that makes it longer (see [kickEndAt]).
+        if (hasKickEnd(c, g, k)) {
+          final gx = h.hold != null ? r.right - 3 : r.right + 4.5;
+          canvas.drawLine(
+            Offset(gx, r.top + 1),
+            Offset(gx, r.bottom - 1),
+            outline,
+          );
+        }
+      }
       if (e == null) continue;
       final top = r.top - 3;
       if (e.mark == KickMark.keep) {
-        _check(canvas, Offset(r.center.dx, top - 4), _keepColor);
+        _check(canvas, Offset(x, top - 4), _keepColor);
       } else if (e.mark == KickMark.bad) {
-        _cross(canvas, Offset(r.center.dx, top - 4), _badColor);
+        _cross(canvas, Offset(x, top - 4), _badColor);
       }
       if (e.semi != 0 && sixteenthPx >= 12) {
         _text(
           canvas,
           '${e.semi > 0 ? '+' : ''}${e.semi}',
-          Offset(r.right + 2, r.top - 3),
+          h.hold != null
+              ? Offset(x + 6, r.top - 13)
+              : Offset(r.right + (picked ? 8 : 2), r.top - 3),
           9,
           const Color(0xDDFFFFFF),
         );
@@ -3096,6 +3271,7 @@ void _text(
     text: TextSpan(
       text: s,
       style: TextStyle(
+        fontFamily: 'Inter', // (as the rest of the app)
         fontSize: size,
         color: color,
         fontWeight: bold ? FontWeight.w600 : FontWeight.normal,
@@ -3108,22 +3284,81 @@ void _text(
   tp.paint(canvas, at);
 }
 
-/// Where kick [k] is drawn (and clicked): a bar as wide as about half a
-/// 16th (2.5..9 px), 8 px high, at its note.
+/// The width an ordinary kick is drawn at: about half a 16th (2.5..9 px).
+double kickWidth(ZaagEditorController c, TimelineGeometry g) =>
+    (g.timeToX(c.a.beatSec / 4) * 0.55).clamp(2.5, 9.0);
+
+/// Where kick [k] is drawn (and clicked): a bar around its time, 8 px high,
+/// at its note; a long kick's goes on for as long as it rings.
 Rect kickRect(ZaagEditorController c, TimelineGeometry g, PlanKick k) {
   final h = k.hit;
   final note = (h.step + h.rise + h.shift).clamp(-12, 24);
-  final w = (g.timeToX(c.a.beatSec / 4) * 0.55).clamp(2.5, 9.0);
-  return Rect.fromCenter(
+  final w = kickWidth(c, g);
+  final r = Rect.fromCenter(
     center: Offset(g.timeToX(h.t), TimelineLanes.kickY(note)),
     width: w,
     height: 8,
   );
+  if (h.hold == null) return r;
+  return Rect.fromLTRB(
+    r.left,
+    r.top,
+    // (A hair of air before the next one.)
+    math.max(r.right, g.timeToX(h.t + h.maxLen) - 1),
+    r.bottom,
+  );
+}
+
+/// Whether kick [k]'s right end can be dragged: a long kick's, or a
+/// selected one's, when it is drawn wide enough to tell its end from its
+/// hit.
+bool hasKickEnd(ZaagEditorController c, TimelineGeometry g, PlanKick k) =>
+    k.hit.hold != null
+    ? kickRect(c, g, k).width >= 12
+    : c.hitSel.contains(k.tick) && g.timeToX(c.a.beatSec / 4) >= 4;
+
+/// The kick whose right end is under [p] (an index into
+/// [ZaagEditorController.kicks]), or null.
+int? kickEndAt(ZaagEditorController c, TimelineGeometry g, Offset p) {
+  if (TimelineGeometry.laneAt(p.dy) != TimelineLane.kicks) return null;
+  final t = g.xToTime(p.dx);
+  int? best;
+  var bestD = double.infinity;
+  for (
+    var i = c.firstKickAfter(t - c.longestRing - 10 / g.pxPerSec);
+    i < c.kicks.length;
+    i++
+  ) {
+    final k = c.kicks[i];
+    if (g.timeToX(k.hit.t) > p.dx + 6) break;
+    if (!hasKickEnd(c, g, k)) continue;
+    final r = kickRect(c, g, k);
+    if ((r.center.dy - p.dy).abs() > 8) continue;
+    final d = p.dx - r.right;
+    // Inside a long kick's bar or just past it; only past an ordinary
+    // kick's (the bar itself moves it).
+    if (d > 8) continue;
+    if (k.hit.hold != null
+        ? d < -math.min(6, r.width / 3)
+        : d < 1 || p.dx - g.timeToX(k.hit.t) < 4) {
+      continue;
+    }
+    if (d.abs() < bestD) {
+      bestD = d.abs();
+      best = i;
+    }
+  }
+  // The next kick's own bar wins over the air after this one.
+  if (best != null && bestD > 2) {
+    final on = kickIndexAt(c, g, p);
+    if (on != null && on != best) return null;
+  }
+  return best;
 }
 
 /// Where a deleted kick's ghost is drawn: at its spot, on the song's root.
 Rect ghostRect(ZaagEditorController c, TimelineGeometry g, KickEdit e) {
-  final w = (g.timeToX(c.a.beatSec / 4) * 0.55).clamp(2.5, 9.0);
+  final w = kickWidth(c, g);
   return Rect.fromCenter(
     center: Offset(g.timeToX(kickTimeOf(c.a, e.pos)), TimelineLanes.kickRoot),
     width: w,
@@ -3138,23 +3373,14 @@ int? kickIndexAt(ZaagEditorController c, TimelineGeometry g, Offset p) {
   final ks = c.kicks;
   if (ks.isEmpty) return null;
   final t = g.xToTime(p.dx);
-  // The first kick at or after [t] (they are sorted by time).
-  var lo = 0, hi = ks.length;
-  while (lo < hi) {
-    final mid = (lo + hi) ~/ 2;
-    if (ks[mid].hit.t < t) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
+  final lo = c.firstKickAfter(t);
   int? best;
   var bestD = double.infinity;
   for (var dir = -1; dir <= 1; dir += 2) {
     for (var i = dir < 0 ? lo - 1 : lo; i >= 0 && i < ks.length; i += dir) {
       final r = kickRect(c, g, ks[i]);
-      final reachX = math.max(5.0, r.width / 2 + 3);
-      final dx = (r.center.dx - p.dx).abs();
+      final reachX = math.max(5.0, kickWidth(c, g) / 2 + 3);
+      final dx = (g.timeToX(ks[i].hit.t) - p.dx).abs();
       if (dx > reachX) break;
       final dy = (r.center.dy - p.dy).abs();
       if (dy > 9) continue;
@@ -3165,7 +3391,16 @@ int? kickIndexAt(ZaagEditorController c, TimelineGeometry g, Offset p) {
       }
     }
   }
-  return best;
+  if (best != null || c.longestRing == 0) return best;
+  // Along a long kick's bar.
+  for (var i = lo - 1; i >= 0; i--) {
+    final k = ks[i];
+    if (k.hit.t < t - c.longestRing - 5 / g.pxPerSec) break;
+    if (k.hit.hold == null) continue;
+    final r = kickRect(c, g, k);
+    if (p.dx <= r.right + 3 && (r.center.dy - p.dy).abs() <= 9) return i;
+  }
+  return null;
 }
 
 /// The deleted kick whose ghost is under [p], or null.
@@ -3212,12 +3447,14 @@ class KickOverlay {
   final int hover; // index into the kicks, -1: none
   final String? tip;
   final Offset? drag; // px the dragged kicks move
+  final double? stretch; // beats the selected kicks get longer
   final String? dragLabel;
   final Rect? box;
   const KickOverlay({
     this.hover = -1,
     this.tip,
     this.drag,
+    this.stretch,
     this.dragLabel,
     this.box,
   });
@@ -3228,12 +3465,14 @@ class KickOverlay {
     int? hover,
     Object? tip = _keep,
     Object? drag = _keep,
+    Object? stretch = _keep,
     Object? dragLabel = _keep,
     Object? box = _keep,
   }) => KickOverlay(
     hover: hover ?? this.hover,
     tip: identical(tip, _keep) ? this.tip : tip as String?,
     drag: identical(drag, _keep) ? this.drag : drag as Offset?,
+    stretch: identical(stretch, _keep) ? this.stretch : stretch as double?,
     dragLabel: identical(dragLabel, _keep)
         ? this.dragLabel
         : dragLabel as String?,
@@ -3247,7 +3486,11 @@ void _tipBox(Canvas canvas, String s, Offset at) {
   final tp = TextPainter(
     text: TextSpan(
       text: s,
-      style: const TextStyle(fontSize: 11, color: Color(0xFFFFFFFF)),
+      style: const TextStyle(
+        fontFamily: 'Inter',
+        fontSize: 11,
+        color: Color(0xFFFFFFFF),
+      ),
     ),
     textDirection: TextDirection.ltr,
     maxLines: 1,
@@ -3392,14 +3635,20 @@ class _OverlayPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5
       ..color = const Color(0xCCFFFFFF);
-    if (ui.hover >= 0 && ui.hover < c.kicks.length && ui.drag == null) {
+    if (ui.hover >= 0 &&
+        ui.hover < c.kicks.length &&
+        ui.drag == null &&
+        ui.stretch == null) {
       final r = kickRect(c, g, c.kicks[ui.hover]);
       canvas.drawRRect(
         RRect.fromRectAndRadius(r.inflate(3), const Radius.circular(2)),
         ring,
       );
       final tip = ui.tip;
-      if (tip != null) _tipBox(canvas, tip, Offset(r.center.dx, r.top - 10));
+      if (tip != null) {
+        // (Over the hit: a long kick's middle may be out of view.)
+        _tipBox(canvas, tip, Offset(r.left + kickWidth(c, g) / 2, r.top - 10));
+      }
     }
     final d = ui.drag;
     if (d != null) {
@@ -3414,6 +3663,27 @@ class _OverlayPainter extends CustomPainter {
       final label = ui.dragLabel;
       if (first != null && label != null) {
         _tipBox(canvas, label, Offset(first.center.dx, first.top - 8));
+      }
+    }
+    final more = ui.stretch;
+    if (more != null) {
+      Rect? first;
+      for (final k in c.selectedKicks) {
+        final r = kickRect(c, g, k);
+        final len = c.resizedLength(k, more) * c.a.beatSec;
+        final to = Rect.fromLTRB(
+          r.left,
+          r.top,
+          math.max(r.left + 2, g.timeToX(k.hit.t + len) - 1),
+          r.bottom,
+        );
+        first ??= to;
+        canvas.drawRect(to, Paint()..color = const Color(0x99FFFFFF));
+        canvas.drawRect(to, ring);
+      }
+      final label = ui.dragLabel;
+      if (first != null && label != null) {
+        _tipBox(canvas, label, Offset(first.right, first.top - 8));
       }
     }
     final box = ui.box;
