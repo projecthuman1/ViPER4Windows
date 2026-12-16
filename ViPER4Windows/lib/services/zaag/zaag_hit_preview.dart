@@ -1,0 +1,244 @@
+// Single kicks of an edit, made for the editor to play on their own: the
+// kick of the hit's bank, tuned as the render tunes it (its note, the
+// song's pitch shift and cents, the heard-tail correction), with the hit's
+// filters, start, level and length. No full render: a click on a kick
+// sounds at once, and "Hear the kicks alone" plays a part's kicks with the
+// user's changes before a remake.
+
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'zaag_analysis.dart';
+import 'zaag_kick_tune.dart';
+import 'zaag_render.dart';
+import 'zaag_service.dart';
+
+/// Decodes a kick file (stereo at [zaagSampleRate]); tests give their own.
+typedef KickDecoder = Future<Float32List> Function(ZaagKick k);
+
+class ZaagHitPreview {
+  ZaagHitPreview(this.service, {KickDecoder? decode}) : _decodeFn = decode;
+
+  final ZaagService service;
+  final KickDecoder? _decodeFn;
+
+  static const sr = zaagSampleRate;
+
+  /// The player's rate (see [ZaagPlayer.sr]).
+  static const outRate = 48000;
+
+  final _raw = <String, Float32List?>{}; // by kick name
+  final _pcs = <String, int?>{};
+  final _prepared = <String, Float32List>{};
+  final _heard = <String, double>{};
+
+  Future<Float32List> _decode(ZaagKick k) =>
+      _decodeFn?.call(k) ??
+      decodeFile(service.ffmpegPath, k.path, sr: sr, channels: 2);
+
+  /// The kick of bank [bank] in [r] (null: not in the library any more).
+  Future<(String, Float32List)?> _kick(ZaagResult r, int bank) async {
+    final names = r.bankNames.isNotEmpty
+        ? r.bankNames
+        : r.kickName.split(' / ');
+    if (names.isEmpty) return null;
+    final name = names[bank % names.length];
+    if (_raw.containsKey(name)) {
+      final k = _raw[name];
+      return k == null ? null : (name, k);
+    }
+    ZaagKick? kick;
+    for (final k in service.kicks) {
+      if (k.name == name) {
+        kick = k;
+        break;
+      }
+    }
+    Float32List? raw;
+    if (kick != null) {
+      try {
+        raw = trimKickHold(await _decode(kick), sr);
+      } catch (_) {
+        raw = null;
+      }
+    }
+    _raw[name] = raw;
+    if (raw != null) _pcs[name] = kick!.keyPc ?? detectKickKey(raw, sr);
+    return raw == null ? null : (name, raw);
+  }
+
+  Float32List _prep(String name, Float32List raw, double semis) =>
+      _prepared.putIfAbsent(
+        '$name:${semis.toStringAsFixed(3)}',
+        () => prepareKick(raw, semis),
+      );
+
+  /// The kick [h] plays, tuned (see the render's kickFor).
+  Future<Float32List?> _tuned(ZaagResult r, Analysis a, KickHit h) async {
+    final k = await _kick(r, h.bank);
+    if (k == null) return null;
+    final (name, raw) = k;
+    final kickBeat = a.beatSec / r.kickRatio;
+    final pcKey = 'heard:$name';
+    if (!_pcs.containsKey(pcKey)) {
+      _pcs[pcKey] = heardKickPc(raw, sr, kickBeat, _pcs[name]);
+    }
+    final pc = _pcs[pcKey];
+    // The analysis is the shifted song's: its root less the song's shift
+    // is the root the render tunes from.
+    final root = (a.key.root - r.songSemitones.round()) % 12;
+    final note = (root + h.step + 12) % 12;
+    var semis =
+        kickSemis(kickPc: pc, notePc: note, pitchShift: r.songSemitones, h: h) +
+        r.kickCents / 100;
+    if (pc != null && pc + semis <= kRiffTailSemis) {
+      final s0 = semis;
+      semis = _heard.putIfAbsent(
+        '$name:${s0.toStringAsFixed(3)}',
+        () => heardSemisCheck(
+          (s) => _prep(name, raw, s),
+          sr,
+          kickBeat,
+          pc,
+          s0,
+        ).semis,
+      );
+    }
+    return _prep(name, raw, semis);
+  }
+
+  /// [h] on its own (48 kHz stereo), ringing at most [maxSec].
+  Future<Float32List?> hit(
+    ZaagResult r,
+    Analysis a,
+    KickHit h, {
+    bool sub = false,
+    double maxSec = 1.2,
+  }) async {
+    var kick = await _tuned(r, a, h);
+    if (kick == null) return null;
+    if (sub) kick = kickSubLayer(kick, sr);
+    final len = math.min(h.maxLen > 0 ? h.maxLen : maxSec, maxSec);
+    final out = Float32List(2 * ((len + 0.02) * sr).ceil());
+    placeHit(out, 0, kick, h, len, sr);
+    _normalize(out, 0.8);
+    return resample(out, sr, outRate);
+  }
+
+  /// The kicks [hits] from [from] to [to] seconds on their own (48 kHz
+  /// stereo), each as the plan plays it; [subSpans]: where they get the
+  /// sine sub (see [ZaagPlan.subSpans]).
+  Future<Float32List?> kicks(
+    ZaagResult r,
+    Analysis a,
+    List<KickHit> hits,
+    double from,
+    double to, {
+    List<Section> subSpans = const [],
+  }) async {
+    final inside = [
+      for (final h in hits)
+        if (h.t >= from - 1e-6 && h.t < to) h,
+    ];
+    if (inside.isEmpty || to <= from) return null;
+    final out = Float32List(2 * ((to - from + 0.5) * sr).ceil());
+    var any = false;
+    for (final h in inside) {
+      var kick = await _tuned(r, a, h);
+      if (kick == null) continue;
+      if (subSpans.any((s) => h.t >= s.start && h.t < s.end)) {
+        kick = kickSubLayer(kick, sr);
+      }
+      final len = math.min(h.maxLen > 0 ? h.maxLen : 1.0, 4.0);
+      placeHit(out, ((h.t - from) * sr).round(), kick, h, len, sr);
+      any = true;
+    }
+    if (!any) return null;
+    _normalize(out, 0.8);
+    return resample(out, sr, outRate);
+  }
+
+  static void _normalize(Float32List x, double peak) {
+    var m = 0.0;
+    for (final v in x) {
+      if (v.abs() > m) m = v.abs();
+    }
+    if (m <= peak || m == 0) return;
+    final g = peak / m;
+    for (var i = 0; i < x.length; i++) {
+      x[i] *= g;
+    }
+  }
+}
+
+/// Adds hit [h] of [kick] (stereo) into [out] (stereo) at frame [s0],
+/// ringing [len] seconds: its start into the kick, level, high- and
+/// low-pass and fades, as the render plays a hit (without its fit to the
+/// song's notes, which needs the song).
+void placeHit(
+  Float32List out,
+  int s0,
+  Float32List kick,
+  KickHit h,
+  double len,
+  int sr,
+) {
+  final frames = out.length ~/ 2;
+  final fade = math.max(1, (h.gateFade * sr).round());
+  final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
+  final kFrames = kick.length ~/ 2 - skip;
+  final n = math.min(kFrames, (len * sr).round());
+  final fadeIn = skip > 0 ? (0.003 * sr).round() : 0;
+  final hpOn = h.hp > 0;
+  final rc = hpOn ? 1 / (2 * math.pi * math.min(h.hp, 0.45 * sr)) : 0.0;
+  final ha = hpOn ? rc / (rc + 1 / sr) : 0.0;
+  final kx = [0.0, 0.0, 0.0, 0.0], ky = [0.0, 0.0, 0.0, 0.0];
+  final lpOn = h.lp > 0 && h.lp < 0.45 * sr;
+  final la = lpOn ? 1 - math.exp(-2 * math.pi * h.lp / sr) : 0.0;
+  final ly = [0.0, 0.0, 0.0, 0.0];
+  for (var i = 0; i < n; i++) {
+    final at = s0 + i;
+    if (at >= frames) break;
+    var g = h.gain;
+    if (i > n - fade) g *= (n - i) / fade;
+    if (i < fadeIn) g *= i / fadeIn;
+    for (var c = 0; c < 2; c++) {
+      var v = kick[2 * (i + skip) + c].toDouble();
+      if (hpOn) {
+        for (var st = 0; st < 2; st++) {
+          final j = st * 2 + c;
+          final y = ha * (ky[j] + v - kx[j]);
+          kx[j] = v;
+          ky[j] = y;
+          v = y;
+        }
+      }
+      if (lpOn) {
+        ly[c] += la * (v - ly[c]);
+        ly[2 + c] += la * (ly[c] - ly[2 + c]);
+        v = ly[2 + c];
+      }
+      if (at >= 0) out[2 * at + c] += v * g;
+    }
+  }
+}
+
+/// [x] (stereo at [from] Hz) at [to] Hz, by straight lines between the
+/// samples (for listening only).
+Float32List resample(Float32List x, int from, int to) {
+  if (from == to) return x;
+  final frames = x.length ~/ 2;
+  final n = (frames * to / from).floor();
+  final out = Float32List(2 * n);
+  final step = from / to;
+  for (var i = 0; i < n; i++) {
+    final p = i * step;
+    final j = p.floor();
+    final f = p - j;
+    final j1 = math.min(j + 1, frames - 1);
+    for (var c = 0; c < 2; c++) {
+      out[2 * i + c] = x[2 * j + c] * (1 - f) + x[2 * j1 + c] * f;
+    }
+  }
+  return out;
+}

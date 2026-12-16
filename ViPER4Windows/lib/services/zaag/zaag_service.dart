@@ -1965,6 +1965,11 @@ class ZaagService extends ChangeNotifier {
         );
         kickChoice = j['kick'] as String? ?? 'auto';
         useBuiltIn = j['useBuiltIn'] as bool? ?? true;
+        final vol = j['editorVolume'];
+        editorVolume = vol is num && vol.isFinite
+            ? vol.toDouble().clamp(0.0, 1.0)
+            : 1.0;
+        editorSnapToScale = j['editorSnapToScale'] as bool? ?? true;
         styleMix = [
           for (final s in (j['styleMix'] as List? ?? const []))
             if (zaagPresets.any((p) => p.name == s)) s as String,
@@ -2026,6 +2031,8 @@ class ZaagService extends ChangeNotifier {
           'options': options.toJson(),
           'kick': kickChoice,
           'useBuiltIn': useBuiltIn,
+          'editorVolume': editorVolume,
+          'editorSnapToScale': editorSnapToScale,
           'styleMix': styleMix,
           'bpmHints': bpmHints,
           'userStyles': [for (final u in userStyles) u.toJson()],
@@ -2447,6 +2454,13 @@ class ZaagService extends ChangeNotifier {
 
   /// The editor is folded away.
   bool editorCollapsed = false;
+
+  /// How loud the editor plays (0..1): its own playback only, never the
+  /// file. Saved with the settings.
+  double editorVolume = 1;
+
+  /// Moving a kick up or down in the editor keeps it on its bar's key.
+  bool editorSnapToScale = true;
 
   /// The running job re-renders the edit in place (the editor stays).
   bool remaking = false;

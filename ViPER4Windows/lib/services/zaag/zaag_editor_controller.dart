@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 import 'zaag_analysis.dart';
 import 'zaag_edits.dart';
+import 'zaag_kick_regen.dart';
 import 'zaag_render.dart';
 import 'zaag_script.dart';
 import 'zaag_service.dart';
@@ -152,6 +153,7 @@ class ZaagEditorController extends ChangeNotifier {
     bars = barInfos(a, plan: plan);
     _autoPlans.clear();
     parts = partsOf(plan.blockOn, endTime: plan.endTime, starts: starts);
+    _indexKicks();
     revision++;
     notifyListeners();
   }
@@ -247,7 +249,8 @@ class ZaagEditorController extends ChangeNotifier {
       if (ron != on ||
           _renderedEdits.shiftAt(i) != edits.shiftAt(i) ||
           _renderedEdits.stopAt(i) != edits.stopAt(i) ||
-          _runKey(_renderedEdits.parts[i]) != _runKey(edits.parts[i])) {
+          _runKey(_renderedEdits.parts[i]) != _runKey(edits.parts[i]) ||
+          _renderedEdits.kicks.blockKey(i) != edits.kicks.blockKey(i)) {
         c++;
       }
     }
@@ -1132,6 +1135,624 @@ class ZaagEditorController extends ChangeNotifier {
     edits = ZaagEdits.fromJson(jsonDecode(_redo.removeLast()) as Map);
     service.edits = edits;
     replan();
+  }
+
+  // ---------------------------------------------------------- single kicks
+
+  /// The plan's kicks with their positions (see [planKicksOf]).
+  List<PlanKick> kicks = const [];
+  Map<int, int> _kickIdx = const {};
+
+  /// Selected kicks, by their position ([tickOf]); deleted spots too (they
+  /// show as ghosts, so they can be brought back).
+  Set<int> hitSel = {};
+  int? _hitAnchor;
+
+  /// Regenerate copies the kept kicks' bars instead of following them.
+  bool followExactly = false;
+
+  /// Moving a kick up or down keeps it on the notes of its bar's key.
+  bool get snapToScale => service.editorSnapToScale;
+  set snapToScale(bool v) {
+    service.editorSnapToScale = v;
+    service.save();
+    notifyListeners();
+  }
+
+  final _regenRandom = math.Random();
+
+  void _indexKicks() {
+    kicks = planKicksOf(plan, a);
+    _kickIdx = {for (var i = 0; i < kicks.length; i++) kicks[i].tick: i};
+    hitSel = {
+      for (final t in hitSel)
+        if (_kickIdx.containsKey(t) || edits.kicks.at(t)?.deleted == true) t,
+    };
+  }
+
+  PlanKick? kickAt(int tick) {
+    final i = _kickIdx[tick];
+    return i == null ? null : kicks[i];
+  }
+
+  /// The user's change at a kick's spot, if any.
+  KickEdit? editAt(int tick) => edits.kicks.at(tick);
+
+  /// Deleted kicks (drawn as ghosts where they were).
+  List<KickEdit> get deletedKicks => [
+    for (final e in edits.kicks.hits.values)
+      if (e.deleted) e,
+  ];
+
+  List<PlanKick> get selectedKicks => [
+    for (final t in hitSel)
+      if (kickAt(t) != null) kickAt(t)!,
+  ]..sort((x, y) => x.index.compareTo(y.index));
+
+  bool get hasKickSelection => hitSel.isNotEmpty;
+
+  /// Selects the kick at [tick]: alone, added to / taken from the
+  /// selection ([toggle]), or every kick from the last one picked to it
+  /// ([range]).
+  void selectKick(int tick, {bool toggle = false, bool range = false}) {
+    final anchor = _hitAnchor;
+    if (range && anchor != null) {
+      final lo = math.min(anchor, tick), hi = math.max(anchor, tick);
+      hitSel = {
+        ...hitSel,
+        for (final k in kicks)
+          if (k.tick >= lo && k.tick <= hi) k.tick,
+      };
+    } else if (toggle) {
+      hitSel = {...hitSel};
+      if (!hitSel.remove(tick)) hitSel.add(tick);
+      _hitAnchor = tick;
+    } else {
+      hitSel = {tick};
+      _hitAnchor = tick;
+    }
+    revision++;
+    notifyListeners();
+  }
+
+  /// Selects [ticks] (a box drawn over them), or adds them ([add]).
+  void selectKicks(Iterable<int> ticks, {bool add = false}) {
+    hitSel = {if (add) ...hitSel, ...ticks};
+    if (ticks.isNotEmpty) _hitAnchor = ticks.first;
+    revision++;
+    notifyListeners();
+  }
+
+  void clearKickSelection() {
+    if (hitSel.isEmpty) return;
+    hitSel = {};
+    revision++;
+    notifyListeners();
+  }
+
+  /// The note a kick plays, by name (the parts' pitch included).
+  String noteName(PlanKick k) =>
+      noteNames[((a.key.root + k.rel + _partShift(k)) % 12 + 12) % 12];
+
+  int _partShift(PlanKick k) => k.hit.shift - k.planned.shift;
+
+  /// "bar 9, beat 3" (and the 16th when it is between beats).
+  String whereOf(double pos) {
+    final bar = (pos / 4).floor();
+    final inBar = pos - 4 * bar;
+    final beat = inBar.floor();
+    final six = ((inBar - beat) * 4).round();
+    return 'bar ${bar + 1}, beat ${beat + 1}${six > 0 && six < 4 ? ' +$six/16' : ''}';
+  }
+
+  /// What the kick's tooltip says: its note, where it is and what the user
+  /// did with it.
+  String kickInfo(PlanKick k) {
+    final e = editAt(k.tick);
+    final state = <String>[
+      if (e?.mark == KickMark.keep) 'kept',
+      if (e?.mark == KickMark.bad) 'marked bad',
+      if (e?.added == true) 'added by you',
+      if (e?.from != null) 'moved',
+      if (e?.gen == true) 'new from Regenerate',
+      if ((e?.semi ?? 0) != 0) '${e!.semi > 0 ? '+' : ''}${e.semi} st',
+    ];
+    return '${noteName(k)} · ${whereOf(k.pos)}'
+        '${state.isEmpty ? '' : ' · ${state.join(', ')}'}';
+  }
+
+  /// Commits [next] kick edits as one step (nothing when they are the
+  /// same).
+  void _commitKicks(KickEdits next) {
+    if (jsonEncode(next.toJson()) == jsonEncode(edits.kicks.toJson())) return;
+    _commit(edits.withKicks(next));
+  }
+
+  /// The selected kicks get [m]: keep (locked as they play now), bad (to
+  /// be replaced) or none (the mark goes; a plain kept kick is the
+  /// planner's again, a deleted one comes back).
+  void markKicks(KickMark m) {
+    if (hitSel.isEmpty) return;
+    var next = edits.kicks;
+    for (final t in hitSel) {
+      final e = next.at(t);
+      final k = kickAt(t);
+      if (e != null && e.deleted) {
+        // A deleted kick: any mark brings it back.
+        next = next.remove(t);
+        continue;
+      }
+      if (k == null) continue;
+      switch (m) {
+        case KickMark.keep:
+          next = next.put(
+            (e ?? KickEdit(k.pos)).copyWith(
+              mark: KickMark.keep,
+              snap: e?.snap ?? KickSnap.of(k.planned),
+              semi: k.planned.shift,
+              gen: false,
+            ),
+          );
+        case KickMark.bad:
+          next = next.put((e ?? KickEdit(k.pos)).copyWith(mark: KickMark.bad));
+        case KickMark.none:
+          if (e == null) break;
+          final plain = e.from == null && e.semi == 0 && !e.added && !e.gen;
+          next = plain
+              ? next.remove(t)
+              : next.put(e.copyWith(mark: KickMark.none));
+      }
+    }
+    _commitKicks(next);
+    final n = hitSel.length;
+    _say(switch (m) {
+      KickMark.keep =>
+        'Kept $n kick${n == 1 ? '' : 's'}: they stay as they are and guide '
+            'Regenerate.',
+      KickMark.bad =>
+        'Marked $n kick${n == 1 ? '' : 's'} bad: Regenerate replaces '
+            '${n == 1 ? 'it' : 'them'}.',
+      KickMark.none => 'Marks cleared.',
+    });
+    notifyListeners();
+  }
+
+  /// Takes the selected kicks out (Undo brings them back).
+  void deleteKicks() {
+    if (hitSel.isEmpty) return;
+    var next = edits.kicks;
+    var n = 0;
+    for (final t in hitSel) {
+      final k = kickAt(t);
+      if (k == null) continue;
+      final e = next.at(t);
+      n++;
+      if (e != null && e.added) {
+        next = next.remove(t);
+      } else if (e != null && e.from != null) {
+        next = next.remove(t).put(KickEdit(e.from!, deleted: true));
+      } else if (e != null && e.gen && edits.kicks.owned.contains(k.bar)) {
+        next = next.remove(t);
+      } else {
+        next = next.put(KickEdit(k.pos, deleted: true));
+      }
+    }
+    if (n == 0) return;
+    hitSel = {};
+    _commitKicks(next);
+    _say('Deleted $n kick${n == 1 ? '' : 's'} (Undo brings them back).');
+    notifyListeners();
+  }
+
+  /// A 16th of a beat, in beats.
+  static const sixteenth = 0.25;
+
+  /// Adds a kick at [t] (snapped to the 16th grid unless [free]): it plays
+  /// like the nearest kick of its bar, on the bar's note (plus [semi]),
+  /// and is kept. Only in bars that have kicks.
+  bool addKickAt(double t, {bool free = false, int semi = 0}) {
+    var pos = kickPosOf(a, t);
+    if (!free) pos = (pos / sixteenth).round() * sixteenth;
+    final bar = (pos / 4).floor();
+    final inBar = kicks.where((k) => k.bar == bar).toList();
+    if (inBar.isEmpty) {
+      _say('No kicks in this bar: make it a drop first (K on the part).');
+      notifyListeners();
+      return false;
+    }
+    final tick = tickOf(pos);
+    if (kickAt(tick) != null) {
+      selectKick(tick);
+      return false;
+    }
+    // The nearest kick that plays the bar's note gives the sound.
+    final step = barStep(inBar);
+    final plain = inBar.where((k) => k.planned.rise == 0);
+    final src = (plain.isEmpty ? inBar : plain).reduce(
+      (x, y) => (x.pos - pos).abs() <= (y.pos - pos).abs() ? x : y,
+    );
+    final snap = KickSnap.of(src.planned).withStep(step ?? src.planned.step);
+    final base = KickSnap(
+      bank: snap.bank,
+      step: snap.step,
+      gain: snap.gain,
+      duck: snap.duck,
+      lp: snap.lp,
+      gateFade: snap.gateFade,
+    );
+    final next = edits.kicks.put(
+      KickEdit(pos, mark: KickMark.keep, snap: base, semi: semi, added: true),
+    );
+    hitSel = {tick};
+    _hitAnchor = tick;
+    _commitKicks(next);
+    _say('Added a kick at ${whereOf(pos)} (kept).');
+    notifyListeners();
+    return true;
+  }
+
+  /// [d] semitones from kick [k]'s note, kept on its bar's key when
+  /// [snapToScale] is on (the nearest note of the key in that direction).
+  int snapSemi(PlanKick k, int d) {
+    if (!snapToScale || d == 0) return d;
+    final key = a.keyAt(k.bar.clamp(0, math.max(0, a.bars - 1)));
+    final sc = scaleOf(key.root, key.minor);
+    final root = a.key.root + k.rel + _partShift(k);
+    bool fits(int x) => sc.contains(((root + x) % 12 + 12) % 12);
+    if (fits(d)) return d;
+    // The nearest note of the key, toward the way it was moved.
+    for (var i = 1; i <= 2; i++) {
+      final x = d + (d > 0 ? i : -i);
+      if (fits(x)) return x;
+      final y = d - (d > 0 ? i : -i);
+      if (y != 0 && y.sign == d.sign && fits(y)) return y;
+    }
+    return d;
+  }
+
+  /// Moves the selected kicks by [dBeats] (beats) and [dSemi] semitones;
+  /// they are kept where they land.
+  void moveKicks(double dBeats, int dSemi) {
+    final sel = selectedKicks;
+    if (sel.isEmpty || (dBeats.abs() < 1e-6 && dSemi == 0)) return;
+    var next = edits.kicks;
+    final moved = <KickEdit>[];
+    for (final k in sel) {
+      final e = next.at(k.tick);
+      next = next.remove(k.tick);
+      final pos = k.pos + dBeats;
+      final bar = (pos / 4).floor();
+      if (!kicks.any((x) => x.bar == bar) || pos < 0) continue;
+      final isNew = e?.added ?? false;
+      final inOwned = (e?.gen ?? false) && edits.kicks.owned.contains(k.bar);
+      final from = e?.from ?? (isNew || inOwned ? null : k.pos);
+      moved.add(
+        KickEdit(
+          pos,
+          mark: KickMark.keep,
+          snap: e?.snap ?? KickSnap.of(k.planned),
+          from: from != null && tickOf(from) == tickOf(pos) ? null : from,
+          semi: (k.planned.shift + (snapToScale ? snapSemi(k, dSemi) : dSemi))
+              .clamp(-24, 24),
+          added: isNew,
+        ),
+      );
+    }
+    for (final m in moved) {
+      next = next.put(m);
+    }
+    hitSel = {for (final m in moved) m.tick};
+    _commitKicks(next);
+    final n = moved.length;
+    _say(
+      n == 0
+          ? 'Kicks can only go where a bar has kicks.'
+          : 'Moved $n kick${n == 1 ? '' : 's'} (kept).',
+    );
+    notifyListeners();
+  }
+
+  /// The selected kicks a note up ([d] 1) or down (-1): on the bar's key
+  /// with [snapToScale].
+  void nudgeKickNote(int d) => _repitch((k) => snapSemi(k, d));
+
+  /// The selected kicks exactly [d] semitones up (down when negative).
+  void nudgeKickNoteBy(int d) => _repitch((_) => d);
+
+  void _repitch(int Function(PlanKick k) by) {
+    final sel = selectedKicks;
+    if (sel.isEmpty) return;
+    var next = edits.kicks;
+    for (final k in sel) {
+      final e = next.at(k.tick);
+      final s = by(k);
+      next = next.put(
+        (e ?? KickEdit(k.pos)).copyWith(
+          mark: KickMark.keep,
+          snap: e?.snap ?? KickSnap.of(k.planned),
+          semi: (k.planned.shift + s).clamp(-24, 24),
+          gen: false,
+        ),
+      );
+    }
+    _commitKicks(next);
+  }
+
+  /// The bars Regenerate works on: [song] every bar with kicks; else the
+  /// selected blocks, else the parts the selected kicks are in, else the
+  /// part at block [fallback].
+  Set<int> regenBars({bool song = false, int? fallback}) {
+    final withKicks = {for (final k in kicks) k.bar};
+    bool on(int bar) {
+      final b = bar ~/ 4;
+      return b < plan.blockOn.length && plan.blockOn[b];
+    }
+
+    Set<int> barsOf(int from, int to) => {
+      for (var bar = 4 * from; bar < 4 * to; bar++)
+        if (withKicks.contains(bar) && on(bar)) bar,
+    };
+    if (song) return withKicks.where(on).toSet();
+    // The selected blocks, unless kicks outside them are selected.
+    final s = selection;
+    final picked = selectedKicks;
+    if (s != null && picked.every((k) => k.block >= s.$1 && k.block < s.$2)) {
+      return barsOf(s.$1, s.$2);
+    }
+    final blocks = {for (final k in picked) k.block};
+    if (blocks.isEmpty && fallback != null) blocks.add(fallback);
+    final out = <int>{};
+    for (final b in blocks) {
+      final p = partAt(b.clamp(0, math.max(0, this.blocks - 1)));
+      if (p != null && p.kicks) out.addAll(barsOf(p.from, p.to));
+    }
+    return out;
+  }
+
+  /// "Drop 2" / "bars 9-24": what [bars] are.
+  String barsTitle(Set<int> bars) {
+    if (bars.isEmpty) return 'nothing';
+    final lo = bars.reduce(math.min), hi = bars.reduce(math.max);
+    final names = [
+      for (final p in parts)
+        if (p.kicks && 4 * p.from <= hi && 4 * p.to > lo) p,
+    ];
+    if (names.length == 1 &&
+        4 * names.first.from >= lo - 3 &&
+        4 * names.first.to <= hi + 4) {
+      return names.first.label;
+    }
+    return 'bars ${lo + 1}-${hi + 1}';
+  }
+
+  /// The planner's ideas for [bars]: the plan without Regenerate's kicks
+  /// there, and [n] more with new dice for the parts they are in.
+  List<ZaagPlan> _ideas(Set<int> bars, int n) {
+    final ke = edits.kicks;
+    var base = ke.withOwned(ke.owned.difference(bars));
+    for (final e in ke.hits.values) {
+      if (bars.contains(e.bar) && e.gen) base = base.remove(e.tick);
+    }
+    final e0 = edits.withKicks(base);
+    final o = previewOptions();
+    final blocksIn = {for (final b in bars) b ~/ 4};
+    final runs = [
+      for (final p in parts)
+        if (p.kicks && blocksIn.any((b) => b >= p.from && b < p.to)) p,
+    ];
+    final out = [_planWith(e0, o)];
+    for (var i = 0; i < n; i++) {
+      var v = e0;
+      for (final p in runs) {
+        final r = runEdit(edits, p.from, p.to).reroll;
+        final dice = r + 1 + _regenRandom.nextInt(99998);
+        v = v.updateBlocks([
+          for (var b = p.from; b < p.to; b++) b,
+        ], (x) => x.copyWith(reroll: dice));
+      }
+      out.add(_planWith(v, o));
+    }
+    return out;
+  }
+
+  /// New kicks for a section ([song]: the whole song; else see
+  /// [regenBars]) that keep the kept kicks and follow them; one Undo step.
+  void regenerate({bool song = false, int? fallback}) {
+    final bars = regenBars(song: song, fallback: fallback);
+    if (bars.isEmpty) {
+      _say('Pick kicks or a drop first: there are no kicks to regenerate.');
+      notifyListeners();
+      return;
+    }
+    final guides = edits.kicks.hits.values.where((e) => e.guide).length;
+    final exact = followExactly && guides > 0;
+    final r = regenerateKicks(
+      a: a,
+      plan: plan,
+      ideas: _ideas(bars, 6),
+      edits: edits.kicks,
+      bars: bars,
+      exact: exact,
+      seed: _regenRandom.nextInt(1 << 30),
+    );
+    final title = barsTitle(bars);
+    _flashBars(bars);
+    _commitKicks(r.kicks);
+    _say(
+      '$title: new kicks'
+      '${guides == 0
+          ? ''
+          : exact
+          ? ', copied from your $guides kept'
+          : ', following your $guides kept'}'
+      '${guides == 0 ? '' : ' kick${guides == 1 ? '' : 's'}'}'
+      '${r.fixed > 0 ? '; bad kicks replaced' : ''}'
+      '${followExactly && guides == 0 ? ' (keep some kicks first to copy them)' : ''}'
+      '. Undo takes it back.',
+    );
+    notifyListeners();
+  }
+
+  void _flashBars(Iterable<int> bars) {
+    flash = {for (final b in bars) b ~/ 4};
+    flashId++;
+  }
+
+  /// Gives the bad kicks (or [only] these) new notes, everything else
+  /// stays.
+  void replaceBadKicks0({Iterable<PlanKick>? only, String? say}) {
+    final r = replaceBadKicks(a: a, plan: plan, edits: edits.kicks, only: only);
+    if (r == null) {
+      _say('No kicks marked bad: mark some with X first.');
+      notifyListeners();
+      return;
+    }
+    _commitKicks(r.kicks);
+    _say(
+      say ?? 'Gave ${r.fixed} bad kick${r.fixed == 1 ? '' : 's'} new notes.',
+    );
+    notifyListeners();
+  }
+
+  /// Kicks whose note clashes with their bar's key get the nearest note
+  /// of it (in the selection, or the whole song).
+  void fixOffKeyKicks() {
+    final bars = selection == null && hitSel.isEmpty ? null : regenBars();
+    final pool = [
+      for (final k in kicks)
+        if (bars == null || bars.contains(k.bar))
+          if (!(editAt(k.tick)?.guide ?? false)) k,
+    ];
+    final off = offKeyKicks(a, pool);
+    if (off.isEmpty) {
+      _say('Every kick${bars == null ? '' : ' here'} is in key already.');
+      notifyListeners();
+      return;
+    }
+    hitSel = {for (final k in off) k.tick};
+    replaceBadKicks0(
+      only: off,
+      say:
+          'Fixed ${off.length} off-key kick${off.length == 1 ? '' : 's'} '
+          '(they are selected; Undo takes it back).',
+    );
+  }
+
+  /// Keeps every kick of the selected blocks or of the parts the selected
+  /// kicks are in.
+  void keepAllHere({int? fallback}) {
+    final bars = regenBars(fallback: fallback);
+    if (bars.isEmpty) return;
+    var next = edits.kicks;
+    for (final k in kicks) {
+      if (!bars.contains(k.bar)) continue;
+      final e = next.at(k.tick);
+      next = next.put(
+        (e ?? KickEdit(k.pos)).copyWith(
+          mark: KickMark.keep,
+          snap: e?.snap ?? KickSnap.of(k.planned),
+          semi: k.planned.shift,
+          gen: false,
+        ),
+      );
+    }
+    _commitKicks(next);
+    _say('${barsTitle(bars)}: every kick kept.');
+    notifyListeners();
+  }
+
+  /// The kicks of the part the selection is in guide new kicks in every
+  /// other drop (copied exactly with [followExactly]).
+  void copyKicksToOtherDrops({int? fallback}) {
+    final src = regenBars(fallback: fallback);
+    if (src.isEmpty) {
+      _say('Pick a drop or some of its kicks first.');
+      notifyListeners();
+      return;
+    }
+    final srcBlocks = {for (final b in src) b ~/ 4};
+    final srcParts = [
+      for (final p in parts)
+        if (p.kicks && srcBlocks.any((b) => b >= p.from && b < p.to)) p,
+    ];
+    final targets = <int>{};
+    for (final p in parts) {
+      if (!p.kicks || srcParts.contains(p)) continue;
+      for (var bar = 4 * p.from; bar < 4 * p.to; bar++) {
+        if (kicks.any((k) => k.bar == bar)) targets.add(bar);
+      }
+    }
+    if (targets.isEmpty) {
+      _say('There is no other drop to copy to.');
+      notifyListeners();
+      return;
+    }
+    final guides = [
+      for (final k in kicks)
+        if (src.contains(k.bar)) k,
+    ];
+    final r = regenerateKicks(
+      a: a,
+      plan: plan,
+      ideas: _ideas(targets, 4),
+      edits: edits.kicks,
+      bars: targets,
+      exact: followExactly,
+      seed: _regenRandom.nextInt(1 << 30),
+      guides: guides,
+    );
+    _flashBars(targets);
+    _commitKicks(r.kicks);
+    _say(
+      '${barsTitle(src)}: its kicks ${followExactly ? 'copied to' : 'guide'} '
+      'the other drops (Undo takes it back).',
+    );
+    notifyListeners();
+  }
+
+  /// Takes back every kick change in the selection ([all]: the song).
+  void clearKickEdits({bool all = false, int? fallback}) {
+    if (edits.kicks.isEmpty) return;
+    if (all) {
+      _commitKicks(KickEdits.none);
+      _say('Every kick change taken back (Undo brings them back).');
+      notifyListeners();
+      return;
+    }
+    final bars = regenBars(fallback: fallback);
+    final blocks = selection;
+    bool inside(int bar) =>
+        bars.contains(bar) ||
+        (blocks != null && bar ~/ 4 >= blocks.$1 && bar ~/ 4 < blocks.$2) ||
+        hitSel.isNotEmpty &&
+            {for (final k in selectedKicks) k.bar}.contains(bar);
+    var next = edits.kicks;
+    for (final e in edits.kicks.hits.values) {
+      if (inside(e.bar)) next = next.remove(e.tick);
+    }
+    next = next.withOwned(next.owned.where((b) => !inside(b)).toSet());
+    _commitKicks(next);
+    _say('Kick changes here taken back.');
+    notifyListeners();
+  }
+
+  /// Kicks the user changed by hand (kept, added, moved, deleted) and bars
+  /// Regenerate wrote.
+  ({int kept, int bad, int deleted, int added, int regen}) get kickCounts {
+    var kept = 0, bad = 0, deleted = 0, added = 0;
+    for (final e in edits.kicks.hits.values) {
+      if (e.mark == KickMark.keep) kept++;
+      if (e.mark == KickMark.bad) bad++;
+      if (e.deleted) deleted++;
+      if (e.added) added++;
+    }
+    return (
+      kept: kept,
+      bad: bad,
+      deleted: deleted,
+      added: added,
+      regen: edits.kicks.owned.length,
+    );
   }
 
   @override

@@ -382,6 +382,14 @@ class ClipStore {
     for (size_t i = 0; i < frames * kChannels; ++i) v->data[at + i] = pcm[i] * gain;
   }
 
+  // A level for every voice with this tag, now and later (the Zaagify
+  // editor's volume): applied while mixing, glided over about 10 ms so a
+  // change never clicks. 1 = as sent.
+  void SetTagGain(const std::string &tag, float gain) {
+    std::lock_guard<std::mutex> g(lock_);
+    tag_gain_[tag] = gain;
+  }
+
   // Everything (the untagged stopClips call).
   void Clear() {
     std::lock_guard<std::mutex> g(lock_);
@@ -413,7 +421,19 @@ class ClipStore {
       auto &dst = v.limit ? s.scratch : mix;
       const size_t have = (v.data.size() - v.pos) / kChannels;
       const size_t take = std::min<size_t>(n, have);
-      for (size_t i = 0; i < take * kChannels; ++i) dst[i] += v.data[v.pos + i];
+      const auto tg = tag_gain_.find(v.tag);
+      const float target = tg == tag_gain_.end() ? 1.0f : tg->second;
+      if (v.level < 0.0f) v.level = target;
+      if (v.level == target && target == 1.0f) {
+        for (size_t i = 0; i < take * kChannels; ++i) dst[i] += v.data[v.pos + i];
+      } else {
+        for (size_t f = 0; f < take; ++f) {
+          v.level += (target - v.level) * 0.002f;
+          for (size_t c = 0; c < kChannels; ++c) {
+            dst[f * kChannels + c] += v.data[v.pos + f * kChannels + c] * v.level;
+          }
+        }
+      }
       v.pos += take * kChannels;
     }
     if (limited) {
@@ -480,6 +500,7 @@ class ClipStore {
     std::vector<float> data;
     size_t pos = 0;
     bool limit = false;
+    float level = -1.0f;  // the tag's level as it glides (-1: not yet set)
   };
   struct SinkClips {
     std::vector<ClipVoice> voices;
@@ -499,6 +520,7 @@ class ClipStore {
 
   std::mutex lock_;
   std::map<std::wstring, SinkClips> sinks_;
+  std::map<std::string, float> tag_gain_;
 };
 ClipStore g_clips;
 
@@ -1009,6 +1031,26 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
     else if (const auto *prefix = StringArg(args, "prefix")) g_clips.ClearPrefix(*prefix);
     else g_clips.Clear();
     Engine::Get().Kick();
+    result->Success(EncodableValue(true));
+    return;
+  }
+  if (method == "setClipGain") {
+    // { tag: str, gain: double }: the level of that tag's clips, playing
+    // and to come (see ClipStore::SetTagGain).
+    const auto *args = std::get_if<EncodableMap>(call.arguments());
+    const auto *tag = StringArg(args, "tag");
+    double gain = 1.0;
+    if (args) {
+      auto g = args->find(EncodableValue("gain"));
+      if (g != args->end()) {
+        if (auto *d = std::get_if<double>(&g->second)) gain = *d;
+      }
+    }
+    if (!tag) {
+      result->Error("ArgError", "tag required");
+      return;
+    }
+    g_clips.SetTagGain(*tag, static_cast<float>(std::clamp(gain, 0.0, 4.0)));
     result->Success(EncodableValue(true));
     return;
   }

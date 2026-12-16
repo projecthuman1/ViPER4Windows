@@ -53,8 +53,19 @@ class ZaagPlayer extends ChangeNotifier {
 
   final _debugPcm = <String, Float32List>{};
 
+  double _volume = 1;
+  // The app's audio engine sets the level of the playing clip itself
+  // ("setClipGain"); else the level goes into each clip sent.
+  bool _liveGain = false;
+  // The level the audio engine was last told (it starts at 1).
+  double _sentGain = 1;
+
+  /// How loud the editor plays (0..1): this player only, never the file.
+  double get volume => _volume;
+
   String? get path => _path;
   bool get loading => _loading;
+
   /// Playing, or a clip is on its way (a pause then stops it).
   bool get playing => _playing || _sending > 0;
   bool get ready => _pcm != null;
@@ -129,6 +140,52 @@ class ZaagPlayer extends ChangeNotifier {
   /// A newer request came while a clip for request [req] was being sent.
   bool _superseded(int req) => req != _req || _disposed;
 
+  /// Sets how loud it plays. Playing clips follow at once where the audio
+  /// engine can do it; else, with [apply], what plays is sent again at the
+  /// new level (a slider sends that when let go).
+  Future<void> setVolume(double v, {bool apply = true}) async {
+    final next = v.isFinite ? v.clamp(0.0, 1.0).toDouble() : 1.0;
+    if (next == _volume) return;
+    _volume = next;
+    _notify();
+    await _syncGain();
+    if (_liveGain || !apply || !playing || _disposed) return;
+    final l = _loop;
+    if (l != null) {
+      await _sendLoop((position - l.$1).clamp(0, l.$2 - l.$1).toDouble());
+    } else {
+      await _playStraight(position);
+    }
+  }
+
+  Future<void> _syncGain() async {
+    _sentGain = _volume;
+    final ok = await _send<bool>('setClipGain', {
+      'tag': _tag['tag']!,
+      'gain': _volume,
+    });
+    _liveGain = ok == true;
+  }
+
+  /// Plays [pcm] (48 kHz stereo, one kick) on its own, over whatever plays,
+  /// at the editor's level; a new one cuts the one before.
+  Future<void> playHit(Float32List pcm) async {
+    if (_disposed || pcm.isEmpty) return;
+    await _send('playClip', {
+      'pcm': pcm,
+      'sinks': ['default:'],
+      'gains': [_volume],
+      'tag': hitTag,
+      'mode': 'replace',
+    });
+  }
+
+  /// The tag of [playHit]'s clips.
+  static const hitTag = 'zaag:hit';
+
+  /// Stops a kick sent with [playHit].
+  Future<void> stopHit() => _send('stopClips', {'tag': hitTag});
+
   /// Plays from [from] seconds (or from where it stopped), straight on.
   Future<void> play({double? from}) async {
     _endLoop();
@@ -153,6 +210,7 @@ class ZaagPlayer extends ChangeNotifier {
     _sending++;
     try {
       await _send('stopClips', _tag);
+      if (_sentGain != _volume) await _syncGain();
       // A pause (or a newer clip) came meanwhile: this one is not sent.
       if (_superseded(req)) return;
       await _send('playClip', _clip(_floats(frame, _frames)));
@@ -233,6 +291,7 @@ class ZaagPlayer extends ChangeNotifier {
     _sending++;
     try {
       await _send('stopClips', _tag);
+      if (_sentGain != _volume) await _syncGain();
       if (_superseded(req)) return; // see [_playStraight]
       await _send(
         'playClip',
@@ -386,10 +445,10 @@ class ZaagPlayer extends ChangeNotifier {
   /// speech and the soundboard playing.
   static const _tag = {'tag': 'zaag'};
 
-  static Map<String, Object> _clip(Float32List pcm) => {
+  Map<String, Object> _clip(Float32List pcm) => {
     'pcm': pcm,
     'sinks': ['default:'],
-    'gains': [1.0],
+    'gains': [_liveGain ? 1.0 : _volume],
     ..._tag,
   };
 
@@ -408,6 +467,7 @@ class ZaagPlayer extends ChangeNotifier {
     _poll?.cancel();
     _resend?.cancel();
     if (playing) _send('stopClips', _tag);
+    _send('stopClips', {'tag': hitTag});
     // A decode or clip still on its way ends here: nothing can stop a
     // player nobody holds any more, so it never plays (see [load]).
     _disposed = true;
