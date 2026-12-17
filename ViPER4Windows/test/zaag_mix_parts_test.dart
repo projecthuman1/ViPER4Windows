@@ -140,18 +140,19 @@ ZaagOptions _uptempo() => preset('Uptempo')..ending = Ending.natural;
 
 // Measured on the Step 0 commit (3c218e4, the 2.14 mix), Uptempo, [_plan]:
 /// The loud break's output RMS (bars 25-31) in `_song(breakDb: -12.5)`.
-const _loudBreakDb214 = -10.085;
+/// (Plus the 2.5 dB the master plays hotter since the kicks are driven.)
+const _loudBreakDb214 = -10.085 + 2.5;
 // Measured with the kick level by ear moving the kicks by up to 3 dB
 // (50370b8), Uptempo, [_plan], in [_song] (the break as quiet as the rest):
 /// The breakdown's output RMS (bars 49-55).
-const _breakdownDb = -13.077;
+const _breakdownDb = -13.077 + 3.28; // (the hotter master)
 
 /// The intro's output RMS (bars 1-7).
-const _introDb = -13.048;
+const _introDb = -13.048 + 3.28; // (the hotter master)
 
 /// The global rest correction (re-measured with the recalibrated Uptempo
-/// reference of the steady-tail pools).
-const _restCorr = 2.282;
+/// reference of the steady-tail pools, and again with the driven kicks).
+const _restCorr = 1.649;
 
 /// Renders [song] (in place, returned) with [plan] and plain kicks
 /// (bank 1: [kick1] when given; [kickFor] instead when given).

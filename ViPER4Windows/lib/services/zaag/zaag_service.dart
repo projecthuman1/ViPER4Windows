@@ -1154,6 +1154,19 @@ Future<ZaagResult> runZaagify({
       if (from.isNotEmpty) break;
     }
     if (from.isEmpty) from = keyed;
+    // Between long kicks only hard ones will do (a dull one sounds like a
+    // thud, a thin one like a click): the hardest 4 near the song's key
+    // that come with their bass.
+    if (o.kickKind == KickKind.long && kind != KickKind.long) {
+      final hard = <((ZaagKick, int?), double)>[
+        for (final k in from)
+          if (k.$2 != null &&
+              dist(k) <= 3 &&
+              kickBassAtHit(await raw(k.$1), zaagSampleRate) > -6)
+            (k, kickHardnessDb(await raw(k.$1), zaagSampleRate)),
+      ]..sort((x, y) => y.$2.compareTo(x.$2));
+      if (hard.length >= 2) from = [for (final k in hard.take(4)) k.$1];
+    }
     // (The long zaag kicks' names differ by a digit, which [order] keeps in
     // line: stirred, so each take gets voices of its own.)
     int stir(int h) {
@@ -1245,9 +1258,9 @@ Future<ZaagResult> runZaagify({
     return [for (final i in balancedPool(ratios, poolSize)) candidates[i]];
   }
 
-  // (A long zaag style strikes the slow styles' kicks, which have a punch
-  // and a tail that fills the beat; its holds come from [holdPool].)
-  KickKind struck(KickKind k) => k == KickKind.long ? KickKind.slow : k;
+  // (A long zaag style strikes the zaag kicks, which have their hit and
+  // their bass from the start; its holds come from [holdPool].)
+  KickKind struck(KickKind k) => k == KickKind.long ? KickKind.zaag : k;
   final mainPool = await pick(struck(o.kickKind));
   final otherPools = <KickKind, List<(ZaagKick, int?)>>{
     for (final m in mix)
