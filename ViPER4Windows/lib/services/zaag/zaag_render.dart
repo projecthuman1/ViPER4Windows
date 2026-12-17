@@ -4357,6 +4357,11 @@ const kBassAudibleHz = 100.0;
 /// song's last kick excepted).
 const kMaxRing = 2.0;
 
+/// The shortest a phrase's own kicks (its doubles and chops aside) are cut
+/// to, seconds. A kick falls onto its note: stopped before it gets there,
+/// it sounds sharp.
+const kNoteRing = 0.30;
+
 // A pickup anticipates a kick. Doubles and chops add quieter, short hits
 // instead. Work in kick beats so a tempo or ratio change keeps the feel.
 enum _Touch { pickup, doubleKick, chop }
@@ -6677,7 +6682,11 @@ ZaagPlan planKicks(
                     ));
         // On a borrowed chord try its in-key fifth before falling back to
         // the planner's safe note. Never force a scale tone against the bass.
+        // A bass that clearly holds the chord's root keeps the kicks on it
+        // (the replies still move): a kick is the bass line.
+        final onRoot = bass != null && bass == (a.key.root + chord) % 12;
         anchor = [
+          if (onRoot) 0,
           ...top.where(shared.contains).map(interval),
           0,
           ...top.map(interval),
@@ -6790,12 +6799,15 @@ ZaagPlan planKicks(
                   !latin &&
                   !light &&
                   o.pattern == KickPattern.straight
-            ? kb *
-                  (accent
-                      ? .95
-                      : slot.isOdd
-                      ? .71
-                      : .84)
+            ? math.max(
+                kNoteRing,
+                kb *
+                    (accent
+                        ? .95
+                        : slot.isOdd
+                        ? .71
+                        : .84),
+              )
             : 0.0;
         // The program's ghost 16ths barely move the song.
         final ghost = lk != null && (lk.gain[p] ?? 1) < 0.5;

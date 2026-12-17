@@ -418,24 +418,23 @@ void main() {
   });
 
   test('A440 control: given the same phrase chroma, tuning and bass '
-      'measures only move build notes on a clear song', () {
+      'measures only move notes on a clear song, towards its bass', () {
     // The builds' notes read the bar's bass (a whole step against it
-    // rubs, see buildStep and fitRise); everything else is as before.
-    List<String> lines(ZaagPlan p, {required bool notes}) {
+    // rubs, see buildStep and fitRise), and so do the phrases' (a clear
+    // root in the bass keeps the kicks on it); everything else is as before.
+    List<String> lines(ZaagPlan p) {
       final key = planKey(p).split('\n');
-      bool inBuild(double t) =>
-          p.builds.any((s) => t >= s.start - 1e-6 && t < s.end + 1e-6);
       return [
         for (var i = 0; i < key.length; i++)
           if (i >= p.hits.length)
             key[i]
-          else if (!inBuild(p.hits[i].t))
-            key[i]
-          else if (!notes)
+          else
             // Without step and rise (fields 5 and 6).
             (key[i].split('|')..removeRange(5, 7)).join('|'),
       ];
     }
+
+    int onRoot(ZaagPlan p) => p.hits.where((h) => h.rise % 12 == 0).length;
 
     for (final (root, minor) in [(7, false), (4, true)]) {
       final a = analyze(synthSong(progression(root, minor, 8)), _sr);
@@ -449,11 +448,15 @@ void main() {
         for (var t = 0; t <= 1; t++) {
           final o = preset(p.name);
           final now = planFor(a, o, take: t), was = planFor(old, o, take: t);
-          expect(
-            lines(now, notes: false),
-            lines(was, notes: false),
-            reason: '${noteNames[root]}${minor ? 'm' : ''} ${p.name} take $t',
-          );
+          final why = '${noteNames[root]}${minor ? 'm' : ''} ${p.name} take $t';
+          expect(lines(now), lines(was), reason: why);
+          bool inBuild(double t) =>
+              now.builds.any((s) => t >= s.start - 1e-6 && t < s.end + 1e-6);
+          for (var i = 0; i < now.hits.length; i++) {
+            if (inBuild(now.hits[i].t)) continue;
+            expect(now.hits[i].step, was.hits[i].step, reason: why);
+          }
+          expect(onRoot(now), greaterThanOrEqualTo(onRoot(was)), reason: why);
         }
       }
     }

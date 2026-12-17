@@ -88,6 +88,35 @@ void main() {
     expect(planKey(planKicks(original, 2, plain())), isNot(planKey(plan)));
   });
 
+  test('a bass that clearly holds the root keeps the kicks on it', () {
+    final rooted = Analysis.fromJson(
+      a.toJson()
+        ..['barBassHz'] = List.generate(64, (i) => i.isEven ? 41.2 : 32.7)
+        ..['barBassStable'] = List.filled(64, 1.0),
+    );
+    expect(rooted.stableBassPc(1, stable: .4), 0);
+    final plan = planKicks(rooted, 2, plain());
+    final bar = plan.hits
+        .where((h) => h.t >= a.barStart(1) && h.t < a.barStart(2))
+        .toList();
+    expect(bar.first.rise % 12, 0);
+    expect(bar.map((h) => h.rise % 12).toSet().length, greaterThan(1));
+  });
+
+  test('a phrase never cuts its own kicks before they reach their note', () {
+    final plan = planKicks(a, 2, plain());
+    final beat = a.beatSec / 2;
+    for (var i = 1; i < plan.hits.length; i++) {
+      final h = plan.hits[i - 1], gap = plan.hits[i].t - h.t;
+      final whole = math.min(gap, kNoteRing);
+      // Only a double, a chop or the kick before one may be shorter.
+      if (h.maxLen < whole - .01) expect(gap, lessThan(beat * 1.6));
+      if (gap > beat * .9 && h.maxLen < whole - .01) {
+        expect(h.maxLen, lessThan(beat * .4), reason: 'a touch');
+      }
+    }
+  });
+
   test('doubles are spaced, limited and respect the fill setting', () {
     final plan = planKicks(a, 2, plain());
     final off = planKicks(a, 2, plain()..fills = Fills.off);
