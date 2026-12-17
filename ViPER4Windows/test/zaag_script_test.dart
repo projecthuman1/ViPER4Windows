@@ -756,6 +756,7 @@ void main() {
       'Zaagphoric': 'uptempo',
       'Hard': 'hard',
       'Raw uptempo': 'hard',
+      'Long zaag': 'uptempo',
       'Frenchcore': 'uptempo',
       'Hardstyle': 'hardstyle',
       'Rawstyle': 'hardstyle',

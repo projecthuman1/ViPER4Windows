@@ -114,6 +114,15 @@ class ZaagHitPreview {
       );
     }
     var kick = _prep(name, raw, semis);
+    // (As in the render: a long zaag kick keeps its ring.)
+    if (pc != null && ZaagKick(name, name, null).kind != KickKind.long) {
+      final plays =
+          ((note + h.rise + h.shift + r.songSemitones.round()) % 12 + 12) % 12;
+      kick = _prepared.putIfAbsent(
+        '$name:${semis.toStringAsFixed(3)}:$plays:${a.key}',
+        () => tidyKick(kick, sr, (i) => partialFits(a.key, plays, i)),
+      );
+    }
     if (sub) kick = kickSubLayer(kick, sr);
     if (h.hold == null) return kick;
     // (The sub layer is a new buffer every time: nothing to keep it for.)

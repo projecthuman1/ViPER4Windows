@@ -672,7 +672,10 @@ void main() {
                 if ((b * 2.0 - t0).abs() < 1e-6) b,
             ].single;
       // An unsure bar where the section starts, after a sure E.
-      final roots = List.filled(db.length, 9);
+      // (No chord loop around it, which would name the note itself.)
+      final roots = [
+        for (var i = 0; i < db.length; i++) const [9, 0, 2, 4, 7][(i * i) % 5],
+      ];
       final conf = List.filled(db.length, 1.0);
       roots[s - 1] = 4;
       roots[s] = 3;

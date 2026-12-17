@@ -1099,34 +1099,30 @@ void serviceJobTests() {
     expect(preset('Uptempo'), KickKind.zaag);
   });
 
-  test('kick tuning stays where the tail is a note (33-69 Hz)', () {
+  test('kick tuning stays where the tail is a note (37-69 Hz)', () {
     expect(kickTuning(3, 2), -1); // D# to D: one down to D1
     expect(kickTuning(10, 0), 2); // A# to C: up to C2
     expect(kickTuning(5, 11), 6); // F to B: B1, not B0
     expect(kickTuning(7, 0), 5); // G to C: up a fourth to C2
-    // F kick to C: down a fourth to C1, not up a fifth to C2 (moved that
-    // far up, its closing dip is heard and it reads 40-60 cents flat).
-    expect(kickTuning(5, 0), -5);
-    expect(kickTuning(3, 0), -3); // D# to C: C1, not 9 up
-    expect(kickTuning(6, 1), -5); // F# to C#: C#1
-    // Nothing goes under C1: C to A, 9 up to A1 (A0 is no note).
+    // Every note in the same octave, however far the kick moves: C next to
+    // a B, not an octave under it.
+    expect(kickTuning(5, 0), 7);
+    expect(kickTuning(3, 0), 9);
+    expect(kickTuning(6, 1), 7);
     expect(kickTuning(0, 9), 9);
     for (var k = 0; k < 12; k++) {
       for (var n = 0; n < 12; n++) {
         final s = kickTuning(k, n, 0.4);
-        expect(k + s, inInclusiveRange(-0.5, 13.5));
-        // Under D1 only from more than 5.5 up.
-        if (k + s < 1.5) expect(s + 12, greaterThan(kFarUpSemis));
+        expect(k + s, inInclusiveRange(1.5, 13.5));
         final r = (k + s - n - 0.4) % 12;
         expect(math.min(r, 12 - r), lessThan(1e-9));
         // Dives never go below D1; riffs above G2 drop an octave.
-        expect(k + kickTuningWithRise(k, s, -12), greaterThanOrEqualTo(2));
+        expect(k + kickTuningWithRise(k, s, -12), greaterThanOrEqualTo(1.5));
         expect(k + kickTuningWithRise(k, s, 12), lessThanOrEqualTo(19.5));
         // Every rise keeps its note.
         for (final rise in const [-7, -5, -2, -1, 2, 5, 7, 12]) {
           final w = (k + kickTuningWithRise(k, s, rise) - n - 0.4 - rise) % 12;
-          final b = k + s < 1.5 && rise < 0 ? s + 12 : s;
-          if (k + b + rise >= 2) {
+          if (k + s + rise >= 2) {
             expect(
               math.min(w, 12 - w),
               lessThan(1e-9),
@@ -1136,60 +1132,6 @@ void serviceJobTests() {
         }
       }
     }
-  });
-
-  test('a kick tuned down to C1 falls from C2 and climbs from C1', () {
-    // An F kick on C plays C1 (-5); a fall goes from C2, where the planner
-    // puts its tails (D1..C#2): its notes are what it planned.
-    expect(kickTuning(5, 0), -5);
-    expect(kickTuningWithRise(5, -5, 0), -5);
-    expect(kickTuningWithRise(5, -5, -2), 5); // A#1
-    expect(kickTuningWithRise(5, -5, -5), 2); // G1
-    expect(kickTuningWithRise(5, -5, -12), -3); // a dive stops on D1
-    // A climb goes from C1: the fifth is G1 (from C2 it was a twelfth over
-    // the riff's C1), the octave C2.
-    expect(kickTuningWithRise(5, -5, 7), 2);
-    expect(kickTuningWithRise(5, -5, 12), 7);
-    expect(kickTuningWithRise(5, -5, 4), -1); // E1
-    // "Sped up": the song moves 5 up (A minor to D minor); its C note on
-    // an F kick is C1, a whole step under the D (D1), not 10 under.
-    final c = kickTuning(5, 0), d = kickTuning(5, 2);
-    expect(c, -5);
-    expect(d, -3);
-    expect(d - c, 2);
-    // The pool still counts a root on C1 or C#1 the octave up: a D# kick
-    // in C# minor is 10 away (C#2), not 2 (C#1, where it would play every
-    // root), so the pool keeps its nearer kicks.
-    expect(kickTuning(3, 1), -2);
-    expect(kickPoolDistance(3, 1), 10);
-    expect(kickPoolDistance(8, 1), 5);
-    // A high-passed hit stays on C2: the filter would take C1's
-    // fundamental and leave its third harmonic (a G) as the loudest.
-    KickHit hit({double hp = 0, int rise = 0}) =>
-        KickHit(0, 1, 1, 0, hp: hp, rise: rise);
-    expect(kickSemis(kickPc: 5, notePc: 0, pitchShift: 0, h: hit()), -5);
-    expect(kickSemis(kickPc: 5, notePc: 0, pitchShift: 0, h: hit(hp: 180)), 7);
-    expect(kickSemis(kickPc: 5, notePc: 0, pitchShift: 0, h: hit(rise: -2)), 5);
-    // So does a lifted hit (a figure that falls under its note, the bank
-    // sub balance's probe); elsewhere lifting changes nothing.
-    expect(
-      kickSemis(
-        kickPc: 5,
-        notePc: 0,
-        pitchShift: 0,
-        h: const KickHit(0, 1, 1, 0, lift: true),
-      ),
-      7,
-    );
-    expect(
-      kickSemis(
-        kickPc: 7,
-        notePc: 0,
-        pitchShift: 0,
-        h: const KickHit(0, 1, 1, 0, lift: true),
-      ),
-      5,
-    );
   });
 
   test('a figure keeps its intervals wherever its note plays', () {
@@ -1230,9 +1172,9 @@ void serviceJobTests() {
         }
       }
     }
-    expect(c1, greaterThan(0));
-    // An F kick on C (C1): the riff C1 C1 G1 F1, a fourth down from C2
-    // (C2 C2 G1 C2), the Terror pair C1 E1, the roll's top A#1 to C2.
+    expect(c1, 0); // no note plays under D1
+    // An F kick on C (C2): the riff C2 C2 G2 F2, a fourth down from it
+    // (C2 C2 G1 C2), the Terror pair C2 E2, the roll's top A#1 to C2.
     List<double> play(List<int> f) {
       final hits = [for (final r in f) KickHit(0, 1, 1, 0, rise: r)];
       liftFigure(hits, 0);
@@ -1242,9 +1184,9 @@ void serviceJobTests() {
       ];
     }
 
-    expect(play(const [0, 0, 7, 5]), [0, 0, 7, 5]);
+    expect(play(const [0, 0, 7, 5]), [12, 12, 19, 17]);
     expect(play(const [0, 0, -5, 0]), [12, 12, 7, 12]);
-    expect(play(const [0, 4]), [0, 4]);
+    expect(play(const [0, 4]), [12, 16]);
     expect(play(const [-2, 0]), [10, 12]);
   });
 

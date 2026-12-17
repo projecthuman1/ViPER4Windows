@@ -87,6 +87,7 @@ class ZaagKick {
   }
 
   static const _kindWords = [
+    (KickKind.long, ['long zaag', 'longzaag']),
     (KickKind.slow, ['slow']),
     (KickKind.hardstyle, ['hardstyle']),
     (KickKind.tekk, ['hardtekk', 'tekk']),
@@ -1152,8 +1153,16 @@ Future<ZaagResult> runZaagify({
       if (from.isNotEmpty) break;
     }
     if (from.isEmpty) from = keyed;
+    // (The long zaag kicks' names differ by a digit, which [order] keeps in
+    // line: stirred, so each take gets voices of its own.)
+    int stir(int h) {
+      if (kind != KickKind.long) return h;
+      h = ((h ^ (h >> 13)) * 0x5bd1e995) & 0x3fffffff;
+      return ((h ^ (h >> 15)) * 0x2545f491) & 0x3fffffff;
+    }
+
     int byOrder((ZaagKick, int?) x, (ZaagKick, int?) y) =>
-        order(x.$1.name).compareTo(order(y.$1.name));
+        stir(order(x.$1.name)).compareTo(stir(order(y.$1.name)));
     // A kick with no note plays untuned (see [nearestKicks]).
     var near = nearestKicks(
       from,
@@ -1257,7 +1266,7 @@ Future<ZaagResult> runZaagify({
   // tail sounds as a note (see [kickTuning]), plus any riff / roll climb;
   // "sped up" mode adds its fractional shift. Then corrected by where its
   // tail is heard (see [heardSemis]).
-  final cache = <String, Float32List>{};
+  final cache = <String, Float32List>{}, tidy = <String, Float32List>{};
   final heard = <String, ({double semis, bool saturated})>{};
   // Banks whose heard-tail correction hit its limit (see heardSemisCheck)
   // on a hit that plays the bar's note (not a riff or roll note).
@@ -1274,17 +1283,31 @@ Future<ZaagResult> runZaagify({
       () => prepareKick(k.$2, s),
     );
     final pc = k.$3;
+    // Its ring tidied to fit the note it plays (see [tidyKick]).
+    final plays =
+        ((note + h.rise + h.shift + pitchShift.round()) % 12 + 12) % 12;
+    // (A long zaag kick's ring is its sound: left as it is.)
+    Float32List tidied(double s) => pc == null || k.$1.kind == KickKind.long
+        ? prepared(s)
+        : tidy.putIfAbsent(
+            '$bank:${s.toStringAsFixed(3)}:$plays',
+            () => tidyKick(
+              prepared(s),
+              zaagSampleRate,
+              (i) => partialFits(a.key, plays, i),
+            ),
+          );
     // A riff note above F2 (only riffs go there, 12 or more up) is played
     // as tuned: its tail has rung out before the window [heardTailHz]
     // reads, which hears its last glide and pushed an octave riff a
     // semitone sharp.
-    if (pc == null || pc + semis > kRiffTailSemis) return prepared(semis);
+    if (pc == null || pc + semis > kRiffTailSemis) return tidied(semis);
     final r = heard.putIfAbsent(
       '$bank:${semis.toStringAsFixed(3)}',
       () => heardSemisCheck(prepared, zaagSampleRate, kickBeat, pc, semis),
     );
     if (r.saturated && h.rise == 0) saturated.add(bank);
-    return prepared(r.semis);
+    return tidied(r.semis);
   }
 
   // The note a long kick holds: the one [kickFor] tunes the hit to.
@@ -2747,6 +2770,7 @@ const _kickFallback = <KickKind, List<KickKind>>{
   KickKind.auto: [KickKind.zaag],
   KickKind.zaag: [KickKind.hardstyle],
   KickKind.slow: [KickKind.zaag],
+  KickKind.long: [KickKind.zaag],
   KickKind.hardstyle: [KickKind.zaag],
   KickKind.tekk: [KickKind.oldschool, KickKind.hardstyle, KickKind.zaag],
   KickKind.oldschool: [KickKind.tekk, KickKind.hardstyle, KickKind.zaag],
@@ -2959,6 +2983,19 @@ final zaagPresets = <ZaagPreset>[
       variation: Variation.wild,
       structure: Structure.tight,
       pauses: Pauses.lots,
+    ),
+  ),
+  ZaagPreset(
+    'Long zaag',
+    '160 BPM: long zaag kicks that hold for beats through the whole drop, '
+        'growling in time, with short hits and stutters between them.',
+    _style(
+      bpm: 160,
+      range: (145, 175),
+      sidechain: 0.75,
+      kicks: KickKind.long,
+      pump: Pump.hold,
+      longKicks: LongKicks.always,
     ),
   ),
   ZaagPreset(

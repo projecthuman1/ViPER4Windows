@@ -437,7 +437,8 @@ void main() {
       // Each next to its relative.
       for (final (name, after) in const [
         ('Zaagphoric', 'Uptempo'),
-        ('Frenchcore', 'Raw uptempo'),
+        ('Long zaag', 'Raw uptempo'),
+        ('Frenchcore', 'Long zaag'),
         ('Rawstyle', 'Hardstyle'),
         ('Euphoric hardstyle', 'Rawstyle'),
         ('Tekk bounce', 'Hardtekk'),
@@ -448,7 +449,7 @@ void main() {
         expect(names.indexOf(name), names.indexOf(after) + 1, reason: name);
       }
       expect(names.first, 'Uptempo');
-      expect(names.length, 21);
+      expect(names.length, 22);
       expect(names.toSet().length, names.length);
 
       final zp = of('Zaagphoric');

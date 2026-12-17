@@ -242,7 +242,8 @@ const kBassBetweenCents = 25.0;
 /// plays its root, as it always did); in a bar without a steady bass
 /// (under [rootChromaBass]) only when the bar's chroma backs it (one of
 /// its [Analysis.barTopPcs], none of the stronger ones a semitone off
-/// it). Else the stable bass note; else the bar's strongest note when its
+/// it). Else the stable bass note; else what the song's chord loop plays there
+/// (see [loopRoot]); else the bar's strongest note when its
 /// bass notes ([Analysis.barBassPc]) name it too; else a half-steady bass
 /// in the key (not one read between two notes, see [kBassBetweenCents]);
 /// else the last sure root up to 2 bars back (not across a [split], where
@@ -282,6 +283,13 @@ const kBassBetweenCents = 25.0;
     return true;
   }
 
+  bool keyHas(int i, int pc) {
+    final k = a.keyAt(i);
+    return (k.minor ? minorSteps : majorSteps).contains(
+      ((pc - k.root) % 12 + 12) % 12,
+    );
+  }
+
   bool sure(int i) {
     final conf = a.barRootConf[i.clamp(0, a.barRootConf.length - 1)];
     if (conf < rootSureMin) return false;
@@ -289,6 +297,14 @@ const kBassBetweenCents = 25.0;
     // bar has to play it.
     if (a.stableBassPc(i, stable: rootChromaBass) == null &&
         !heard(i, roots[i])) {
+      return false;
+    }
+    // A note outside the key that the bass doesn't hold here has to be one
+    // the song's bass holds somewhere: drums alone read as any chord.
+    if (a.stableBassPc(i) != roots[i] &&
+        !keyHas(i, roots[i]) &&
+        a.barBassHz.isNotEmpty &&
+        !bassNotes(a).contains(roots[i])) {
       return false;
     }
     if (conf >= 0.6 || a.stableBassPc(i) == roots[i]) return true;
@@ -306,6 +322,15 @@ const kBassBetweenCents = 25.0;
   if (sure(b)) return (pc: roots[b], backed: true);
   final bass = a.stableBassPc(b);
   if (bass != null) return (pc: bass, backed: true);
+  // The song's chord loop, where it plays the same root in this place of
+  // the loop around this bar: better than any guess from the bar alone.
+  final looped = loopRoot(a, b, sure);
+  if (looped != null && keyHas(b, looped)) {
+    final rub = a.stableBassPc(b, stable: 0.4);
+    if (rub == null || !_bassRubs(looped, rub)) {
+      return (pc: looped, backed: false);
+    }
+  }
   final k = a.keyAt(b);
   bool inKey(int pc) => (k.minor ? minorSteps : majorSteps).contains(
     ((pc - k.root) % 12 + 12) % 12,
@@ -364,6 +389,62 @@ const kBassBetweenCents = 25.0;
     if (low == null || !_bassRubs(c, low)) return (pc: c, backed: false);
   }
   return (pc: k.root, backed: false);
+}
+
+final _bassNotes = Expando<Set<int>>();
+
+/// The notes the song's bass holds for at least one bar.
+Set<int> bassNotes(Analysis a) => _bassNotes[a] ??= {
+  for (var b = 0; b < a.barBassHz.length; b++) ?a.stableBassPc(b),
+};
+
+/// How far from a bar [loopRoot] looks for the loop, bars.
+const kLoopReach = 16;
+
+/// The root the song's chord loop plays in bar [b], or null without a clear
+/// loop there. A loop repeats every 4, 8 or 2 bars: of the [sure] bars
+/// within [kLoopReach], at least 3 in 4 of the pairs a loop length apart
+/// (and 4 pairs) play the same root, on 2 roots or more; and the sure bars
+/// in [b]'s own place of it (2 or more) all but agree.
+int? loopRoot(Analysis a, int b, bool Function(int bar) sure) {
+  final roots = a.barRoots;
+  final from = math.max(0, b - kLoopReach);
+  final to = math.min(roots.length - 1, b + kLoopReach);
+  final known = {
+    for (var i = from; i <= to; i++)
+      if (i != b && sure(i)) i: roots[i],
+  };
+  for (final len in const [4, 8, 2]) {
+    var same = 0, pairs = 0;
+    for (final i in known.keys) {
+      final other = known[i + len];
+      if (other == null) continue;
+      pairs++;
+      if (other == known[i]) same++;
+    }
+    if (pairs < 4 || same < 0.75 * pairs) continue;
+    if (known.values.toSet().length < 2) continue;
+    // The loop has to be playing here: a sure bar next to this one keeps
+    // to it (a part of drums alone between two choruses plays no chords).
+    if (!known.entries.any(
+      (e) =>
+          (e.key - b).abs() <= 2 &&
+          (known[e.key - len] == e.value || known[e.key + len] == e.value),
+    )) {
+      continue;
+    }
+    final votes = <int, int>{};
+    var total = 0;
+    for (final i in known.keys) {
+      if ((i - b) % len != 0) continue;
+      votes[known[i]!] = (votes[known[i]!] ?? 0) + 1;
+      total++;
+    }
+    if (total < 2) continue;
+    final best = votes.entries.reduce((x, y) => y.value > x.value ? y : x);
+    if (best.value >= 2 && best.value >= 0.75 * total) return best.key;
+  }
+  return null;
 }
 
 /// The kick's colour: a low-pass on every kick of the kick line.
@@ -431,7 +512,8 @@ enum KickKind {
   slow('Slow (long ringing tails)'),
   hardstyle('Hardstyle'),
   tekk('Hardtekk (short, punchy)'),
-  oldschool('Oldschool hardcore / gabber');
+  oldschool('Oldschool hardcore / gabber'),
+  long('Long zaag (kicks that hold for beats)');
 
   final String label;
   const KickKind(this.label);
@@ -553,7 +635,7 @@ enum Percussion {
 /// name of none: by the kicks, see below).
 ///
 /// - Hardstyle, Rawstyle, Euphoric hardstyle: [Percussion.hardstyle];
-/// - Uptempo, Hard, Raw uptempo, Terror, Zaagphoric, Switch-up, Sped up,
+/// - Uptempo, Hard, Raw uptempo, Long zaag, Terror, Zaagphoric, Switch-up, Sped up,
 ///   Drops only: [Percussion.uptempo];
 /// - Frenchcore: [Percussion.frenchcore];
 /// - Happy hardcore, Oldschool hardcore: [Percussion.hardcore];
@@ -577,7 +659,8 @@ Percussion styleKit(
   'Zaagphoric' ||
   'Switch-up' ||
   'Sped up' ||
-  'Drops only' => Percussion.uptempo,
+  'Drops only' ||
+  'Long zaag' => Percussion.uptempo,
   'Frenchcore' => Percussion.frenchcore,
   'Happy hardcore' || 'Oldschool hardcore' => Percussion.hardcore,
   'Hardtekk' || 'Tekk bounce' => Percussion.tekk,
@@ -1691,12 +1774,9 @@ int tuneSemitones(int kickPc, int songRoot) =>
 /// the "sped up" fraction), keeping the tail between D1 and C#2 (37-69 Hz).
 /// Zaag kick tails sit in octave 1 (39-58 Hz); tuned lower than D1 they
 /// stop sounding like a note and only rattle ("brrr"), higher they thin out.
-/// One exception: a kick that would move up more than [kFarUpSemis] plays
-/// the octave below instead when that stays on C1 or above (C1, C#1:
-/// 33-35 Hz). Moved that far up, a kick plays 1.4-1.7 times faster, so the
-/// dip that closes its tail (most zaag kicks have one, 0.3 s in) lands in
-/// the part that is heard: an F kick on C2 read 40-60 cents flat, on C1 it
-/// is on the note.
+/// Every kick plays a note in the same octave: on C1 or C#1 (33-35 Hz) most
+/// speakers leave only the third harmonic, a fifth up, and the line jumps
+/// most of an octave to its next note.
 double kickTuning(int kickPc, int notePc, [double extra = 0]) {
   var s = tuneSemitones(kickPc, notePc) + extra;
   while (kickPc + s < 1.5) {
@@ -1705,12 +1785,8 @@ double kickTuning(int kickPc, int notePc, [double extra = 0]) {
   while (kickPc + s > 13.5) {
     s -= 12;
   }
-  if (s > kFarUpSemis && kickPc + s - 12 >= -0.5) s -= 12;
   return s;
 }
-
-/// See [kickTuning].
-const kFarUpSemis = 5.5;
 
 /// [base] (from [kickTuning]) plus a riff / dive [rise], kept playable: never
 /// below D1 (dives flatten out there), riffs above G2 drop an octave. From
@@ -7179,6 +7255,7 @@ ZaagPlan planKicks(
                   po.pattern == KickPattern.bounce,
               sidechain: po.sidechain,
               lp: po.tone.lowPassHz,
+              whole: po.kickKind == KickKind.long,
             ),
             mode: run.edit.longKicks ?? o.longKicks,
             first: run.first,
@@ -7673,6 +7750,96 @@ class KickTailMask {
     }
     return cuts;
   }
+}
+
+/// How far under the strongest partial that fits ([tidyKick]) one that
+/// doesn't may ring, dB, and the most it is cut.
+const kTidyUnderDb = 6.0, kTidyMaxDb = 14.0;
+
+/// Whether a kick partial [interval] semitones over the kick's note (mod
+/// 12) may ring loud on [notePc] in [key]: the note and its fifth always; a
+/// semitone, whole step, tritone or major 7th never; the others when the
+/// key has them (the major third every distorted kick carries fits A in C#
+/// minor, not C# itself).
+bool partialFits(SongKey key, int notePc, int interval) {
+  final i = (interval % 12 + 12) % 12;
+  if (i == 0 || i == 7) return true;
+  if (const {1, 2, 6, 11}.contains(i)) return false;
+  return (key.minor ? minorSteps : majorSteps).contains(
+    ((notePc + i - key.root) % 12 + 12) % 12,
+  );
+}
+
+/// A prepared [kick] (see [prepareKick]) whose ring agrees with its note.
+/// What is heard of a kick on most speakers is its partials over 150 Hz,
+/// not its sub: a resonance on, say, the 10th or 11th is a second note, a
+/// third or a tritone off, however well the sub is tuned. Partials that
+/// don't fit ([fits], by their interval over the note) are brought down to
+/// [kTidyUnderDb] under the strongest one that does; the attack stays as it
+/// is. A kick without a ringing tail comes back as it is.
+Float32List tidyKick(
+  Float32List kick,
+  int sr,
+  bool Function(int interval) fits,
+) {
+  final f0 = kickTailHz(kick, sr);
+  final frames = kick.length ~/ 2;
+  final at = (0.05 * sr).round();
+  final len = math.min((0.25 * sr).round(), frames - at);
+  if (f0 == null || len < (0.1 * sr).round()) return kick;
+  const n = 32768;
+  final re = Float64List(n), im = Float64List(n);
+  for (var i = 0; i < len && i < n; i++) {
+    final j = 2 * (at + i);
+    re[i] =
+        (kick[j] + kick[j + 1]) * (0.5 - 0.5 * math.cos(2 * math.pi * i / len));
+  }
+  Fft(n).run(re, im);
+  // Each partial's strongest bin (they wander a little with the tail).
+  final ok = <double>[], bad = <({double hz, int h, double db})>[];
+  for (var h = 2; h * f0 < 3000; h++) {
+    if (h * f0 < 120) continue;
+    final lo = ((h - 0.35) * f0 * n / sr).round();
+    final hi = ((h + 0.35) * f0 * n / sr).round();
+    var best = 0.0, k = lo;
+    for (var b = lo; b <= hi; b++) {
+      final p = re[b] * re[b] + im[b] * im[b];
+      if (p > best) {
+        best = p;
+        k = b;
+      }
+    }
+    final db = 10 * math.log(best + 1e-20) / math.ln10;
+    final interval = (12 * math.log(h) / math.ln2).round() % 12;
+    fits(interval) ? ok.add(db) : bad.add((hz: k * sr / n, h: h, db: db));
+  }
+  if (ok.isEmpty) return kick;
+  final limit = ok.reduce(math.max) - kTidyUnderDb;
+  final cuts = [
+    for (final b in bad)
+      if (b.db > limit + 0.5)
+        _Biquad.peaking(
+          b.hz,
+          b.h / 0.8,
+          -math.min(kTidyMaxDb, b.db - limit),
+          sr,
+        ),
+  ];
+  if (cuts.isEmpty) return kick;
+  final out = Float32List(kick.length);
+  final t0 = 0.015 * sr, t1 = 0.05 * sr;
+  for (var i = 0; i < frames; i++) {
+    final wet = ((i - t0) / (t1 - t0)).clamp(0.0, 1.0);
+    for (var c = 0; c < 2; c++) {
+      final x = kick[2 * i + c].toDouble();
+      var v = x;
+      for (final f in cuts) {
+        v = f.run(c, v);
+      }
+      out[2 * i + c] = x + wet * (v - x);
+    }
+  }
+  return out;
 }
 
 class _Biquad {
@@ -8226,6 +8393,17 @@ const mixRefs = <String, MixRef>{
     residueDb: -13.00,
     restGapLu: -1.29,
     limitDb: 1.26,
+  ),
+  // The song ducks under whole held kicks: the kicks carry the drop.
+  'Long zaag': MixRef(
+    KickKind.long,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 5.00,
+    voiceDb: 5.12,
+    residueDb: -13.00,
+    restGapLu: -1.78,
+    limitDb: 1.30,
   ),
   // Last, so the fallback for hand-made slow straight options stays
   // Slowtempo's.

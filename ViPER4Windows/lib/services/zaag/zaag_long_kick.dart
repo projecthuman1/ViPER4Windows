@@ -156,6 +156,118 @@ const kTopPeak = 0.5;
 /// Wavetable length, and tables per kick beat.
 const _tableLen = 4096, _perBeat = 48;
 
+/// How long (frames) [kick]'s tail holds [hz] at (nearly) its full level:
+/// its level there in steps of 20 ms, up to the first one 4 dB under its
+/// loudest.
+int heldFrames(Float32List kick, int sr, double hz) {
+  final frames = kick.length ~/ 2;
+  final step = sr ~/ 50, win = (2 * sr / hz).round();
+  final w = 2 * math.pi * hz / sr;
+  final level = <double>[];
+  for (var at = 0; at + win <= frames; at += step) {
+    var re = 0.0, im = 0.0;
+    for (var i = 0; i < win; i++) {
+      final g = 0.5 - 0.5 * math.cos(2 * math.pi * i / win);
+      final x = (kick[2 * (at + i)] + kick[2 * (at + i) + 1]) * 0.5 * g;
+      re += x * math.cos(w * i);
+      im += x * math.sin(w * i);
+    }
+    level.add(math.sqrt(re * re + im * im) / win);
+  }
+  if (level.isEmpty) return 0;
+  final top = level.reduce(math.max);
+  if (top <= 0) return 0;
+  final first = level.indexWhere((v) => v >= 0.63 * top);
+  var last = first;
+  while (last + 1 < level.length && level[last + 1] >= 0.63 * top) {
+    last++;
+  }
+  return math.min(frames, last * step + win);
+}
+
+/// The shortest tail (s) that makes a kick a long one of its own: it is
+/// held as it is (see [loopKick]), not rebuilt.
+const kOwnHold = 0.7;
+
+/// [kick], which holds [hz] for its first [held] frames, for [len] seconds:
+/// its own sound throughout. Where it has run out, it goes on from a place
+/// earlier in its tail whole cycles back (the one whose sound is nearest,
+/// so its growl goes on too), faded over a few cycles.
+Float32List loopKick(
+  Float32List kick,
+  int sr, {
+  required double hz,
+  required int held,
+  required double len,
+  required KickHold hold,
+}) {
+  final n = math.max(0, (len * sr).round());
+  final out = Float32List(2 * n);
+  final cycle = sr / hz;
+  final fade = (4 * cycle).round();
+  // Out of the kick's own last 30 ms (it may fade there).
+  final end = held - (0.03 * sr).round();
+  double at(double pos, int c) {
+    final i = pos.floor();
+    if (i < 0 || i + 1 >= kick.length ~/ 2) return 0;
+    final f = pos - i;
+    return kick[2 * i + c] * (1 - f) + kick[2 * (i + 1) + c] * f;
+  }
+
+  // How far back: the tail's first 0.25 s (the attack) is never repeated.
+  var back = 0.0, best = -2.0;
+  final from = end - fade;
+  for (var c = (0.2 * sr / cycle).ceil(); ; c++) {
+    final lag = c * cycle;
+    if (from - lag < 0.25 * sr) break;
+    var xy = 0.0, xx = 0.0, yy = 0.0;
+    // (The change from frame to frame: the top, not the sub.)
+    for (var i = 1; i < 2 * fade && from - i > lag; i += 2) {
+      final x =
+          at((from + fade - i).toDouble(), 0) -
+          at((from + fade - i - 1).toDouble(), 0);
+      final y = at(from + fade - i - lag, 0) - at(from + fade - i - 1 - lag, 0);
+      xy += x * y;
+      xx += x * x;
+      yy += y * y;
+    }
+    final r = xy / math.sqrt(xx * yy + 1e-20);
+    if (r > best) {
+      best = r;
+      back = lag;
+    }
+  }
+  if (back == 0) back = cycle;
+  final tail = switch (hold.end) {
+    HoldEnd.cut => 0.0,
+    HoldEnd.fade => math.min(2 * hold.kickBeat * sr, 0.4 * n),
+    HoldEnd.dive => math.min(1.5 * hold.kickBeat * sr, 0.4 * n),
+  };
+  var pos = 0.0;
+  for (var i = 0; i < n; i++) {
+    var g = 1.0, speed = 1.0;
+    final into = i - (n - tail);
+    if (tail > 0 && into > 0) {
+      final u = into / tail;
+      if (hold.end == HoldEnd.fade) {
+        g = math.pow(10, -18 * u / 20).toDouble();
+      } else {
+        g = math.pow(10, -9 * u * u / 20).toDouble();
+        speed = math.max(28 / hz, math.pow(2, -10 * u * u / 12).toDouble());
+      }
+    }
+    if (pos >= from + fade) pos -= back;
+    final x = ((pos - from) / fade).clamp(0.0, 1.0);
+    for (var c = 0; c < 2; c++) {
+      out[2 * i + c] =
+          g *
+          (x == 0 ? at(pos, c) : at(pos, c) * (1 - x) + at(pos - back, c) * x);
+    }
+    pos += speed;
+  }
+  return out;
+}
+
 /// [kick] (stereo, prepared: see prepareKick) held for [len] seconds on
 /// [hz], its planned note: its own attack up to where its low end has
 /// landed on the note, then a steady sine sub at the level it had there,
@@ -578,6 +690,10 @@ class HoldCache {
       while (f > 74) {
         f /= 2;
       }
+      final own = heldFrames(kick, sr, f);
+      if (own >= kOwnHold * sr) {
+        return loopKick(kick, sr, hz: f, held: own, len: h.maxLen, hold: hold);
+      }
       return sustainKick(kick, sr, hz: f, len: h.maxLen, hold: hold);
     });
   }
@@ -751,6 +867,9 @@ typedef ZaagOptionsView = ({
   bool dembow,
   double sidechain,
   double lp,
+
+  /// Long kicks through the whole drop (the Long zaag kicks).
+  bool whole,
 });
 
 /// The chance that a randomized take plays long kicks at all: most often
@@ -870,13 +989,15 @@ List<Section> _longPart(
       ])];
   final length = n >= 24 && u(2) < 0.5 ? 8 : 4;
   final late = n >= 24 && u(3) < 0.5 ? half + 4 : half;
-  bool plays(int bar) => switch (place) {
-    LongPlace.section => bar >= late && bar < late + length,
-    LongPlace.secondHalf => bar >= half,
-    LongPlace.answer => bar % 4 >= 2,
-    LongPlace.phrases => bar % 8 >= 4,
-    LongPlace.opening => bar < length || (n >= 32 && bar >= 16 && bar < 20),
-  };
+  bool plays(int bar) =>
+      p.o.whole ||
+      switch (place) {
+        LongPlace.section => bar >= late && bar < late + length,
+        LongPlace.secondHalf => bar >= half,
+        LongPlace.answer => bar % 4 >= 2,
+        LongPlace.phrases => bar % 8 >= 4,
+        LongPlace.opening => bar < length || (n >= 32 && bar >= 16 && bar < 20),
+      };
   // Where fills and stops take every bar of it, the next place with room.
   bool room(int bar) =>
       plays(bar) &&

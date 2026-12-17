@@ -371,7 +371,7 @@ void main() {
                   .fold(0.0, (n, l) => n + l.end - l.start);
               expect(
                 long,
-                lessThan(0.7 * (x.end - x.start)),
+                lessThan((p.name == 'Long zaag' ? 1 : 0.7) * (x.end - x.start)),
                 reason: '${s.key}|${p.name}|$t',
               );
             }

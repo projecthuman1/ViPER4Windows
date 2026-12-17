@@ -879,6 +879,7 @@ void main() {
         'Zaagphoric': Percussion.uptempo,
         'Hard': Percussion.uptempo,
         'Raw uptempo': Percussion.uptempo,
+        'Long zaag': Percussion.uptempo,
         'Frenchcore': Percussion.frenchcore,
         'Hardstyle': Percussion.hardstyle,
         'Rawstyle': Percussion.hardstyle,
