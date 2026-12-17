@@ -1,12 +1,10 @@
 // Long kicks: a kick that keeps ringing on its note for several beats, its
-// top growling in time with the kicks. Two halves: the sound
-// ([sustainKick]: any kick of the pool, held as long as asked) and where a
-// take plays them ([planLongKicks]: two-bar figures in some of the drops).
+// own growl in time with the kicks. Two halves: the sound ([loopKick]:
+// a recorded kick that holds, for as long as asked) // take plays them ([planLongKicks]: two-bar figures in some of the drops).
 
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'zaag_analysis.dart';
 import 'zaag_render.dart' show KickHit, Section, kickTailHz;
 import 'zaag_script.dart';
 
@@ -20,27 +18,16 @@ enum LongKicks {
   const LongKicks(this.label);
 }
 
-/// How the top of a long kick moves. Every movement repeats exactly with
-/// the kick beat ([opening] opens over the whole hold, with a ripple per
-/// beat).
+/// How often a long kick growls (its recording's own growl, see [loopKick]).
 enum HoldGrowl {
-  /// Opens and closes once per kick beat.
+  /// Once per kick beat.
   beat('Growl on the beat'),
 
   /// Twice per kick beat.
   half('Double growl'),
 
   /// Three times per kick beat.
-  triplet('Triplet growl'),
-
-  /// Opens slowly over the hold.
-  opening('Slow opening'),
-
-  /// Two formants moving against each other, once per kick beat.
-  talk('Talking'),
-
-  /// Bright, moving less.
-  bright('Bright');
+  triplet('Triplet growl');
 
   final String label;
   const HoldGrowl(this.label);
@@ -142,20 +129,6 @@ class KickHold {
 
 // ------------------------------------------------------------- the sound
 
-/// Where the top of a hold sits against its sub: band edges (Hz) and the
-/// level (dB) each aims for, averaged over a movement. A kick whose own
-/// tail is within [_bandRoom] of it keeps its own.
-const _bandEdges = [70.0, 150.0, 400.0, 1000.0, 2500.0, 5000.0, 9500.0];
-const _bandAims = [-15.0, -16.0, -13.0, -14.5, -19.5, -28.0];
-const _bandRoom = 3.0;
-
-/// The most a hold's top may peak (full scale: the kick's own peak) before
-/// its harmonics are spread.
-const kTopPeak = 0.5;
-
-/// Wavetable length, and tables per kick beat.
-const _tableLen = 4096, _perBeat = 48;
-
 /// How long (frames) [kick]'s tail holds [hz] at (nearly) its full level:
 /// its level there in steps of 20 ms, up to the first one 4 dB under its
 /// loudest.
@@ -186,13 +159,62 @@ int heldFrames(Float32List kick, int sr, double hz) {
 }
 
 /// The shortest tail (s) that makes a kick a long one of its own: it is
-/// held as it is (see [loopKick]), not rebuilt.
+/// held as it is (see [loopKick]); a shorter one is struck
+/// again on the beat ([restrikeKick]).
 const kOwnHold = 0.7;
 
+/// How often a held tail growls, seconds (null: it doesn't, or not evenly):
+/// the beat in the level of its top, a cycle at a time, from 0.25 s in.
+double? growlPeriod(Float32List kick, int sr, double hz, int held) {
+  final cycle = sr / hz;
+  final level = <double>[];
+  for (var at = 0.25 * sr; at + cycle < held; at += cycle) {
+    var e = 0.0;
+    for (var i = at.round(); i < at + cycle; i++) {
+      // (The change from frame to frame: the top, not the sub.)
+      final d = kick[2 * i] - kick[2 * i - 2];
+      e += d * d;
+    }
+    level.add(10 * math.log(e + 1e-9) / math.ln10);
+  }
+  final mean = level.isEmpty
+      ? 0.0
+      : level.reduce((a, b) => a + b) / level.length;
+  // (A growl is heard: half a dB of it at least.)
+  final swing = level.fold(0.0, (s, v) => s + (v - mean) * (v - mean));
+  if (swing < 0.25 * level.length) return null;
+  final match = <double>[];
+  final least = (0.15 * hz).ceil();
+  for (var lag = least; lag <= 0.6 * hz; lag++) {
+    if (level.length < 1.8 * lag) break;
+    var xy = 0.0, xx = 0.0, yy = 0.0;
+    for (var i = lag; i < level.length; i++) {
+      final x = level[i] - mean, y = level[i - lag] - mean;
+      xy += x * y;
+      xx += x * x;
+      yy += y * y;
+    }
+    match.add(xy / math.sqrt(xx * yy + 1e-9));
+  }
+  double? best;
+  var top = 0.45;
+  for (var k = 1; k + 1 < match.length; k++) {
+    final a = match[k - 1], b = match[k], c = match[k + 1];
+    // (A clear margin for a longer one: not two growls for one.)
+    if (b < a || b < c || b <= top + (best == null ? 0 : 0.05)) continue;
+    top = b;
+    // Between whole cycles: the peak of the parabola through the three.
+    final bend = a - 2 * b + c;
+    best = (least + k + (bend < 0 ? 0.5 * (a - c) / bend : 0)) / hz;
+  }
+  return best;
+}
+
 /// [kick], which holds [hz] for its first [held] frames, for [len] seconds:
-/// its own sound throughout. Where it has run out, it goes on from a place
-/// earlier in its tail whole cycles back (the one whose sound is nearest,
-/// so its growl goes on too), faded over a few cycles.
+/// its own sound throughout, nothing filtered or made up. Its growl is put
+/// on the kick beat by playing some cycles of the tail twice, or leaving
+/// some out (the pitch stays); where the tail has run out, it goes on from
+/// the place earlier in it whose sound is nearest.
 Float32List loopKick(
   Float32List kick,
   int sr, {
@@ -202,31 +224,47 @@ Float32List loopKick(
   required KickHold hold,
 }) {
   final n = math.max(0, (len * sr).round());
-  final out = Float32List(2 * n);
+  final frames = kick.length ~/ 2;
   final cycle = sr / hz;
   final fade = (4 * cycle).round();
   // Out of the kick's own last 30 ms (it may fade there).
   final end = held - (0.03 * sr).round();
-  double at(double pos, int c) {
-    final i = pos.floor();
-    if (i < 0 || i + 1 >= kick.length ~/ 2) return 0;
-    final f = pos - i;
-    return kick[2 * i + c] * (1 - f) + kick[2 * (i + 1) + c] * f;
+  double at(int i, int c) => i < 0 || i >= frames ? 0 : kick[2 * i + c];
+
+  // The tail's first 0.25 s (the attack) is played once, as it is.
+  final start = math.min((0.25 * sr).round(), end);
+  final from = end - cycle;
+  final wait = growlPeriod(kick, sr, hz, held);
+  // Tail seconds per second: its growls on the beat (or halves, thirds).
+  var speed = 1.0;
+  if (wait != null) {
+    final want =
+        hold.kickBeat /
+        switch (hold.growl) {
+          HoldGrowl.beat => 1,
+          HoldGrowl.half => 2,
+          HoldGrowl.triplet => 3,
+        };
+    speed = [
+      wait / want,
+      2 * wait / want,
+      0.5 * wait / want,
+    ].reduce((a, b) => math.log(a).abs() <= math.log(b).abs() ? a : b);
+    speed = speed.clamp(0.6, 1.6);
+    if ((speed - 1).abs() < 0.01) speed = 1;
   }
 
-  // How far back: the tail's first 0.25 s (the attack) is never repeated.
+  // How far back it goes on from at its end.
   var back = 0.0, best = -2.0;
-  final from = end - fade;
-  for (var c = (0.2 * sr / cycle).ceil(); ; c++) {
+  for (var c = math.max(1, (0.2 * sr / cycle).ceil()); ; c++) {
     final lag = c * cycle;
-    if (from - lag < 0.25 * sr) break;
+    if (from - lag < start) break;
     var xy = 0.0, xx = 0.0, yy = 0.0;
-    // (The change from frame to frame: the top, not the sub.)
+    final shift = lag.round();
     for (var i = 1; i < 2 * fade && from - i > lag; i += 2) {
-      final x =
-          at((from + fade - i).toDouble(), 0) -
-          at((from + fade - i - 1).toDouble(), 0);
-      final y = at(from + fade - i - lag, 0) - at(from + fade - i - 1 - lag, 0);
+      final j = from.round() - i;
+      final x = at(j, 0) - at(j - 1, 0);
+      final y = at(j - shift, 0) - at(j - shift - 1, 0);
       xy += x * y;
       xx += x * x;
       yy += y * y;
@@ -238,45 +276,42 @@ Float32List loopKick(
     }
   }
   if (back == 0) back = cycle;
-  final tail = switch (hold.end) {
-    HoldEnd.cut => 0.0,
-    HoldEnd.fade => math.min(2 * hold.kickBeat * sr, 0.4 * n),
-    HoldEnd.dive => math.min(1.5 * hold.kickBeat * sr, 0.4 * n),
-  };
-  var pos = 0.0;
-  for (var i = 0; i < n; i++) {
-    var g = 1.0, speed = 1.0;
-    final into = i - (n - tail);
-    if (tail > 0 && into > 0) {
-      final u = into / tail;
-      if (hold.end == HoldEnd.fade) {
-        g = math.pow(10, -18 * u / 20).toDouble();
-      } else {
-        g = math.pow(10, -9 * u * u / 20).toDouble();
-        speed = math.max(28 / hz, math.pow(2, -10 * u * u / 12).toDouble());
-      }
-    }
-    if (pos >= from + fade) pos -= back;
-    final x = ((pos - from) / fade).clamp(0.0, 1.0);
-    for (var c = 0; c < 2; c++) {
-      out[2 * i + c] =
-          g *
-          (x == 0 ? at(pos, c) : at(pos, c) * (1 - x) + at(pos - back, c) * x);
-    }
-    pos += speed;
+
+  // Two cycles at a time (Hann), a cycle apart: each from a whole number of
+  // cycles away, so the sub runs straight through.
+  final out = Float32List(2 * n);
+  for (var i = 0; i < math.min(n, start + cycle.ceil()); i++) {
+    final g = i <= start
+        ? 1.0
+        : math.max(0.0, 0.5 + 0.5 * math.cos(math.pi * (i - start) / cycle));
+    out[2 * i] = at(i, 0) * g;
+    out[2 * i + 1] = at(i, 1) * g;
   }
-  return out;
+  var src = start.toDouble();
+  for (var k = 1; start + (k - 1) * cycle < n; k++) {
+    src += cycle * speed;
+    while (src > from && src - back > 0) {
+      src -= back;
+    }
+    final centre = start + k * cycle;
+    final shift = (((src - start) / cycle).round() * cycle - k * cycle).round();
+    for (
+      var i = (centre - cycle).ceil();
+      i < math.min(n.toDouble(), centre + cycle);
+      i++
+    ) {
+      if (i <= start) continue;
+      final g = 0.5 + 0.5 * math.cos(math.pi * (i - centre) / cycle);
+      out[2 * i] += at(i + shift, 0) * g;
+      out[2 * i + 1] += at(i + shift, 1) * g;
+    }
+  }
+  return _ending(out, sr, hz, hold);
 }
 
-/// [kick] (stereo, prepared: see prepareKick) held for [len] seconds on
-/// [hz], its planned note: its own attack up to where its low end has
-/// landed on the note, then a steady sine sub at the level it had there,
-/// and over it the kick's own tail timbre (the harmonics of its cycles),
-/// looped a cycle at a time, so there is no seam and no drift, while
-/// formants move over it in time with the kicks ([KickHold.growl]). A tail
-/// that is short, weak or almost a pure sine gets the harmonics it lacks.
-/// The end is left to the caller to fade ([kHoldFade]).
-Float32List sustainKick(
+/// [kick] struck again on every kick beat for [len] seconds: how a kick
+/// too short to hold fills a long one.
+Float32List restrikeKick(
   Float32List kick,
   int sr, {
   required double hz,
@@ -285,370 +320,46 @@ Float32List sustainKick(
 }) {
   final n = math.max(0, (len * sr).round());
   final out = Float32List(2 * n);
-  final frames = kick.length ~/ 2;
-  final cycle = sr / hz;
-  final w = 2 * math.pi * hz / sr;
-
-  // The kick's level and phase at [hz] around frame [at] (two cycles,
-  // Hann): x = amp cos(w (i - at) + phase).
-  ({double amp, double phase}) tone(double at) {
-    var re = 0.0, im = 0.0, sum = 0.0;
-    final from = (at - cycle).ceil(), to = (at + cycle).floor();
-    for (var i = from; i <= to; i++) {
-      final g = 0.5 + 0.5 * math.cos(math.pi * (i - at) / cycle);
-      sum += g;
-      if (i < 0 || i >= frames) continue;
-      final x = (kick[2 * i] + kick[2 * i + 1]) * 0.5 * g;
-      re += x * math.cos(w * (i - at));
-      im -= x * math.sin(w * (i - at));
+  final fade = (0.004 * sr).round();
+  for (var b = 0; b * hold.kickBeat < len - 0.03; b++) {
+    final a = (b * hold.kickBeat * sr).round();
+    final z = math.min(n, ((b + 1) * hold.kickBeat * sr).round());
+    for (var i = a; i < math.min(z, a + kick.length ~/ 2); i++) {
+      final g = math.min(1.0, (z - i) / fade);
+      out[2 * i] = kick[2 * (i - a)] * g;
+      out[2 * i + 1] = kick[2 * (i - a) + 1] * g;
     }
-    final s = 2 / sum;
-    return (amp: s * math.sqrt(re * re + im * im), phase: math.atan2(im, re));
   }
+  return _ending(out, sr, hz, hold);
+}
 
-  // Follow it every half cycle over the first 0.6 s; [off] is how far the
-  // kick is from the note there, in cents.
-  final track = <({double at, double amp, double off, double phase})>[];
-  for (
-    var at = cycle;
-    at < math.min(frames - cycle / 2, 0.6 * sr);
-    at += cycle / 2
-  ) {
-    final a = tone(at), b = tone(at + cycle / 4);
-    var d = b.phase - a.phase - math.pi / 2;
-    d -= 2 * math.pi * (d / (2 * math.pi)).round();
-    final ratio = math.max(0.25, 1 + d / (math.pi / 2));
-    track.add((
-      at: at,
-      amp: a.amp,
-      off: 1200 * math.log(ratio) / math.ln2,
-      phase: a.phase,
-    ));
-  }
-  final latest = math.min(0.35 * sr, 0.5 * n);
-  final full = track.fold(0.0, (m, x) => math.max(m, x.amp));
-  // The handover: the first place where the low end is (nearly) full and
-  // on its note.
-  ({double at, double amp, double off, double phase})? from;
-  for (final (level, cents) in const [(0.8, 35), (0.65, 80), (0.5, 200)]) {
-    for (final x in track) {
-      if (x.at > latest) break;
-      if (x.amp >= level * full && x.off.abs() <= cents) {
-        from = x;
-        break;
-      }
-    }
-    if (from != null) break;
-  }
-  final weak = full < 0.1;
-  final at0 = (weak ? null : from?.at) ?? math.min(0.06 * sr, latest);
-  final phase0 = tone(at0).phase;
-  final sub = weak ? 0.5 : (0.92 * full).clamp(0.3, 0.9);
-
-  final tables = _growlTables(
-    _timbre(kick, sr, hz, at0, track, full),
-    hz,
-    sub,
-    hold,
-    n / sr / hold.kickBeat,
-  );
-
-  final fadeIn = 2.5 * cycle;
-  // Ending: how many frames before the end it starts.
+/// [x] with the hold's ending on it.
+Float32List _ending(Float32List x, int sr, double hz, KickHold hold) {
+  final n = x.length ~/ 2;
   final tail = switch (hold.end) {
     HoldEnd.cut => 0.0,
     HoldEnd.fade => math.min(2 * hold.kickBeat * sr, 0.4 * n),
     HoldEnd.dive => math.min(1.5 * hold.kickBeat * sr, 0.4 * n),
   };
-  var theta = phase0 / (2 * math.pi);
-  theta -= theta.floorToDouble();
-  final perFrame = _perBeat / (hold.kickBeat * sr);
-  // (theta is the phase at at0: start on the next whole frame.)
-  final start = at0.ceil();
-  theta += (start - at0) / cycle;
-  for (var i = 0; i < n; i++) {
-    final own = i < frames ? 1.0 : 0.0;
-    final l = own == 0 ? 0.0 : kick[2 * i].toDouble();
-    final r = own == 0 ? 0.0 : kick[2 * i + 1].toDouble();
-    if (i < start) {
-      out[2 * i] = l;
-      out[2 * i + 1] = r;
-      continue;
+  if (tail <= 0) return x;
+  final out = Float32List.fromList(x);
+  var pos = n - tail;
+  for (var i = (n - tail).ceil(); i < n; i++) {
+    final u = (i - (n - tail)) / tail;
+    final double g;
+    if (hold.end == HoldEnd.fade) {
+      g = math.pow(10, -18 * u / 20).toDouble();
+      pos = i.toDouble();
+    } else {
+      g = math.pow(10, -9 * u * u / 20).toDouble();
+      pos += math.max(28 / hz, math.pow(2, -10 * u * u / 12).toDouble());
     }
-    final mix = math.min(1.0, (i - start) / fadeIn);
-    var gSub = 1.0, gTop = 1.0, bend = 1.0;
-    final into = i - (n - tail);
-    if (tail > 0 && into > 0) {
-      final u = into / tail;
-      if (hold.end == HoldEnd.fade) {
-        gSub = math.pow(10, -18 * u / 20).toDouble();
-        gTop = math.pow(10, -8 * u / 20).toDouble();
-      } else {
-        gSub = math.pow(10, -9 * u * u / 20).toDouble();
-        gTop = gSub;
-        bend = math.max(28 / hz, math.pow(2, -10 * u * u / 12).toDouble());
-      }
-    }
-    theta += i == start ? 0 : bend / cycle;
-    theta -= theta.floorToDouble();
-    final p = theta * _tableLen;
-    final j = p.floor() & (_tableLen - 1), f = p - p.floorToDouble();
-    final j1 = (j + 1) & (_tableLen - 1);
-    final step = i * perFrame;
-    final m = step.floor(), mf = step - m;
-    final (ta, tb) = (
-      tables[tables.loop ? m % tables.count : math.min(m, tables.count - 1)],
-      tables[tables.loop
-          ? (m + 1) % tables.count
-          : math.min(m + 1, tables.count - 1)],
-    );
-    final s = sub * gSub * math.cos(2 * math.pi * theta);
+    final j = math.min(n - 2, pos.floor()), f = (pos - j).clamp(0.0, 1.0);
     for (var c = 0; c < 2; c++) {
-      final o = c * _tableLen;
-      final a = ta[o + j] * (1 - f) + ta[o + j1] * f;
-      final b = tb[o + j] * (1 - f) + tb[o + j1] * f;
-      final v = s + gTop * (a * (1 - mf) + b * mf);
-      out[2 * i + c] = (c == 0 ? l : r) * (1 - mix) + v * mix;
+      out[2 * i + c] = g * (x[2 * j + c] * (1 - f) + x[2 * j + 2 + c] * f);
     }
   }
   return out;
-}
-
-/// The harmonics of [kick]'s tail from frame [at] on, against its
-/// fundamental: levels per channel (index 0 = the 2nd harmonic's slot 2)
-/// averaged over up to six of its cycles, phases of the first.
-({List<Float64List> mag, List<Float64List> phase}) _timbre(
-  Float32List kick,
-  int sr,
-  double hz,
-  double at,
-  List<({double at, double amp, double off, double phase})> track,
-  double full,
-) {
-  final frames = kick.length ~/ 2;
-  final count = (math.min(_bandEdges.last, 0.45 * sr) / hz).floor() + 1;
-  final mag = [Float64List(count), Float64List(count)];
-  final phase = [Float64List(count), Float64List(count)];
-  final fft = Fft(_tableLen);
-  final re = [Float64List(_tableLen), Float64List(_tableLen)];
-  final im = [Float64List(_tableLen), Float64List(_tableLen)];
-  var used = 0;
-  for (final x in track) {
-    if (x.at < at || x.amp < 0.25 * full) continue;
-    // Two of the kick's own cycles, wherever it is tuned there.
-    final cyc = sr / (hz * math.pow(2, x.off.clamp(-200, 200) / 1200));
-    if (x.at + cyc >= frames) break;
-    for (var c = 0; c < 2; c++) {
-      for (var i = 0; i < _tableLen; i++) {
-        final p = x.at - cyc + 2 * cyc * i / _tableLen;
-        final j = p.floor(), f = p - j;
-        double s(int k) =>
-            k < 0 || k >= frames ? 0 : kick[2 * k + c].toDouble();
-        re[c][i] =
-            (s(j) * (1 - f) + s(j + 1) * f) *
-            (0.5 - 0.5 * math.cos(2 * math.pi * i / _tableLen));
-        im[c][i] = 0;
-      }
-      fft.run(re[c], im[c]);
-    }
-    final mr = re[0][2] + re[1][2], mi = im[0][2] + im[1][2];
-    final base = math.sqrt(mr * mr + mi * mi) / 2;
-    if (base <= 0) continue;
-    final ph1 = math.atan2(mi, mr);
-    for (var c = 0; c < 2; c++) {
-      for (var h = 2; h < count; h++) {
-        final a = re[c][2 * h], b = im[c][2 * h];
-        mag[c][h] += math.sqrt(a * a + b * b) / base;
-        if (used == 0) phase[c][h] = math.atan2(b, a) - h * ph1;
-      }
-    }
-    if (++used == 6) break;
-  }
-  for (final m in mag) {
-    for (var h = 0; h < count; h++) {
-      m[h] /= math.max(1, used);
-    }
-  }
-  return (mag: mag, phase: phase);
-}
-
-/// One cycle of a hold's top per step of its movement (left then right),
-/// [_perBeat] steps per kick beat.
-class _Tables {
-  final List<Float32List> _t;
-  final bool loop;
-  const _Tables(this._t, this.loop);
-  int get count => _t.length;
-  Float32List operator [](int i) => _t[i];
-}
-
-double _up(num hz, double octaves) => hz * math.pow(2, octaves).toDouble();
-
-/// The movement's gain (dB) at [hz], [u] kick beats into a hold of [total].
-double growlDb(HoldGrowl g, double hz, double u, double total) {
-  // 0 -> 1 -> 0 over a cycle, at its top 0.6 of the way in.
-  double swell(double x) => 0.5 - 0.5 * math.cos(2 * math.pi * (x - 0.1));
-  double formant(double centre, double height, double width) {
-    final d = math.log(hz / centre) / math.ln2 / width;
-    return height * math.exp(-d * d);
-  }
-
-  final v = switch (g) {
-    HoldGrowl.beat => formant(_up(380, 1.7 * swell(u)), 15, 0.75),
-    HoldGrowl.half => formant(_up(420, 1.6 * swell(2 * u)), 14, 0.8),
-    HoldGrowl.triplet => formant(_up(450, 1.5 * swell(3 * u)), 13, 0.85),
-    HoldGrowl.opening => formant(
-      _up(
-        330,
-        2.6 * (u / math.max(1.0, total)).clamp(0.0, 1.0) + 0.5 * swell(u),
-      ),
-      15,
-      0.8,
-    ),
-    HoldGrowl.talk =>
-      formant(_up(450, 0.9 * swell(u)), 12, 0.45) +
-          formant(_up(2300, -1.1 * swell(u)), 12, 0.4),
-    HoldGrowl.bright => formant(_up(900, 1.2 * swell(u)), 7, 1.0) + 2,
-  };
-  // Nothing moves under 250 Hz: the low end stays put.
-  return v * ((math.log(hz / 250) / math.ln2) / 0.8).clamp(0.0, 1.0);
-}
-
-_Tables _growlTables(
-  ({List<Float64List> mag, List<Float64List> phase}) t,
-  double hz,
-  double sub,
-  KickHold hold,
-  double total,
-) {
-  final count = t.mag[0].length;
-  final g = hold.growl;
-  final loop = g != HoldGrowl.opening;
-  final steps = loop
-      ? switch (g) {
-          HoldGrowl.half => _perBeat ~/ 2,
-          HoldGrowl.triplet => _perBeat ~/ 3,
-          _ => _perBeat,
-        }
-      : (total * _perBeat).ceil() + 1;
-
-  int bandOf(int h) {
-    for (var b = 0; b < _bandAims.length; b++) {
-      if (h * hz < _bandEdges[b + 1]) return b;
-    }
-    return _bandAims.length;
-  }
-
-  final bands = [for (var h = 0; h < count; h++) bandOf(h)];
-  double aim(int b) =>
-      _bandAims[b] +
-      (g == HoldGrowl.bright && (b == 2 || b == 3 || b == 4) ? 3.5 : 0);
-
-  // Harmonics the tail does not have (a nearly pure sine, or no tail):
-  // a band far under its aim is filled with a distorted kick's.
-  final mag = [for (final m in t.mag) Float64List.fromList(m)];
-  final phase = [for (final p in t.phase) Float64List.fromList(p)];
-  final slots = List.filled(_bandAims.length, 0);
-  final own = Float64List(_bandAims.length);
-  for (var h = 2; h < count; h++) {
-    final b = bands[h];
-    if (b >= slots.length) continue;
-    slots[b]++;
-    own[b] += (mag[0][h] * mag[0][h] + mag[1][h] * mag[1][h]) / 2;
-  }
-  for (var h = 2; h < count; h++) {
-    final b = bands[h];
-    if (b >= slots.length) continue;
-    final floor = math.pow(10, (aim(b) - 14) / 10) / slots[b];
-    if (own[b] >= floor * slots[b]) continue;
-    // Uneven, as a real tail's are, and the same every time.
-    final r = (h * 2654435761 & 0xffffffff) / 0x100000000;
-    final a = math.sqrt(floor) * math.pow(10, (r - 0.5) * 8 / 20);
-    for (var c = 0; c < 2; c++) {
-      if (mag[c][h] < a) {
-        mag[c][h] = a;
-        phase[c][h] = 2 * math.pi * ((r * 97) % 1.0);
-      }
-    }
-  }
-
-  // The movement, then each band back to its level on average.
-  final db = [
-    for (var m = 0; m < steps; m++)
-      Float64List.fromList([
-        for (var h = 0; h < count; h++)
-          h < 2 ? 0 : growlDb(g, h * hz, m / _perBeat, total),
-      ]),
-  ];
-  final moved = Float64List(_bandAims.length);
-  for (final d in db) {
-    for (var h = 2; h < count; h++) {
-      if (bands[h] >= moved.length) continue;
-      moved[bands[h]] +=
-          (mag[0][h] * mag[0][h] + mag[1][h] * mag[1][h]) /
-          2 *
-          math.pow(10, d[h] / 10) /
-          steps;
-    }
-  }
-  final fix = [
-    for (var b = 0; b < moved.length; b++)
-      () {
-        if (moved[b] <= 0) return 0.0;
-        final was = 10 * math.log(own[b] + 1e-12) / math.ln10;
-        final want = was.clamp(aim(b) - _bandRoom, aim(b) + _bandRoom);
-        return want - 10 * math.log(moved[b]) / math.ln10;
-      }(),
-  ];
-  // Between the bands' middles, so no step shows at their edges.
-  double fixAt(double f) {
-    double mid(int b) => math.sqrt(_bandEdges[b] * _bandEdges[b + 1]);
-    if (f <= mid(0)) return fix.first;
-    for (var b = 1; b < fix.length; b++) {
-      if (f < mid(b)) {
-        final u = math.log(f / mid(b - 1)) / math.log(mid(b) / mid(b - 1));
-        return fix[b - 1] * (1 - u) + fix[b] * u;
-      }
-    }
-    return fix.last;
-  }
-
-  final fft = Fft(_tableLen);
-  final re = Float64List(_tableLen), im = Float64List(_tableLen);
-  final fixes = [for (var h = 0; h < count; h++) fixAt(math.max(1, h * hz))];
-  Float32List make(Float64List d) {
-    final table = Float32List(2 * _tableLen);
-    for (var c = 0; c < 2; c++) {
-      re.fillRange(0, _tableLen, 0);
-      im.fillRange(0, _tableLen, 0);
-      for (var h = 2; h < count; h++) {
-        final a = sub * mag[c][h] * math.pow(10, (d[h] + fixes[h]) / 20);
-        re[h] = a * math.cos(phase[c][h]);
-        im[h] = -a * math.sin(phase[c][h]);
-      }
-      fft.run(re, im);
-      for (var i = 0; i < _tableLen; i++) {
-        table[c * _tableLen + i] = re[i];
-      }
-    }
-    return table;
-  }
-
-  final made = [for (final d in db) make(d)];
-  final peak = made.fold(
-    0.0,
-    (m, t) => t.fold(m, (n, v) => math.max(n, v.abs())),
-  );
-  if (peak <= kTopPeak) return _Tables(made, loop);
-  // A clipped tail's harmonics line up into one spike per cycle, which the
-  // limiter would pay for: spread over the cycle (as a chirp) the same
-  // harmonics peak far lower.
-  for (var h = 2; h < count; h++) {
-    for (final p in phase) {
-      p[h] -= math.pi * h * h / count;
-    }
-  }
-  return _Tables([for (final d in db) make(d)], loop);
 }
 
 /// The note a kick plays its planned hit on, Hz: [kickPc] (semitones above
@@ -694,7 +405,7 @@ class HoldCache {
       if (own >= kOwnHold * sr) {
         return loopKick(kick, sr, hz: f, held: own, len: h.maxLen, hold: hold);
       }
-      return sustainKick(kick, sr, hz: f, len: h.maxLen, hold: hold);
+      return restrikeKick(kick, sr, hz: f, len: h.maxLen, hold: hold);
     });
   }
 }
@@ -726,33 +437,54 @@ class LongFigure {
 }
 
 /// The loops of eight kick beats (two bars, or one at two kicks a beat).
+/// Most of every loop is kicks on the beat; the hold is what stands out.
 const longFigures8 = [
-  LongFigure('hold', [FigureHit.hold(0, 7)]),
-  LongFigure('hit + hold', [FigureHit.hit(0), FigureHit.hold(1, 6)]),
-  LongFigure('hits + hold', [
-    FigureHit.hit(0),
-    FigureHit.hit(1),
-    FigureHit.hold(2, 5),
+  LongFigure('hold + hits', [
+    FigureHit.hold(0, 2.75),
+    FigureHit.hit(3),
+    FigureHit.hit(4),
+    FigureHit.hit(5),
+    FigureHit.hit(6),
+    FigureHit.hit(7),
   ]),
-  LongFigure('two holds', [FigureHit.hold(0, 3.25), FigureHit.hold(4, 3.25)]),
   LongFigure('four + hold', [
     FigureHit.hit(0),
     FigureHit.hit(1),
     FigureHit.hit(2),
     FigureHit.hit(3),
-    FigureHit.hold(4, 3.5),
+    FigureHit.hold(4, 3.75),
   ]),
-  LongFigure('hit + hold + stabs', [
+  LongFigure('hits + hold + hits', [
     FigureHit.hit(0),
-    FigureHit.hold(1, 5.25),
-    FigureHit.stab(6.5),
-    FigureHit.stab(6.75),
-  ], busy: true),
+    FigureHit.hit(1),
+    FigureHit.hold(2, 2.75),
+    FigureHit.hit(5),
+    FigureHit.hit(6),
+    FigureHit.hit(7),
+  ]),
+  LongFigure('hits, hold at the end', [
+    FigureHit.hit(0),
+    FigureHit.hit(1),
+    FigureHit.hit(2),
+    FigureHit.hit(3),
+    FigureHit.hit(4),
+    FigureHit.hold(5, 2.75),
+  ]),
+  LongFigure('two short holds', [
+    FigureHit.hold(0, 1.75),
+    FigureHit.hit(2),
+    FigureHit.hit(3),
+    FigureHit.hold(4, 1.75),
+    FigureHit.hit(6),
+    FigureHit.hit(7),
+  ]),
   LongFigure('hold + stutter', [
-    FigureHit.hold(0, 4.25),
-    FigureHit.stab(4.5),
-    FigureHit.stab(4.75),
-    FigureHit.hold(5, 1.5),
+    FigureHit.hit(0),
+    FigureHit.hold(1, 2.75),
+    FigureHit.hit(4),
+    FigureHit.hit(5),
+    FigureHit.hit(6),
+    FigureHit.stab(6.75),
     FigureHit.stab(7),
     FigureHit.stab(7.25),
     FigureHit.stab(7.5),
@@ -764,15 +496,8 @@ const longFigures8 = [
     FigureHit.stab(1.75),
     FigureHit.hold(2, 1.75),
     FigureHit.hit(4),
-    FigureHit.stab(4.5),
     FigureHit.stab(4.75),
     FigureHit.hold(5, 2.75),
-  ], busy: true),
-  LongFigure('hold + hits', [
-    FigureHit.hold(0, 5),
-    FigureHit.hit(5),
-    FigureHit.hit(6),
-    FigureHit.hit(7),
   ], busy: true),
   LongFigure('gallop + hold', [
     FigureHit.hit(0),
@@ -780,32 +505,42 @@ const longFigures8 = [
     FigureHit.hit(1),
     FigureHit.stab(1.75),
     FigureHit.hit(2),
-    FigureHit.hold(3, 4),
+    FigureHit.hit(3),
+    FigureHit.hold(4, 2.75),
+    FigureHit.hit(7),
   ], busy: true),
 ];
 
 /// The loops of six (a bar at three kicks to two beats).
 const longFigures6 = [
-  LongFigure('hold', [FigureHit.hold(0, 5)]),
-  LongFigure('hit + hold', [FigureHit.hit(0), FigureHit.hold(1, 4.25)]),
+  LongFigure('hold + hits', [
+    FigureHit.hold(0, 2.75),
+    FigureHit.hit(3),
+    FigureHit.hit(4),
+    FigureHit.hit(5),
+  ]),
   LongFigure('hits + hold', [
     FigureHit.hit(0),
     FigureHit.hit(1),
-    FigureHit.hold(2, 3.25),
+    FigureHit.hit(2),
+    FigureHit.hold(3, 2.75),
   ]),
-  LongFigure('two holds', [FigureHit.hold(0, 2.5), FigureHit.hold(3, 2.5)]),
-  LongFigure('hold + stutter', [
-    FigureHit.hold(0, 3.25),
-    FigureHit.stab(3.5),
-    FigureHit.stab(3.75),
-    FigureHit.hold(4, 1.25),
-    FigureHit.stab(5.5),
-    FigureHit.stab(5.75),
-  ], busy: true),
-  LongFigure('hold + hits', [
-    FigureHit.hold(0, 3.5),
+  LongFigure('short hold', [
+    FigureHit.hit(0),
+    FigureHit.hit(1),
+    FigureHit.hold(2, 1.75),
     FigureHit.hit(4),
     FigureHit.hit(5),
+  ]),
+  LongFigure('hold + stutter', [
+    FigureHit.hit(0),
+    FigureHit.hold(1, 1.75),
+    FigureHit.hit(3),
+    FigureHit.hit(4),
+    FigureHit.stab(5),
+    FigureHit.stab(5.25),
+    FigureHit.stab(5.5),
+    FigureHit.stab(5.75),
   ], busy: true),
 ];
 
@@ -891,7 +626,7 @@ double longKickChance(ZaagOptionsView o, {required bool lots}) =>
 
 /// The longest hold in seconds: at slow tempos the long figures would
 /// drone.
-const kMaxHoldSec = 3.3;
+const kMaxHoldSec = 1.7;
 
 /// Puts the take's long kicks into [hits] (in place, in time order) and
 /// returns where they play. [parts]: the kick parts; [dice]: the take's
@@ -1039,10 +774,7 @@ List<Section> _longPart(
   const weights = {
     HoldGrowl.beat: 3.0,
     HoldGrowl.half: 2.0,
-    HoldGrowl.triplet: 1.5,
-    HoldGrowl.opening: 1.0,
-    HoldGrowl.talk: 2.0,
-    HoldGrowl.bright: 1.5,
+    HoldGrowl.triplet: 1.0,
   };
   final growl = HoldGrowl
       .values[pick(7, [for (final g in HoldGrowl.values) weights[g]!])];
@@ -1051,7 +783,8 @@ List<Section> _longPart(
       : HoldGrowl.values[pick(9, [
           for (final g in HoldGrowl.values) g == growl ? 0 : weights[g]!,
         ])];
-  final lastEnd = HoldEnd.values[pick(10, const [1.5, 1, 1])];
+  // (Never a dive: a pitch that falls is a laser. It is there in the editor.)
+  final lastEnd = HoldEnd.values[pick(10, const [1.5, 1, 0])];
 
   final added = <KickHit>[];
   final spans = <Section>[];
@@ -1110,7 +843,7 @@ List<Section> _longPart(
     for (final f in figure.hits) {
       if (f.at >= room) continue;
       if (!f.hold) {
-        put(f.at, f.stab ? 0.24 : 0.6, hold: false, stab: f.stab);
+        put(f.at, f.stab ? 0.24 : 0.94, hold: false, stab: f.stab);
         continue;
       }
       // Up to the loop's end (a short rest before the bar that follows).

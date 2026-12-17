@@ -83,7 +83,17 @@ class ZaagHitPreview {
     KickHit h, {
     required bool sub,
   }) async {
-    final k = await _kick(r, h.bank);
+    final longs = [
+      for (final (i, n) in r.bankNames.indexed)
+        if (ZaagKick(n, n, null).kind == KickKind.long) i,
+    ];
+    // (As in the render: a long kick is one of the recorded long ones.)
+    final k = await _kick(
+      r,
+      h.hold != null && longs.isNotEmpty
+          ? longs[h.bank % longs.length]
+          : h.bank,
+    );
     if (k == null) return null;
     final (name, raw) = k;
     final kickBeat = a.beatSec / r.kickRatio;

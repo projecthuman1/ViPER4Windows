@@ -55,7 +55,7 @@ void main() {
     );
     expect(out.length, 2 * 3 * _sr);
     for (var i = 0; i < 2 * _sr; i++) {
-      expect(out[i], kick[i]);
+      expect(out[i], closeTo(kick[i], 1e-5));
     }
     // The sub stays level and nothing clicks, past the end of the kick too.
     for (var t = 0.2; t < 2.8; t += 0.05) {

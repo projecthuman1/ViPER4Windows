@@ -711,7 +711,7 @@ enum KickPower {
   const KickPower(this.label, this.help);
 
   /// Kick level on top of [ZaagOptions.kickDb], dB.
-  double get db => const [-2.5, 0.0, 2.0, 3.0][index];
+  double get db => const [-2.5, 0.0, 0.5, 2.0][index];
 
   /// How far the song's low end and the rest of it duck for as long as a
   /// long kick holds (at 55 % ducking and over).
@@ -720,19 +720,101 @@ enum KickPower {
 
   /// The most the kicks' mids (their growl) come down for the voice, dB,
   /// and the share of the cut that goes with the vocal lift.
-  double get carveMax => const [10.0, 10.0, 4.0, 1.5][index];
+  double get carveMax => const [10.0, 10.0, 9.0, 5.0][index];
   double get carveShare => const [1.0, 1.0, 0.4, 0.0][index];
 
   /// How much harder the master pushes the edit, dB.
-  double get drive => const [0.0, 0.0, 2.5, 3.5][index];
+  double get drive => const [0.0, 0.0, 1.0, 2.5][index];
 
   /// Where a long kick should stand over the song while it holds, to the
-  /// ear, dB (hardstyle releases: 7 to 11); its growl gets up to 3.5 dB
+  /// ear, dB (hardstyle releases: 7 to 11); its growl gets up to 2 dB
   /// more over a song that leaves it under that.
-  double get holdOver => const [0.0, 4.0, 10.0, 13.0][index];
+  double get holdOver => const [2.0, 4.5, 6.5, 9.0][index];
 
   /// Lift of a long kick's growl while it holds, dB.
-  double get growlDb => const [0.0, 1.0, 2.5, 4.0][index];
+  double get growlDb => const [0.0, 0.0, 0.0, 1.5][index];
+}
+
+/// How far the kicks' top steps aside for a drum of the song, and how much
+/// that drum is lifted, dB (see [makeDrumRoom]).
+const kDrumRoomDb = 14.0, kDrumLiftDb = 2.0;
+
+/// The song's drum hits in [music], found by their top (over 1.5 kHz): a
+/// level 0..1 per 5 ms of [music], 1 where a clear hit sounds.
+Float32List drumHits(Float32List top, int sr) {
+  final step = sr ~/ 200, n = top.length ~/ 2 ~/ step;
+  final db = Float64List(n);
+  for (var k = 0; k < n; k++) {
+    var e = 0.0;
+    for (var i = 2 * k * step; i < 2 * (k + 1) * step; i++) {
+      e += top[i] * top[i];
+    }
+    db[k] = 10 * math.log(e / (2 * step) + 1e-9) / math.ln10;
+  }
+  final out = Float32List(n);
+  // The loudest of late (falls 12 dB a second): a hit is a good part of it,
+  // not a tick in a quiet moment.
+  var loud = -60.0;
+  for (var k = 0; k < n; k++) {
+    loud = math.max(db[k], loud - 0.06);
+    if (k < 8 || db[k] < loud - 14 || db[k] < -55) continue;
+    // What sounded 10 to 35 ms before.
+    var was = 0.0;
+    for (var j = k - 7; j <= k - 2; j++) {
+      was += db[j] / 6;
+    }
+    final hit = ((db[k] - was - 4) / 6).clamp(0.0, 1.0);
+    if (hit <= 0) continue;
+    // In 5 ms early, held for 50 ms, gone after 130.
+    for (var j = math.max(0, k - 1); j < math.min(n, k + 26); j++) {
+      final g = j <= k + 10 ? hit : hit * (1 - (j - k - 10) / 16);
+      if (g > out[j]) out[j] = g;
+    }
+  }
+  return out;
+}
+
+/// Lets the song's drums through the kicks, in place: on each of them the
+/// kicks' top (over 1.5 kHz) dips by up to [kDrumRoomDb] and the song's
+/// comes up by up to [kDrumLiftDb], within [parts]. The kicks' body and sub
+/// stay as they are.
+void makeDrumRoom(
+  Float32List music,
+  Float32List kicks,
+  int sr,
+  List<Section> parts,
+) {
+  if (parts.isEmpty) return;
+  Float32List topOf(Float32List x) {
+    final lp = _Biquad.lowpass(1500, 0.707, sr);
+    final t = Float32List(x.length);
+    for (var i = 0; i < x.length; i++) {
+      t[i] = x[i] - lp.run(i & 1, x[i].toDouble());
+    }
+    return t;
+  }
+
+  final song = topOf(music), kick = topOf(kicks);
+  final hits = drumHits(song, sr);
+  if (hits.isEmpty) return;
+  final step = sr ~/ 200;
+  for (final s in parts) {
+    final a = math.max(0, (s.start * sr).round());
+    final b = math.min(music.length ~/ 2, (s.end * sr).round());
+    for (var i = a; i < b; i++) {
+      final p = i / step, k = math.min(hits.length - 1, p.floor());
+      final g =
+          hits[k] +
+          (hits[math.min(hits.length - 1, k + 1)] - hits[k]) * (p - k);
+      if (g <= 0) continue;
+      final down = math.pow(10, -kDrumRoomDb * g / 20) - 1;
+      final up = math.pow(10, kDrumLiftDb * g / 20) - 1;
+      for (var j = 2 * i; j < 2 * i + 2; j++) {
+        kicks[j] += kick[j] * down;
+        music[j] += song[j] * up;
+      }
+    }
+  }
 }
 
 class ZaagOptions {
@@ -2292,7 +2374,7 @@ class KickHit {
   /// measured in one octave).
   final bool lift;
 
-  /// A long kick (see [sustainKick]): held on its note with its top growling
+  /// A long kick (see [loopKick]): held on its note with its top growling
   /// in time, for as long as it says. null: the kick rings as it is.
   final KickHold? hold;
   const KickHit(
@@ -7352,7 +7434,15 @@ ZaagPlan planKicks(
               lp: po.tone.lowPassHz,
               whole: po.kickKind == KickKind.long,
             ),
-            mode: run.edit.longKicks ?? o.longKicks,
+            mode:
+                run.edit.longKicks ??
+                // ("Always" of a style made of long kicks is its own: the
+                // styles mixed into it keep theirs.)
+                (o.kickKind == KickKind.long && po.kickKind != KickKind.long
+                    ? (po.longKicks == LongKicks.always
+                          ? LongKicks.auto
+                          : po.longKicks)
+                    : o.longKicks),
             first: run.first,
             reroll: run.edit.reroll,
             keep: {
@@ -8995,7 +9085,6 @@ RenderStats renderZaag(
   // them, it would turn every other kick of the edit down. (Left in when
   // there are hardly any others to measure.)
   final long = [
-    ...plan.longKicks,
     for (final h in hits)
       if (h.hold != null) Section(h.t, h.t + h.maxLen),
   ];
@@ -9084,10 +9173,30 @@ RenderStats renderZaag(
   // back ([kKickFreeBass]), in over 20 ms after the hole starts (the last
   // kick's gate has faded) and out over the 20 ms before it ends (the next
   // kick finds the high-pass in place).
+  // Elsewhere, where the kicks rest for most of a beat (after a long kick,
+  // in a stop), the whole song does: with only its low end gone, what is
+  // left of its own kick drum there is a falling "pew".
+  // (The Latin chops have holes of their own, set by their reference.)
+  final chopStyle = styleGroupOf(o, o) == StyleGroup.latin;
+  final rests = [
+    if (plan.kickFree.isEmpty && !chopStyle)
+      for (final (i, h) in hits.indexed)
+        if (i + 1 < hits.length)
+          () {
+            var from = math.min(h.t + h.maxLen, hits[i + 1].t);
+            for (final p in plan.pauses) {
+              if (p.cutKicks && p.start > h.t && p.start < from) from = p.start;
+            }
+            return Section(from, hits[i + 1].t);
+          }(),
+  ];
   final freeSpans = [
     for (final s in plan.kickFree)
       if (s.end - s.start > plan.barSec / 4 + 1e-3) s,
+    for (final s in rests)
+      if (s.end - s.start > 0.7 * plan.kickBeat) s,
   ];
+  final freeShare = plan.kickFree.isEmpty ? 1.0 : kKickFreeBass;
   var freeAt = 0;
   double freeBass(double t) {
     while (freeAt < freeSpans.length && freeSpans[freeAt].end <= t) {
@@ -9097,7 +9206,7 @@ RenderStats renderZaag(
     final s = freeSpans[freeAt];
     if (t < s.start) return 0;
     const edge = 0.02;
-    return kKickFreeBass *
+    return freeShare *
         math.min(
           ((t - s.start) / edge).clamp(0.0, 1.0),
           ((s.end - t) / edge).clamp(0.0, 1.0),
@@ -9334,6 +9443,21 @@ RenderStats renderZaag(
     return g.clamp(0.0, 1.0);
   }
 
+  // The song's drums stay in all the while: everything over 1.5 kHz (its
+  // hats, its snare) plays at its own level, and between that and the low
+  // end the song dips on each beat only, where its own kick drum would come
+  // through without its body.
+  final drumSplit = _Biquad.lowpass(1500, 0.707, sr);
+  double beatDip(double t) {
+    for (var k = holdSpan; k < math.min(holdSpans.length, holdSpan + 2); k++) {
+      final (a, b) = holdSpans[k];
+      if (t < a || t >= b) continue;
+      final d = (t - a) % plan.kickBeat;
+      return d < 0.05 ? 0.85 : 0.85 * math.max(0.0, 1 - (d - 0.05) / 0.07);
+    }
+    return 0;
+  }
+
   final split = _Biquad.lowpass(250, 0.707, sr);
   final vHp = _Biquad.highpass(300, 0.707, sr);
   final vLp = _Biquad.lowpass(5000, 0.707, sr);
@@ -9400,7 +9524,8 @@ RenderStats renderZaag(
     final openHigh = 1 - (1 - dk) * musicHighDuck(t);
     final heldHigh = math.min(openHigh, 1 - holdHigh * hd);
     final gLow = base * math.min(dk, 1 - holdLow * hd);
-    final gHigh = base * heldHigh;
+    final gHigh = base * heldHigh * (hd > 0 ? 1 - beatDip(t) * hd : 1);
+    final gTop = base * openHigh;
     if (percEnv != null) {
       final e = stop(t) * cutAt(t) * mute(t) * gate(t, false) * lv;
       percEnv[i] = e * (1 - (1 - dk) * highDuck);
@@ -9437,6 +9562,10 @@ RenderStats renderZaag(
       final s = x * (1 - wb) + y * wb;
       final lo = split.run(c, s);
       var v = lo * gLow + (s - lo) * gHigh;
+      if (holdSpans.isNotEmpty) {
+        // (The top's part of the song, put back to its open level.)
+        v += (s - drumSplit.run(c, s)) * (gTop - gHigh);
+      }
       if (hpR != null) {
         if (!identical(hpR, lastHp) &&
             !(prevHp != null && joins(prevHp, hpR))) {
@@ -9870,9 +9999,23 @@ RenderStats renderZaag(
 
   if (holdSpans.isNotEmpty && o.power.growlDb > 0) growl(o.power.growlDb);
   var holdVsMusic = holdOver();
-  final growlShort = math.min(3.5, o.power.holdOver - holdVsMusic);
-  if (holdBodies.isNotEmpty && o.power.growlDb > 0 && growlShort > 0.3) {
+  final growlShort = math.min(2.0, o.power.holdOver - holdVsMusic);
+  if (holdBodies.isNotEmpty && o.power.holdOver > 4 && growlShort > 0.3) {
     growl(growlShort);
+    holdVsMusic = holdOver();
+  }
+  // And no further over the song than that: a long kick sounds all the
+  // time, so it buries a song that a short one leaves alone.
+  final tooMuch = math.min(8.0, holdVsMusic - o.power.holdOver);
+  if (holdBodies.isNotEmpty && tooMuch > 0.3) {
+    final down = math.pow(10, -tooMuch / 20).toDouble() - 1;
+    holdSpan = 0;
+    for (var i = 0; i < frames; i++) {
+      final g = holding(i / sr);
+      if (g <= 0) continue;
+      kickTrack[2 * i] *= 1 + down * g;
+      kickTrack[2 * i + 1] *= 1 + down * g;
+    }
     holdVsMusic = holdOver();
   }
   // Voice range of the song against the kicks' (dB), for the stats.
@@ -9984,6 +10127,7 @@ RenderStats renderZaag(
   // the rules above measured the kicks without them, so a part turned up
   // or down moves by just that and the other parts stay as they were.
   applyPartKickDb(kickTrack, sr, plan.partKickDb);
+  if (!chopStyle) makeDrumRoom(music, kickTrack, sr, plan.kickSections);
   for (var i = 0; i < music.length; i++) {
     music[i] += kickTrack[i] * kickGain;
   }

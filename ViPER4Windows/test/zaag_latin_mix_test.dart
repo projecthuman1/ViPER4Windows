@@ -165,9 +165,7 @@ void main() {
         final o = preset(p.name);
         final latin = p.name == 'Latin zaag';
         expect(o.kickSub, latin, reason: p.name);
-        // (Long zaag's kicks hold for beats: its pump holds with them.)
-        final hold = latin || p.name == 'Long zaag';
-        expect(o.pump, hold ? Pump.hold : Pump.quick, reason: p.name);
+        expect(o.pump, latin ? Pump.hold : Pump.quick, reason: p.name);
       }
     });
 

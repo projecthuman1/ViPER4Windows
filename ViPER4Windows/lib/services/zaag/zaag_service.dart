@@ -1245,20 +1245,33 @@ Future<ZaagResult> runZaagify({
     return [for (final i in balancedPool(ratios, poolSize)) candidates[i]];
   }
 
-  final mainPool = await pick(o.kickKind);
+  // (A long zaag style strikes the slow styles' kicks, which have a punch
+  // and a tail that fills the beat; its holds come from [holdPool].)
+  KickKind struck(KickKind k) => k == KickKind.long ? KickKind.slow : k;
+  final mainPool = await pick(struck(o.kickKind));
   final otherPools = <KickKind, List<(ZaagKick, int?)>>{
     for (final m in mix)
-      if (m.kickKind != o.kickKind) m.kickKind: await pick(m.kickKind),
+      if (m.kickKind != o.kickKind) m.kickKind: await pick(struck(m.kickKind)),
     // Sorted, so the pools come in the same order on every run.
     for (final name in editStyleNames(ed).toList()..sort())
       if (styleLib[name] case final s? when s.kickKind != o.kickKind)
-        s.kickKind: await pick(s.kickKind),
+        s.kickKind: await pick(struck(s.kickKind)),
   };
+  // What every long kick plays, in any style: the recorded kicks that hold
+  // ("Long Zaag Kick"). Without any (only the user's own kicks), a long one
+  // is made of the part's own (see [HoldCache]).
+  final holdPool = keyed.any((k) => k.$1.kind == KickKind.long)
+      ? await pick(KickKind.long)
+      : const <(ZaagKick, int?)>[];
   // Each chosen kick tuned by the note its tail is heard at (see
   // [heardPc]); the pools' distances were measured by the names (reading
   // every kick's tail would decode them all).
   final chosen = <(ZaagKick, Float32List, int?)>[
-    for (final k in [...mainPool, ...otherPools.values.expand((p) => p)])
+    for (final k in [
+      ...mainPool,
+      ...otherPools.values.expand((p) => p),
+      ...holdPool,
+    ])
       (k.$1, await raw(k.$1), await heardPc(k)),
   ];
 
@@ -1267,13 +1280,17 @@ Future<ZaagResult> runZaagify({
   // tail sounds as a note (see [kickTuning]), plus any riff / roll climb;
   // "sped up" mode adds its fractional shift. Then corrected by where its
   // tail is heard (see [heardSemis]).
+  final played = chosen.length - holdPool.length;
+  int bankOf(KickHit h) => h.hold != null && holdPool.isNotEmpty
+      ? played + h.bank % holdPool.length
+      : h.bank % played;
   final cache = <String, Float32List>{}, tidy = <String, Float32List>{};
   final heard = <String, ({double semis, bool saturated})>{};
   // Banks whose heard-tail correction hit its limit (see heardSemisCheck)
   // on a hit that plays the bar's note (not a riff or roll note).
   final saturated = <int>{};
   Float32List kickFor(KickHit h) {
-    final bank = h.bank % chosen.length;
+    final bank = bankOf(h);
     final k = chosen[bank];
     final note = (a0.key.root + h.step + 12) % 12;
     final semis =
@@ -1313,7 +1330,7 @@ Future<ZaagResult> runZaagify({
 
   // The note a long kick holds: the one [kickFor] tunes the hit to.
   double holdNote(KickHit h) {
-    final pc = chosen[h.bank % chosen.length].$3;
+    final pc = chosen[bankOf(h)].$3;
     final note = (a0.key.root + h.step + 12) % 12;
     return holdHz(
       kickPc: pc,
@@ -1376,7 +1393,7 @@ Future<ZaagResult> runZaagify({
     // --- end Sound FX ---
   );
   // (stats.frames: the ending may trim the edit.)
-  final usedBanks = {for (final h in plan.hits) h.bank % chosen.length};
+  final usedBanks = {for (final h in plan.hits) bankOf(h)};
   final notes = {for (final h in plan.hits) h.step}.length;
   final first = chosen.first.$3;
   final semis = first == null
@@ -3029,14 +3046,13 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Long zaag',
-    '160 BPM: long zaag kicks that hold for beats through the whole drop, '
-        'growling in time, with short hits and stutters between them.',
+    '160 BPM: hard zaag kicks on the beat, and every bar or two a long one '
+        'that holds and growls in time; the drums of the song stay in.',
     _style(
       bpm: 160,
       range: (145, 175),
       sidechain: 0.75,
       kicks: KickKind.long,
-      pump: Pump.hold,
       longKicks: LongKicks.always,
       power: KickPower.front,
     ),

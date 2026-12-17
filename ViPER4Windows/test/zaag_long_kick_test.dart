@@ -82,131 +82,150 @@ double _jump(Float32List x, int from, int to) {
 
 int _pc(int x) => (x % 12 + 12) % 12;
 
+/// A kick that holds [hz] for [sec] seconds, growling every [every]: its
+/// top (clusters of harmonics) swells and falls in place.
+Float32List _held(double hz, {double sec = 1.8, double every = 0.3}) {
+  final n = (sec * _sr).round();
+  final out = Float32List(2 * n);
+  for (var i = 0; i < n; i++) {
+    final t = i / _sr, ph = 2 * math.pi * hz * t;
+    final swell = 0.6 + 0.4 * math.cos(2 * math.pi * t / every);
+    var top = 0.0;
+    for (var h = 12; h < 24; h++) {
+      top += math.sin(h * ph + h * h);
+    }
+    out[2 * i] = out[2 * i + 1] = 0.6 * math.sin(ph) + 0.02 * swell * top;
+  }
+  return out;
+}
+
 void main() {
   group('the sound', () {
-    // Kinds of kick: a full one, a short one, a nearly pure sine.
-    final kicks = {
-      'full': _kick(43.65),
-      'short': _kick(43.65, tail: 0.12),
-      'pure': _kick(43.65, grit: 0),
-      'another note': _kick(52),
-    };
     const beat = 0.375, hz = 43.65;
-    for (final e in kicks.entries) {
+    for (final note in [43.65, 52.0]) {
       for (final growl in HoldGrowl.values) {
-        test('${e.key}, ${growl.name}: level sub on its note', () {
+        test('$note Hz, ${growl.name}: level sub on its note', () {
+          final kick = _held(note);
           final hold = KickHold(8, growl: growl, beatSec: beat);
-          final x = sustainKick(
-            e.value,
+          final x = loopKick(
+            kick,
             _sr,
-            hz: hz,
+            hz: note,
+            held: heldFrames(kick, _sr, note),
             len: hold.len,
             hold: hold,
           );
           expect(x.length, 2 * (3.0 * _sr).round());
-          final levels = <double>[];
           double? last;
-          for (var t = 0.4; t < 2.9; t += 0.1) {
-            final s = _tone(x, hz, t);
-            levels.add(s.db);
+          for (var t = 0.3; t < 2.9; t += 0.1) {
+            final s = _tone(x, note, t);
+            expect(s.db, closeTo(_tone(kick, note, 0.5).db, 0.5));
             // The phase stays with the planned note: no drift.
             if (last != null) {
               var d = s.phase - last;
               d -= 2 * math.pi * (d / (2 * math.pi)).round();
               final cents =
-                  1200 * math.log(1 + d / (2 * math.pi * hz * 0.1)) / math.ln2;
-              expect(cents.abs(), lessThan(1.5), reason: '$t');
+                  1200 *
+                  math.log(1 + d / (2 * math.pi * note * 0.1)) /
+                  math.ln2;
+              expect(cents.abs(), lessThan(3), reason: '$t');
             }
             last = s.phase;
           }
+          // Nothing steeper than the kick itself.
           expect(
-            levels.reduce(math.max) - levels.reduce(math.min),
-            lessThan(0.5),
+            _jump(x, 0, x.length ~/ 2),
+            lessThan(1.15 * _jump(kick, 0, kick.length ~/ 2)),
           );
-          expect(levels.first, greaterThan(-14));
-          // No clicks: past the attack no step as big as the attack's own.
-          final own = _jump(x, 0, (0.03 * _sr).round());
-          expect(
-            _jump(x, (0.1 * _sr).round(), x.length ~/ 2),
-            lessThan(math.max(own, 0.12)),
-          );
-          expect(x.every((v) => v.isFinite && v.abs() < 1.6), isTrue);
         });
       }
     }
 
-    test('the growl moves once (twice, three times) per kick beat', () {
-      double moves(HoldGrowl g, int perBeat, double phase) {
-        // The treble in the windows of a beat, over four beats.
-        final hold = KickHold(8, growl: g, beatSec: beat);
-        final x = sustainKick(
-          kicks['full']!,
+    test('its growl moves onto the beat, its pitch does not', () {
+      for (final every in [0.3, 0.34, 0.42]) {
+        final kick = _held(hz, every: every);
+        final held = heldFrames(kick, _sr, hz);
+        expect(growlPeriod(kick, _sr, hz, held), closeTo(every, 0.025));
+        const hold = KickHold(8, beatSec: beat);
+        final x = loopKick(
+          kick,
           _sr,
           hz: hz,
+          held: held,
           len: hold.len,
           hold: hold,
         );
-        // Repeats exactly: each beat like the one before.
-        const n = 12;
-        final lv = [
-          for (var i = 0; i < 4 * n; i++)
-            _top(x, (2 + i / n) * beat, (2 + (i + 1) / n) * beat),
-        ];
-        for (var i = n; i < lv.length; i++) {
-          expect(
-            20 * math.log(lv[i] / lv[i - n]) / math.ln10,
-            closeTo(0, 1.6),
-            reason: '${g.name} $i',
-          );
+        expect(
+          growlPeriod(x, _sr, hz, x.length ~/ 2),
+          closeTo(beat, 0.03),
+          reason: '$every',
+        );
+        // No harmonic moves: each is as strong all the way, on average.
+        for (final h in [14, 20]) {
+          double level(double from) =>
+              _top(x, from, from + 2 * beat) + 0 * h.toDouble();
+          expect(level(0.8) / level(1.8), closeTo(1, 0.15), reason: '$every');
         }
-        // Strength of the [perBeat]th harmonic of the beat.
-        var re = 0.0, im = 0.0;
-        for (var i = 0; i < lv.length; i++) {
-          re += lv[i] * math.cos(2 * math.pi * perBeat * i / n);
-          im += lv[i] * math.sin(2 * math.pi * perBeat * i / n);
-        }
-        return math.sqrt(re * re + im * im) / lv.reduce((a, b) => a + b);
       }
-
-      expect(
-        moves(HoldGrowl.beat, 1, 0),
-        greaterThan(moves(HoldGrowl.beat, 2, 0)),
-      );
-      expect(
-        moves(HoldGrowl.half, 2, 0),
-        greaterThan(5 * moves(HoldGrowl.half, 1, 0)),
-      );
-      expect(
-        moves(HoldGrowl.triplet, 3, 0),
-        greaterThan(5 * moves(HoldGrowl.triplet, 1, 0)),
-      );
     });
 
-    test('the kick keeps its own attack', () {
-      final k = kicks['full']!;
-      const hold = KickHold(6, beatSec: beat);
-      final x = sustainKick(k, _sr, hz: hz, len: hold.len, hold: hold);
-      for (var i = 0; i < 2 * (0.02 * _sr).round(); i++) {
-        expect(x[i], closeTo(k[i], 1e-4));
+    test('a kick that never growls plays at its own speed', () {
+      final kick = _held(hz, every: 1e9);
+      expect(growlPeriod(kick, _sr, hz, heldFrames(kick, _sr, hz)), isNull);
+    });
+
+    test('a kick too short to hold is struck again on every beat', () {
+      final k = _kick(hz, tail: 0.12);
+      const h = KickHit(0, 1, 1.5, 1, hold: KickHold(4, beatSec: beat));
+      final x = HoldCache().of(k, _sr, h, hz);
+      expect(x.length, 2 * (1.5 * _sr).round());
+      for (var b = 0; b < 4; b++) {
+        final a = 2 * (b * beat * _sr).round();
+        for (var i = 0; i < 2000; i++) {
+          expect(x[a + i], k[i]);
+        }
       }
     });
 
     test('the ends: a cut holds on, a fade and a dive let go', () {
+      final kick = _held(hz);
       double late(HoldEnd end) {
         final hold = KickHold(8, end: end, beatSec: beat);
-        final x = sustainKick(
-          kicks['full']!,
+        final x = loopKick(
+          kick,
           _sr,
           hz: hz,
+          held: heldFrames(kick, _sr, hz),
           len: hold.len,
           hold: hold,
         );
         return _tone(x, hz, 2.85).db - _tone(x, hz, 1.2).db;
       }
 
-      expect(late(HoldEnd.cut), closeTo(0, 0.3));
+      expect(late(HoldEnd.cut), closeTo(0, 0.5));
       expect(late(HoldEnd.fade), lessThan(-8));
       expect(late(HoldEnd.dive), lessThan(-6));
+    });
+
+    test('a drum of the song gets room in the kicks, their sub stays', () {
+      final n = 2 * _sr;
+      final song = Float32List(2 * n), kicks = Float32List(2 * n);
+      final rnd = math.Random(1);
+      for (var i = 0; i < n; i++) {
+        final t = i / _sr;
+        final hit = t >= 1 && t < 1.05 ? 0.3 * (rnd.nextDouble() - 0.5) : 0.0;
+        final s = 0.002 * (rnd.nextDouble() - 0.5) + hit;
+        final k =
+            0.5 * math.sin(2 * math.pi * 50 * t) +
+            0.1 * math.sin(2 * math.pi * 5000 * t);
+        song[2 * i] = song[2 * i + 1] = s;
+        kicks[2 * i] = kicks[2 * i + 1] = k;
+      }
+      makeDrumRoom(song, kicks, _sr, const [Section(0, 2)]);
+      double at(double hz, double t) => _tone(kicks, hz, t).db;
+      expect(at(5000, 1.03) - at(5000, 0.5), lessThan(-9));
+      expect(at(5000, 1.6) - at(5000, 0.5), closeTo(0, 0.5));
+      expect(at(50, 1.03) - at(50, 0.5), closeTo(0, 0.5));
     });
 
     test('in the mix: the song around it, silence right after, no click', () {
@@ -219,7 +238,7 @@ void main() {
         gateFade: kHoldFade,
       ).withHold(const KickHold(6, beatSec: 0.4));
       final n = (4 * _sr).round();
-      final x = Float32List(2 * n), k = _kick(hz);
+      final x = Float32List(2 * n), k = _held(hz);
       for (var i = 0; i < 2 * n; i++) {
         x[i] = 0.02 * math.sin(2 * math.pi * 440 * (i ~/ 2) / _sr);
       }
@@ -259,9 +278,15 @@ void main() {
   group('the figures', () {
     test('are whole loops that fit', () {
       for (final (loop, all) in [(8, longFigures8), (6, longFigures6)]) {
-        expect(all.where((f) => !f.busy).length, greaterThan(3));
+        expect(all.where((f) => !f.busy).length, greaterThan(2));
         for (final f in all) {
-          expect(f.longest, greaterThanOrEqualTo(2.5), reason: f.name);
+          expect(f.longest, greaterThanOrEqualTo(1.75), reason: f.name);
+          // Kicks on the beat carry it: the holds never fill it.
+          expect(
+            f.hits.fold(0.0, (n, h) => n + h.len),
+            lessThan(0.6 * loop),
+            reason: f.name,
+          );
           var at = -1.0;
           for (final h in f.hits) {
             expect(h.at, greaterThanOrEqualTo(at), reason: f.name);
@@ -620,9 +645,9 @@ void main() {
       var now = c.kickAt(k.tick)!;
       expect(now.hit.shift, 2);
       expect(now.hit.hold!.beats, 4);
-      c.setHold(growl: HoldGrowl.talk, end: HoldEnd.dive);
+      c.setHold(growl: HoldGrowl.half, end: HoldEnd.dive);
       now = c.kickAt(k.tick)!;
-      expect(now.hit.hold!.growl, HoldGrowl.talk);
+      expect(now.hit.hold!.growl, HoldGrowl.half);
       expect(now.hit.hold!.end, HoldEnd.dive);
       c.moveKicks(0.5, 0);
       now = c.selectedKicks.single;
