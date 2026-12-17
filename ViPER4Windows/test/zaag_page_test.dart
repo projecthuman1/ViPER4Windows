@@ -92,7 +92,7 @@ void main() {
   // 560 = a small window with the side menu open; 1700 = full HD.
   for (final width in [560.0, 1700.0]) {
     testWidgets('Zaagify page fits at $width px', (t) async {
-      t.view.physicalSize = Size(width, 2600); // the whole page, no scroll
+      t.view.physicalSize = Size(width, 5200); // the whole page, no scroll
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       await t.pumpWidget(
@@ -117,7 +117,7 @@ void main() {
         expect(b.onPressed, isNull);
       }
       // Open the fine-tune options: still no overflow.
-      await t.tap(find.text('Fine-tune'));
+      await t.tap(find.text('Advanced fine tuning'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text('Kick tempo'), findsOneWidget);
@@ -135,14 +135,14 @@ void main() {
     final before = z.options;
     addTearDown(() => z.options = before);
     z.options = ZaagOptions(randomize: Randomize.some);
-    t.view.physicalSize = const Size(560, 3600);
+    t.view.physicalSize = const Size(560, 5200);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(
       FluentApp(theme: FluentThemeData.dark(), home: const ZaagPage()),
     );
     await t.pump();
-    await t.tap(find.text('Fine-tune'));
+    await t.tap(find.text('Advanced fine tuning'));
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
     expect(find.text('Arrangement'), findsOneWidget);
@@ -268,7 +268,7 @@ void main() {
       ],
     );
     z.result = r;
-    t.view.physicalSize = const Size(560, 4200);
+    t.view.physicalSize = const Size(560, 5200);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(
@@ -312,7 +312,7 @@ void main() {
       kickTunings: pool,
       kickCents: -37,
     );
-    t.view.physicalSize = const Size(560, 4200);
+    t.view.physicalSize = const Size(560, 5200);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(
@@ -539,7 +539,7 @@ void main() {
 
     for (final width in [560.0, 900.0, 1280.0, 1700.0]) {
       testWidgets('the page with an edit fits at $width px', (t) async {
-        t.view.physicalSize = Size(width, 4200);
+        t.view.physicalSize = Size(width, 5200);
         t.view.devicePixelRatio = 1;
         addTearDown(t.view.reset);
         await t.pumpWidget(
@@ -570,7 +570,7 @@ void main() {
     }
 
     testWidgets('pick a part, change it, undo, play', (t) async {
-      t.view.physicalSize = const Size(1500, 1400);
+      t.view.physicalSize = const Size(1500, 5200);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       final player = _FakePlayer();
@@ -653,7 +653,7 @@ void main() {
     });
 
     testWidgets('the sound of a drop: pick a style', (t) async {
-      t.view.physicalSize = const Size(1500, 1600);
+      t.view.physicalSize = const Size(1500, 5200);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       await t.pumpWidget(
@@ -727,7 +727,7 @@ void main() {
     testWidgets('loop a part; compare with the render before a remake', (
       t,
     ) async {
-      t.view.physicalSize = const Size(1500, 1600);
+      t.view.physicalSize = const Size(1500, 5200);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       final player = _FakePlayer();
@@ -823,7 +823,7 @@ void main() {
       t,
     ) async {
       z.result = _fakeResult(z.options, beatLock: 0.4);
-      t.view.physicalSize = const Size(1500, 1600);
+      t.view.physicalSize = const Size(1500, 5200);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       final player = _FakePlayer();
@@ -868,7 +868,7 @@ void main() {
     });
 
     testWidgets('remake: a note when saved as a new file, cancel', (t) async {
-      t.view.physicalSize = const Size(560, 2400);
+      t.view.physicalSize = const Size(560, 5200);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       z.remakeNote =
@@ -922,7 +922,7 @@ void main() {
     });
 
     testWidgets('a drop\'s panel fits at 560 px', (t) async {
-      t.view.physicalSize = const Size(560, 2400);
+      t.view.physicalSize = const Size(560, 5200);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       await t.pumpWidget(
@@ -954,7 +954,7 @@ void main() {
     testWidgets('remake lets go of the player first; a failure keeps it all', (
       t,
     ) async {
-      t.view.physicalSize = const Size(1500, 1400);
+      t.view.physicalSize = const Size(1500, 5200);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       final player = _FakePlayer();

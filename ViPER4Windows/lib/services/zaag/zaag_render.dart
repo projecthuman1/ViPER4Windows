@@ -14,6 +14,7 @@ import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_key.dart'
     show majorSteps, minorSteps;
+import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 // --- Sound FX (zaag_sfx) ---
 import 'package:viper4windows/services/zaag/zaag_sfx_mix.dart';
@@ -696,6 +697,44 @@ enum Pump {
   const Pump(this.label);
 }
 
+/// How much of the stage the kicks take: one choice for their level, how
+/// far the song steps back while a long kick holds, and how much of the
+/// kick's growl gives way to the voice.
+enum KickPower {
+  soft('Soft', 'The song leads, the kicks sit under it.'),
+  balanced('Balanced', 'Kicks and song share the stage.'),
+  front('Loud', 'The kicks lead and the song steps back while they growl.'),
+  max('Full power', 'The kicks take over. The song is behind them.');
+
+  final String label;
+  final String help;
+  const KickPower(this.label, this.help);
+
+  /// Kick level on top of [ZaagOptions.kickDb], dB.
+  double get db => const [-2.5, 0.0, 2.0, 3.0][index];
+
+  /// How far the song's low end and the rest of it duck for as long as a
+  /// long kick holds (at 55 % ducking and over).
+  double get holdLow => const [0.25, 0.4, 0.65, 0.8][index];
+  double get holdHigh => const [0.12, 0.25, 0.42, 0.58][index];
+
+  /// The most the kicks' mids (their growl) come down for the voice, dB,
+  /// and the share of the cut that goes with the vocal lift.
+  double get carveMax => const [10.0, 10.0, 4.0, 1.5][index];
+  double get carveShare => const [1.0, 1.0, 0.4, 0.0][index];
+
+  /// How much harder the master pushes the edit, dB.
+  double get drive => const [0.0, 0.0, 2.5, 3.5][index];
+
+  /// Where a long kick should stand over the song while it holds, to the
+  /// ear, dB (hardstyle releases: 7 to 11); its growl gets up to 3.5 dB
+  /// more over a song that leaves it under that.
+  double get holdOver => const [0.0, 4.0, 10.0, 13.0][index];
+
+  /// Lift of a long kick's growl while it holds, dB.
+  double get growlDb => const [0.0, 1.0, 2.5, 4.0][index];
+}
+
 class ZaagOptions {
   double targetBpm;
 
@@ -808,6 +847,14 @@ class ZaagOptions {
   /// from before get auto, see withLongKicks in zaag_service.dart).
   LongKicks longKicks;
 
+  /// The tune the kicks play (see [kickMelodyNotes]). Follows the song in
+  /// everything saved before there was a choice.
+  KickMelody melody;
+
+  /// How much of the stage the kicks take (balanced in everything saved
+  /// before there was a choice; see withKickPower in zaag_service.dart).
+  KickPower power;
+
   /// [kicks] with auto resolved: slow kicks under [slowKickBpm], else zaag.
   KickKind get kickKind => kicks != KickKind.auto
       ? kicks
@@ -851,6 +898,8 @@ class ZaagOptions {
     this.kickSub = false,
     this.pump = Pump.quick,
     this.longKicks = LongKicks.auto,
+    this.melody = KickMelody.song,
+    this.power = KickPower.balanced,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
        maxBpm = maxBpm ?? targetBpm * 1.06;
 
@@ -900,6 +949,8 @@ class ZaagOptions {
     'kickSub': kickSub,
     'pump': pump.name,
     'longKicks': longKicks.name,
+    'melody': melody.name,
+    'power': power.name,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -1010,6 +1061,14 @@ class ZaagOptions {
     longKicks: LongKicks.values.firstWhere(
       (v) => v.name == j['longKicks'],
       orElse: () => LongKicks.off,
+    ),
+    melody: KickMelody.values.firstWhere(
+      (v) => v.name == j['melody'],
+      orElse: () => KickMelody.song,
+    ),
+    power: KickPower.values.firstWhere(
+      (v) => v.name == j['power'],
+      orElse: () => KickPower.balanced,
     ),
   ).._readRange(j);
 
@@ -4651,7 +4710,29 @@ ZaagPlan planKicks(
     return safeNotes[b] ??= safeNote(a, b, split: splitBetween);
   }
 
+  // The kicks' own tune (see [kickMelodyNotes]): each bar's note, null
+  // while they follow the song.
+  final melody = o.melody;
+  late final List<int>? tune = melody == KickMelody.song || a.bars == 0
+      ? null
+      : kickMelodyNotes(
+          a,
+          melody,
+          parts: [
+            for (final s in sections)
+              (
+                ((beatIndex(s.start) - a.downbeat) / 4).round(),
+                ((beatIndex(s.end) - a.downbeat) / 4).ceil(),
+              ),
+          ],
+          seed: takeSeed(a, take),
+        );
+
   int chordStep(int bar) {
+    if (tune case final t?) {
+      final pc = t[bar.clamp(0, t.length - 1)];
+      return ((pc - a.key.root + 6) % 12 + 12) % 12 - 6;
+    }
     if (!o.followChords || a.barRoots.isEmpty) return 0;
     final b = bar.clamp(0, a.barRoots.length - 1);
     final r = a.barRootConf.isEmpty ? a.barRoots[b] : noteOf(b).pc;
@@ -4741,7 +4822,11 @@ ZaagPlan planKicks(
     if (d != 1 && d != 6 && d != 11 && db != 2 && db != 10) return target;
     if (!last) return c;
     if (pos >= drop - 0.5 - 1e-9) return target;
-    final backed = !o.followChords || a.barRoots.isEmpty || noteOf(bar).backed;
+    final backed =
+        tune != null ||
+        !o.followChords ||
+        a.barRoots.isEmpty ||
+        noteOf(bar).backed;
     return backed ? c : target;
   }
 
@@ -4756,7 +4841,12 @@ ZaagPlan planKicks(
   // safe-note ladder moved it, see [safeNote]: a 6th over that note may
   // rub against the chord that really plays).
   bool unsure(int bar) {
-    if (unsureBar(a, bar)) return true;
+    if (unsureBar(a, bar) || melody == KickMelody.low) return true;
+    if (tune case final t?) {
+      return a.barRoots.isNotEmpty &&
+          t[bar.clamp(0, t.length - 1)] !=
+              a.barRoots[bar.clamp(0, a.barRoots.length - 1)];
+    }
     if (!o.followChords || a.barRoots.isEmpty || a.barRootConf.isEmpty) {
       return false;
     }
@@ -6718,8 +6808,11 @@ ZaagPlan planKicks(
       // (Drawn in half-time bars too, so later riffs keep their notes.)
       final drawn = rolling ? null : riffFor(bar);
       // (The Latin chops program is the part's variation: no riffs.)
-      final riff = halfBar || latin ? null : drawn;
-      final rollPair = rolling ? pairFor(bar) : pairs[0];
+      // (Neither with a tune of their own: the line is the tune.)
+      final riff = halfBar || latin || tune != null ? null : drawn;
+      // (Low motion still draws, so the fills after it stay the same.)
+      final ownPair = rolling ? pairFor(bar) : pairs[0];
+      final rollPair = rolling && melody == KickMelody.low ? pairs[1] : ownPair;
       final barGain = inBreakdown(bar) ? 0.9 : 1.0;
       // Sustain a common tone over two bars when both support it. Work
       // relative to the original chord so the editor's pitch stays additive.
@@ -6730,7 +6823,7 @@ ZaagPlan planKicks(
           (bass == null || !_bassRubs(a.key.root + chord + rise, bass));
       int interval(int pc) => tailOf(pc - a.key.root) - tailOf(chord);
       var anchor = 0, answer = 0;
-      if (phrase && o.followChords) {
+      if (phrase && o.followChords && tune == null) {
         final top = a.barTopPcs[songBar].take(2);
         final peer = songBar + (bar.isEven ? 1 : -1);
         final shared =
@@ -6839,7 +6932,9 @@ ZaagPlan planKicks(
         final accent = onBeat && slot == 0;
         final pickup = touch == _Touch.pickup;
         final light = o.variation == Variation.subtle;
-        if (phrase && o.followChords && !rolling) {
+        if (phrase && tune != null && !rolling) {
+          rise = 0;
+        } else if (phrase && o.followChords && !rolling) {
           final reply =
               pickup ||
               (touch == null &&
@@ -7519,7 +7614,9 @@ ZaagPlan planKicks(
     holdSpans: partSpans((x) => x.pump == Pump.hold),
     barNotes: [
       for (var b = 0; b < a.bars; b++)
-        a.barRoots.isEmpty
+        tune != null
+            ? tune[b]
+            : a.barRoots.isEmpty
             ? a.key.root
             : a.barRootConf.isEmpty
             ? a.barRoots[b.clamp(0, a.barRoots.length - 1)]
@@ -8105,6 +8202,10 @@ class RenderStats {
   /// Mean limiter gain reduction on the percussion's backbeat in the kick
   /// parts (the first 50 ms of each clap or snare), dB (0 without).
   final double limOnPercDb;
+
+  /// The long kicks over the song while they hold (from 0.2 s in),
+  /// K-weighted, dB (0 without long kicks).
+  final double holdVsMusicK;
   const RenderStats(
     this.musicGainDb,
     this.masterGainDb,
@@ -8143,6 +8244,7 @@ class RenderStats {
     this.percVsKickLu = 0,
     this.percVsMixLu = 0,
     this.limOnPercDb = 0,
+    this.holdVsMusicK = 0,
   });
 }
 
@@ -9199,6 +9301,39 @@ RenderStats renderZaag(
     return holdAt < hs.length && t >= hs[holdAt].start ? 1.0 : highDuck;
   }
 
+  // While a long kick holds, the song stays back for all of it: the ducks
+  // above are over after a beat, and the song then buried the growl.
+  final holdSpans = [
+    for (final h in hits)
+      if (h.hold != null && h.maxLen > 0.25) (h.t, h.t + h.maxLen),
+  ];
+  final holdDepth = math.min(1.0, o.sidechain / 0.55);
+  final holdLow = o.power.holdLow * holdDepth;
+  final holdHigh = o.power.holdHigh * holdDepth;
+  var holdSpan = 0;
+  // 0..1 at [t] (asked in time order): in with the hit, out over 60 ms
+  // after the hold.
+  double holding(double t) {
+    const out = 0.06;
+    while (holdSpan < holdSpans.length && t >= holdSpans[holdSpan].$2 + out) {
+      holdSpan++;
+    }
+    var g = 0.0;
+    for (var k = holdSpan; k < math.min(holdSpans.length, holdSpan + 2); k++) {
+      final (a, b) = holdSpans[k];
+      if (t < a - pre) break;
+      g = math.max(
+        g,
+        t < a
+            ? (t - a + pre) / pre
+            : t < b
+            ? 1.0
+            : 1 - (t - b) / out,
+      );
+    }
+    return g.clamp(0.0, 1.0);
+  }
+
   final split = _Biquad.lowpass(250, 0.707, sr);
   final vHp = _Biquad.highpass(300, 0.707, sr);
   final vLp = _Biquad.lowpass(5000, 0.707, sr);
@@ -9206,6 +9341,9 @@ RenderStats renderZaag(
   // lifting the vocals doesn't lift the kicks with them.
   var refSum = 0.0;
   var refN = 0;
+  // The same without the long kicks' duck: they are set against the song
+  // as it plays next to them, or its stepping back would turn them down.
+  var openSum = 0.0;
   final out = [0.0, 0.0];
   // How much each frame belongs to the parts without kicks (1 - weight),
   // left out where the plan makes the music quiet on purpose (the intro
@@ -9258,8 +9396,11 @@ RenderStats renderZaag(
         mute(t) *
         lv *
         gate(t, false);
-    final gLow = base * dk;
-    final gHigh = base * (1 - (1 - dk) * musicHighDuck(t));
+    final hd = holdSpans.isEmpty ? 0.0 : holding(t);
+    final openHigh = 1 - (1 - dk) * musicHighDuck(t);
+    final heldHigh = math.min(openHigh, 1 - holdHigh * hd);
+    final gLow = base * math.min(dk, 1 - holdLow * hd);
+    final gHigh = base * heldHigh;
     if (percEnv != null) {
       final e = stop(t) * cutAt(t) * mute(t) * gate(t, false) * lv;
       percEnv[i] = e * (1 - (1 - dk) * highDuck);
@@ -9327,7 +9468,10 @@ RenderStats renderZaag(
       out[c] = v;
     }
     if (w >= 1 && (unusual.isEmpty || !isUnusual(t, t))) {
-      refSum += out[0] * out[0] + out[1] * out[1];
+      final p = out[0] * out[0] + out[1] * out[1];
+      refSum += p;
+      final up = openHigh / math.max(0.05, heldHigh);
+      openSum += p * up * up;
       refN += 2;
     }
     final band = vLp.run(0, vHp.run(0, (out[0] + out[1]) * 0.5));
@@ -9556,11 +9700,11 @@ RenderStats renderZaag(
   }
   // Make room for the voice: dip the kick's 2.5 kHz range (distorted kicks
   // are loud there) by up to 5 dB as the vocals go up.
-  if (o.vocalDb > 0) {
+  if (o.vocalDb > 0 && o.power.carveShare > 0) {
     final carve = _Biquad.peaking(
       2500,
       0.9,
-      -math.min(5.0, o.vocalDb * 0.8),
+      -math.min(5.0, o.vocalDb * 0.8) * o.power.carveShare,
       sr,
     );
     for (var i = 0; i < frames; i++) {
@@ -9580,13 +9724,20 @@ RenderStats renderZaag(
       }
     }
   }
-  final songDb = refN == 0
-      ? _rmsDb(music, measured, sr)
-      : 10 * math.log(refSum / refN + 1e-12) / math.ln10;
+  // What the long kicks' duck took off the song, dB.
+  final holdLoss = refSum > 0 && openSum > refSum
+      ? 10 * math.log(openSum / refSum) / math.ln10
+      : 0.0;
+  final songDb =
+      holdLoss +
+      (refN == 0
+          ? _rmsDb(music, measured, sr)
+          : 10 * math.log(refSum / refN + 1e-12) / math.ln10);
+  final kickLevel = o.kickDb + o.power.db;
   final kickDb = _rmsDb(kickTrack, measured, sr);
   final kickGain0 = kickDb < -90
       ? 0.0
-      : math.pow(10, (songDb + _kickRef + o.kickDb - kickDb) / 20).toDouble();
+      : math.pow(10, (songDb + _kickRef + kickLevel - kickDb) / 20).toDouble();
 
   List<(int, int)> onHits(double len) => [
     for (final t in probes) ((t * sr).round(), ((t + len) * sr).round()),
@@ -9602,7 +9753,7 @@ RenderStats renderZaag(
   double db(double g) => 20 * math.log(g + 1e-12) / math.ln10;
 
   // The user's "Kick level" against the style's moves the kick targets.
-  final kickOffset = o.kickDb - (ref?.kickDb ?? o.kickDb);
+  final kickOffset = kickLevel - (ref?.kickDb ?? kickLevel);
 
   // Mid cut: kicks loud in the voice range (distorted, clicky ones) cover
   // the singer on every hit. When the kicks' 300 Hz-5 kHz beats the music's
@@ -9623,9 +9774,9 @@ RenderStats renderZaag(
       ? _spansDb(music, voiceOn, voiceBand, mid: true, pre: settle)
       : 0.0;
   final musicK = enough
-      ? _spansDb(music, measuredSpans, kWeight, mid: false)
+      ? holdLoss + _spansDb(music, measuredSpans, kWeight, mid: false)
       : 0.0;
-  final musicBand = _bandDb(music, measured, sr);
+  final musicBand = holdLoss + _bandDb(music, measured, sr);
   double kickVoice() =>
       _spansDb(
         kickTrack,
@@ -9658,7 +9809,10 @@ RenderStats renderZaag(
       var c = (ref.hitK + kickOffset - hitKNow).clamp(-3.0, 3.0);
       if (c > 0) {
         final voiceOver = musicBand - (kickBand + db(kickGain0));
-        c = math.min(c, math.max(0.0, voiceOver - 1.0));
+        c = math.min(
+          c,
+          math.max(0.0, voiceOver - 1.0 + 2 * math.max(0, o.power.db)),
+        );
       }
       return c;
     }
@@ -9666,8 +9820,8 @@ RenderStats renderZaag(
     kickCorr = corrNow();
     for (var round = 0; round < 3; round++) {
       final excess = voiceNow + kickCorr - ref.voiceDb - kickOffset;
-      if (excess <= 0.3 || carveDb >= 10) break;
-      final depth = math.min(1.3 * excess, 10 - carveDb);
+      if (excess <= 0.3 || carveDb >= o.power.carveMax) break;
+      final depth = math.min(1.3 * excess, o.power.carveMax - carveDb);
       final cut = _Biquad.peaking(1200, 0.5, -depth, sr);
       for (var i = 0; i < frames; i++) {
         for (var c = 0; c < 2; c++) {
@@ -9682,6 +9836,45 @@ RenderStats renderZaag(
     }
   }
   final kickGain = kickGain0 * math.pow(10, kickCorr / 20).toDouble();
+  // How far the long kicks stand over the song while they hold, to the ear.
+  final holdBodies = [
+    for (final (a, b) in holdSpans)
+      if (b - a > 0.5) (((a + 0.2) * sr).round(), (b * sr).round()),
+  ];
+  double holdOver() => holdBodies.isEmpty
+      ? 0
+      : _spansDb(
+              kickTrack,
+              holdBodies,
+              kWeight,
+              mid: false,
+              pre: settle,
+              gain: kickGain,
+            ) -
+            _spansDb(music, holdBodies, kWeight, mid: false, pre: settle);
+  // The growl of the long kicks comes up while they hold (a wide lift
+  // around 900 Hz; their sub and every attack stay as they are). After the
+  // level match, which would take it straight back.
+  void growl(double liftDb) {
+    final lift = _Biquad.peaking(900, 0.35, liftDb, sr);
+    holdSpan = 0;
+    for (var i = 0; i < frames; i++) {
+      final g = holding(i / sr - 0.04);
+      for (var c = 0; c < 2; c++) {
+        final x = kickTrack[2 * i + c].toDouble();
+        final y = lift.run(c, x);
+        if (g > 0) kickTrack[2 * i + c] = x + (y - x) * g;
+      }
+    }
+  }
+
+  if (holdSpans.isNotEmpty && o.power.growlDb > 0) growl(o.power.growlDb);
+  var holdVsMusic = holdOver();
+  final growlShort = math.min(3.5, o.power.holdOver - holdVsMusic);
+  if (holdBodies.isNotEmpty && o.power.growlDb > 0 && growlShort > 0.3) {
+    growl(growlShort);
+    holdVsMusic = holdOver();
+  }
   // Voice range of the song against the kicks' (dB), for the stats.
   final vocalVsKick = musicBand - (kickBand + db(kickGain));
   final bassOn = onHits(0.06);
@@ -10108,7 +10301,10 @@ RenderStats renderZaag(
   // 4. Master: bring the loud parts to about -9 dBFS RMS, then a lookahead
   //    limiter.
   final mixDb = _rmsDb(music, sections, sr);
-  final master0 = math.pow(10, (-9 - mixDb) / 20).toDouble().clamp(0.1, 4.0);
+  final master0 = math
+      .pow(10, (-9 + o.power.drive - mixDb) / 20)
+      .toDouble()
+      .clamp(0.1, 4.0);
   var master = master0;
   // -1.5 dBFS ceiling: MP3 encoding overshoots peaks by up to about a dB on
   // dense, limited material.
@@ -10135,7 +10331,8 @@ RenderStats renderZaag(
   var trialMaster = 0.0;
   var loudCutDb = 0.0;
   if (ref != null && enough) {
-    final allowed = math.max(1.0, ref.limitDb);
+    final allowed = math.max(1.0, ref.limitDb) + o.power.drive;
+    final loudest = kMasterMaxK + o.power.drive;
     final inKicks = Uint8List(frames);
     for (final s in sections) {
       inKicks.fillRange(
@@ -10154,7 +10351,7 @@ RenderStats renderZaag(
       final limitCut = red > allowed + 0.1 ? red - allowed : 0.0;
       final cut = math.max(
         limitCut,
-        loud > kMasterMaxK + 0.1 ? loud - kMasterMaxK : 0.0,
+        loud > loudest + 0.1 ? loud - loudest : 0.0,
       );
       if (cut == 0) break;
       loudCutDb += cut - limitCut;
@@ -10655,6 +10852,7 @@ RenderStats renderZaag(
     vocalVsKickDb: vocalVsKick,
     hits: enough ? probes.length : 0,
     kickHitVsMusicK: enough ? hitKNow + kickCorr : 0,
+    holdVsMusicK: holdVsMusic,
     onHitVoiceDb: enough ? voiceNow + kickCorr : 0,
     onHitBassDb: onHitBass,
     bassSteps: bassSteps,

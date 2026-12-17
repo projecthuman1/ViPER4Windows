@@ -687,7 +687,7 @@ void main() {
       }
       expect(find.byTooltip('This drop is too short for more'), findsWidgets);
       expect(
-        find.byTooltip('Stops are off (Pauses is Off in Fine-tune)'),
+        find.byTooltip('Stops are off (Pauses is Off in Advanced fine tuning)'),
         findsNothing,
       );
       await t.tap(find.text('None').last);
@@ -722,7 +722,7 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(
-        find.byTooltip('Stops are off (Pauses is Off in Fine-tune)'),
+        find.byTooltip('Stops are off (Pauses is Off in Advanced fine tuning)'),
         findsNWidgets(4),
       );
       expect(find.byTooltip('This drop is too short for more'), findsNothing);
@@ -737,7 +737,7 @@ void main() {
       expect(
         find.text(
           'Start and stops need a Structure other than Follow the song '
-          '(Fine-tune).',
+          '(Advanced fine tuning).',
         ),
         findsOneWidget,
       );

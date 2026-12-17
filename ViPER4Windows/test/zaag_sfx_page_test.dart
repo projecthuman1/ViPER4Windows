@@ -110,7 +110,7 @@ void main() {
   );
 
   Future<void> pumpCard(WidgetTester t, {double width = 900}) async {
-    t.view.physicalSize = Size(width, 4000);
+    t.view.physicalSize = Size(width, 5200);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(

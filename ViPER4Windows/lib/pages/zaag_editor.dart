@@ -19,6 +19,7 @@ import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_hit_preview.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_regen.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -1718,7 +1719,11 @@ class _ZaagEditorState extends State<ZaagEditor>
         const SizedBox(height: 4),
         Text(
           'Kick note: $note (song: ${noteNames[root]})'
-          '${z.options.followChords ? ' · follows the chords' : ''}',
+          '${z.options.melody != KickMelody.song
+              ? ' · ${z.options.melody.label.toLowerCase()}'
+              : z.options.followChords
+              ? ' · follows the chords'
+              : ''}',
           style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ],
@@ -2184,7 +2189,7 @@ class _ZaagEditorState extends State<ZaagEditor>
         _section('HOW THIS DROP STARTS'),
         const Text(
           'Start and stops need a Structure other than Follow the song '
-          '(Fine-tune).',
+          '(Advanced fine tuning).',
           style: small,
         ),
       ];
@@ -2211,7 +2216,7 @@ class _ZaagEditorState extends State<ZaagEditor>
         // Pauses off leaves no room at all, whatever the drop's length;
         // the Latin chops program chops the drop itself.
         offTip: o.pauses == Pauses.off
-            ? 'Stops are off (Pauses is Off in Fine-tune)'
+            ? 'Stops are off (Pauses is Off in Advanced fine tuning)'
             : c.dropChopsItself
             ? 'Latin chops chop this drop every 4th bar by themselves'
             : 'This drop is too short for more',

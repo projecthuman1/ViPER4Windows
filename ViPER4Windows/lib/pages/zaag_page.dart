@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -7,8 +8,10 @@ import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_simple.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
 /// Zaagify: turns any song into an uptempo edit with the user's own zaag
@@ -141,6 +144,10 @@ const _songExtensions = [
 ];
 
 class _ZaagPageState extends State<ZaagPage> {
+  /// Which tuning tab shows.
+  bool _advanced = false;
+  final _random = math.Random();
+
   final _z = ZaagService.instance;
   final _editorKey = GlobalKey();
 
@@ -335,7 +342,8 @@ class _ZaagPageState extends State<ZaagPage> {
         'Auto uses the built-in kicks too (off: only your own sounds)',
       ),
       Text(
-        'Each style plays its own kind of kick (Kick type in Fine-tune): '
+        'Each style plays its own kind of kick (Kick type in Advanced fine '
+        'tuning): '
         'zaag, slow (styles under 140 BPM), hardstyle, hardtekk or oldschool. '
         'Your own kicks count as one kind when the name or a library folder '
         'says "Slow", "Hardstyle", "Tekk" or "Oldschool"; others are zaag.',
@@ -579,7 +587,13 @@ class _ZaagPageState extends State<ZaagPage> {
       _myStyles(s),
       const SizedBox(height: 8),
       _styleStatus(s),
-      const SizedBox(height: 12),
+      const SizedBox(height: 14),
+      ..._melodyRows(o, busy),
+      const SizedBox(height: 14),
+      _tuningTabs(),
+      const SizedBox(height: 10),
+      if (_advanced) _advancedTuning(o, busy) else _simpleTuning(o, busy),
+      const SizedBox(height: 14),
       ..._percRows(o, busy),
       const SizedBox(height: 12),
       const Text(
@@ -632,346 +646,486 @@ class _ZaagPageState extends State<ZaagPage> {
         _summary(o),
         style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
       ),
-      const SizedBox(height: 10),
-      Expander(
-        header: const Text('Fine-tune'),
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _sliderRow(
-              'Kick tempo',
-              '${o.targetBpm.round()} BPM',
-              Slider(
-                min: 90,
-                max: 240,
-                divisions: 30,
-                value: o.targetBpm,
-                onChanged: busy
-                    ? null
-                    // A tempo set by hand replaces the style's range: the
-                    // kicks stay within 6 % of it.
-                    : (v) => _z.update((o) => o.setKickTempo(v)),
-              ),
-            ),
-            _comboRow<TempoFeel>(
-              'Song tempo',
-              o.feel,
-              TempoFeel.values,
-              (f) => f.label,
-              busy ? null : (v) => _z.update((o) => o.feel = v),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                o.feel.help,
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: AppColors.subtitleText,
-                ),
-              ),
-            ),
-            _comboRow<TempoRatio>(
-              'Kick ratio',
-              o.ratio,
-              TempoRatio.values,
-              (r) => r.label,
-              busy ? null : (v) => _z.update((o) => o.ratio = v),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                '3:2 plays three kicks on every two song beats: it can spare '
-                'the song a time-stretch and gives a triplet feel. Best on '
-                'songs with light drums or a swing.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _check(
-                o.pitchWithSpeed,
-                busy || o.feel == TempoFeel.keep
-                    ? null
-                    : (v) => _z.update((o) => o.pitchWithSpeed = v),
-                'Sped up: the pitch rises with the speed (nightcore style)',
-              ),
-            ),
-            _comboRow<KickAmount>(
-              'Kicks in',
-              o.amount,
-              KickAmount.values,
-              (a) => switch (a) {
-                KickAmount.drops => 'Drops only (the biggest parts)',
-                KickAmount.auto => 'Auto (drops and loud parts)',
-                KickAmount.whole => 'Whole song',
-              },
-              busy ? null : (v) => _z.update((o) => o.amount = v),
-            ),
-            _comboRow<Structure>(
-              'Structure',
-              o.structure,
-              Structure.values,
-              (s) => s.label,
-              busy ? null : (v) => _z.update((o) => o.structure = v),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'The start stays quiet and filtered and builds into the first '
-                'drop; long kick parts get kickless breaks (the song\'s own '
-                'quiet parts first).',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            ..._arrangementRows(o, busy),
-            _comboRow<KickKind>(
-              'Kick type',
-              o.kicks,
-              KickKind.values,
-              (k) => k.label,
-              busy ? null : (v) => _z.update((o) => o.kicks = v),
-            ),
-            _comboRow<KickPattern>(
-              'Kick pattern',
-              o.pattern,
-              KickPattern.values,
-              (p) => p.label,
-              busy ? null : (v) => _z.update((o) => o.pattern = v),
-            ),
-            _comboRow<Groove>(
-              'Groove',
-              o.groove,
-              Groove.values,
-              (g) => g.label,
-              busy ? null : (v) => _z.update((o) => o.groove = v),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'How strictly the kicks follow the beat. Every groove keeps '
-                'the 1 of each phrase, plays phrase ends and a drop\'s last '
-                'bar plain, so drops, stops and builds still line up. '
-                'Off-beat grooves work on Straight, Double kick and Rolling '
-                'patterns.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            _comboRow<LongKicks>(
-              'Long kicks',
-              o.longKicks,
-              LongKicks.values,
-              (l) => l == LongKicks.auto
-                  ? (o.randomize == Randomize.off ||
-                            o.structure == Structure.off
-                        ? 'Auto (none: Randomize is off)'
-                        : 'Auto (on some takes)')
-                  : l.label,
-              busy ? null : (v) => _z.update((o) => o.longKicks = v),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'Kicks that hold their note and growl for up to two bars, in '
-                'a section of a drop. Auto lets Randomize put them in some '
-                'takes; Always puts them in every drop. The Latin chops '
-                'program plays none by itself; in the editor any kick can '
-                'be made longer.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            _comboRow<KickTone>(
-              'Kick tone',
-              o.tone,
-              KickTone.values,
-              (t) => t.label,
-              busy ? null : (v) => _z.update((o) => o.tone = v),
-            ),
-            _comboRow<Ending>(
-              'Ending',
-              o.ending,
-              Ending.values,
-              (e) => e.label,
-              busy ? null : (v) => _z.update((o) => o.ending = v),
-            ),
-            _comboRow<KickVariety>(
-              'Kick variety',
-              o.variety,
-              KickVariety.values,
-              (v) => v.label,
-              busy ? null : (v) => _z.update((o) => o.variety = v),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                _z.kickChoice == 'auto'
-                    ? 'With Auto, up to 3 kicks that suit the song\'s key '
-                          'take turns.'
-                    : 'Choose Auto as the kick to switch between kicks.',
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: AppColors.subtitleText,
-                ),
-              ),
-            ),
-            _comboRow<Variation>(
-              'Variation',
-              o.variation,
-              Variation.values,
-              (v) => v.label,
-              busy ? null : (v) => _z.update((o) => o.variation = v),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'Riffs (the kick jumps to the fifth and octave), groove '
-                'switches every 8 bars, more fill types and a filter build '
-                'into every drop.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            _comboRow<Fills>(
-              'Fills',
-              o.fills,
-              Fills.values,
-              (f) => f.label,
-              busy ? null : (v) => _z.update((o) => o.fills = v),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'Cuts, pickups, double-time rolls and off-beat pushes at the '
-                'end of a phrase, so the kick line breathes. Latin chops: a '
-                'chop bar every 4th bar, beat-4 rolls and gated stutters '
-                'between.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            _comboRow<Pauses>(
-              'Pauses',
-              o.pauses,
-              Pauses.values,
-              (p) => p.label,
-              busy ? null : (v) => _z.update((o) => o.pauses = v),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'The kicks stop for a beat or two at phrase ends and at the '
-                'end of each drop while the song plays on. With a Structure '
-                'the song goes silent only in the gap before each drop '
-                '(longer before the last).',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _check(
-                o.followChords,
-                busy ? null : (v) => _z.update((o) => o.followChords = v),
-                'Kick follows the chords (re-pitched to each bar\'s bass note)',
-              ),
-            ),
-            _sliderRow(
-              'Vocals',
-              o.vocalDb == 0 ? 'off' : '+${o.vocalDb.round()} dB',
-              Slider(
-                min: 0,
-                max: 9,
-                divisions: 9,
-                value: o.vocalDb.clamp(0, 9),
-                onChanged: busy ? null : (v) => _z.update((o) => o.vocalDb = v),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'Brings the voice forward under the kicks: lifts the song\'s '
-                'vocal range, keeps it out of the ducking and makes room for '
-                'it in the kick.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            _sliderRow(
-              'Kick level',
-              o.kickDb == 0
-                  ? 'balanced'
-                  : '${o.kickDb > 0 ? '+' : ''}${o.kickDb.round()} dB',
-              Slider(
-                min: -9,
-                max: 6,
-                divisions: 15,
-                value: o.kickDb.clamp(-9, 6),
-                onChanged: busy ? null : (v) => _z.update((o) => o.kickDb = v),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'Kick against the song: below 0 the song stays on top, above 0 '
-                'the kick leads.',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            _sliderRow(
-              'Ducking',
-              '${(o.sidechain * 100).round()}%',
-              Slider(
-                min: 0,
-                max: 1,
-                value: o.sidechain,
-                onChanged: busy
-                    ? null
-                    : (v) => _z.update((o) => o.sidechain = v),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(left: 112, bottom: 8),
-              child: Text(
-                'How far the song dips under each kick (sidechain pumping).',
-                style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-              ),
-            ),
-            _comboRow<Pump>(
-              'Duck shape',
-              o.pump,
-              Pump.values,
-              (p) => p.label,
-              busy ? null : (v) => _z.update((o) => o.pump = v),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _check(
-                o.kickSub,
-                busy ? null : (v) => _z.update((o) => o.kickSub = v),
-                'Sine sub under the kick (full low end from the hit on, '
-                'for slow kicks)',
-              ),
-            ),
-            _check(
-              o.builds,
-              busy ? null : (v) => _z.update((o) => o.builds = v),
-              'Kick roll before each drop',
-            ),
-            const SizedBox(height: 8),
-            _check(
-              o.dropStops,
-              busy ? null : (v) => _z.update((o) => o.dropStops = v),
-              'Stop right before each drop',
-            ),
-            const SizedBox(height: 8),
-            _check(
-              o.switchUp,
-              busy ? null : (v) => _z.update((o) => o.switchUp = v),
-              'Switch up: each drop a different kick style (rolls, muffled, '
-              'heavy), shuffled each take',
-            ),
-          ],
-        ),
-      ),
     ]);
   }
 
-  /// Fine-tune's "Arrangement" group: how much each take changes and the
+  /// Which tune the kicks play, next to the styles: it is the first thing
+  /// heard after the style itself, and a style change keeps it.
+  List<Widget> _melodyRows(ZaagOptions o, bool busy) => [
+    const Text(
+      'What tune do the kicks play?',
+      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+    ),
+    const SizedBox(height: 6),
+    _choices(
+      [for (final m in KickMelody.values) (m.label, m.help)],
+      o.melody.index,
+      busy ? null : (i) => _z.update((o) => o.melody = KickMelody.values[i]),
+    ),
+  ];
+
+  /// Answers side by side, the picked one filled, its meaning under them.
+  Widget _choices(
+    List<(String, String)> items,
+    int selected,
+    void Function(int)? onPick, {
+    bool Function(int)? works,
+  }) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (var i = 0; i < items.length; i++)
+            Tooltip(
+              message: items[i].$2,
+              child: ToggleButton(
+                checked: i == selected,
+                onChanged: onPick == null || !(works?.call(i) ?? true)
+                    ? null
+                    : (_) => onPick(i),
+                child: Text(items[i].$1),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Text(
+        items[selected].$2,
+        style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+      ),
+    ],
+  );
+
+  /// Simple or advanced: two tabs over the same settings.
+  Widget _tuningTabs() {
+    Widget tab(String text, bool advanced) {
+      final on = _advanced == advanced;
+      return Semantics(
+        selected: on,
+        button: true,
+        child: HoverButton(
+          onPressed: () => setState(() => _advanced = advanced),
+          builder: (context, states) => Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: on ? AppColors.accent : AppColors.cardBorder,
+                  width: 2,
+                ),
+              ),
+            ),
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                color: on || states.isHovered
+                    ? AppColors.enabledText
+                    : AppColors.subtitleText,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Wrap(
+      children: [
+        tab('Simple tuning', false),
+        tab('Advanced fine tuning', true),
+      ],
+    );
+  }
+
+  /// The plain questions (see [simpleQuestions]).
+  Widget _simpleTuning(ZaagOptions o, bool busy) {
+    final base = _z.styleBase;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () => _z.update((o) => surpriseMe(o, base, _random)),
+              child: const Text('Surprise me'),
+            ),
+            const Text(
+              'Picks a tune and everything below at random. You can\'t break anything.',
+              style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        for (final q in simpleQuestions) ...[
+          Text(
+            q.title,
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 6),
+          _choices(
+            [for (final c in q.choices) (c.label, c.help)],
+            q.selected(o, base),
+            busy ? null : (i) => _z.update((o) => q.choices[i].apply(o, base)),
+            works: (i) => q.choices[i].works?.call(base) ?? true,
+          ),
+          const SizedBox(height: 12),
+        ],
+      ],
+    );
+  }
+
+  /// Every option there is.
+  Widget _advancedTuning(ZaagOptions o, bool busy) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      _sliderRow(
+        'Kick tempo',
+        '${o.targetBpm.round()} BPM',
+        Slider(
+          min: 90,
+          max: 240,
+          divisions: 30,
+          value: o.targetBpm,
+          onChanged: busy
+              ? null
+              // A tempo set by hand replaces the style's range: the
+              // kicks stay within 6 % of it.
+              : (v) => _z.update((o) => o.setKickTempo(v)),
+        ),
+      ),
+      _comboRow<TempoFeel>(
+        'Song tempo',
+        o.feel,
+        TempoFeel.values,
+        (f) => f.label,
+        busy ? null : (v) => _z.update((o) => o.feel = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          o.feel.help,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<TempoRatio>(
+        'Kick ratio',
+        o.ratio,
+        TempoRatio.values,
+        (r) => r.label,
+        busy ? null : (v) => _z.update((o) => o.ratio = v),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          '3:2 plays three kicks on every two song beats: it can spare '
+          'the song a time-stretch and gives a triplet feel. Best on '
+          'songs with light drums or a swing.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: _check(
+          o.pitchWithSpeed,
+          busy || o.feel == TempoFeel.keep
+              ? null
+              : (v) => _z.update((o) => o.pitchWithSpeed = v),
+          'Sped up: the pitch rises with the speed (nightcore style)',
+        ),
+      ),
+      _comboRow<KickAmount>(
+        'Kicks in',
+        o.amount,
+        KickAmount.values,
+        (a) => switch (a) {
+          KickAmount.drops => 'Drops only (the biggest parts)',
+          KickAmount.auto => 'Auto (drops and loud parts)',
+          KickAmount.whole => 'Whole song',
+        },
+        busy ? null : (v) => _z.update((o) => o.amount = v),
+      ),
+      _comboRow<Structure>(
+        'Structure',
+        o.structure,
+        Structure.values,
+        (s) => s.label,
+        busy ? null : (v) => _z.update((o) => o.structure = v),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'The start stays quiet and filtered and builds into the first '
+          'drop; long kick parts get kickless breaks (the song\'s own '
+          'quiet parts first).',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      ..._arrangementRows(o, busy),
+      _comboRow<KickKind>(
+        'Kick type',
+        o.kicks,
+        KickKind.values,
+        (k) => k.label,
+        busy ? null : (v) => _z.update((o) => o.kicks = v),
+      ),
+      _comboRow<KickPattern>(
+        'Kick pattern',
+        o.pattern,
+        KickPattern.values,
+        (p) => p.label,
+        busy ? null : (v) => _z.update((o) => o.pattern = v),
+      ),
+      _comboRow<Groove>(
+        'Groove',
+        o.groove,
+        Groove.values,
+        (g) => g.label,
+        busy ? null : (v) => _z.update((o) => o.groove = v),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'How strictly the kicks follow the beat. Every groove keeps '
+          'the 1 of each phrase, plays phrase ends and a drop\'s last '
+          'bar plain, so drops, stops and builds still line up. '
+          'Off-beat grooves work on Straight, Double kick and Rolling '
+          'patterns.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<LongKicks>(
+        'Long kicks',
+        o.longKicks,
+        LongKicks.values,
+        (l) => l == LongKicks.auto
+            ? (o.randomize == Randomize.off || o.structure == Structure.off
+                  ? 'Auto (none: Randomize is off)'
+                  : 'Auto (on some takes)')
+            : l.label,
+        busy ? null : (v) => _z.update((o) => o.longKicks = v),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'Kicks that hold their note and growl for up to two bars, in '
+          'a section of a drop. Auto lets Randomize put them in some '
+          'takes; Always puts them in every drop. The Latin chops '
+          'program plays none by itself; in the editor any kick can '
+          'be made longer.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<KickTone>(
+        'Kick tone',
+        o.tone,
+        KickTone.values,
+        (t) => t.label,
+        busy ? null : (v) => _z.update((o) => o.tone = v),
+      ),
+      _comboRow<Ending>(
+        'Ending',
+        o.ending,
+        Ending.values,
+        (e) => e.label,
+        busy ? null : (v) => _z.update((o) => o.ending = v),
+      ),
+      _comboRow<KickVariety>(
+        'Kick variety',
+        o.variety,
+        KickVariety.values,
+        (v) => v.label,
+        busy ? null : (v) => _z.update((o) => o.variety = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          _z.kickChoice == 'auto'
+              ? 'With Auto, up to 3 kicks that suit the song\'s key '
+                    'take turns.'
+              : 'Choose Auto as the kick to switch between kicks.',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<Variation>(
+        'Variation',
+        o.variation,
+        Variation.values,
+        (v) => v.label,
+        busy ? null : (v) => _z.update((o) => o.variation = v),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'Riffs (the kick jumps to the fifth and octave), groove '
+          'switches every 8 bars, more fill types and a filter build '
+          'into every drop.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<Fills>(
+        'Fills',
+        o.fills,
+        Fills.values,
+        (f) => f.label,
+        busy ? null : (v) => _z.update((o) => o.fills = v),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'Cuts, pickups, double-time rolls and off-beat pushes at the '
+          'end of a phrase, so the kick line breathes. Latin chops: a '
+          'chop bar every 4th bar, beat-4 rolls and gated stutters '
+          'between.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<Pauses>(
+        'Pauses',
+        o.pauses,
+        Pauses.values,
+        (p) => p.label,
+        busy ? null : (v) => _z.update((o) => o.pauses = v),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'The kicks stop for a beat or two at phrase ends and at the '
+          'end of each drop while the song plays on. With a Structure '
+          'the song goes silent only in the gap before each drop '
+          '(longer before the last).',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: _check(
+          o.followChords,
+          busy || o.melody != KickMelody.song
+              ? null
+              : (v) => _z.update((o) => o.followChords = v),
+          'Kick follows the chords (re-pitched to each bar\'s bass note)',
+        ),
+      ),
+      _sliderRow(
+        'Vocals',
+        o.vocalDb == 0 ? 'off' : '+${o.vocalDb.round()} dB',
+        Slider(
+          min: 0,
+          max: 9,
+          divisions: 9,
+          value: o.vocalDb.clamp(0, 9),
+          onChanged: busy ? null : (v) => _z.update((o) => o.vocalDb = v),
+        ),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'Brings the voice forward under the kicks: lifts the song\'s '
+          'vocal range, keeps it out of the ducking and makes room for '
+          'it in the kick.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<KickPower>(
+        'Kick power',
+        o.power,
+        KickPower.values,
+        (p) => p.label,
+        busy ? null : (v) => _z.update((o) => o.power = v),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'How much of the stage the kicks take: their level, how far '
+          'the song steps back while a long kick growls, and how much '
+          'of the growl gives way to the voice.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _sliderRow(
+        'Kick level',
+        o.kickDb == 0
+            ? 'balanced'
+            : '${o.kickDb > 0 ? '+' : ''}${o.kickDb.round()} dB',
+        Slider(
+          min: -9,
+          max: 6,
+          divisions: 15,
+          value: o.kickDb.clamp(-9, 6),
+          onChanged: busy ? null : (v) => _z.update((o) => o.kickDb = v),
+        ),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'Kick against the song: below 0 the song stays on top, above 0 '
+          'the kick leads.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _sliderRow(
+        'Ducking',
+        '${(o.sidechain * 100).round()}%',
+        Slider(
+          min: 0,
+          max: 1,
+          value: o.sidechain,
+          onChanged: busy ? null : (v) => _z.update((o) => o.sidechain = v),
+        ),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          'How far the song dips under each kick (sidechain pumping).',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<Pump>(
+        'Duck shape',
+        o.pump,
+        Pump.values,
+        (p) => p.label,
+        busy ? null : (v) => _z.update((o) => o.pump = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: _check(
+          o.kickSub,
+          busy ? null : (v) => _z.update((o) => o.kickSub = v),
+          'Sine sub under the kick (full low end from the hit on, '
+          'for slow kicks)',
+        ),
+      ),
+      _check(
+        o.builds,
+        busy ? null : (v) => _z.update((o) => o.builds = v),
+        'Kick roll before each drop',
+      ),
+      const SizedBox(height: 8),
+      _check(
+        o.dropStops,
+        busy ? null : (v) => _z.update((o) => o.dropStops = v),
+        'Stop right before each drop',
+      ),
+      const SizedBox(height: 8),
+      _check(
+        o.switchUp,
+        busy ? null : (v) => _z.update((o) => o.switchUp = v),
+        'Switch up: each drop a different kick style (rolls, muffled, '
+        'heavy), shuffled each take',
+      ),
+    ],
+  );
+
+  /// Advanced fine tuning's "Arrangement" group: how much each take changes and the
   /// structure choices a style leaves to the take.
   List<Widget> _arrangementRows(ZaagOptions o, bool busy) {
     // Follow the song plans no structure for the take (no script), so
@@ -1132,7 +1286,17 @@ class _ZaagPageState extends State<ZaagPage> {
         o.ratio == TempoRatio.related
             ? 'kicks at 3:2 when it fits'
             : 'kicks at 3:2',
-      if (o.followChords) 'kick follows the chords',
+      ?switch (o.melody) {
+        KickMelody.song => o.followChords ? 'kick follows the chords' : null,
+        KickMelody.own => 'kicks play their own melody',
+        KickMelody.low => 'kicks stay on one note and move now and then',
+      },
+      ?switch (o.power) {
+        KickPower.soft => 'soft kicks',
+        KickPower.balanced => null,
+        KickPower.front => 'loud kicks',
+        KickPower.max => 'kicks at full power',
+      },
       if (o.variety != KickVariety.one) 'kick switching',
       if (o.fills != Fills.off)
         o.fills == Fills.phrase ? 'latin chops every 4th bar' : 'fills',

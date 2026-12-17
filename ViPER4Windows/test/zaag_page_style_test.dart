@@ -30,7 +30,7 @@ void main() {
   });
 
   Future<void> pumpPage(WidgetTester t, double width) async {
-    t.view.physicalSize = Size(width, 3400);
+    t.view.physicalSize = Size(width, 5200);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(
@@ -59,7 +59,7 @@ void main() {
     testWidgets('groove and kick ratio in Fine-tune at $width px', (t) async {
       final z = ZaagService.instance;
       await pumpPage(t, width);
-      await t.tap(find.text('Fine-tune'));
+      await t.tap(find.text('Advanced fine tuning'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text('Groove'), findsOneWidget);
@@ -106,7 +106,7 @@ void main() {
         ),
       );
       // Fine-tune open: no copy there, still no overflow.
-      await t.tap(find.text('Fine-tune'));
+      await t.tap(find.text('Advanced fine tuning'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text('Percussion'), findsOneWidget);

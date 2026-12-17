@@ -1,0 +1,333 @@
+// The kicks' own melody (KickMelody), the kick power and Simple tuning.
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/pages/zaag_page.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_melody.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_simple.dart';
+
+import 'zaag_plan_checks.dart';
+
+/// 160 BPM, B minor, a new chord every bar: Bm G D A.
+Analysis _song({bool chords = true}) {
+  const beat = 60 / 160;
+  final bars = [
+    ...List.filled(8, -30.0),
+    ...List.filled(32, -12.0),
+    ...List.filled(8, -26.0),
+    ...List.filled(32, -12.0),
+  ];
+  const roots = [11, 7, 2, 9];
+  const triads = [
+    [11, 2, 6],
+    [7, 11, 2],
+    [2, 6, 9],
+    [9, 1, 4],
+  ];
+  final beats = [for (var i = 0; i < bars.length * 4 + 1; i++) i * beat];
+  return Analysis(
+    bpm: 160,
+    beats: beats,
+    downbeat: 0,
+    key: const SongKey(11, true, 0.9),
+    barDb: bars,
+    duration: beats.last,
+    barRoots: chords
+        ? [for (var b = 0; b < bars.length; b++) roots[b % 4]]
+        : const [],
+    barRootConf: chords ? List.filled(bars.length, 0.9) : const [],
+    barTopPcs: chords
+        ? [for (var b = 0; b < bars.length; b++) triads[b % 4]]
+        : const [],
+    bassClarity: 0.8,
+    barBassClarity: List.filled(bars.length, 0.8),
+  );
+}
+
+ZaagOptions _opts(String style, KickMelody m) {
+  final o = ZaagOptions();
+  presetNamed(style)!.apply(o);
+  return o..melody = m;
+}
+
+ZaagPlan _plan(Analysis a, ZaagOptions o, int take) =>
+    planKicks(a, tempoPlanFor(a.bpm, o).kickRatio, o, take: take);
+
+/// Bars of the kick parts whose note differs from the bar before.
+int _moves(Analysis a, ZaagPlan p) {
+  var n = 0;
+  for (var b = 1; b < a.bars; b++) {
+    final t = a.beats[b * 4];
+    if (!p.kickSections.any((s) => t > s.start + 0.1 && t < s.end - 0.1)) {
+      continue;
+    }
+    if (p.barNotes[b] != p.barNotes[b - 1]) n++;
+  }
+  return n;
+}
+
+void main() {
+  setUpAll(() {
+    final d = zaagTempDir('zaag_melody_');
+    ZaagService.instance
+      ..settingsPath = '${d.path}/zaag.json'
+      ..libraryDir = '${d.path}/library'
+      ..builtInDir = '${d.path}/builtin';
+  });
+
+  group('kick melody', () {
+    test('own moves less than the song, low motion least', () {
+      final a = _song();
+      for (final take in [0, 1, 2, 7]) {
+        final n = {
+          for (final m in KickMelody.values)
+            m: _moves(a, _plan(a, _opts('Long zaag', m), take)),
+        };
+        final song = n[KickMelody.song]!;
+        expect(n[KickMelody.own]!, lessThan(0.7 * song), reason: '$take $n');
+        expect(n[KickMelody.own]!, greaterThan(0), reason: '$take $n');
+        expect(n[KickMelody.low]!, lessThan(0.45 * song), reason: '$take $n');
+        // Never stuck: something happens in every drop.
+        expect(n[KickMelody.low]!, greaterThanOrEqualTo(2), reason: '$n');
+      }
+    });
+
+    test('own is a line of its own that fits the chords and repeats', () {
+      final a = _song();
+      for (var seed = 1; seed < 30; seed++) {
+        final line = kickMelodyNotes(
+          a,
+          KickMelody.own,
+          parts: const [(8, 40)],
+          seed: seed,
+        ).sublist(8, 40);
+        expect(line.toSet().length, greaterThanOrEqualTo(3), reason: '$line');
+        final doubled = [
+          for (var b = 0; b < 32; b++)
+            if (line[b] == a.barRoots[b + 8]) b,
+        ].length;
+        expect(doubled, lessThan(22), reason: '$line');
+        for (var b = 0; b < 32; b++) {
+          expect(
+            kickFit(a, b + 8, line[b]),
+            greaterThanOrEqualTo(kMelodyFitMin),
+            reason: 'seed $seed bar $b $line',
+          );
+          expect(const [11, 1, 2, 4, 6, 7, 9], contains(line[b]));
+        }
+        // The tune comes back after its answer.
+        expect(line.sublist(0, 16), line.sublist(16, 32));
+      }
+    });
+
+    test('low motion sits on its home note', () {
+      final a = _song();
+      for (var seed = 1; seed < 30; seed++) {
+        final line = kickMelodyNotes(
+          a,
+          KickMelody.low,
+          parts: const [(8, 40)],
+          seed: seed,
+        ).sublist(8, 40);
+        final home = line.where((x) => x == line.first).length;
+        expect(home, greaterThanOrEqualTo(20), reason: '$line');
+        expect(line.toSet().length, greaterThan(1), reason: '$line');
+      }
+    });
+
+    test('the rhythm, fills and drops stay the same', () {
+      final a = _song();
+      for (final style in ['Uptempo', 'Terror', 'Latin zaag', 'Hardstyle']) {
+        for (final take in [0, 3]) {
+          List<double> times(KickMelody m) => [
+            for (final h in _plan(
+              a,
+              _opts(style, m)..longKicks = LongKicks.off,
+              take,
+            ).hits)
+              h.t,
+          ];
+          final song = times(KickMelody.song);
+          expect(times(KickMelody.own), song, reason: '$style $take');
+          expect(times(KickMelody.low), song, reason: '$style $take');
+        }
+      }
+    });
+
+    test('songs without chords or of a few bars plan without trouble', () {
+      for (final m in KickMelody.values) {
+        final p = _plan(_song(chords: false), _opts('Long zaag', m), 1);
+        expect(p.hits, isNotEmpty);
+      }
+      expect(
+        kickMelodyNotes(
+          _song(),
+          KickMelody.low,
+          parts: const [(0, 3), (78, 90)],
+          seed: 3,
+        ),
+        hasLength(80),
+      );
+    });
+  });
+
+  group('kick power', () {
+    test('a long kick stands further over the song with each step', () {
+      const sr = 22050, hz = 49.0;
+      final rnd = math.Random(4);
+      final kick = Float32List(2 * sr);
+      for (var i = 0; i < sr; i++) {
+        final t = i / sr;
+        final x =
+            0.7 * math.sin(2 * math.pi * hz * t) +
+            0.12 * math.sin(2 * math.pi * hz * 12 * t);
+        kick[2 * i] = kick[2 * i + 1] = x;
+      }
+      final hits = [
+        for (var b = 0; b < 12; b++)
+          KickHit(
+            0.5 + b * 2.0,
+            1,
+            1.8,
+            0.6,
+            gateFade: kHoldFade,
+          ).withHold(const KickHold(4.5, beatSec: 0.4)),
+      ];
+      double over(KickPower p) {
+        final x = Float32List(2 * 25 * sr);
+        for (var i = 0; i < x.length; i++) {
+          x[i] = 0.2 * (rnd.nextDouble() - 0.5);
+        }
+        return renderZaag(
+          x,
+          sr,
+          ZaagPlan(hits, const [Section(0, 25)], const [], 0.4),
+          (_) => kick,
+          ZaagOptions(power: p, sidechain: 0.6),
+          noteHz: (_) => hz,
+        ).holdVsMusicK;
+      }
+
+      final v = [for (final p in KickPower.values) over(p)];
+      for (var i = 1; i < v.length; i++) {
+        expect(v[i], greaterThan(v[i - 1] + 1.5), reason: '$v');
+      }
+    });
+
+    test('Long zaag leads by default, also in settings from before', () {
+      expect(_opts('Long zaag', KickMelody.song).power, KickPower.front);
+      expect(_opts('Uptempo', KickMelody.song).power, KickPower.balanced);
+      for (final p in zaagPresets) {
+        final old = _opts(p.name, KickMelody.song).toJson()
+          ..remove('power')
+          ..remove('melody');
+        final o = ZaagOptions.fromJson(withLongKicks(old));
+        expect(presetMatches(p, o), isTrue, reason: p.name);
+        // A saved edit stays as it was mixed.
+        expect(ZaagOptions.fromJson(old).power, KickPower.balanced);
+      }
+    });
+  });
+
+  group('simple tuning', () {
+    test('every answer shows as picked, on every style', () {
+      for (final p in zaagPresets) {
+        final base = _opts(p.name, KickMelody.song);
+        for (final q in simpleQuestions) {
+          expect(q.dice, hasLength(q.choices.length));
+          for (var i = 0; i < q.choices.length; i++) {
+            if (!(q.choices[i].works?.call(base) ?? true)) continue;
+            final o = _opts(p.name, KickMelody.song);
+            q.choices[i].apply(o, base);
+            expect(q.selected(o, base), i, reason: '${p.name} ${q.title} $i');
+            expect(o.minBpm, lessThanOrEqualTo(o.targetBpm));
+            expect(o.maxBpm, greaterThanOrEqualTo(o.targetBpm));
+          }
+        }
+        // "Just right" is the style's own speed.
+        final o = _opts(p.name, KickMelody.song);
+        simpleQuestions[1].choices[2].apply(o, base);
+        simpleQuestions[1].choices[1].apply(o, base);
+        expect(o.targetBpm, base.targetBpm);
+      }
+    });
+
+    test('surprise me always changes something', () {
+      final o = _opts('Long zaag', KickMelody.song);
+      final base = _opts('Long zaag', KickMelody.song);
+      final r = math.Random(2);
+      for (var i = 0; i < 100; i++) {
+        final before = '${o.toJson()}';
+        surpriseMe(o, base, r);
+        expect('${o.toJson()}', isNot(before));
+        expect(o.style, 'Long zaag');
+      }
+    });
+
+    for (final width in [560.0, 1400.0]) {
+      testWidgets('the page at $width px', (t) async {
+        final z = ZaagService.instance..load();
+        z
+          ..options = ZaagOptions()
+          ..styleMix = []
+          ..userStyles = []
+          ..userStyle = ''
+          ..result = null;
+        z.applyPreset(presetNamed('Long zaag')!);
+        t.view.physicalSize = Size(width, 4200);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        await t.pumpWidget(
+          FluentApp(theme: FluentThemeData.dark(), home: const ZaagPage()),
+        );
+        await t.pump();
+        expect(t.takeException(), isNull);
+        // Simple first, no sliders of the advanced tab.
+        for (final q in simpleQuestions) {
+          expect(find.text(q.title), findsOneWidget);
+        }
+        expect(find.text('Kick tempo'), findsNothing);
+
+        await t.tap(find.text('Full power'));
+        await t.tap(find.text('Low motion'));
+        await t.pumpAndSettle();
+        expect(z.options.power, KickPower.max);
+        expect(z.options.melody, KickMelody.low);
+        expect(find.text(KickMelody.low.help), findsOneWidget);
+
+        // Another style keeps the melody, a reset puts it back.
+        z.applyPreset(presetNamed('Uptempo')!);
+        expect(z.options.melody, KickMelody.low);
+        expect(z.options.power, KickPower.balanced);
+        z.resetStyle();
+        expect(z.options.melody, KickMelody.song);
+        expect(z.styleState.modified, isFalse);
+        await t.pumpAndSettle();
+
+        await t.tap(find.text('Surprise me'));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+
+        await t.tap(find.text('Advanced fine tuning'));
+        await t.pumpAndSettle();
+        expect(find.text('Kick tempo'), findsOneWidget);
+        expect(find.text('Kick power'), findsOneWidget);
+        expect(find.text('Surprise me'), findsNothing);
+        // The melody stays in view on both tabs.
+        expect(find.text('Own melody'), findsOneWidget);
+        await t.tap(find.text('Simple tuning'));
+        await t.pumpAndSettle();
+        expect(find.text('Surprise me'), findsOneWidget);
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox());
+        await t.pump(const Duration(seconds: 1));
+      });
+    }
+  });
+}

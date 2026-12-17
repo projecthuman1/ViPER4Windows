@@ -7,6 +7,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
@@ -116,6 +117,8 @@ void main() {
       'percDb': (o) => o.percDb = -4,
       'kickSub': (o) => o.kickSub = true,
       'pump': (o) => o.pump = Pump.hold,
+      'melody': (o) => o.melody = KickMelody.low,
+      'power': (o) => o.power = KickPower.max,
       'longKicks': (o) => o.longKicks = LongKicks.always,
     };
     expect(
@@ -374,7 +377,7 @@ void main() {
     testWidgets('the picked style is highlighted; Reset brings it back', (
       t,
     ) async {
-      t.view.physicalSize = const Size(1280, 2600);
+      t.view.physicalSize = const Size(1280, 3600);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       final z = ZaagService.instance;

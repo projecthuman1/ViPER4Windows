@@ -11,6 +11,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
@@ -2306,8 +2307,20 @@ class ZaagService extends ChangeNotifier {
   /// Sets every option to [p]'s (and leaves the saved style picked before).
   void applyPreset(ZaagPreset p) {
     userStyle = '';
-    update(p.apply);
+    // The kicks' melody is picked next to the styles, not part of them.
+    update((o) {
+      final melody = o.melody;
+      p.apply(o);
+      o.melody = melody;
+    });
   }
+
+  /// The options of the style the settings come from, as it was saved or
+  /// comes (Uptempo's for settings of no style): what Simple tuning's
+  /// "slower" and "faster" are measured from.
+  ZaagOptions get styleBase =>
+      activeUserStyle?.zaagOptions ??
+      _presetOptions(presetNamed(styleState.base) ?? zaagPresets.first);
 
   /// Back to the style the settings come from, as it was saved or comes
   /// (a built-in style's mix stays).
@@ -2315,7 +2328,9 @@ class ZaagService extends ChangeNotifier {
     final u = activeUserStyle;
     if (u != null) return applyUserStyle(u);
     final p = presetNamed(styleState.base);
-    if (p != null) applyPreset(p);
+    if (p == null) return;
+    options.melody = KickMelody.song;
+    applyPreset(p);
   }
 
   UserStyle? _userNamed(String name) {
@@ -2875,6 +2890,7 @@ void Function(ZaagOptions) _style({
   bool kickSub = false,
   Pump pump = Pump.quick,
   LongKicks longKicks = LongKicks.auto,
+  KickPower power = KickPower.balanced,
 }) =>
     (o) => o
       ..setKickTempo(bpm)
@@ -2912,7 +2928,9 @@ void Function(ZaagOptions) _style({
       ..percDb = percDb
       ..kickSub = kickSub
       ..pump = pump
-      ..longKicks = longKicks;
+      ..longKicks = longKicks
+      ..melody = KickMelody.song
+      ..power = power;
 
 /// The styles one kick part can be switched to in the editor, by name:
 /// every preset but Switch-up (a mix of styles, not one part's sound).
@@ -2996,6 +3014,7 @@ final zaagPresets = <ZaagPreset>[
       kicks: KickKind.long,
       pump: Pump.hold,
       longKicks: LongKicks.always,
+      power: KickPower.front,
     ),
   ),
   ZaagPreset(
@@ -3324,9 +3343,23 @@ Map withStylePerc(Map options, {required bool current}) {
 /// [options] (settings or a saved style) from before the long kicks, with
 /// them left to the take's dice, as every style has them. (Saved edits and
 /// takes keep [ZaagOptions.fromJson]'s off, as with [withStylePerc].)
-Map withLongKicks(Map options) => options.containsKey('longKicks')
+Map withLongKicks(Map options) => _withKickPower(
+  options.containsKey('longKicks')
+      ? options
+      : {...options, 'longKicks': LongKicks.auto.name},
+);
+
+/// [options] of settings or a saved style from before there was a kick
+/// power: what their style has now (Long zaag's kicks lead).
+Map _withKickPower(Map options) => options.containsKey('power')
     ? options
-    : {...options, 'longKicks': LongKicks.auto.name};
+    : {
+        ...options,
+        'power': switch (presetNamed('${options['style'] ?? ''}')) {
+          final p? => _presetOptions(p).power.name,
+          null => KickPower.balanced.name,
+        },
+      };
 
 /// The names in [mix] that are built-in styles.
 List<String> _presetsOnly(Object? mix) => [
@@ -3394,7 +3427,8 @@ String _signedDb(double v) {
   return '${v > 0 ? '+' : ''}$n dB';
 }
 
-/// How each option reads in a list of changes, in the order of Fine-tune.
+/// How each option reads in a list of changes, in the order of Advanced
+/// fine tuning.
 /// The kick tempo and its range are one entry (see [presetDiff]).
 final _optionText = <String, String Function(ZaagOptions o)>{
   'feel': (o) => 'Song tempo: ${o.feel.label}',
@@ -3422,6 +3456,8 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'variation': (o) => 'Variation: ${o.variation.label}',
   'fills': (o) => 'Fills: ${o.fills.label}',
   'pauses': (o) => 'Pauses: ${o.pauses.label}',
+  'melody': (o) => 'Kick melody: ${o.melody.label}',
+  'power': (o) => 'Kick power: ${o.power.label}',
   'followChords': (o) => 'Kick follows the chords: ${_onOff(o.followChords)}',
   'vocalDb': (o) =>
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
