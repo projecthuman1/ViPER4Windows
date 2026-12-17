@@ -241,6 +241,10 @@ class SoundboardSettings {
   bool hearIt = true;
   double hearVolume = 0.6; // 0..1
   bool overlap = true;
+
+  /// Off: the sounds' own shortcuts do nothing (and other apps get those
+  /// keys back); each sound keeps its shortcut for when they are on again.
+  bool shortcutsOn = true;
   RepressAction repress = RepressAction.restart;
   VoiceFxSettings defaultFx = VoiceFxSettings();
   List<Sound> sounds = [];
@@ -254,6 +258,7 @@ class SoundboardSettings {
     'hearIt': hearIt,
     'hearVolume': hearVolume,
     'overlap': overlap,
+    'shortcutsOn': shortcutsOn,
     'repress': repress.name,
     'defaultFx': defaultFx.toJson(),
     'sounds': [for (final s in sounds) s.toJson()],
@@ -279,6 +284,7 @@ class SoundboardSettings {
     hearIt = _b(j['hearIt'], hearIt);
     hearVolume = _d(j['hearVolume'], hearVolume, 0, 1);
     overlap = _b(j['overlap'], overlap);
+    shortcutsOn = _b(j['shortcutsOn'], shortcutsOn);
     if (j.containsKey('repress')) repress = RepressAction.parse(j['repress']);
     if (j['defaultFx'] is Map) defaultFx = loadFx(j['defaultFx']);
     final list = j['sounds'];

@@ -316,6 +316,31 @@ void main() {
       expect(args(sent('playClip').single)['tag'], 'sb:${s.id}');
     });
 
+    test('disabled shortcuts free their keys and come back', () async {
+      final s = await sb.importFile(src);
+      await sb.updateSound(
+        s.id,
+        (x) => x.hotkey = const HotkeyBinding(modCtrl, 0x61),
+      );
+      final all = hkCalls.length;
+      await sb.setShortcutsOn(false);
+      final off = hkCalls.sublist(all);
+      expect(off.first, 'unregisterAll');
+      hk.pressed(HotkeyService.soundIdBase);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(sent('playClip'), isEmpty);
+      expect(s.hotkey, isNotNull);
+      // Kept over a restart.
+      await sb.reload();
+      expect(sb.settings.shortcutsOn, isFalse);
+      final before = hkCalls.length;
+      await sb.setShortcutsOn(true);
+      expect(hkCalls.length - before, off.length + 1);
+      hk.pressed(HotkeyService.soundIdBase);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(sent('playClip'), hasLength(1));
+    });
+
     test('preview plays on the speakers only', () async {
       await sb.previewFile(src);
       final p = sent('playClip').single;

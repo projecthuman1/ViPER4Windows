@@ -72,13 +72,20 @@ class _SoundboardPageState extends State<SoundboardPage>
       builder: (context, _) => ScaffoldPage.scrollable(
         padding: const EdgeInsets.all(20),
         children: [
-          Text(
-            'Soundboard',
-            style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-              color: AppColors.accent,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Soundboard',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.accent,
+                  ),
+                ),
+              ),
+              _shortcutsButton(),
+            ],
           ),
           const SizedBox(height: 4),
           const Text(
@@ -86,6 +93,14 @@ class _SoundboardPageState extends State<SoundboardPage>
             'hears them.',
             style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
           ),
+          if (!_sb.settings.shortcutsOn) ...[
+            const SizedBox(height: 4),
+            _note(
+              'Sound shortcuts are off. Each sound keeps its keys for when '
+              'you turn them on again.',
+              color: _orange,
+            ),
+          ],
           const SizedBox(height: 16),
           if (_sb.settings.output == SoundboardSettings.micOutput &&
               !_sb.micReady()) ...[
@@ -106,6 +121,32 @@ class _SoundboardPageState extends State<SoundboardPage>
   }
 
   // ------------------------------------------------------------- helpers
+
+  /// Turns all sound shortcuts off and on again.
+  Widget _shortcutsButton() {
+    final on = _sb.settings.shortcutsOn;
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          on ? FluentIcons.blocked2 : FluentIcons.keyboard_classic,
+          size: 14,
+        ),
+        const SizedBox(width: 8),
+        Text(on ? 'Disable shortcuts' : 'Enable shortcuts'),
+      ],
+    );
+    void toggle() => _sb.setShortcutsOn(!on);
+    return Tooltip(
+      message: on
+          ? 'Turns off the shortcut keys of all sounds. "Stop all sounds" '
+                'keeps working.'
+          : 'The shortcut keys play your sounds again.',
+      child: on
+          ? Button(onPressed: toggle, child: content)
+          : FilledButton(onPressed: toggle, child: content),
+    );
+  }
 
   Widget _card({required Widget child}) => Container(
     padding: const EdgeInsets.all(16),

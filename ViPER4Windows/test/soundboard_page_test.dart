@@ -17,6 +17,9 @@ void main() {
   final sb = SoundboardService.instance;
   late Directory dir;
 
+  /// The keys registered with Windows.
+  final registered = <int>[];
+
   setUp(() {
     dir = Directory.systemTemp.createTempSync('v4w_soundboard_page_');
     sb
@@ -26,7 +29,12 @@ void main() {
       ..autoWarm = false
       ..renderInIsolate = false;
     HotkeyService.instance.settingsPath = '${dir.path}\\hotkeys.json';
-    messenger.setMockMethodCallHandler(hotkeys, (c) async => true);
+    messenger.setMockMethodCallHandler(hotkeys, (c) async {
+      if (c.method == 'register') {
+        registered.add((c.arguments as Map)['vk'] as int);
+      }
+      return true;
+    });
     messenger.setMockMethodCallHandler(stream, (c) async => null);
     Directory(sb.soundsDir).createSync(recursive: true);
     for (final f in ['Metal pipe.mp3', 'Bruh.wav']) {
@@ -90,6 +98,34 @@ void main() {
       await t.tap(find.text('Always play at safe volume'));
       await t.pump();
       expect(sb.settings.safeVolume, isFalse);
+
+      // All shortcuts off and on again. (In real time: registering keys that
+      // is left waiting on this test's clock would hang the next test.)
+      Future<void> press(String label) async {
+        await t.runAsync(() async {
+          t
+              .widget<BaseButton>(
+                find.ancestor(
+                  of: find.text(label),
+                  matching: find.bySubtype<BaseButton>(),
+                ),
+              )
+              .onPressed!();
+          await HotkeyService.instance.refresh();
+        });
+        await t.pump();
+      }
+
+      registered.clear();
+      await press('Disable shortcuts');
+      expect(registered, isNot(contains(0x61)));
+      expect(sb.settings.shortcutsOn, isFalse);
+      expect(find.textContaining('Sound shortcuts are off'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await press('Enable shortcuts');
+      expect(registered, contains(0x61));
+      expect(sb.settings.shortcutsOn, isTrue);
+      expect(find.text('Disable shortcuts'), findsOneWidget);
 
       final list = find.byType(Scrollable).first;
       await t.scrollUntilVisible(

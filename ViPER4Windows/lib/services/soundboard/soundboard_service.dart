@@ -148,6 +148,7 @@ class SoundboardService extends ChangeNotifier {
     _forgetRuntime();
     _load();
     _hk.soundHotkeys = _soundHotkeys;
+    _hk.soundHotkeysOn = () => settings.shortcutsOn;
     _hk.onSound = playById;
     notifyListeners();
     await _hk.refresh();
@@ -284,6 +285,15 @@ class SoundboardService extends ChangeNotifier {
   void update(void Function(SoundboardSettings s) fn) {
     fn(settings);
     _changed();
+  }
+
+  /// Turns every sound's shortcut off or on again (see
+  /// [SoundboardSettings.shortcutsOn]). Done once Windows knows.
+  Future<void> setShortcutsOn(bool on) async {
+    if (settings.shortcutsOn == on) return;
+    settings.shortcutsOn = on;
+    _changed(saveNow: true);
+    await _hk.refresh();
   }
 
   /// Changes one sound (saved, its render and shortcut refreshed). Done

@@ -202,6 +202,9 @@ class HotkeyService extends ChangeNotifier {
   /// The soundboard's shortcuts (set by the soundboard when it starts).
   List<SoundHotkey> Function()? soundHotkeys;
 
+  /// Whether those work now (the soundboard's "Disable shortcuts").
+  bool Function()? soundHotkeysOn;
+
   /// Called with a sound's id when its shortcut is pressed.
   void Function(String soundId)? onSound;
 
@@ -326,7 +329,9 @@ class HotkeyService extends ChangeNotifier {
     soundConflicts.clear();
     _soundTakenBy.clear();
     _soundIds.clear();
-    final sounds = soundHotkeys?.call() ?? const <SoundHotkey>[];
+    final sounds = soundHotkeysOn?.call() ?? true
+        ? soundHotkeys?.call() ?? const <SoundHotkey>[]
+        : const <SoundHotkey>[];
     try {
       await _channel.invokeMethod('unregisterAll');
       // Which shortcut is ours already, so a sound with the same one is
