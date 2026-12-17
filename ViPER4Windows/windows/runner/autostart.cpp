@@ -13,6 +13,7 @@
 namespace {
 
 constexpr wchar_t kTaskName[] = L"ViPER4Windows";
+constexpr wchar_t kRestarted[] = L"--restarted";
 
 // Releases a COM pointer when it goes out of scope.
 template <typename T>
@@ -100,7 +101,9 @@ bool DeleteTask() {
   return SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 }
 
-bool CreateTask() {
+// Registers the logon task, or with [once] a task without a trigger that
+// starts the app's window right away.
+bool CreateTask(const wchar_t* name = kTaskName, bool once = false) {
   ComScope com;
   ComPtr<ITaskService> svc;
   ComPtr<ITaskFolder> root;
@@ -144,14 +147,16 @@ bool CreateTask() {
     ComPtr<ITriggerCollection> triggers;
     if (FAILED(def->get_Triggers(&triggers))) return false;
     ComPtr<ITrigger> trigger;
-    if (FAILED(triggers->Create(TASK_TRIGGER_LOGON, &trigger))) return false;
-    ComPtr<ILogonTrigger> logon;
-    if (FAILED(trigger->QueryInterface(IID_ILogonTrigger,
-                                       reinterpret_cast<void**>(&logon))))
-      return false;
-    logon->put_Id(Bstr(L"Logon"));
-    if (!user.empty()) logon->put_UserId(Bstr(user));
-    logon->put_Delay(Bstr(L"PT15S"));  // let the audio stack come up first
+    if (!once) {
+      if (FAILED(triggers->Create(TASK_TRIGGER_LOGON, &trigger))) return false;
+      ComPtr<ILogonTrigger> logon;
+      if (FAILED(trigger->QueryInterface(IID_ILogonTrigger,
+                                         reinterpret_cast<void**>(&logon))))
+        return false;
+      logon->put_Id(Bstr(L"Logon"));
+      if (!user.empty()) logon->put_UserId(Bstr(user));
+      logon->put_Delay(Bstr(L"PT15S"));  // let the audio stack come up first
+    }
   }
   {
     ComPtr<IActionCollection> actions;
@@ -163,7 +168,7 @@ bool CreateTask() {
                                       reinterpret_cast<void**>(&exec))))
       return false;
     exec->put_Path(Bstr(exe));
-    exec->put_Arguments(Bstr(L"--autostart"));
+    exec->put_Arguments(Bstr(once ? kRestarted : L"--autostart"));
     exec->put_WorkingDirectory(Bstr(dir));
   }
 
@@ -180,14 +185,58 @@ bool CreateTask() {
   sddl.bstrVal = SysAllocString(L"");
   ComPtr<IRegisteredTask> registered;
   HRESULT hr = root->RegisterTaskDefinition(
-      Bstr(kTaskName), def.p, TASK_CREATE_OR_UPDATE, userVar, emptyVar,
+      Bstr(name), def.p, TASK_CREATE_OR_UPDATE, userVar, emptyVar,
       TASK_LOGON_INTERACTIVE_TOKEN, sddl, &registered);
   VariantClear(&userVar);
   VariantClear(&sddl);
+  if (FAILED(hr) || !once) return SUCCEEDED(hr);
+  ComPtr<IRunningTask> running;
+  hr = registered->Run(emptyVar, &running);
+  // Started before its entry goes (taken away too early, it never starts).
+  for (int i = 0; SUCCEEDED(hr) && running && i < 50; i++) {
+    TASK_STATE state = TASK_STATE_UNKNOWN;
+    running->Refresh();
+    if (FAILED(running->get_State(&state)) || state == TASK_STATE_RUNNING) {
+      break;
+    }
+    Sleep(100);
+  }
+  // Only the entry goes: what it started keeps running.
+  root->DeleteTask(Bstr(name), 0);
   return SUCCEEDED(hr);
 }
 
+// Whether files in %APPDATA%\ViPER4Windows land in a packaged app's copy.
+bool AppDataRedirected() {
+  wchar_t appData[MAX_PATH];
+  const DWORD n = GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return false;
+  const std::wstring dir = std::wstring(appData) + L"\\ViPER4Windows";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring probe =
+      dir + L"\\.probe-" + std::to_wstring(GetCurrentProcessId());
+  HANDLE f = CreateFileW(probe.c_str(), GENERIC_WRITE | DELETE, 0, nullptr,
+                         CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+                         nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  std::wstring real(1024, L'\0');
+  const DWORD len = GetFinalPathNameByHandleW(
+      f, real.data(), static_cast<DWORD>(real.size()), FILE_NAME_NORMALIZED);
+  CloseHandle(f);
+  if (len == 0 || len >= real.size()) return false;
+  real.resize(len);
+  return real.find(L"\\Packages\\") != std::wstring::npos &&
+         real.find(L"\\LocalCache\\Roaming\\") != std::wstring::npos;
+}
+
 }  // namespace
+
+bool RestartOutsideRedirectedAppData() {
+  // Once only: if it did not help, run as it is.
+  if (wcsstr(GetCommandLineW(), kRestarted) != nullptr) return false;
+  return AppDataRedirected() && CreateTask(L"ViPER4Windows Restart", true);
+}
 
 void RegisterAutostartChannel(flutter::BinaryMessenger* messenger) {
   static std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>

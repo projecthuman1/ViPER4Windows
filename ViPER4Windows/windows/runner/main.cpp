@@ -2,6 +2,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include "autostart.h"
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -14,6 +15,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       *lastSlash = L'\0';
       ::SetCurrentDirectoryW(exePath);
     }
+  }
+
+  // Settings and sounds must not go into another app's private copy.
+  if (RestartOutsideRedirectedAppData()) {
+    return EXIT_SUCCESS;
   }
 
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
