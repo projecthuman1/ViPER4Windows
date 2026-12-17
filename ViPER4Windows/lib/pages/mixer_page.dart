@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 /// Sonar-style mixer: drag apps that are playing sound into a channel; each
 /// channel sends its apps to an output device with its own volume.
@@ -13,18 +14,18 @@ class MixerPage extends StatefulWidget {
 }
 
 class _ChannelStyle {
-  final IconData icon;
+  final String icon;
   final Color color;
   const _ChannelStyle(this.icon, this.color);
 }
 
 const _styles = {
-  'game': _ChannelStyle(FluentIcons.game, Color(0xFF00E676)),
-  'chat': _ChannelStyle(FluentIcons.chat, Color(0xFF40C4FF)),
-  'media': _ChannelStyle(FluentIcons.music_note, Color(0xFFFFAB40)),
-  'aux': _ChannelStyle(FluentIcons.plug_connected, Color(0xFFBB86FC)),
+  'game': _ChannelStyle('gamepad', Color(0xFF00E676)),
+  'chat': _ChannelStyle('speech', Color(0xFF40C4FF)),
+  'media': _ChannelStyle('note', Color(0xFFFFAB40)),
+  'aux': _ChannelStyle('chip', Color(0xFFBB86FC)),
 };
-const _defaultStyle = _ChannelStyle(FluentIcons.speakers, Color(0xFF9E9E9E));
+const _defaultStyle = _ChannelStyle('speaker', Color(0xFF9E9E9E));
 
 class _MixerPageState extends State<MixerPage> {
   final _mixer = MixerService.instance;
@@ -62,15 +63,7 @@ class _MixerPageState extends State<MixerPage> {
           children: [
             Row(
               children: [
-                Text(
-                  'Mixer',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.accent,
-                  ),
-                ),
-                const Spacer(),
+                Expanded(child: PageTitle('Mixer', icon: 'faders')),
                 Text(
                   _mixer.enabled ? 'Routing on' : 'Routing off',
                   style: TextStyle(
@@ -278,7 +271,7 @@ class _MixerPageState extends State<MixerPage> {
                 ),
                 child: Row(
                   children: [
-                    Icon(style.icon, size: 16, color: style.color),
+                    Icon3D(style.icon, size: 24),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -317,6 +310,8 @@ class _MixerPageState extends State<MixerPage> {
                                 value: '',
                                 child: Text(
                                   'System default',
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(fontSize: 12),
                                 ),
                               ),
@@ -337,6 +332,8 @@ class _MixerPageState extends State<MixerPage> {
                                   value: ch.deviceId!,
                                   child: const Text(
                                     'Disconnected device',
+                                    softWrap: false,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: 12),
                                   ),
                                 ),
@@ -424,7 +421,12 @@ class _MixerPageState extends State<MixerPage> {
     return [
       ComboBoxItem(
         value: '',
-        child: Text(noneLabel, style: const TextStyle(fontSize: 12)),
+        child: Text(
+          noneLabel,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12),
+        ),
       ),
       // Straight into your real microphone through the Mic Mix driver.
       if (micOption)
@@ -452,6 +454,8 @@ class _MixerPageState extends State<MixerPage> {
           value: current,
           child: const Text(
             'Disconnected device',
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12),
           ),
         ),
@@ -490,8 +494,8 @@ class _MixerPageState extends State<MixerPage> {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(10),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: _mixer.streamEnabled
               ? _liveColor.withValues(alpha: 0.6)
@@ -503,22 +507,7 @@ class _MixerPageState extends State<MixerPage> {
         children: [
           Row(
             children: [
-              Icon(
-                FluentIcons.streaming,
-                size: 16,
-                color: _mixer.streamEnabled
-                    ? _liveColor
-                    : AppColors.subtitleText,
-              ),
-              const SizedBox(width: 8),
-              const Text(
-                'Stream mix',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.enabledText,
-                ),
-              ),
+              const CardTitle('Stream mix', icon: 'megaphone'),
               const SizedBox(width: 10),
               ToggleSwitch(
                 checked: _mixer.streamEnabled,
@@ -650,8 +639,8 @@ class _MixerPageState extends State<MixerPage> {
 
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(10),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: live
               ? _liveColor.withValues(alpha: 0.6)
@@ -669,16 +658,15 @@ class _MixerPageState extends State<MixerPage> {
             ),
             child: const Row(
               children: [
-                Icon(FluentIcons.microphone, size: 16, color: _micColor),
-                SizedBox(width: 8),
+                Icon3D('mic', size: 22),
+                SizedBox(width: 6),
                 Expanded(
                   child: Text(
                     'Microphone',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.enabledText,
-                    ),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.fade,
+                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -854,8 +842,8 @@ class _MixerPageState extends State<MixerPage> {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(10),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: _mixer.micMixEnabled && _mixer.micInstalled
               ? _micColor.withValues(alpha: 0.6)
@@ -864,20 +852,7 @@ class _MixerPageState extends State<MixerPage> {
       ),
       child: Row(
         children: [
-          Icon(
-            FluentIcons.microphone,
-            size: 16,
-            color: _mixer.micMixEnabled ? _micColor : AppColors.subtitleText,
-          ),
-          const SizedBox(width: 8),
-          const Text(
-            'Mic mix',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppColors.enabledText,
-            ),
-          ),
+          const CardTitle('Mic mix', icon: 'faders'),
           const SizedBox(width: 10),
           ToggleSwitch(
             checked: _mixer.micMixEnabled,

@@ -24,6 +24,7 @@ import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 const _dropColor = AppColors.accent;
 const _breakColor = Color(0xFF3A4A6B);
@@ -820,8 +821,8 @@ class _ZaagEditorState extends State<ZaagEditor>
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: AppColors.cardBackground,
-          borderRadius: BorderRadius.circular(8),
+          gradient: AppColors.cardGradient,
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(color: AppColors.cardBorder),
         ),
         child: Column(
@@ -829,14 +830,7 @@ class _ZaagEditorState extends State<ZaagEditor>
           children: [
             Row(
               children: [
-                const Text(
-                  '4. Edit this zaag',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.enabledText,
-                  ),
-                ),
+                const CardTitle('Edit this zaag', icon: 'pencil'),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Tooltip(

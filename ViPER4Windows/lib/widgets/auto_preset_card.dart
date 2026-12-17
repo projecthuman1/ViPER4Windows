@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/auto_preset_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 /// "Automatic presets per app" section of the Presets page.
 class AutoPresetCard extends StatefulWidget {
@@ -54,8 +55,8 @@ class _AutoPresetCardState extends State<AutoPresetCard> {
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(
@@ -64,14 +65,7 @@ class _AutoPresetCardState extends State<AutoPresetCard> {
           Row(
             children: [
               const Expanded(
-                child: Text(
-                  'Automatic presets per app',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.enabledText,
-                  ),
-                ),
+                child: CardTitle('Automatic presets per app', icon: 'rocket'),
               ),
               ToggleSwitch(
                 checked: _svc.enabled,

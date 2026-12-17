@@ -101,16 +101,16 @@ void main() {
       await t.pump();
       expect(t.takeException(), isNull);
       expect(find.text('Add sounds…'), findsOneWidget);
-      expect(find.text('Zaagify a song…'), findsOneWidget);
+      expect(find.text('Zaagify!'), findsOneWidget);
       for (final p in zaagPresets) {
-        // The style button and its style-mixer toggle.
-        expect(find.text(p.name), findsNWidgets(2));
+        // The style button (its style-mixer toggle is an advanced option).
+        expect(find.text(p.name), findsOneWidget);
       }
       // No kicks yet: the main button waits for them.
       if (ZaagService.instance.kicks.isEmpty) {
         final b = t.widget<FilledButton>(
           find.ancestor(
-            of: find.text('Zaagify a song…'),
+            of: find.text('Zaagify!'),
             matching: find.byType(FilledButton),
           ),
         );
@@ -547,7 +547,7 @@ void main() {
         );
         await t.pump();
         expect(t.takeException(), isNull);
-        expect(find.text('4. Edit this zaag'), findsOneWidget);
+        expect(find.text('Edit this zaag'), findsOneWidget);
         expect(find.text('Whole song'), findsOneWidget);
         expect(find.text('Edit'), findsOneWidget);
         final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
@@ -991,7 +991,7 @@ void main() {
       expect(z.result, same(before));
       expect(z.edits!.pitch, 2);
       expect(find.text('Remake failed'), findsOneWidget);
-      expect(find.text('4. Edit this zaag'), findsOneWidget);
+      expect(find.text('Edit this zaag'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
     });

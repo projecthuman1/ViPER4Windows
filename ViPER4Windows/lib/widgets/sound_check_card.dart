@@ -7,6 +7,7 @@ import 'package:viper4windows/app_version.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 class _Check {
   final String title;
@@ -259,8 +260,8 @@ class _SoundCheckCardState extends State<SoundCheckCard> {
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(
@@ -269,13 +270,9 @@ class _SoundCheckCardState extends State<SoundCheckCard> {
           Row(
             children: [
               const Expanded(
-                child: Text(
+                child: CardTitle(
                   'Why is there no sound / no effect?',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.enabledText,
-                  ),
+                  icon: 'bulb',
                 ),
               ),
               if (_busy)

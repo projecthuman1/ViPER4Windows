@@ -6,6 +6,7 @@ import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/models/starter_presets.dart';
 import 'dart:io';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/auto_preset_card.dart';
 
 class PresetPage extends StatefulWidget {
@@ -145,21 +146,18 @@ class _PresetPageState extends State<PresetPage> {
     return ScaffoldPage.scrollable(
       padding: const EdgeInsets.all(20),
       children: [
-        Text(
+        PageTitle(
           l.pagePresets,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+          icon: 'layers',
+          help: 'Ready-made sounds. Pick one and you are done.',
         ),
         const SizedBox(height: 16),
         Container(
           margin: const EdgeInsets.only(bottom: 16),
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: AppColors.cardBackground,
-            borderRadius: BorderRadius.circular(8),
+            gradient: AppColors.cardGradient,
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(color: AppColors.accent.withValues(alpha: 0.3)),
           ),
           child: Column(
@@ -167,14 +165,7 @@ class _PresetPageState extends State<PresetPage> {
             children: [
               Row(
                 children: [
-                  Text(
-                    l.saveCurrentSettings,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.enabledText,
-                    ),
-                  ),
+                  CardTitle(l.saveCurrentSettings, icon: 'heart'),
                   const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -243,20 +234,13 @@ class _PresetPageState extends State<PresetPage> {
         Container(
           margin: const EdgeInsets.only(bottom: 8),
           decoration: BoxDecoration(
-            color: AppColors.cardBackground,
-            borderRadius: BorderRadius.circular(8),
+            gradient: AppColors.cardGradient,
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(color: AppColors.cardBorder),
           ),
           child: Expander(
             initiallyExpanded: true,
-            header: Text(
-              l.navPresets,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppColors.enabledText,
-              ),
-            ),
+            header: CardTitle(l.navPresets, icon: 'folder'),
             content: state.presetFiles.isEmpty
                 ? Text(
                     l.selectPreset,
@@ -381,21 +365,14 @@ class _PresetPageState extends State<PresetPage> {
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Starter presets',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppColors.enabledText,
-            ),
-          ),
+          const CardTitle('Starter presets', icon: 'star'),
           const SizedBox(height: 4),
           const Text(
             'Good starting points. Apply one, then fine-tune it and save it '
@@ -417,11 +394,11 @@ class _PresetPageState extends State<PresetPage> {
     final active = state.activePresetName == p.name;
     return Container(
       width: 250,
-      height: 150,
+      height: 176,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFF0F1A33),
-        borderRadius: BorderRadius.circular(8),
+        color: const Color(0xFF1A1040),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: active ? const Color(0xFF00E676) : AppColors.cardBorder,
         ),
@@ -431,10 +408,22 @@ class _PresetPageState extends State<PresetPage> {
         children: [
           Row(
             children: [
+              Icon3D(
+                const {
+                      'Gaming': 'gamepad',
+                      'Music': 'note',
+                      'Movies': 'star',
+                      'Bass Boost': 'subwoofer',
+                      'Voice / Podcast': 'mic',
+                    }[p.name] ??
+                    'knob',
+                size: 28,
+              ),
+              const SizedBox(width: 8),
               Text(
                 p.name,
                 style: const TextStyle(
-                  fontSize: 13,
+                  fontSize: 15,
                   fontWeight: FontWeight.w700,
                   color: AppColors.enabledText,
                 ),
@@ -491,8 +480,8 @@ class _PresetPageState extends State<PresetPage> {
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Row(

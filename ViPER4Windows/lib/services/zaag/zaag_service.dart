@@ -1956,6 +1956,29 @@ class ZaagService extends ChangeNotifier {
   double progress = 0;
   String? error;
   String? input; // the song being (or last) zaagified
+
+  /// The song chosen on the page: nothing is made of it until Zaagify!.
+  String? picked;
+
+  void pickSong(String path) {
+    if (busy) return;
+    picked = path;
+    error = null;
+    if (step == 'Cancelled') step = '';
+    notifyListeners();
+  }
+
+  /// Whether the last edit was made from the chosen song (the next one is
+  /// then a new take of it).
+  bool get pickedIsMade => picked != null && picked == input && result != null;
+
+  /// Makes the edit of the chosen song; again for the same song: a new
+  /// take that keeps the editor's changes.
+  Future<void> zaagifyPicked() async {
+    final song = picked;
+    if (song != null) await zaagify(song, keepEdits: pickedIsMade);
+  }
+
   /// The ffmpeg that does the decoding and encoding (tests point it at the
   /// installed one).
   String ffmpegPath = bundledFfmpeg;
@@ -2652,6 +2675,7 @@ class ZaagService extends ChangeNotifier {
     final before = (result: result, edits: edits, input: this.input);
     if (!keepEdits || edits?.input != song) edits = null;
     this.input = song;
+    picked = song;
     final kicks = _kicksForJob;
     if (kicks.isEmpty) {
       error = 'Add kicks first (Add sounds…) or turn on the built-in kicks.';

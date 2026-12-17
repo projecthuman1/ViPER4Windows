@@ -4,6 +4,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/effect_card.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 
@@ -38,14 +39,7 @@ class _VoicePageState extends State<VoicePage> {
         return ScaffoldPage.scrollable(
           padding: const EdgeInsets.all(20),
           children: [
-            Text(
-              'Voice',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-                color: AppColors.accent,
-              ),
-            ),
+            PageTitle('Voice', icon: 'mic'),
             const SizedBox(height: 4),
             const Text(
               'Make your microphone sound better in every app (Discord, games, '
@@ -74,8 +68,8 @@ class _VoicePageState extends State<VoicePage> {
   Widget _card({required Widget child}) => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: AppColors.cardBackground,
-      borderRadius: BorderRadius.circular(8),
+      gradient: AppColors.cardGradient,
+      borderRadius: BorderRadius.circular(18),
       border: Border.all(color: AppColors.cardBorder),
     ),
     child: child,
@@ -194,12 +188,7 @@ class _VoicePageState extends State<VoicePage> {
         children: [
           Row(
             children: [
-              const Expanded(
-                child: Text(
-                  'Voice effects',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                ),
-              ),
+              const Expanded(child: CardTitle('Voice effects', icon: 'smile')),
               ToggleSwitch(
                 checked: s.enabled,
                 onChanged: (v) => _voice.update((x) => x.enabled = v),
@@ -730,12 +719,9 @@ class _VoicePageState extends State<VoicePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    CardTitle(
                       'Hear yourself (mic monitoring)',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      icon: 'headphones',
                     ),
                     SizedBox(height: 2),
                     Text(
@@ -826,13 +812,7 @@ class _VoicePageState extends State<VoicePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Ducking',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    CardTitle('Ducking', icon: 'speaker'),
                     SizedBox(height: 2),
                     Text(
                       'Turns game or music down while someone talks. Works on '

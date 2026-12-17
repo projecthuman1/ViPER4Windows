@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/effect_card.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 
@@ -17,13 +18,10 @@ class SpatialPage extends StatelessWidget {
     return ScaffoldPage.scrollable(
       padding: const EdgeInsets.all(20),
       children: [
-        Text(
+        PageTitle(
           l.pageSpatial,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+          icon: 'planet',
+          help: 'Makes the sound feel wide and all around you.',
         ),
         const SizedBox(height: 16),
         _buildFieldSurround(state, l),

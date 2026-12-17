@@ -10,6 +10,7 @@ import 'package:viper4windows/services/soundboard/soundboard_models.dart';
 import 'package:viper4windows/services/soundboard/soundboard_service.dart';
 import 'package:viper4windows/services/virtual_mic_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/hotkey_capture_dialog.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 import 'package:viper4windows/widgets/mic_setup_note.dart';
@@ -18,7 +19,7 @@ import 'package:viper4windows/widgets/voice_fx_editor.dart';
 
 const _red = Color(0xFFFF5252);
 const _orange = Color(0xFFFFAB40);
-const _chipBg = Color(0xFF0F1A33);
+const _chipBg = Color(0xFF1A1040);
 
 /// Sounds you play into your microphone with a shortcut each.
 class SoundboardPage extends StatefulWidget {
@@ -74,16 +75,7 @@ class _SoundboardPageState extends State<SoundboardPage>
         children: [
           Row(
             children: [
-              Expanded(
-                child: Text(
-                  'Soundboard',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.accent,
-                  ),
-                ),
-              ),
+              Expanded(child: PageTitle('Soundboard', icon: 'pads')),
               _shortcutsButton(),
             ],
           ),
@@ -151,17 +143,14 @@ class _SoundboardPageState extends State<SoundboardPage>
   Widget _card({required Widget child}) => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: AppColors.cardBackground,
-      borderRadius: BorderRadius.circular(8),
+      gradient: AppColors.cardGradient,
+      borderRadius: BorderRadius.circular(18),
       border: Border.all(color: AppColors.cardBorder),
     ),
     child: child,
   );
 
-  Widget _title(String t) => Text(
-    t,
-    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-  );
+  Widget _title(String t, String icon) => CardTitle(t, icon: icon);
 
   Widget _note(String t, {Color color = AppColors.subtitleText}) =>
       Text(t, style: TextStyle(fontSize: 12, color: color));
@@ -381,7 +370,7 @@ class _SoundboardPageState extends State<SoundboardPage>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _title('Playback'),
+          _title('Playback', 'play'),
           const SizedBox(height: 8),
           Checkbox(
             checked: s.safeVolume,
@@ -597,7 +586,7 @@ class _SoundboardPageState extends State<SoundboardPage>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _title('Sounds'),
+          _title('Sounds', 'pads'),
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
@@ -752,7 +741,7 @@ class _SoundboardPageState extends State<SoundboardPage>
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _title('Find sounds online'),
+        _title('Find sounds online', 'planet'),
         const SizedBox(height: 8),
         _online(),
       ],
@@ -940,7 +929,7 @@ class _SoundTileState extends State<_SoundTile> {
             height: 84,
             padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
             decoration: BoxDecoration(
-              color: _hover ? const Color(0xFF16284A) : _chipBg,
+              color: _hover ? const Color(0xFF33226E) : _chipBg,
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
                 color: playing ? AppColors.accent : AppColors.cardBorder,

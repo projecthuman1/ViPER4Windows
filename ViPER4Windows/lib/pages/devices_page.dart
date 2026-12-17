@@ -5,6 +5,7 @@ import 'package:viper4windows/models/device_settings.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 class DevicesPage extends StatefulWidget {
   const DevicesPage({super.key});
@@ -217,21 +218,18 @@ class _DevicesPageState extends State<DevicesPage> {
     return ScaffoldPage.scrollable(
       padding: const EdgeInsets.all(20),
       children: [
-        Text(
+        PageTitle(
           l.devicesTitle,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+          icon: 'headphones',
+          help: 'Choose where ViPER works: headphones, speakers or your mic.',
         ),
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(12),
           margin: const EdgeInsets.only(bottom: 12),
           decoration: BoxDecoration(
-            color: AppColors.cardBackground,
-            borderRadius: BorderRadius.circular(8),
+            gradient: AppColors.cardGradient,
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(color: AppColors.cardBorder),
           ),
           child: Row(
@@ -288,8 +286,8 @@ class _DevicesPageState extends State<DevicesPage> {
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: isActive
               ? AppColors.accent.withValues(alpha: 0.3)

@@ -178,7 +178,7 @@ void main() {
 
   testWidgets('off by default: the switch and one line of help', (t) async {
     await pumpCard(t);
-    expect(find.text('3. Sound FX'), findsOneWidget);
+    expect(find.text('Extra sound effects (optional)'), findsOneWidget);
     expect(find.text('Add sound effects'), findsOneWidget);
     expect(find.textContaining('Air horns, tags and risers'), findsOneWidget);
     expect(find.text('From a file…'), findsNothing);
@@ -566,8 +566,8 @@ void main() {
       );
       await t.pump();
       expect(t.takeException(), isNull);
-      expect(find.text('3. Sound FX'), findsOneWidget);
-      expect(find.text('4. Song'), findsOneWidget);
+      expect(find.text('Extra sound effects (optional)'), findsOneWidget);
+      expect(find.text('Zaagify!'), findsOneWidget);
       // Open both sounds and their effects.
       await t.tap(find.textContaining('A very long sound'));
       await t.pumpAndSettle();

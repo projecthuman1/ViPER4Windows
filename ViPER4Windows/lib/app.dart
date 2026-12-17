@@ -11,6 +11,7 @@ import 'package:viper4windows/pages/devices_page.dart';
 import 'package:viper4windows/pages/driver_page.dart';
 import 'package:viper4windows/pages/dynamics_page.dart';
 import 'package:viper4windows/pages/equalizer_page.dart';
+import 'package:viper4windows/pages/home_page.dart';
 import 'package:viper4windows/pages/mixer_page.dart';
 import 'package:viper4windows/pages/remaster_hub_page.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
@@ -37,11 +38,10 @@ import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/status_indicator.dart';
 import 'package:viper4windows/widgets/level_meter.dart';
 import 'package:viper4windows/widgets/setup_wizard.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/main.dart' show isAutoStart;
 import 'package:window_manager/window_manager.dart';
 
-const _deepBg = Color(0xFF1A1A2E);
-const _navBg = Color(0xFF0F3460);
 final _log = AppLogger('App');
 
 class ViperApp extends StatefulWidget {
@@ -74,16 +74,7 @@ class _ViperAppState extends State<ViperApp> {
       ],
       supportedLocales: S.supportedLocales,
       themeMode: ThemeMode.dark,
-      darkTheme: FluentThemeData(
-        brightness: Brightness.dark,
-        accentColor: Colors.purple,
-        scaffoldBackgroundColor: _deepBg,
-        navigationPaneTheme: NavigationPaneThemeData(
-          backgroundColor: _navBg,
-          highlightColor: AppColors.accent,
-        ),
-        fontFamily: 'Inter',
-      ),
+      darkTheme: appTheme(),
       // No accessibility tree. Flutter 3.47's Windows accessibility bridge
       // crashes (null read in AccessibilityBridge::
       // CreateRemoveReparentedNodesUpdate) whenever a widget moves in the
@@ -153,8 +144,7 @@ class _ShellState extends State<_Shell> with WindowListener {
     exit(0);
   }
 
-  // Index of the Updates pane: 5 items + the 11th (last) footer item.
-  static const _updatesIndex = 15;
+  static const _updatesIndex = PageIndex.updates;
   bool _updatePrompted = false;
 
   /// Opens the Updates page and checks GitHub now (manual check).
@@ -297,7 +287,9 @@ class _ShellState extends State<_Shell> with WindowListener {
   Widget _buildCompact(ViperState state) {
     final presets = state.presetCycle;
     return Container(
-      color: const Color(0xFF1A1A2E),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(colors: AppColors.background),
+      ),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -617,185 +609,168 @@ class _ShellState extends State<_Shell> with WindowListener {
       },
       child: Focus(
         autofocus: true,
-        child: NavigationView(
-          titleBar: TitleBar(
-            isBackButtonVisible: false,
-            title: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _paneButton(),
-                const SizedBox(width: 6),
-                const StatusIndicator(),
-                const SizedBox(width: 10),
-                Text(
-                  l.appTitle,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.accent,
-                    letterSpacing: 0.5,
-                  ),
+        child: Stack(
+          children: [
+            Positioned.fill(child: Aurora(index: _selectedIndex)),
+            NavigationView(
+              titleBar: TitleBar(
+                isBackButtonVisible: false,
+                title: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _paneButton(),
+                    const SizedBox(width: 6),
+                    const StatusIndicator(),
+                    const SizedBox(width: 10),
+                    Text(
+                      l.appTitle,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.accent,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4),
+                      child: EditionName(),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                const Text(
-                  'Projecthuman1 Edition',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: Color(0xFF00E676),
-                    letterSpacing: 0.3,
-                  ),
-                ),
-              ],
-            ),
-            endHeader: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (state.currentDeviceName.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 12),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: const Color(0xFF00E676),
-                            boxShadow: [
-                              BoxShadow(
-                                color: const Color(
-                                  0xFF00E676,
-                                ).withValues(alpha: 0.5),
-                                blurRadius: 4,
-                                spreadRadius: 1,
+                endHeader: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (state.currentDeviceName.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: const Color(0xFF00E676),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: const Color(
+                                      0xFF00E676,
+                                    ).withValues(alpha: 0.5),
+                                    blurRadius: 4,
+                                    spreadRadius: 1,
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              state.currentDeviceName,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFF888888),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 6),
-                        Text(
-                          state.currentDeviceName,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFF888888),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (const {
-                  UpdatePhase.available,
-                  UpdatePhase.downloading,
-                  UpdatePhase.ready,
-                }.contains(UpdateService.instance.phase))
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: FilledButton(
-                      onPressed: () =>
-                          setState(() => _selectedIndex = _updatesIndex),
-                      child: Text(
-                        'Update ${UpdateService.instance.latest?.version ?? ''}',
-                        style: const TextStyle(fontSize: 11),
                       ),
-                    ),
-                  )
-                else
-                  Padding(
-                    padding: const EdgeInsets.only(right: 4),
-                    child: Tooltip(
-                      message: 'Check for updates',
+                    if (const {
+                      UpdatePhase.available,
+                      UpdatePhase.downloading,
+                      UpdatePhase.ready,
+                    }.contains(UpdateService.instance.phase))
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: FilledButton(
+                          onPressed: () =>
+                              setState(() => _selectedIndex = _updatesIndex),
+                          child: Text(
+                            'Update ${UpdateService.instance.latest?.version ?? ''}',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ),
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Tooltip(
+                          message: 'Check for updates',
+                          child: IconButton(
+                            icon:
+                                UpdateService.instance.phase ==
+                                    UpdatePhase.checking
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: ProgressRing(strokeWidth: 2),
+                                  )
+                                : const Icon(FluentIcons.sync, size: 14),
+                            onPressed:
+                                UpdateService.instance.phase ==
+                                    UpdatePhase.checking
+                                ? null
+                                : _checkForUpdates,
+                          ),
+                        ),
+                      ),
+                    const LevelMeters(),
+                    const SizedBox(width: 10),
+                    _buildUndoRedo(state),
+                    _buildCompareButton(state),
+                    Tooltip(
+                      message: "Compact mode: a small window that stays on top",
                       child: IconButton(
-                        icon:
-                            UpdateService.instance.phase == UpdatePhase.checking
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: ProgressRing(strokeWidth: 2),
-                              )
-                            : const Icon(FluentIcons.sync, size: 14),
-                        onPressed:
-                            UpdateService.instance.phase == UpdatePhase.checking
-                            ? null
-                            : _checkForUpdates,
+                        icon: const Icon(FluentIcons.mini_contract, size: 14),
+                        onPressed: () => _setCompact(true),
                       ),
                     ),
-                  ),
-                const LevelMeters(),
-                const SizedBox(width: 10),
-                _buildUndoRedo(state),
-                _buildCompareButton(state),
-                Tooltip(
-                  message: "Compact mode: a small window that stays on top",
-                  child: IconButton(
-                    icon: const Icon(FluentIcons.mini_contract, size: 14),
-                    onPressed: () => _setCompact(true),
-                  ),
+                    const SizedBox(width: 8),
+                    _buildMasterToggle(state, l),
+                    const SizedBox(width: 8),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                _buildMasterToggle(state, l),
-                const SizedBox(width: 8),
-              ],
+              ),
+              pane: NavigationPane(
+                selected: _selectedIndex,
+                onChanged: (i) => setState(() => _selectedIndex = i),
+                // Always "expanded" mode; the menu button below only changes the
+                // pane's width. Switching fluent_ui's display mode (its own menu
+                // button) moves the pane and pages in the widget tree, and
+                // Flutter's Windows accessibility bridge crashes on that update
+                // (AccessibilityBridge::CreateRemoveReparentedNodesUpdate, Flutter
+                // 3.47) whenever another app reads the UI tree. A width change
+                // moves nothing, so it is safe.
+                displayMode: PaneDisplayMode.expanded,
+                size: NavigationPaneSize(
+                  compactWidth: _collapsedPaneWidth,
+                  openWidth: _paneCollapsed ? _collapsedPaneWidth : 212,
+                ),
+                items: [
+                  _nav('home', 'Home', const HomePage()),
+                  _nav('speaker', l.navOutput, const OutputPage()),
+                  _nav('equalizer', l.navEqualizer, const EqualizerPage()),
+                  _nav('note', l.navTone, const TonePage()),
+                  _nav('planet', l.navSpatial, const SpatialPage()),
+                  _nav('gauge', l.navDynamics, const DynamicsPage()),
+                ],
+                footerItems: [
+                  _nav('faders', 'Mixer', const MixerPage()),
+                  _nav('mic', 'Voice', const VoicePage()),
+                  _nav('speech', 'Text to speech', const TtsPage()),
+                  _nav('pads', 'Soundboard', const SoundboardPage()),
+                  _nav('gem', 'Remaster & Cleanify', const RemasterHubPage()),
+                  _nav('saw', 'Zaagify', const ZaagPage()),
+                  _nav('headphones', l.navDevices, const DevicesPage()),
+                  _nav('layers', l.navPresets, const PresetPage()),
+                  _nav('shield', l.navDriverStatus, const DriverPage()),
+                  _nav('keyboard', 'Shortcuts & Backups', const SettingsPage()),
+                  // Keep last: _updatesIndex points here.
+                  _nav('cloud', 'Updates', const UpdatesPage()),
+                ],
+              ),
             ),
-          ),
-          pane: NavigationPane(
-            selected: _selectedIndex,
-            onChanged: (i) => setState(() => _selectedIndex = i),
-            // Always "expanded" mode; the menu button below only changes the
-            // pane's width. Switching fluent_ui's display mode (its own menu
-            // button) moves the pane and pages in the widget tree, and
-            // Flutter's Windows accessibility bridge crashes on that update
-            // (AccessibilityBridge::CreateRemoveReparentedNodesUpdate, Flutter
-            // 3.47) whenever another app reads the UI tree. A width change
-            // moves nothing, so it is safe.
-            displayMode: PaneDisplayMode.expanded,
-            size: NavigationPaneSize(
-              compactWidth: _collapsedPaneWidth,
-              openWidth: _paneCollapsed ? _collapsedPaneWidth : 180,
-            ),
-            items: [
-              _nav(FluentIcons.volume2, l.navOutput, const OutputPage()),
-              _nav(
-                FluentIcons.equalizer,
-                l.navEqualizer,
-                const EqualizerPage(),
-              ),
-              _nav(FluentIcons.music_note, l.navTone, const TonePage()),
-              _nav(
-                FluentIcons.communications,
-                l.navSpatial,
-                const SpatialPage(),
-              ),
-              _nav(
-                FluentIcons.charticulator_linking_sequence,
-                l.navDynamics,
-                const DynamicsPage(),
-              ),
-            ],
-            footerItems: [
-              _nav(FluentIcons.slider, 'Mixer', const MixerPage()),
-              _nav(FluentIcons.microphone, 'Voice', const VoicePage()),
-              _nav(FluentIcons.speech, 'Text to speech', const TtsPage()),
-              _nav(FluentIcons.dialpad, 'Soundboard', const SoundboardPage()),
-              _nav(
-                FluentIcons.music_in_collection_fill,
-                'Remaster & Cleanify',
-                const RemasterHubPage(),
-              ),
-              _nav(FluentIcons.lightning_bolt, 'Zaagify', const ZaagPage()),
-              _nav(FluentIcons.speakers, l.navDevices, const DevicesPage()),
-              _nav(FluentIcons.documentation, l.navPresets, const PresetPage()),
-              _nav(FluentIcons.info, l.navDriverStatus, const DriverPage()),
-              _nav(
-                FluentIcons.keyboard_classic,
-                'Shortcuts & Backups',
-                const SettingsPage(),
-              ),
-              // Keep last: _updatesIndex points here.
-              _nav(FluentIcons.cloud_download, 'Updates', const UpdatesPage()),
-            ],
-          ),
+          ],
         ),
       ),
     );
@@ -803,8 +778,8 @@ class _ShellState extends State<_Shell> with WindowListener {
 
   // ---- 2.9: collapsible side pane (width only, see the note in build) ----
 
-  /// 6 + 12 + 16 + 12 + 6: item margin, icon padding, icon.
-  static const _collapsedPaneWidth = 52.0;
+  /// 6 + 12 + 24 + 12 + 6: item margin, icon padding, icon.
+  static const _collapsedPaneWidth = 60.0;
   bool _paneCollapsed = UiPrefs.getBool('paneCollapsed');
 
   void _togglePane() {
@@ -814,8 +789,11 @@ class _ShellState extends State<_Shell> with WindowListener {
 
   /// A pane item. The icon always carries a tooltip (useful when the pane is
   /// narrow), so collapsing changes nothing in the tree but the width.
-  PaneItem _nav(IconData icon, String name, Widget body) => PaneItem(
-    icon: Tooltip(message: name, child: Icon(icon, size: 16.0)),
+  PaneItem _nav(String icon, String name, Widget body) => PaneItem(
+    icon: Tooltip(
+      message: name,
+      child: Bouncy(lift: 1.2, child: Icon3D(icon, size: 24)),
+    ),
     title: Text(name),
     body: body,
   );

@@ -23,12 +23,21 @@ class SimpleChoice {
 /// One question and which of its answers the options are now.
 class SimpleQuestion {
   final String title;
+
+  /// Its 3D icon (assets/icons3d).
+  final String icon;
   final List<SimpleChoice> choices;
   final int Function(ZaagOptions o, ZaagOptions base) selected;
 
   /// How likely "Surprise me" picks each answer (0: never).
   final List<double> dice;
-  const SimpleQuestion(this.title, this.choices, this.selected, this.dice);
+  const SimpleQuestion(
+    this.title,
+    this.icon,
+    this.choices,
+    this.selected,
+    this.dice,
+  );
 }
 
 void _tempo(ZaagOptions o, ZaagOptions base, double factor) {
@@ -69,6 +78,7 @@ void _wild(ZaagOptions o, Variation v, Fills f, Pauses p, Randomize r) {
 final simpleQuestions = <SimpleQuestion>[
   SimpleQuestion(
     'How loud are the kicks?',
+    'megaphone',
     [
       for (final p in KickPower.values)
         SimpleChoice(p.label, p.help, (o, _) => o.power = p),
@@ -78,6 +88,7 @@ final simpleQuestions = <SimpleQuestion>[
   ),
   SimpleQuestion(
     'How fast?',
+    'gauge',
     [
       SimpleChoice(
         'Slower',
@@ -108,6 +119,7 @@ final simpleQuestions = <SimpleQuestion>[
   ),
   SimpleQuestion(
     'How crazy?',
+    'dice',
     [
       SimpleChoice(
         'Chill',
@@ -133,6 +145,7 @@ final simpleQuestions = <SimpleQuestion>[
   ),
   SimpleQuestion(
     'Long growling kicks?',
+    'saw',
     [
       SimpleChoice(
         'No',
@@ -159,6 +172,7 @@ final simpleQuestions = <SimpleQuestion>[
   ),
   SimpleQuestion(
     'What do the kicks sound like?',
+    'knob',
     [
       SimpleChoice(
         'Sharp',
@@ -181,6 +195,7 @@ final simpleQuestions = <SimpleQuestion>[
   ),
   SimpleQuestion(
     'How loud is the singing?',
+    'mic',
     [
       SimpleChoice(
         'Quiet',
@@ -207,6 +222,7 @@ final simpleQuestions = <SimpleQuestion>[
   ),
   SimpleQuestion(
     'Where do the kicks play?',
+    'target',
     [
       SimpleChoice(
         'Only the drops',

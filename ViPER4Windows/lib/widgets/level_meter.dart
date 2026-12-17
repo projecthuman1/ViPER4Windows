@@ -21,6 +21,7 @@ class _LevelMetersState extends State<LevelMeters> {
   double _inHold = 0, _outHold = 0;
   DateTime _clipUntil = DateTime.fromMillisecondsSinceEpoch(0);
   int _silentTicks = 0;
+  (int, int, int, int, bool) _shown = (0, 0, 0, 0, false);
 
   static double _norm(double amp) {
     if (amp <= 0.000001) return 0;
@@ -49,7 +50,18 @@ class _LevelMetersState extends State<LevelMeters> {
     if (live && m.outPeak >= 0.999) {
       _clipUntil = DateTime.now().add(const Duration(seconds: 2));
     }
-    setState(() {});
+    // Redrawn only when a bar moves by a pixel or more (silence costs
+    // nothing).
+    int px(double v) => (v * 70).round();
+    final now = (
+      px(_in),
+      px(_out),
+      px(_inHold),
+      px(_outHold),
+      DateTime.now().isBefore(_clipUntil),
+    );
+    if (now == _shown) return;
+    setState(() => _shown = now);
   }
 
   @override
@@ -109,34 +121,37 @@ class _LevelMetersState extends State<LevelMeters> {
   @override
   Widget build(BuildContext context) {
     final clipping = DateTime.now().isBefore(_clipUntil);
-    return Tooltip(
-      message:
-          'Level before (In) and after (Out) ViPER. Red dot: the output hit '
-          '0 dB and may distort; lower the volume or the bass.',
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _bar('In', _in, _inHold),
-              const SizedBox(height: 3),
-              _bar('Out', _out, _outHold),
-            ],
-          ),
-          const SizedBox(width: 4),
-          Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: clipping
-                  ? const Color(0xFFFF5252)
-                  : const Color(0xFF2A2A4A),
+    // (Its own layer: the window around it isn't painted again.)
+    return RepaintBoundary(
+      child: Tooltip(
+        message:
+            'Level before (In) and after (Out) ViPER. Red dot: the output hit '
+            '0 dB and may distort; lower the volume or the bass.',
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _bar('In', _in, _inHold),
+                const SizedBox(height: 3),
+                _bar('Out', _out, _outHold),
+              ],
             ),
-          ),
-        ],
+            const SizedBox(width: 4),
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: clipping
+                    ? const Color(0xFFFF5252)
+                    : const Color(0xFF2A2A4A),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

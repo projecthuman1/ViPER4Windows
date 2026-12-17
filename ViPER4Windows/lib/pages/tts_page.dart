@@ -4,6 +4,7 @@ import 'package:viper4windows/services/mixer_service.dart';
 import 'package:viper4windows/services/tts/tts_engines.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 import 'package:viper4windows/widgets/mic_setup_note.dart';
 import 'package:viper4windows/widgets/voice_fx_editor.dart';
@@ -86,14 +87,7 @@ class _TtsPageState extends State<TtsPage> {
         return ScaffoldPage.scrollable(
           padding: const EdgeInsets.all(20),
           children: [
-            Text(
-              'Text to speech',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-                color: AppColors.accent,
-              ),
-            ),
+            PageTitle('Text to speech', icon: 'speech'),
             const SizedBox(height: 4),
             const Text(
               'Type something and ViPER says it through your microphone, so '
@@ -130,17 +124,14 @@ class _TtsPageState extends State<TtsPage> {
   Widget _card({required Widget child}) => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: AppColors.cardBackground,
-      borderRadius: BorderRadius.circular(8),
+      gradient: AppColors.cardGradient,
+      borderRadius: BorderRadius.circular(18),
       border: Border.all(color: AppColors.cardBorder),
     ),
     child: child,
   );
 
-  Widget _title(String t) => Text(
-    t,
-    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-  );
+  Widget _title(String t, String icon) => CardTitle(t, icon: icon);
 
   Widget _speakCard() {
     final status = _tts.busy
@@ -224,7 +215,7 @@ class _TtsPageState extends State<TtsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _title('Voice'),
+          _title('Voice', 'speech'),
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
@@ -294,7 +285,7 @@ class _TtsPageState extends State<TtsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _title('Piper voices'),
+          _title('Piper voices', 'cloud'),
           const SizedBox(height: 8),
           if (!PiperTts.engineInstalled) ...[
             const Text(
@@ -417,7 +408,7 @@ class _TtsPageState extends State<TtsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _title('Sound'),
+          _title('Sound', 'speaker'),
           const SizedBox(height: 8),
           LabeledSlider(
             label: 'Volume in mic',
@@ -477,7 +468,7 @@ class _TtsPageState extends State<TtsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _title('Voice effects'),
+          _title('Voice effects', 'smile'),
           const SizedBox(height: 8),
           LabeledSlider(
             label: 'Pitch',
@@ -539,7 +530,7 @@ class _TtsPageState extends State<TtsPage> {
       children: [
         Row(
           children: [
-            Expanded(child: _title('Recent')),
+            Expanded(child: _title('Recent', 'layers')),
             Tooltip(
               message: 'Forget all recent phrases',
               child: HyperlinkButton(

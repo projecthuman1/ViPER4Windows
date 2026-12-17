@@ -16,6 +16,7 @@ import 'package:viper4windows/services/zaag/zaag_sfx_library.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_preview.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/myinstants_browser.dart';
 import 'package:viper4windows/widgets/voice_fx_editor.dart';
 
@@ -244,7 +245,8 @@ class _ZaagSfxCardState extends State<ZaagSfxCard> {
     final sfx = _z.sfx;
     final busy = _z.busy;
     return _box([
-      _label('3. Sound FX'),
+      const CardTitle('Extra sound effects (optional)', icon: 'sparkles'),
+      const SizedBox(height: 8),
       Row(
         children: [
           ToggleSwitch(
@@ -627,24 +629,12 @@ class _ZaagSfxCardState extends State<ZaagSfxCard> {
     ),
   );
 
-  Widget _label(String s) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Text(
-      s,
-      style: const TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-        color: AppColors.enabledText,
-      ),
-    ),
-  );
-
   Widget _box(List<Widget> children) => Container(
     margin: const EdgeInsets.only(bottom: 12),
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(
-      color: AppColors.cardBackground,
-      borderRadius: BorderRadius.circular(8),
+      gradient: AppColors.cardGradient,
+      borderRadius: BorderRadius.circular(18),
       border: Border.all(color: AppColors.cardBorder),
     ),
     child: Column(

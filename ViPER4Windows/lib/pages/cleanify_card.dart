@@ -5,6 +5,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/clean/clean_service.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 /// Cleanify's card (shown on CleanifyPage): repairs a song (AI-made ones
 /// above all)
@@ -337,21 +338,14 @@ class _CleanifyCardState extends State<CleanifyCard> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Cleanify',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppColors.enabledText,
-            ),
-          ),
+          const CardTitle('Cleanify', icon: 'gem'),
           const SizedBox(height: 6),
           const Text(
             'Repairs AI-made songs (and any other): tunes an off-key song to '

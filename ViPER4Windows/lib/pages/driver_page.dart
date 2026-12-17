@@ -6,6 +6,7 @@ import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/autostart_service.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/sound_check_card.dart';
 
 final _log = AppLogger('DriverPage');
@@ -131,13 +132,10 @@ class _DriverPageState extends State<DriverPage> {
     return ScaffoldPage.scrollable(
       padding: const EdgeInsets.all(20),
       children: [
-        Text(
+        PageTitle(
           l.pageDriverStatus,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+          icon: 'shield',
+          help: 'Shows if everything works, and helps when it does not.',
         ),
         const SizedBox(height: 16),
         const SoundCheckCard(),
@@ -156,21 +154,14 @@ class _DriverPageState extends State<DriverPage> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            l.apoStatus,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: AppColors.accent,
-            ),
-          ),
+          CardTitle(l.apoStatus, icon: 'shield'),
           const SizedBox(height: 12),
           _statusRow(
             l.driver,
@@ -214,8 +205,8 @@ class _DriverPageState extends State<DriverPage> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(
@@ -223,14 +214,7 @@ class _DriverPageState extends State<DriverPage> {
         children: [
           Row(
             children: [
-              Text(
-                l.audioEndpoints,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.accent,
-                ),
-              ),
+              CardTitle(l.audioEndpoints, icon: 'speaker'),
               const Spacer(),
               if (_loading)
                 const SizedBox(
@@ -332,21 +316,14 @@ class _DriverPageState extends State<DriverPage> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            l.driverInformation,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: AppColors.accent,
-            ),
-          ),
+          CardTitle(l.driverInformation, icon: 'chip'),
           const SizedBox(height: 12),
           _infoRow(
             l.version,
@@ -367,8 +344,8 @@ class _DriverPageState extends State<DriverPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Row(

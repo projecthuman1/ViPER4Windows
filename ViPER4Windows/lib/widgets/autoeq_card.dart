@@ -6,6 +6,7 @@ import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/services/autoeq_service.dart';
 import 'package:viper4windows/services/update_service.dart' show openUrl;
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 /// "Headphone correction": search AutoEq and load a headphone's correction
 /// curve into the 31-band equalizer.
@@ -161,21 +162,14 @@ class _AutoEqCardState extends State<AutoEqCard> {
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.cardBackground,
-        borderRadius: BorderRadius.circular(8),
+        gradient: AppColors.cardGradient,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Headphone correction (AutoEq)',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppColors.enabledText,
-            ),
-          ),
+          const CardTitle('Headphone correction (AutoEq)', icon: 'headphones'),
           const SizedBox(height: 4),
           const Text(
             'Pick your headphones to load a measured correction that makes '

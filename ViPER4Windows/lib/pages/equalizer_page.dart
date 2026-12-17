@@ -6,6 +6,7 @@ import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/eq_presets.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/autoeq_card.dart';
 import 'package:viper4windows/widgets/parametric_eq_card.dart';
 import 'package:viper4windows/widgets/effect_card.dart';
@@ -66,13 +67,10 @@ class _EqualizerPageState extends State<EqualizerPage> {
     return ScaffoldPage.scrollable(
       padding: const EdgeInsets.all(20),
       children: [
-        Text(
+        PageTitle(
           l.pageEqualizer,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+          icon: 'equalizer',
+          help: 'More or less bass, middle and treble.',
         ),
         const SizedBox(height: 16),
         const AutoEqCard(),

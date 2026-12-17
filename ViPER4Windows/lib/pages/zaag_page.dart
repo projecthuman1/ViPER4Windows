@@ -13,6 +13,7 @@ import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_simple.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 /// Zaagify: turns any song into an uptempo edit with the user's own zaag
 /// kicks (beat, key and drop detection, tuned kicks, rolls, sidechain,
@@ -143,6 +144,34 @@ const _songExtensions = [
   'webm',
 ];
 
+/// The 3D icon of a style; the user's own styles get a heart.
+String styleIcon(String name) =>
+    const {
+      'Uptempo': 'bolt',
+      'Zaagphoric': 'sparkles',
+      'Hard': 'hammer',
+      'Raw uptempo': 'flame',
+      'Long zaag': 'saw',
+      'Frenchcore': 'rocket',
+      'Hardstyle': 'megaphone',
+      'Rawstyle': 'bomb',
+      'Euphoric hardstyle': 'star',
+      'Hardtekk': 'gear',
+      'Tekk bounce': 'spring',
+      'Oldschool hardcore': 'vinyl',
+      'Terror': 'skull',
+      'Switch-up': 'swap',
+      'Slowtempo': 'moon',
+      'Zaagahton': 'sun',
+      'Zaag bounce': 'drum',
+      'Latin zaag': 'maracas',
+      'Downtempo': 'drop',
+      'Sped up': 'forward',
+      'Happy hardcore': 'smile',
+      'Drops only': 'target',
+    }[name] ??
+    'heart';
+
 class _ZaagPageState extends State<ZaagPage> {
   /// Which tuning tab shows.
   bool _advanced = false;
@@ -150,6 +179,7 @@ class _ZaagPageState extends State<ZaagPage> {
 
   final _z = ZaagService.instance;
   final _editorKey = GlobalKey();
+  final _scroll = ScrollController();
 
   /// The editor's changed blocks (a remake plays the settings with them).
   Iterable<BlockEdit> get _editedParts =>
@@ -166,12 +196,13 @@ class _ZaagPageState extends State<ZaagPage> {
   @override
   void dispose() {
     _z.removeListener(_changed);
+    _scroll.dispose();
     super.dispose();
   }
 
   void _changed() {
     if (!mounted) return;
-    // A fresh edit is done: bring its editor into view.
+    // A fresh edit is done: bring it (Play, Edit) into view.
     final done =
         _wasBusy &&
         !_z.busy &&
@@ -181,7 +212,14 @@ class _ZaagPageState extends State<ZaagPage> {
     _wasBusy = _z.busy;
     setState(() {});
     if (done) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _showEditor());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        _scroll.animateTo(
+          0,
+          duration: const Duration(milliseconds: 400),
+          curve: Curves.easeOutCubic,
+        );
+      });
     }
   }
 
@@ -255,43 +293,52 @@ class _ZaagPageState extends State<ZaagPage> {
 
   Future<void> _chooseSong() async {
     final files = await FilePicker.pickFiles(
-      dialogTitle: 'Choose a song to zaagify',
+      dialogTitle: 'Choose a song',
       type: FileType.custom,
       allowedExtensions: _songExtensions,
     );
     final path = files.isNotEmpty ? files.first.path : null;
-    if (path != null) await _z.zaagify(path);
+    if (path != null) _z.pickSong(path);
   }
 
   @override
   Widget build(BuildContext context) {
     final o = _z.options;
-    return ScaffoldPage.scrollable(
-      padding: const EdgeInsets.all(20),
+    return Column(
       children: [
-        Text(
-          'Zaagify',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+          child: _songBar(),
+        ),
+        Expanded(
+          child: SingleChildScrollView(
+            controller: _scroll,
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_z.error != null) ...[
+                  InfoBar(
+                    title: const Text('That did not work'),
+                    content: Text(_z.error!),
+                    severity: InfoBarSeverity.error,
+                    isLong: true,
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (_z.result != null && !_z.busy) ...[
+                  PopIn(child: _result(_z.result!)),
+                  const SizedBox(height: 12),
+                ],
+                _styleCard(o),
+                ZaagSfxCard(service: _z),
+                _kicksCard(),
+                if (_z.result?.analysis != null)
+                  ZaagEditor(key: _editorKey, service: _z),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: 6),
-        const Text(
-          'Turns any song into an uptempo edit with your own zaag kicks. It '
-          'finds the beat, bars, key and drops, tunes the kick to the song, '
-          'brings the song to kick tempo, adds a kick roll and a stop before '
-          'every drop, ducks the song under each kick and masters the result.',
-          style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
-        ),
-        const SizedBox(height: 16),
-        _kicksCard(),
-        _styleCard(o),
-        ZaagSfxCard(service: _z),
-        _songCard(),
-        if (_z.result?.analysis != null)
-          ZaagEditor(key: _editorKey, service: _z),
       ],
     );
   }
@@ -305,7 +352,8 @@ class _ZaagPageState extends State<ZaagPage> {
     final selectedMine = mine.any((k) => k.path == _z.kickChoice);
     const small = TextStyle(fontSize: 12, color: AppColors.subtitleText);
     return _card([
-      _label('1. Kicks'),
+      const CardTitle('Your own kick sounds (optional)', icon: 'drum'),
+      const SizedBox(height: 8),
       Text(
         '${builtIn.length} built-in kick${builtIn.length == 1 ? '' : 's'}'
         '${mine.isEmpty ? '' : ' + ${mine.length} of yours'}. '
@@ -411,8 +459,8 @@ class _ZaagPageState extends State<ZaagPage> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(FluentIcons.check_mark, size: 12),
-            const SizedBox(width: 6),
+            Icon3D(styleIcon(name), size: 22),
+            const SizedBox(width: 7),
             Text(name),
           ],
         ),
@@ -424,13 +472,20 @@ class _ZaagPageState extends State<ZaagPage> {
           ? ButtonStyle(
               shape: WidgetStatePropertyAll(
                 RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(4),
+                  borderRadius: BorderRadius.circular(12),
                   side: BorderSide(color: AppColors.accent, width: 2),
                 ),
               ),
             )
           : null,
-      child: Text(name),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon3D(styleIcon(name), size: 22),
+          const SizedBox(width: 7),
+          Text(name),
+        ],
+      ),
     );
   }
 
@@ -566,7 +621,8 @@ class _ZaagPageState extends State<ZaagPage> {
     // would only repeat it.
     final main = presetNamed(o.style)?.name ?? (s.user ? '' : s.base);
     return _card([
-      _label('2. Style'),
+      const CardTitle('Pick a style', icon: 'star'),
+      const SizedBox(height: 10),
       Wrap(
         spacing: 8,
         runSpacing: 8,
@@ -592,70 +648,70 @@ class _ZaagPageState extends State<ZaagPage> {
       const SizedBox(height: 14),
       _tuningTabs(),
       const SizedBox(height: 10),
-      if (_advanced) _advancedTuning(o, busy) else _simpleTuning(o, busy),
+      if (!_advanced) _simpleTuning(o, busy),
+      if (_advanced) ...[_advancedTuning(o, busy)],
       const SizedBox(height: 14),
       ..._percRows(o, busy),
-      const SizedBox(height: 12),
-      const Text(
-        'Style mixer: mix in other styles',
-        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-      ),
-      const SizedBox(height: 6),
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          for (final p in zaagPresets)
-            Tooltip(
-              message: p.name == main && !_z.styleMix.contains(p.name)
-                  ? 'Already your main style'
-                  : p.help,
-              child: ToggleButton(
-                checked: _z.styleMix.contains(p.name),
-                onChanged:
-                    busy || (p.name == main && !_z.styleMix.contains(p.name))
-                    ? null
-                    : (_) => _z.toggleMix(p.name),
-                child: Text(
-                  _z.styleMix.contains(p.name)
-                      ? '${_z.styleMix.indexOf(p.name) + 2}. ${p.name}'
-                      : p.name,
+      if (_advanced) ...[
+        const SizedBox(height: 12),
+        const Text(
+          'Style mixer: mix in other styles',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final p in zaagPresets)
+              Tooltip(
+                message: p.name == main && !_z.styleMix.contains(p.name)
+                    ? 'Already your main style'
+                    : p.help,
+                child: ToggleButton(
+                  checked: _z.styleMix.contains(p.name),
+                  onChanged:
+                      busy || (p.name == main && !_z.styleMix.contains(p.name))
+                      ? null
+                      : (_) => _z.toggleMix(p.name),
+                  child: Text(
+                    _z.styleMix.contains(p.name)
+                        ? '${_z.styleMix.indexOf(p.name) + 2}. ${p.name}'
+                        : p.name,
+                  ),
                 ),
               ),
-            ),
-        ],
-      ),
-      const SizedBox(height: 4),
-      Text(
-        o.switchUp
-            ? 'Switch-up is on: its own parts take turns (deep kicks, terror '
-                  'rolls, muffled, heavy) in a new order each take. Turn it '
-                  'off under the settings to use the styles picked here.'
-            : _z.styleMix.isEmpty
-            ? 'Pick styles here and the kick parts take turns: part 1 in your '
-                  'style below, part 2 in the first style you picked, and so '
-                  'on. The song keeps one speed; each style brings its own '
-                  'kick tempo, pattern, fills and level.'
-            : 'Kick parts take turns: 1. your style → '
-                  '${[for (var i = 0; i < _z.styleMix.length; i++) '${i + 2}. ${_z.styleMix[i]}'].join(' → ')}'
-                  ' → again from 1.',
-        style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
-      ),
-      const SizedBox(height: 10),
-      Text(
-        _summary(o),
-        style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
-      ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          o.switchUp
+              ? 'Switch-up is on: its own parts take turns (deep kicks, terror '
+                    'rolls, muffled, heavy) in a new order each take. Turn it '
+                    'off under the settings to use the styles picked here.'
+              : _z.styleMix.isEmpty
+              ? 'Pick styles here and the kick parts take turns: part 1 in your '
+                    'style below, part 2 in the first style you picked, and so '
+                    'on. The song keeps one speed; each style brings its own '
+                    'kick tempo, pattern, fills and level.'
+              : 'Kick parts take turns: 1. your style → '
+                    '${[for (var i = 0; i < _z.styleMix.length; i++) '${i + 2}. ${_z.styleMix[i]}'].join(' → ')}'
+                    ' → again from 1.',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          _summary(o),
+          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
+        ),
+      ],
     ]);
   }
 
   /// Which tune the kicks play, next to the styles: it is the first thing
   /// heard after the style itself, and a style change keeps it.
   List<Widget> _melodyRows(ZaagOptions o, bool busy) => [
-    const Text(
-      'What tune do the kicks play?',
-      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-    ),
+    const CardTitle('What tune do the kicks play?', icon: 'note', size: 26),
     const SizedBox(height: 6),
     _choices(
       [for (final m in KickMelody.values) (m.label, m.help)],
@@ -751,11 +807,12 @@ class _ZaagPageState extends State<ZaagPage> {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            FilledButton(
+            GradientButton(
+              label: 'Surprise me',
+              icon: 'dice',
               onPressed: busy
                   ? null
                   : () => _z.update((o) => surpriseMe(o, base, _random)),
-              child: const Text('Surprise me'),
             ),
             const Text(
               'Picks a tune and everything below at random. You can\'t break anything.',
@@ -765,10 +822,7 @@ class _ZaagPageState extends State<ZaagPage> {
         ),
         const SizedBox(height: 12),
         for (final q in simpleQuestions) ...[
-          Text(
-            q.title,
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-          ),
+          CardTitle(q.title, icon: q.icon, size: 26),
           const SizedBox(height: 6),
           _choices(
             [for (final c in q.choices) (c.label, c.help)],
@@ -1316,100 +1370,136 @@ class _ZaagPageState extends State<ZaagPage> {
 
   // ---------------------------------------------------------------- song
 
-  Widget _songCard() {
+  /// The song and the Zaagify! button, side by side and always in sight:
+  /// choose a song, set it up below, then press the button.
+  Widget _songBar() {
     final busy = _z.busy;
-    final r = _z.result;
-    final canStart = !busy && _z.kicks.isNotEmpty;
-    return _card([
-      _label('4. Song'),
-      Wrap(
-        spacing: 10,
-        runSpacing: 8,
+    final song = _z.picked;
+    final noKicks = _z.kicks.isEmpty;
+    final name = song?.split(RegExp(r'[\\/]')).last;
+    final hint = busy
+        ? '${_z.step}…'
+        : noKicks
+        ? 'Add kicks first (Add sounds…) or turn on the built-in kicks.'
+        : _z.step == 'Cancelled' && _z.error == null
+        ? 'Cancelled: nothing was saved.'
+        : song == null
+        ? 'Choose a song, pick a style, then press Zaagify!'
+        : _z.pickedIsMade
+        ? 'Done! Change anything below and press the button for a new version.'
+        : 'Good. Pick a style below, then press Zaagify!';
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: LinearGradient(
+          colors: song == null && !busy
+              ? const [Color(0xE63B2480), Color(0xE6241556)]
+              : const [Color(0xE68A2BD6), Color(0xE6B8246E)],
+        ),
+        border: Border.all(color: const Color(0x55FFFFFF)),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 14,
+        runSpacing: 10,
         children: [
-          FilledButton(
-            onPressed: canStart ? _chooseSong : null,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(FluentIcons.lightning_bolt, size: 14),
-                  SizedBox(width: 8),
-                  Text('Zaagify a song…'),
-                ],
-              ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Spinning(
+                  on: busy,
+                  child: Icon3D(
+                    busy || song == null ? 'saw' : 'note',
+                    size: 54,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name ?? 'Zaagify',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFFFFFFFF),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        hint,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppColors.enabledText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
-          if (_z.input != null && !busy)
-            Tooltip(
-              message:
-                  'A new take: new riffs, fills and kicks; with Randomize '
-                  'on, also a new structure.',
-              child: Button(
-                onPressed: canStart
-                    ? () => _z.zaagify(_z.input!, keepEdits: true)
-                    : null,
-                child: const Text('Redo with these settings'),
-              ),
+          if (busy)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 190,
+                  child: ProgressBar(
+                    value: _z.progress * 100,
+                    strokeWidth: 10,
+                    activeColor: const Color(0xFFFFD84A),
+                    backgroundColor: const Color(0x44FFFFFF),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Tooltip(
+                  message:
+                      'Stops making this edit; nothing is saved (a remake '
+                      'keeps the earlier file as it was)',
+                  child: Button(
+                    onPressed: _z.canCancel ? _z.cancel : null,
+                    child: const Text('Cancel'),
+                  ),
+                ),
+              ],
+            )
+          else
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                GradientButton(
+                  label: song == null ? 'Choose a song' : 'Other song',
+                  icon: 'folder',
+                  big: song == null,
+                  colors: const [Color(0xFF2E7BFF), Color(0xFF6A3DFF)],
+                  onPressed: _chooseSong,
+                ),
+                GradientButton(
+                  label: _z.pickedIsMade ? 'Zaagify again!' : 'Zaagify!',
+                  icon: 'bolt',
+                  big: true,
+                  colors: AppColors.goGradient,
+                  onPressed: song == null || noKicks ? null : _z.zaagifyPicked,
+                ),
+              ],
             ),
         ],
       ),
-      if (_z.kicks.isEmpty)
-        const Padding(
-          padding: EdgeInsets.only(top: 8),
-          child: Text(
-            'Add kicks first (Add sounds…) or turn on the built-in kicks.',
-            style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
-          ),
-        ),
-      if (busy) ...[
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(child: ProgressBar(value: _z.progress * 100)),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                '${_z.step}…',
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: AppColors.subtitleText,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Tooltip(
-              message:
-                  'Stops making this edit; nothing is saved (a remake keeps '
-                  'the earlier file as it was)',
-              child: Button(
-                onPressed: _z.canCancel ? _z.cancel : null,
-                child: const Text('Cancel'),
-              ),
-            ),
-          ],
-        ),
-      ],
-      if (!busy && _z.step == 'Cancelled' && _z.error == null)
-        const Padding(
-          padding: EdgeInsets.only(top: 8),
-          child: Text(
-            'Cancelled: nothing was saved.',
-            style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
-          ),
-        ),
-      if (_z.error != null) ...[
-        const SizedBox(height: 12),
-        InfoBar(
-          title: const Text('Zaagify failed'),
-          content: Text(_z.error!),
-          severity: InfoBarSeverity.error,
-        ),
-      ],
-      if (r != null && !busy) ...[const SizedBox(height: 12), _result(r)],
-    ]);
+    );
   }
 
   Widget _result(ZaagResult r) {
@@ -1851,24 +1941,12 @@ class _ZaagPageState extends State<ZaagPage> {
     ),
   );
 
-  Widget _label(String s) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Text(
-      s,
-      style: const TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-        color: AppColors.enabledText,
-      ),
-    ),
-  );
-
   Widget _card(List<Widget> children) => Container(
     margin: const EdgeInsets.only(bottom: 12),
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(
-      color: AppColors.cardBackground,
-      borderRadius: BorderRadius.circular(8),
+      gradient: AppColors.cardGradient,
+      borderRadius: BorderRadius.circular(18),
       border: Border.all(color: AppColors.cardBorder),
     ),
     child: Column(

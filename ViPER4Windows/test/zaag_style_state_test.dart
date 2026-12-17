@@ -386,6 +386,9 @@ void main() {
       );
       await t.pump();
       expect(styleButton('Terror'), findsNothing);
+      // The style mixer is an advanced option.
+      await t.tap(find.text('Advanced fine tuning'));
+      await t.pumpAndSettle();
       // The style button comes before its style-mixer toggle.
       await t.tap(find.text('Terror').first);
       await t.pump();

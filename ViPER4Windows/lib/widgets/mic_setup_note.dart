@@ -60,8 +60,8 @@ class _MicSetupNoteState extends State<MicSetupNote> {
         return Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: AppColors.cardBackground,
-            borderRadius: BorderRadius.circular(8),
+            gradient: AppColors.cardGradient,
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(color: AppColors.cardBorder),
           ),
           child: Column(

@@ -11,6 +11,7 @@ import 'package:viper4windows/services/soundboard/soundboard_service.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/diagnostics_dialog.dart';
 import 'package:viper4windows/widgets/hotkey_capture_dialog.dart';
 import 'package:viper4windows/widgets/setup_wizard.dart';
@@ -50,23 +51,16 @@ class _SettingsPageState extends State<SettingsPage> {
     margin: const EdgeInsets.only(bottom: 16),
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: AppColors.cardBackground,
-      borderRadius: BorderRadius.circular(10),
+      gradient: AppColors.cardGradient,
+      borderRadius: BorderRadius.circular(18),
       border: Border.all(color: AppColors.cardBorder),
     ),
     child: child,
   );
 
-  Widget _heading(String t) => Padding(
+  Widget _heading(String t, String icon) => Padding(
     padding: const EdgeInsets.only(bottom: 4),
-    child: Text(
-      t,
-      style: const TextStyle(
-        fontSize: 15,
-        fontWeight: FontWeight.w700,
-        color: AppColors.enabledText,
-      ),
-    ),
+    child: CardTitle(t, icon: icon),
   );
 
   Widget _sub(String t) => Padding(
@@ -158,7 +152,7 @@ class _SettingsPageState extends State<SettingsPage> {
             width: 170,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
-              color: const Color(0xFF0F1A33),
+              color: const Color(0xFF1A1040),
               borderRadius: BorderRadius.circular(6),
               border: Border.all(color: AppColors.cardBorder),
             ),
@@ -302,20 +296,17 @@ class _SettingsPageState extends State<SettingsPage> {
     return ScaffoldPage.scrollable(
       padding: const EdgeInsets.all(20),
       children: [
-        const Text(
+        PageTitle(
           'Shortcuts & Backups',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+          icon: 'keyboard',
+          help: 'Keys that work in any game, and copies of your settings.',
         ),
         const SizedBox(height: 16),
         _card(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _heading('Setup wizard'),
+              _heading('Setup wizard', 'sparkles'),
               _sub(
                 'The short guide shown on first start: ViPER on your outputs, '
                 'a starting sound, headphone correction and the microphone.',
@@ -336,7 +327,7 @@ class _SettingsPageState extends State<SettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _heading('Diagnostics'),
+              _heading('Diagnostics', 'gear'),
               _sub(
                 'Something not working? Create a report with your versions, '
                 'settings and the latest log lines, and attach it to a GitHub '
@@ -354,7 +345,7 @@ class _SettingsPageState extends State<SettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _heading('Keyboard shortcuts'),
+              _heading('Keyboard shortcuts', 'keyboard'),
               _sub(
                 'Work everywhere, also while a game is in front. They use '
                 "Windows' standard shortcut system, so they don't read your "
@@ -373,7 +364,7 @@ class _SettingsPageState extends State<SettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _heading('Backups'),
+              _heading('Backups', 'folder'),
               _sub(
                 'Your settings, device settings, presets, DDC/convolver '
                 "files and the soundboard's settings (not its sound files) "

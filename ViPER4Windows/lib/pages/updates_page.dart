@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/app_version.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 
 /// Version info, update check / download / install, and useful links.
 class UpdatesPage extends StatefulWidget {
@@ -34,8 +35,8 @@ class _UpdatesPageState extends State<UpdatesPage> {
     width: double.infinity,
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: AppColors.cardBackground,
-      borderRadius: BorderRadius.circular(10),
+      gradient: AppColors.cardGradient,
+      borderRadius: BorderRadius.circular(18),
       border: Border.all(color: AppColors.cardBorder),
     ),
     child: child,
@@ -135,15 +136,21 @@ class _UpdatesPageState extends State<UpdatesPage> {
         _up.phase == UpdatePhase.checking ||
         _up.phase == UpdatePhase.downloading;
     return ScaffoldPage.scrollable(
-      header: const PageHeader(title: Text('Updates')),
+      padding: const EdgeInsets.all(20),
       children: [
+        const PageTitle(
+          'Updates',
+          icon: 'cloud',
+          help: 'Get the newest version with one click.',
+        ),
+        const SizedBox(height: 16),
         _card(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              const CardTitle(
                 'ViPER4Windows – Projecthuman1 Edition',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                icon: 'cloud',
               ),
               const SizedBox(height: 4),
               const Text(
@@ -231,10 +238,7 @@ class _UpdatesPageState extends State<UpdatesPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Links',
-                style: TextStyle(fontWeight: FontWeight.w600),
-              ),
+              const CardTitle('Links', icon: 'planet'),
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,

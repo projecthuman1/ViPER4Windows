@@ -99,17 +99,17 @@ void main() {
       // Under the style picker, above the style mixer.
       final y = t.getTopLeft(find.text('Percussion')).dy;
       expect(y, greaterThan(t.getTopLeft(find.text('Hardstyle').first).dy));
-      expect(
-        y,
-        lessThan(
-          t.getTopLeft(find.text('Style mixer: mix in other styles')).dy,
-        ),
-      );
       // Fine-tune open: no copy there, still no overflow.
       await t.tap(find.text('Advanced fine tuning'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text('Percussion'), findsOneWidget);
+      expect(
+        t.getTopLeft(find.text('Percussion')).dy,
+        lessThan(
+          t.getTopLeft(find.text('Style mixer: mix in other styles')).dy,
+        ),
+      );
       expect(find.text('Perc level'), findsOneWidget);
       expect(find.byType(ComboBox<Percussion>), findsOneWidget);
       // Every kit's name fits the menu (no overflow with the longest), the

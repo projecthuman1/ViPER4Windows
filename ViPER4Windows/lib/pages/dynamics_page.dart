@@ -7,6 +7,7 @@ import 'package:viper4windows/l10n/app_localizations.dart';
 import 'package:viper4windows/models/dynamic_system_preset.dart';
 import 'package:viper4windows/models/viper_state.dart';
 import 'package:viper4windows/theme/app_colors.dart';
+import 'package:viper4windows/widgets/ui_kit.dart';
 import 'package:viper4windows/widgets/effect_card.dart';
 import 'package:viper4windows/widgets/labeled_slider.dart';
 
@@ -44,13 +45,10 @@ class _DynamicsPageState extends State<DynamicsPage> {
     return ScaffoldPage.scrollable(
       padding: const EdgeInsets.all(20),
       children: [
-        Text(
+        PageTitle(
           l.pageDynamics,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.accent,
-          ),
+          icon: 'gauge',
+          help: 'Keeps loud and soft parts in balance.',
         ),
         const SizedBox(height: 16),
         _buildDynamicSystem(state, l),
@@ -937,8 +935,8 @@ class _DynamicsPageState extends State<DynamicsPage> {
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: AppColors.cardBackground,
-          borderRadius: BorderRadius.circular(8),
+          gradient: AppColors.cardGradient,
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: active
                 ? AppColors.accent.withValues(alpha: 0.3)
