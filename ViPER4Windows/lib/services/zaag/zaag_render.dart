@@ -2037,33 +2037,47 @@ Float32List prepareKick(Float32List stereo, double semitones) {
   final outFrames = ((frames - start) / r).floor();
   final out = Float32List(math.max(0, outFrames) * 2);
   var peak = 0.0;
+  // A windowed sinc, its cutoff at the lower of the two rates: pitching a
+  // kick up no longer folds its top back as grit. At 0 semitones every
+  // position is a whole frame, where it gives the frame itself.
+  const half = 16; // frames each side at full band
+  final cut = r > 1 ? 0.94 / r : 1.0;
+  final reach = (half / cut).ceil();
   for (var n = 0; n < outFrames; n++) {
     final pos = start + n * r;
     final i = pos.floor();
     final f = pos - i;
-    for (var c = 0; c < 2; c++) {
-      double at(int k) {
-        final j = (k.clamp(0, frames - 1)) * 2 + c;
-        return stereo[j];
+    if (f == 0) {
+      for (var c = 0; c < 2; c++) {
+        final v = stereo[i.clamp(0, frames - 1) * 2 + c];
+        out[2 * n + c] = v;
+        peak = math.max(peak, v.abs());
       }
-
-      // Cubic (Catmull-Rom) interpolation.
-      final y0 = at(i - 1), y1 = at(i), y2 = at(i + 1), y3 = at(i + 2);
-      final v =
-          y1 +
-          0.5 *
-              f *
-              (y2 -
-                  y0 +
-                  f *
-                      (2 * y0 -
-                          5 * y1 +
-                          4 * y2 -
-                          y3 +
-                          f * (3 * (y1 - y2) + y3 - y0)));
-      out[2 * n + c] = v;
-      peak = math.max(peak, v.abs());
+      continue;
     }
+    var l = 0.0, rr = 0.0, sum = 0.0;
+    for (var k = -reach + 1; k <= reach; k++) {
+      final d = k - f; // frames from the position
+      final u = d / reach;
+      if (u <= -1 || u >= 1) continue;
+      final x = math.pi * d * cut;
+      final w =
+          (x.abs() < 1e-9 ? 1.0 : math.sin(x) / x) *
+          (0.42 +
+              0.5 * math.cos(math.pi * u) +
+              0.08 * math.cos(2 * math.pi * u));
+      final j = (i + k).clamp(0, frames - 1) * 2;
+      l += w * stereo[j];
+      rr += w * stereo[j + 1];
+      sum += w;
+    }
+    if (sum != 0) {
+      l /= sum;
+      rr /= sum;
+    }
+    out[2 * n] = l;
+    out[2 * n + 1] = rr;
+    peak = math.max(peak, math.max(l.abs(), rr.abs()));
   }
   if (peak > 0) {
     for (var i = 0; i < out.length; i++) {
