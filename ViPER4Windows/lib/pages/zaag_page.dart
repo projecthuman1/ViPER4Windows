@@ -452,6 +452,7 @@ class _ZaagPageState extends State<ZaagPage> {
     required bool active,
     required bool modified,
     VoidCallback? onPressed,
+    String? label,
   }) {
     if (active && !modified) {
       return FilledButton(
@@ -461,7 +462,7 @@ class _ZaagPageState extends State<ZaagPage> {
           children: [
             Icon3D(styleIcon(name), size: 22),
             const SizedBox(width: 7),
-            Text(name),
+            Text(label ?? name),
           ],
         ),
       );
@@ -483,7 +484,7 @@ class _ZaagPageState extends State<ZaagPage> {
         children: [
           Icon3D(styleIcon(name), size: 22),
           const SizedBox(width: 7),
-          Text(name),
+          Text(label ?? name),
         ],
       ),
     );
@@ -621,7 +622,27 @@ class _ZaagPageState extends State<ZaagPage> {
     // would only repeat it.
     final main = presetNamed(o.style)?.name ?? (s.user ? '' : s.base);
     return _card([
-      const CardTitle('Pick a style', icon: 'star'),
+      Row(
+        children: [
+          const Expanded(child: CardTitle('Pick a style', icon: 'star')),
+          Tooltip(
+            message:
+                'On: pick more than one style and the kick parts take turns. '
+                'Off: one style for the whole song.',
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Mix styles', style: TextStyle(fontSize: 12)),
+                const SizedBox(width: 8),
+                ToggleSwitch(
+                  checked: _z.mixOn,
+                  onChanged: busy ? null : _z.setMixOn,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
       const SizedBox(height: 10),
       Wrap(
         spacing: 8,
@@ -629,16 +650,56 @@ class _ZaagPageState extends State<ZaagPage> {
         children: [
           for (final p in zaagPresets)
             Tooltip(
-              message: p.help,
+              message: !_z.mixOn
+                  ? p.help
+                  : p.name == main
+                  ? 'Your main style (part 1). Turn Mix styles off to change it.'
+                  : _z.styleMix.contains(p.name)
+                  ? 'Click to take it out of the mix'
+                  : 'Click to add it to the mix',
               child: _styleButton(
                 p.name,
-                active: !s.user && s.base == p.name,
-                modified: s.modified,
-                onPressed: busy ? null : () => _z.applyPreset(p),
+                label: !_z.mixOn
+                    ? null
+                    : p.name == main
+                    ? '1. ${p.name}'
+                    : _z.styleMix.contains(p.name)
+                    ? '${_z.styleMix.indexOf(p.name) + 2}. ${p.name}'
+                    : null,
+                active:
+                    (!s.user && s.base == p.name) ||
+                    (_z.mixOn && _z.styleMix.contains(p.name)),
+                modified:
+                    s.modified && !(_z.mixOn && _z.styleMix.contains(p.name)),
+                onPressed: busy
+                    ? null
+                    : !_z.mixOn
+                    ? () => _z.applyPreset(p)
+                    : p.name == main
+                    ? () {}
+                    : () => _z.toggleMix(p.name),
               ),
             ),
         ],
       ),
+      if (_z.mixOn) ...[
+        const SizedBox(height: 4),
+        Text(
+          o.switchUp
+              ? 'Switch-up is on: its own parts take turns (deep kicks, terror '
+                    'rolls, muffled, heavy) in a new order each take. Turn it '
+                    'off under the settings to use the styles picked here.'
+              : _z.styleMix.isEmpty
+              ? 'Click more styles and the kick parts take turns: part 1 in your '
+                    'main style, part 2 in the next style you click, and so '
+                    'on. The song keeps one speed; each style brings its own '
+                    'kick tempo, pattern, fills and level.'
+              : 'Kick parts take turns: 1. your style → '
+                    '${[for (var i = 0; i < _z.styleMix.length; i++) '${i + 2}. ${_z.styleMix[i]}'].join(' → ')}'
+                    ' → again from 1.',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ],
       const SizedBox(height: 10),
       _myStyles(s),
       const SizedBox(height: 8),
@@ -653,52 +714,6 @@ class _ZaagPageState extends State<ZaagPage> {
       const SizedBox(height: 14),
       ..._percRows(o, busy),
       if (_advanced) ...[
-        const SizedBox(height: 12),
-        const Text(
-          'Style mixer: mix in other styles',
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final p in zaagPresets)
-              Tooltip(
-                message: p.name == main && !_z.styleMix.contains(p.name)
-                    ? 'Already your main style'
-                    : p.help,
-                child: ToggleButton(
-                  checked: _z.styleMix.contains(p.name),
-                  onChanged:
-                      busy || (p.name == main && !_z.styleMix.contains(p.name))
-                      ? null
-                      : (_) => _z.toggleMix(p.name),
-                  child: Text(
-                    _z.styleMix.contains(p.name)
-                        ? '${_z.styleMix.indexOf(p.name) + 2}. ${p.name}'
-                        : p.name,
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          o.switchUp
-              ? 'Switch-up is on: its own parts take turns (deep kicks, terror '
-                    'rolls, muffled, heavy) in a new order each take. Turn it '
-                    'off under the settings to use the styles picked here.'
-              : _z.styleMix.isEmpty
-              ? 'Pick styles here and the kick parts take turns: part 1 in your '
-                    'style below, part 2 in the first style you picked, and so '
-                    'on. The song keeps one speed; each style brings its own '
-                    'kick tempo, pattern, fills and level.'
-              : 'Kick parts take turns: 1. your style → '
-                    '${[for (var i = 0; i < _z.styleMix.length; i++) '${i + 2}. ${_z.styleMix[i]}'].join(' → ')}'
-                    ' → again from 1.',
-          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
-        ),
         const SizedBox(height: 10),
         Text(
           _summary(o),

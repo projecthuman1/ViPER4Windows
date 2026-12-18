@@ -281,10 +281,10 @@ void main() {
         expect(all.where((f) => !f.busy).length, greaterThan(2));
         for (final f in all) {
           expect(f.longest, greaterThanOrEqualTo(1.75), reason: f.name);
-          // Kicks on the beat carry it: the holds never fill it.
+          // The holds never fill it: a kick on the beat always follows.
           expect(
             f.hits.fold(0.0, (n, h) => n + h.len),
-            lessThan(0.6 * loop),
+            lessThan(0.75 * loop),
             reason: f.name,
           );
           var at = -1.0;

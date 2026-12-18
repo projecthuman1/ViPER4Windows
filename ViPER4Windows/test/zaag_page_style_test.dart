@@ -106,9 +106,7 @@ void main() {
       expect(find.text('Percussion'), findsOneWidget);
       expect(
         t.getTopLeft(find.text('Percussion')).dy,
-        lessThan(
-          t.getTopLeft(find.text('Style mixer: mix in other styles')).dy,
-        ),
+        greaterThan(t.getTopLeft(find.text('Mix styles')).dy),
       );
       expect(find.text('Perc level'), findsOneWidget);
       expect(find.byType(ComboBox<Percussion>), findsOneWidget);

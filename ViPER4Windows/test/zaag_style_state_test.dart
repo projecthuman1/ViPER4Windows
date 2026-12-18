@@ -394,14 +394,22 @@ void main() {
       await t.pump();
       expect(styleButton('Terror'), findsOneWidget);
       expect(find.text('Style: Terror'), findsOneWidget);
-      // Terror's own style-mixer toggle can't be picked.
-      final toggle = t.widget<ToggleButton>(
-        find.ancestor(
-          of: find.text('Terror').last,
-          matching: find.byType(ToggleButton),
-        ),
-      );
-      expect(toggle.onChanged, isNull);
+      // With Mix styles on, the same buttons add to the mix; the main
+      // style's own can't be mixed in again.
+      z.setMixOn(true);
+      await t.pump();
+      await t.tap(find.text('1. Terror'));
+      await t.pump();
+      expect(z.styleMix, isEmpty);
+      await t.tap(find.text('Uptempo').first);
+      await t.pump();
+      expect(z.styleMix, ['Uptempo']);
+      expect(find.text('2. Uptempo'), findsOneWidget);
+      // Off again: one style, the mix is gone.
+      z.setMixOn(false);
+      await t.pump();
+      expect(z.styleMix, isEmpty);
+      expect(z.mixOn, isFalse);
 
       z.update((o) => o.fills = Fills.off);
       await t.pump();
@@ -413,9 +421,9 @@ void main() {
       expect(styleButton('Terror'), findsOneWidget);
       expect(z.options.fills, Fills.some);
       expect(t.takeException(), isNull);
-      // Both buttons are still there for every preset.
+      // One button for every preset.
       for (final p in zaagPresets) {
-        expect(find.text(p.name), findsNWidgets(2), reason: p.name);
+        expect(find.text(p.name), findsOneWidget, reason: p.name);
       }
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));

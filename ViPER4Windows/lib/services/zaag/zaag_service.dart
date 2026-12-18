@@ -64,20 +64,6 @@ String redactPaths(String s, {Map<String, String>? env}) {
 /// shorter one is a hit.
 const kOwnHoldSec = 1.0;
 
-/// How far one of the user's own long zaag kicks (on the note [kickPc]) is
-/// re-tuned for a song in [root], semitones: onto the song's root or its
-/// fifth, whichever is nearer, and only up to 2 either way. A kick further
-/// off, or without a note, plays exactly as it was recorded.
-int ownKickSemis(int? kickPc, int root) {
-  if (kickPc == null) return 0;
-  var best = 99;
-  for (final note in [root, root + 7]) {
-    final d = ((note - kickPc) % 12 + 18) % 12 - 6;
-    if (d.abs() < best.abs()) best = d;
-  }
-  return best.abs() <= 2 ? best : 0;
-}
-
 String get _appDir => File(Platform.resolvedExecutable).parent.path;
 String get bundledFfmpeg => '$_appDir\\ffmpeg\\ffmpeg.exe';
 
@@ -1280,9 +1266,9 @@ Future<ZaagResult> runZaagify({
   // their bass from the start; its holds come from [holdPool].)
   KickKind struck(KickKind k) => k == KickKind.long ? KickKind.zaag : k;
   // The user's own long zaag kicks (in their kick folder, "long zaag" in
-  // the name or the folder's) come first and play as they were recorded
-  // (see [ownKickSemis]): the long ones ([kOwnHoldSec]) hold, the short
-  // ones are the hits between them.
+  // the name or the folder's) come first: the long ones ([kOwnHoldSec])
+  // hold, the short ones are the hits between them. They are tuned to the
+  // song's notes like every kick, and otherwise play as recorded.
   final ownHolds = <(ZaagKick, int?)>[], ownHits = <(ZaagKick, int?)>[];
   for (final k in keyed) {
     if (k.$1.builtIn || k.$1.kind != KickKind.long) continue;
@@ -1290,15 +1276,8 @@ Future<ZaagResult> runZaagify({
     (sec >= kOwnHoldSec ? ownHolds : ownHits).add(k);
   }
   List<(ZaagKick, int?)> nearest(List<(ZaagKick, int?)> own, int most) {
-    final by = [...own]
-      ..sort((x, y) {
-        final d = ownKickSemis(
-          x.$2,
-          a0.key.root,
-        ).abs().compareTo(ownKickSemis(y.$2, a0.key.root).abs());
-        return d != 0 ? d : x.$1.name.compareTo(y.$1.name);
-      });
-    // (Those that need no re-tuning at all, or the few that need least.)
+    // (In the order of their names: every one is tuned to the song.)
+    final by = [...own]..sort((x, y) => x.$1.name.compareTo(y.$1.name));
     return by.take(most).toList();
   }
 
@@ -1317,7 +1296,7 @@ Future<ZaagResult> runZaagify({
   // ("Long Zaag Kick"). Without any (only the user's own kicks), a long one
   // is made of the part's own (see [HoldCache]).
   final holdPool = ownHolds.isNotEmpty
-      ? nearest(ownHolds, 6)
+      ? nearest(ownHolds, 12)
       : keyed.any((k) => k.$1.kind == KickKind.long)
       ? await pick(KickKind.long)
       : const <(ZaagKick, int?)>[];
@@ -1339,11 +1318,42 @@ Future<ZaagResult> runZaagify({
   // "sped up" mode adds its fractional shift. Then corrected by where its
   // tail is heard (see [heardSemis]).
   final played = chosen.length - holdPool.length;
-  int bankOf(KickHit h) => h.hold != null && holdPool.isNotEmpty
-      ? played + h.bank % holdPool.length
-      : h.bank % played;
+  // (Of the user's own long kicks, one that lasts as long as the hold:
+  // they are not looped.)
+  final holdSec = [
+    for (var i = played; i < chosen.length; i++)
+      chosen[i].$2.length / 2 / zaagSampleRate,
+  ];
+  int bankOf(KickHit h) {
+    if (h.hold == null || holdPool.isEmpty) return h.bank % played;
+    if (ownHolds.isEmpty) return played + h.bank % holdPool.length;
+    // (Tuned up, a kick plays shorter.)
+    final note = (a0.key.root + h.step + 12) % 12;
+    double lasts(int i) =>
+        holdSec[i] /
+        math.pow(
+          2,
+          kickSemis(
+                kickPc: chosen[played + i].$3,
+                notePc: note,
+                pitchShift: pitchShift,
+                h: h,
+              ) /
+              12,
+        );
+    final fit = [
+      for (var i = 0; i < holdSec.length; i++)
+        if (lasts(i) >= h.maxLen) i,
+    ];
+    if (fit.isNotEmpty) return played + fit[h.bank % fit.length];
+    var longest = 0;
+    for (var i = 1; i < holdSec.length; i++) {
+      if (lasts(i) > lasts(longest)) longest = i;
+    }
+    return played + longest;
+  }
+
   final cache = <String, Float32List>{}, tidy = <String, Float32List>{};
-  bool ownLong(ZaagKick k) => !k.builtIn && k.kind == KickKind.long;
   final heard = <String, ({double semis, bool saturated})>{};
   // Banks whose heard-tail correction hit its limit (see heardSemisCheck)
   // on a hit that plays the bar's note (not a riff or roll note).
@@ -1351,13 +1361,6 @@ Future<ZaagResult> runZaagify({
   Float32List kickFor(KickHit h) {
     final bank = bankOf(h);
     final k = chosen[bank];
-    if (ownLong(k.$1)) {
-      final s = ownKickSemis(k.$3, a0.key.root);
-      return cache.putIfAbsent(
-        '$bank:own',
-        () => prepareKick(k.$2, s.toDouble()),
-      );
-    }
     final note = (a0.key.root + h.step + 12) % 12;
     final semis =
         kickSemis(kickPc: k.$3, notePc: note, pitchShift: pitchShift, h: h) +
@@ -1397,11 +1400,6 @@ Future<ZaagResult> runZaagify({
   // The note a long kick holds: the one [kickFor] tunes the hit to.
   double holdNote(KickHit h) {
     final pc = chosen[bankOf(h)].$3;
-    if (ownLong(chosen[bankOf(h)].$1)) {
-      // (F1 = 43.65 Hz; C1 to B1.)
-      final st = (pc ?? 5) + ownKickSemis(pc, a0.key.root);
-      return 32.703 * math.pow(2, ((st % 12 + 12) % 12) / 12);
-    }
     final note = (a0.key.root + h.step + 12) % 12;
     return holdHz(
       kickPc: pc,
@@ -1529,8 +1527,6 @@ Future<ZaagResult> runZaagify({
           chosen[b].$1.name,
           chosen[b].$3 == null
               ? null
-              : ownLong(chosen[b].$1)
-              ? ownKickSemis(chosen[b].$3, a0.key.root).toDouble()
               : kickTuning(chosen[b].$3!, a0.key.root, pitchShift),
         ),
     ],
@@ -1621,7 +1617,7 @@ Future<ZaagResult> runZaagifyInBackground({
     'input': input,
     'output': output,
     'kicks': [
-      for (final k in kicks) [k.path, k.name, k.keyPc],
+      for (final k in kicks) [k.path, k.name, k.keyPc, k.builtIn],
     ],
     'options': options.toJson(),
     'mix': [for (final m in mix) m.toJson()],
@@ -1716,7 +1712,12 @@ Future<void> _zaagJob(List<Object?> message) async {
       output: a['output'] as String,
       kicks: [
         for (final k in a['kicks'] as List)
-          ZaagKick(k[0] as String, k[1] as String, k[2] as int?),
+          ZaagKick(
+            k[0] as String,
+            k[1] as String,
+            k[2] as int?,
+            builtIn: k[3] as bool,
+          ),
       ],
       o: ZaagOptions.fromJson(a['options'] as Map),
       mix: [for (final m in a['mix'] as List) ZaagOptions.fromJson(m as Map)],
@@ -2036,6 +2037,17 @@ class ZaagService extends ChangeNotifier {
   /// (preset names; empty = one style for the whole song).
   List<String> styleMix = [];
 
+  /// The "Mix styles" switch: on, the style buttons add styles to the mix;
+  /// off, one style at a time.
+  bool _mixOn = false;
+  bool get mixOn => _mixOn || styleMix.isNotEmpty;
+  void setMixOn(bool on) {
+    _mixOn = on;
+    if (!on) styleMix.clear();
+    save();
+    notifyListeners();
+  }
+
   /// Tempos the user gave for songs whose beat was read wrong (song path
   /// -> BPM), the oldest first; at most [maxBpmHints].
   Map<String, double> bpmHints = {};
@@ -2129,6 +2141,7 @@ class ZaagService extends ChangeNotifier {
           for (final s in (j['styleMix'] as List? ?? const []))
             if (zaagPresets.any((p) => p.name == s)) s as String,
         ];
+        _mixOn = j['mixOn'] as bool? ?? false;
         bpmHints = {
           for (final e in (j['bpmHints'] as Map? ?? const {}).entries)
             if (e.key is String && e.value is num && (e.value as num) > 0)
@@ -2189,6 +2202,7 @@ class ZaagService extends ChangeNotifier {
           'editorVolume': editorVolume,
           'editorSnapToScale': editorSnapToScale,
           'styleMix': styleMix,
+          'mixOn': _mixOn,
           'bpmHints': bpmHints,
           'userStyles': [for (final u in userStyles) u.toJson()],
           'userStyle': userStyle,

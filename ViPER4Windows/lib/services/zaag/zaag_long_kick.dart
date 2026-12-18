@@ -401,9 +401,8 @@ class HoldCache {
       while (f > 74) {
         f /= 2;
       }
-      // Long enough as it is (or nearly: it then rings out a little
-      // early): played as it was recorded.
-      if (kick.length ~/ 2 >= 0.7 * frames) {
+      // Long enough as it is: played as it was recorded.
+      if (kick.length ~/ 2 >= frames) {
         return _ending(
           Float32List.sublistView(
             kick,
@@ -453,6 +452,16 @@ class LongFigure {
 /// The loops of eight kick beats (two bars, or one at two kicks a beat).
 /// Most of every loop is kicks on the beat; the hold is what stands out.
 const longFigures8 = [
+  LongFigure('long hold + hits', [
+    FigureHit.hold(0, 5.75),
+    FigureHit.hit(6),
+    FigureHit.hit(7),
+  ]),
+  LongFigure('hits + long hold', [
+    FigureHit.hit(0),
+    FigureHit.hit(1),
+    FigureHit.hold(2, 5.75),
+  ]),
   LongFigure('hold + hits', [
     FigureHit.hold(0, 2.75),
     FigureHit.hit(3),
@@ -640,7 +649,7 @@ double longKickChance(ZaagOptionsView o, {required bool lots}) =>
 
 /// The longest hold in seconds: at slow tempos the long figures would
 /// drone.
-const kMaxHoldSec = 1.7;
+const kMaxHoldSec = 2.4;
 
 /// Puts the take's long kicks into [hits] (in place, in time order) and
 /// returns where they play. [parts]: the kick parts; [dice]: the take's
