@@ -1,5 +1,8 @@
 # ViPER4Windows
 
+> **Support the project:** everything in the app is free. If you enjoy it, your
+> support helps keep this project going: [ko-fi.com/projectandbunny](https://ko-fi.com/projectandbunny)
+
 System-wide audio effects for Windows.
 
 ViPER4Windows brings the ViPER audio processing engine to Windows. It installs as a
@@ -93,7 +96,7 @@ Effects are grouped by the page they live on in the UI:
 ## Requirements
 
 - Windows 10 version 1809 or later (x64)
-- Tested on Windows 10, theoretically supports Windows 11
+- Tested on Windows 10 and Windows 11
 - Visual Studio 2022 or later with C++ desktop workload (for building)
 - Flutter 3.47+ (for building the UI)
 - Inno Setup 6 (for building the installer)
