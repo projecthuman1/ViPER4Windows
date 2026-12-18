@@ -1338,6 +1338,7 @@ Future<ZaagResult> runZaagify({
                 notePc: note,
                 pitchShift: pitchShift,
                 h: h,
+                homePc: a0.key.root,
               ) /
               12,
         );
@@ -1363,7 +1364,13 @@ Future<ZaagResult> runZaagify({
     final k = chosen[bank];
     final note = (a0.key.root + h.step + 12) % 12;
     final semis =
-        kickSemis(kickPc: k.$3, notePc: note, pitchShift: pitchShift, h: h) +
+        kickSemis(
+          kickPc: k.$3,
+          notePc: note,
+          pitchShift: pitchShift,
+          h: h,
+          homePc: a0.key.root,
+        ) +
         cents / 100;
     Float32List prepared(double s) => cache.putIfAbsent(
       '$bank:${s.toStringAsFixed(3)}',
@@ -1404,7 +1411,13 @@ Future<ZaagResult> runZaagify({
     return holdHz(
       kickPc: pc,
       semis:
-          kickSemis(kickPc: pc, notePc: note, pitchShift: pitchShift, h: h) +
+          kickSemis(
+            kickPc: pc,
+            notePc: note,
+            pitchShift: pitchShift,
+            h: h,
+            homePc: a0.key.root,
+          ) +
           cents / 100,
       notePc: note + h.rise + h.shift + pitchShift,
       cents: cents,

@@ -7864,11 +7864,13 @@ double _median(List<double> v) {
 /// Semitones to play hit [h] of a kick whose tail is [kickPc] (null:
 /// unknown) when the bar's note is [notePc]: tuned into the playable range
 /// (see [kickTuning]), plus the roll climb, plus the user's shift on top.
+/// [homePc] is the song's root note.
 double kickSemis({
   required int? kickPc,
   required int notePc,
   required double pitchShift,
   required KickHit h,
+  int? homePc,
 }) {
   if (kickPc == null) {
     var s = pitchShift + h.rise;
@@ -7876,6 +7878,13 @@ double kickSemis({
     return (s + h.shift).clamp(-24.0, 24.0).toDouble();
   }
   var base = kickTuning(kickPc, notePc, pitchShift);
+  // A note that would land more than a tritone under the song's own
+  // ([homePc]: B1 down to D1, say) plays the octave above while that stays
+  // a kick's note (up to F2): the small step up, not the long fall.
+  if (homePc != null) {
+    final home = kickTuning(kickPc, homePc, pitchShift);
+    if (home - base > 6.5 && kickPc + base + 12 <= 17.5) base += 12;
+  }
   // A high-passed hit (a roll thinning out, a fake drop) keeps its note on
   // D1..C#2: on C1 or C#1 (see [kickTuning]) the filter takes its
   // fundamental and its third harmonic (a fifth higher) is what is heard.
