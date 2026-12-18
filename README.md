@@ -302,5 +302,6 @@ remove it manually from System Properties > Environment Variables if you want to
 
 ## Credits
 
+- **Projecthuman1 Edition** by [projecthuman1](https://github.com/projecthuman1): Zaagify, Cleanify, Voice, Mixer, Soundboard, Text to speech, the Windows 11 fix and the new look
 - **ViPER4Android** by Zhuhang and ViPER520
 - **ViPERDSP** reverse engineering by Martmists, Iscle, and likelikeslike ([ViPERDSP](https://github.com/likelikeslike/ViPERDSP))
