@@ -1,15 +1,40 @@
-# ViPER4Windows
+# ViPER4Windows · Projecthuman1 Edition
+
+**Better sound for everything on your PC, plus tools for music, voice and streaming. All free.**
+
+[**⬇ Download the latest version**](https://github.com/projecthuman1/ViPER4Windows/releases/latest) · [What's new](https://github.com/projecthuman1/ViPER4Windows/releases) · [Streaming guide](docs/STREAMING.md)
 
 > **Support the project:** everything in the app is free. If you enjoy it, your
 > support helps keep this project going: [ko-fi.com/projectandbunny](https://ko-fi.com/projectandbunny)
 
-System-wide audio effects for Windows.
-
-ViPER4Windows brings the ViPER audio processing engine to Windows. It installs as a
-Windows Audio Processing Object (APO) that hooks into the system audio pipeline and applies
-ViPER effects in real time to all audio output, with a modern Fluent UI front-end.
-
 ![Home page](docs/images/home.jpg)
+
+## What is it?
+
+ViPER4Windows makes everything you hear on your PC sound better: music, games, films and
+calls. Turn it on, pick a sound you like, and it works in every app.
+
+This edition adds a lot on top of that:
+
+- 🎵 **Zaagify**: turn any song into a hard kick edit
+- ✨ **Cleanify**: clean up a song and make it sharp
+- 🎙️ **Voice**: a clearer microphone, or a voice changer
+- 🎛️ **Mixer**: a volume and an output for every app, also for streaming
+- 🔊 **Soundboard** and **Text to speech** in your calls
+- 🛠️ **Windows 11 fix** for when the sound doesn't change
+
+## Install
+
+1. Download `ViPER4Windows_Setup.exe` from the [Releases](https://github.com/projecthuman1/ViPER4Windows/releases/latest) page and run it.
+   Setup restarts Windows Audio (sound stops for a few seconds). No reboot is needed.
+2. Open the app. On the **Driver Status** page, register the outputs you want it to work on.
+3. If the sound doesn't change, use **Devices → Repair all outputs**.
+4. Pick a sound on the Home page and enjoy.
+
+**Needs:** Windows 10 (version 1809 or later) or Windows 11, 64-bit. Tested on both.
+
+**Updating:** use the **Updates** page or the **Check for updates** button in the title
+bar. The app closes, updates and opens again by itself.
 
 ## A look inside
 
@@ -25,73 +50,101 @@ ViPER effects in real time to all audio output, with a modern Fluent UI front-en
 | --- | --- |
 | ![Presets](docs/images/presets.jpg) | ![Text to speech](docs/images/text-to-speech.jpg) |
 
-## Additions in this fork
+## What this edition adds
 
-- **A new look and a Home page**: big buttons for the things people do most (better
-  sound, more bass, Zaagify a song, clean up a song, soundboard, my voice, let the PC
-  talk, app volumes, no sound?), 3D icons and colour gradients across the app.
-- **Zaagify**: turns any song into a hard kick edit. Pick a style (Uptempo, Hardstyle,
-  Frenchcore, Terror, Long zaag, Latin zaag, Latin Growl and more, or mix styles), and
-  it finds the tempo and key, adds kicks that follow the song's chords, builds, drops,
-  fills and percussion, and masters the result. *Simple tuning* asks plain questions
-  (how loud, how fast, how crazy); *Advanced fine tuning* has every setting. Kicks can
-  be recorded or synthesized, with long held kicks, kick melody modes (follow the song,
-  own melody, low motion), your own kick samples, saved styles, and an editor to change
-  single kicks and parts afterwards.
-- **Cleanify**: cleans up a song and makes it sharp, made for AI-generated songs and
-  safe on any other. It tunes an off-key song, tames harsh vocals, restores soft kicks
-  and attacks, and masters it. *Studio mode* first splits the song into stems with an
-  offline AI model (downloaded on first use) and repairs each on its own.
-- **Voice**: makes your microphone sound better in every app: noise suppression
-  (RNNoise), noise gate, voice EQ, compressor, ready-made voice presets, a voice
-  changer, mic monitoring, and ducking of game or music while someone talks.
+### Music
+
+- **Zaagify** turns any song into a hard kick edit.
+  - Pick a style: Uptempo, Hardstyle, Frenchcore, Terror, Long zaag, Latin zaag,
+    Latin Growl and more. You can also mix styles.
+  - It finds the tempo and key, adds kicks that follow the song's chords, builds, drops,
+    fills and percussion, and masters the result.
+  - *Simple tuning* asks plain questions (how loud, how fast, how crazy).
+    *Advanced fine tuning* has every setting.
+  - Kicks can be recorded or synthesized, with long held kicks and three kick melody
+    modes (follow the song, own melody, low motion).
+  - Use your own kick samples, save your own styles, and change single kicks and parts
+    afterwards in the editor.
+- **Cleanify** cleans up a song and makes it sharp. It is made for AI-generated songs
+  and safe on any other.
+  - It tunes an off-key song, tames harsh vocals, restores soft kicks and attacks, and
+    masters it.
+  - *Studio mode* first splits the song into stems with an offline AI model (downloaded
+    on first use) and repairs each one on its own.
+- **Remaster file** runs an audio file through your current sound settings and saves it
+  as WAV (24-bit), MP3 or OGG Vorbis.
+
+### Voice and calls
+
+- **Voice** makes your microphone sound better in every app: noise suppression, noise
+  gate, voice EQ, compressor, ready-made voice presets, a voice changer, mic monitoring,
+  and ducking of game or music while someone talks.
 - **Text to speech**: type something and the app says it through your microphone
   (Windows, TikTok or offline Piper voices), with pitch, speed and voice changer.
 - **Soundboard**: play sounds into your mic with shortcuts, at a safe volume, with an
   effect per sound. Your sounds are kept when you update.
+
+### Mixer and streaming
+
+- **Mixer**: drag apps that are playing sound into the Game / Chat / Media / Aux
+  channels. Each channel has its own output device, volume and mute, and a volume per app.
+- **Stream mix (OBS)**: set a channel to *LIVE* and its apps are copied into a stream
+  output that OBS captures (normally a virtual cable such as VB-CABLE). You keep hearing
+  everything as before. Each channel has a **You** slider (what you hear) and a
+  **Stream** slider (what viewers hear).
+- **Microphone channel**: your real mic as a Mixer channel, so you can send mic and
+  music together to a virtual cable and talk with music in Discord.
+- **Mic mix**: set a channel to *MIC* and its apps are mixed straight into your real
+  microphone. Voice chat and recording apps hear your voice plus the music, and no
+  virtual cable is needed.
+
+Step-by-step setup for all of these: **[docs/STREAMING.md](docs/STREAMING.md)**.
+VB-CABLE is not bundled; install it yourself from vb-audio.com (donationware).
+
+### The app itself
+
+- **A new look and a Home page**: big buttons for the things people do most, 3D icons
+  and colour gradients across the app.
 - **Presets**: starter presets (Gaming, Music, Movies, Bass Boost, Voice / Podcast),
   your own presets, and automatic presets per app.
 - **Shortcuts, backups and updates**: global keyboard shortcuts, a setup wizard,
   diagnostics reports, copies of your settings, and one-click updates.
-- **Windows 11 repair** (Devices page → *Repair* / *Repair all outputs*, or
-  `tools\Repair-ViPER4Windows.ps1`). Fixes endpoints where the APO never loads
-  (status stuck at "APO connected, idle", sample rate 0 Hz). It removes effect slots
-  that point at COM classes which are not installed, rewrites missing processing-mode
-  lists, re-registers the APO metadata with the audio engine, then restarts audio.
-- **Mixer**: a Sonar-style mixer. Drag apps that are playing sound into the
-  Game / Chat / Media / Aux channels. Each channel sends its apps to a chosen output
-  device, with its own volume and mute and a volume per app. Routing uses Windows'
-  per-app default device, the same mechanism as *Settings → Sound → Volume mixer*.
-  Settings are kept in `%APPDATA%\ViPER4Windows\mixer.json`.
-- **Stream mix (OBS)**: set a channel to *LIVE* and its apps are copied into a
-  stream output, normally a virtual cable such as VB-CABLE that OBS captures. You keep
-  hearing everything on each channel's own device. The copy is made with per-process
-  loopback capture (Windows 10 2004+), so only the apps in LIVE channels reach the
-  stream. Each channel has a **You** slider (what you hear) and a **Stream** slider
-  (what viewers hear), which don't affect each other. Each channel can also have its
-  own output (for example its own cable, giving a separate OBS track).
-  **Setup guide (VB-CABLE + OBS): [docs/STREAMING.md](docs/STREAMING.md).** VB-CABLE
-  is not bundled; install it yourself from vb-audio.com (donationware).
-- **Microphone channel**: your real mic as a Mixer channel with a level, mute and
-  LIVE switch and its own output. Send Mic + Media to *CABLE Input* and pick
-  *CABLE Output* as the input in Discord to talk with music. A loop guard blocks
-  feeding a cable back into itself. See
-  [docs/STREAMING.md](docs/STREAMING.md#voice-chat-with-music-the-microphone-channel--vb-cable).
-- **Mic mix**: set a channel to *MIC* and its apps are mixed into your **real
-  default microphone**, by a small capture-side plug-in (a separate APO class that
-  runs no ViPER effects). Voice chat and recording apps then hear your voice plus the
-  music. There's a level per channel and a Voice slider, and no virtual cable is needed.
-  Set up and removed from the Mixer page (removal restores the mic's settings).
-  See [docs/STREAMING.md](docs/STREAMING.md#music-into-your-microphone-mic-mix).
-- **`v4w-cli mixer …`**: control the mixer from the command line (assign apps, LIVE/MIC,
+- **Windows 11 repair** (Devices page → *Repair* / *Repair all outputs*): fixes outputs
+  where the effects never load (status stuck at "APO connected, idle", sample rate 0 Hz).
+
+<details>
+<summary>Technical details of these additions</summary>
+
+- **Windows 11 repair** is also available as `tools\Repair-ViPER4Windows.ps1`. It removes
+  effect slots that point at COM classes which are not installed, rewrites missing
+  processing-mode lists, re-registers the APO metadata with the audio engine, then
+  restarts audio.
+- **Mixer** routing uses Windows' per-app default device, the same mechanism as
+  *Settings → Sound → Volume mixer*. Settings are kept in
+  `%APPDATA%\ViPER4Windows\mixer.json`.
+- **Stream mix** copies with per-process loopback capture (Windows 10 2004+), so only
+  the apps in LIVE channels reach the stream. Each channel can also have its own output
+  (for example its own cable, giving a separate OBS track).
+- **Microphone channel** has a level, mute and LIVE switch and its own output. A loop
+  guard blocks feeding a cable back into itself. See
+  [the guide](docs/STREAMING.md#voice-chat-with-music-the-microphone-channel--vb-cable).
+- **Mic mix** is done by a small capture-side plug-in (a separate APO class that runs no
+  ViPER effects). There's a level per channel and a Voice slider. It is set up and removed
+  from the Mixer page (removal restores the mic's settings). See
+  [the guide](docs/STREAMING.md#music-into-your-microphone-mic-mix).
+- **`v4w-cli mixer …`** controls the mixer from the command line (assign apps, LIVE/MIC,
   levels, Mic mix setup, status).
-- **Remaster file** (on the *Remaster & Cleanify* page): processes an audio file offline with the current ViPER settings
-  and saves it as WAV (24-bit), MP3 or OGG Vorbis (`v4w-render.exe`, with a bundled
-  LGPL ffmpeg build fetched by `make ffmpeg`).
+- **Voice** noise suppression uses RNNoise.
+- **Remaster file** uses `v4w-render.exe`, with a bundled LGPL ffmpeg build fetched by
+  `make ffmpeg`.
 
-## Features
+</details>
 
-### Audio Effects
+## All sound effects
+
+ViPER4Windows installs as a Windows Audio Processing Object (APO): it hooks into the
+system audio pipeline and applies the ViPER effects in real time to everything you hear.
+
 
 Effects are grouped by the page they live on in the UI:
 
@@ -125,7 +178,7 @@ Effects are grouped by the page they live on in the UI:
   - ViPER-DDC device correction (.vdc profiles)
   - Convolver with WAV/IRS impulse responses
 
-### App Features
+### Other app features
 
 - Fluent design UI with a system-tray icon
 - Per-device profiles with automatic switching on output change
@@ -135,29 +188,11 @@ Effects are grouped by the page they live on in the UI:
 - Optional start-at-boot
 - In-app driver status and per-endpoint APO registration
 
-## Requirements
 
-- Windows 10 version 1809 or later (x64)
-- Tested on Windows 10 and Windows 11
-- Visual Studio 2022 or later with C++ desktop workload (for building)
-- Flutter 3.47+ (for building the UI)
-- Inno Setup 6 (for building the installer)
+## Building from source
 
-## Installation
-
-1. Download `ViPER4Windows_Setup.exe` from the [Releases](https://github.com/projecthuman1/ViPER4Windows/releases) page and install it.
-   Setup restarts Windows Audio (sound stops for a few seconds), so no reboot is needed.
-2. In the app, go to the **Driver Status** page and register the audio endpoints you want ViPER to process
-3. If the sound doesn't change, use **Devices → Repair all outputs**
-4. Tune your effects and enjoy
-
-Later versions can be installed from inside the app: **Updates** page or the
-**Check for updates** button in the title bar. The app closes, updates and opens again
-by itself.
-
-## Building
-
-Ensure `MSBuild`, `flutter`, and `ISCC` are on your PATH, then:
+You need Visual Studio 2022 or later with the C++ desktop workload, Flutter 3.47+ and
+Inno Setup 6. Ensure `MSBuild`, `flutter`, and `ISCC` are on your PATH, then:
 
 ```bash
 git clone --recursive -b win11-fix-mixer-remaster https://github.com/projecthuman1/ViPER4Windows.git
