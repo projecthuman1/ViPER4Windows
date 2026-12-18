@@ -49,6 +49,72 @@ enum HoldEnd {
   const HoldEnd(this.label);
 }
 
+/// Ways to cut a long kick into pieces, like a DJ chopping it up.
+enum ChopStyle {
+  halves('In two', 'Struck again halfway'),
+  beats('On every beat', 'Struck again on every beat'),
+  stutter('Stutter', 'Fast re-hits, two per beat'),
+  gate('On / off', 'Half a beat on, half a beat of silence'),
+  swing('3-3-2 bounce', 'Pieces of three, three and two 16ths'),
+  build('Speeds up', 'Pieces that get shorter and shorter'),
+  tail('Long, then chops', 'Held for the first half, stuttered after');
+
+  final String label;
+  final String help;
+  const ChopStyle(this.label, this.help);
+}
+
+/// The pieces a kick of [beats] beats is chopped into with [style]: where
+/// each starts and how long it rings, in beats from the kick's start, on
+/// the 16th grid, in order, none past the kick's end. A gap between two
+/// pieces is silence. Empty when the kick is too short to chop.
+List<({double at, double len})> chopPieces(ChopStyle style, double beats) {
+  const q = 0.25;
+  final total = (beats / q).round() * q;
+  if (total < 1) return const [];
+  final out = <({double at, double len})>[];
+  void fill(double from, double to, double piece, {double? on}) {
+    for (var t = from; t < to - 1e-9; t += piece) {
+      out.add((at: t, len: math.min(on ?? piece, to - t)));
+    }
+  }
+
+  double grid(double x) => math.max(q, (x / q).round() * q);
+  switch (style) {
+    case ChopStyle.halves:
+      final half = grid(total / 2);
+      fill(0, half, half);
+      fill(half, total, total - half);
+    case ChopStyle.beats:
+      fill(0, total, total >= 2 ? 1 : 0.5);
+    case ChopStyle.stutter:
+      fill(0, total, 0.5);
+    case ChopStyle.gate:
+      fill(0, total, 1, on: 0.5);
+    case ChopStyle.swing:
+      var t = 0.0;
+      for (var i = 0; t < total - 1e-9; i++) {
+        final len = math.min(i % 3 == 2 ? 0.5 : 0.75, total - t);
+        out.add((at: t, len: len));
+        t += len;
+      }
+    case ChopStyle.build:
+      // Half of what is left, every time.
+      var t = 0.0;
+      while (t < total - 1e-9) {
+        final left = total - t;
+        final l = left <= q ? left : math.min(left, grid(left / 2));
+        out.add((at: t, len: l));
+        t += l;
+      }
+    case ChopStyle.tail:
+      final half = grid(total / 2);
+      fill(0, half, half);
+      fill(half, total, 0.5);
+  }
+  return out;
+}
+
 /// The fade at the end of a long kick, seconds: long enough that a 40 Hz
 /// sub stops without a click.
 const kHoldFade = 0.012;

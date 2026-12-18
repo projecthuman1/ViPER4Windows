@@ -69,6 +69,10 @@ class BlockEdit {
   /// Long kicks in this part (null = the take's own).
   final LongKicks? longKicks;
 
+  /// The song pumps under this part's long kicks: it ducks on every beat
+  /// while one holds (see LongPump).
+  final bool pump;
+
   const BlockEdit({
     this.kicks,
     this.pitch = 0,
@@ -84,6 +88,7 @@ class BlockEdit {
     this.stopCount,
     this.perc,
     this.longKicks,
+    this.pump = false,
   });
 
   bool get isEmpty =>
@@ -100,7 +105,8 @@ class BlockEdit {
       open == DropOpen.auto &&
       stopCount == null &&
       perc == null &&
-      longKicks == null;
+      longKicks == null &&
+      !pump;
 
   BlockEdit copyWith({
     Object? kicks = _keep,
@@ -117,6 +123,7 @@ class BlockEdit {
     Object? stopCount = _keep,
     Object? perc = _keep,
     Object? longKicks = _keep,
+    bool? pump,
   }) => BlockEdit(
     kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
     pitch: pitch ?? this.pitch,
@@ -134,6 +141,7 @@ class BlockEdit {
     longKicks: identical(longKicks, _keep)
         ? this.longKicks
         : longKicks as LongKicks?,
+    pump: pump ?? this.pump,
   );
 
   Map<String, dynamic> toJson() => {
@@ -151,6 +159,7 @@ class BlockEdit {
     if (stopCount != null) 'sc': stopCount,
     if (perc != null) 'pc': perc!.name,
     if (longKicks != null) 'lk': longKicks!.name,
+    if (pump) 'pm': true,
   };
 
   factory BlockEdit.fromJson(Map j) {
@@ -182,6 +191,7 @@ class BlockEdit {
       stopCount: sc is int ? sc.clamp(0, 4) : null,
       perc: named(Percussion.values, j['pc']),
       longKicks: named(LongKicks.values, j['lk']),
+      pump: j['pm'] == true,
     );
   }
 }
@@ -200,6 +210,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   Percussion? perc;
   LongKicks? longKicks;
   var kickDb = 0, reroll = 0;
+  var pump = false;
   var build = BuildStyle.auto;
   var open = DropOpen.auto;
   for (var i = from; i < to; i++) {
@@ -212,6 +223,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     stopCount ??= b.stopCount;
     perc ??= b.perc;
     longKicks ??= b.longKicks;
+    pump = pump || b.pump;
     if (kickDb == 0) kickDb = b.kickDb;
     if (build == BuildStyle.auto) build = b.build;
     if (reroll == 0) reroll = b.reroll;
@@ -229,6 +241,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     stopCount: stopCount,
     perc: perc,
     longKicks: longKicks,
+    pump: pump,
   );
 }
 

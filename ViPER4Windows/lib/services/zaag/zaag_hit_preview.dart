@@ -297,6 +297,39 @@ class ZaagHitPreview {
     return resample(out, sr, outRate);
   }
 
+  /// The kicks of [hits] that sound in [from, to) seconds (also those that
+  /// started before and still ring), each at its own level, at the
+  /// player's rate: the kick layer of the editor's live mix. Null when a
+  /// kick's sound can't be made (its file is gone).
+  Future<Float32List?> layer(
+    ZaagResult r,
+    Analysis a,
+    List<KickHit> hits,
+    double from,
+    double to, {
+    List<Section> subSpans = const [],
+  }) async {
+    if (to <= from) return Float32List(0);
+    final out = Float32List(2 * ((to - from) * sr).ceil());
+    for (final h in hits) {
+      if (h.t >= to) continue;
+      final len = math.min(
+        h.maxLen > 0 ? h.maxLen : 1.0,
+        math.max(4.0, h.hold?.len ?? 0),
+      );
+      if (h.t + len <= from) continue;
+      final kick = await _tuned(
+        r,
+        a,
+        h,
+        sub: subSpans.any((s) => h.t >= s.start && h.t < s.end),
+      );
+      if (kick == null) return null;
+      placeHit(out, ((h.t - from) * sr).round(), kick, h, len, sr);
+    }
+    return resample(out, sr, outRate);
+  }
+
   static void _normalize(Float32List x, double peak) {
     var m = 0.0;
     for (final v in x) {

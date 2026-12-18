@@ -441,6 +441,9 @@ class ZaagEditorController extends ChangeNotifier {
       _perRun((b, _) => b.copyWith(longKicks: l));
 
   /// The selected drops' kicks louder or softer by [d] dB.
+  /// The song pumps under the long kicks of the selected drops, or not.
+  void setPartPump(bool on) => _perRun((b, _) => b.copyWith(pump: on));
+
   void nudgePartKickDb(int d) =>
       _perRun((b, r) => b.copyWith(kickDb: (r.kickDb + d).clamp(-9, 6)));
 
@@ -455,6 +458,7 @@ class ZaagEditorController extends ChangeNotifier {
       kickDb: 0,
       perc: null,
       longKicks: null,
+      pump: false,
     ),
   );
 
@@ -1496,6 +1500,97 @@ class ZaagEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How far the start of kick [k] moves when it is dragged [dBeats]
+  /// (later when positive) with its end staying put: on the 16th grid,
+  /// leaving a 16th of the kick at least and [kMaxHoldBeats] at most, not
+  /// before the song's start nor onto a kept kick before it.
+  double trimmedStart(PlanKick k, double dBeats) {
+    final was = lengthOf(k);
+    var d = (dBeats / sixteenth).round() * sixteenth;
+    d = d.clamp(was - kMaxHoldBeats, was - sixteenth).toDouble();
+    d = math.max(d, -(k.pos / sixteenth).floor() * sixteenth);
+    for (var i = k.index - 1; i >= 0 && d < 0; i--) {
+      final x = kicks[i];
+      if (x.pos <= k.pos + d - 0.01) break;
+      if (edits.kicks.at(x.tick)?.locked ?? false) {
+        d = math.max(d, x.pos + sixteenth - k.pos);
+        break;
+      }
+    }
+    return d;
+  }
+
+  /// The start of the selected kicks [dBeats] later (earlier when
+  /// negative) while their end stays where it is: they get shorter or
+  /// longer from the front. Kicks under the new front are taken out; kept
+  /// like any kick the user shaped.
+  void trimKickStart(double dBeats) {
+    final sel = selectedKicks;
+    if (sel.isEmpty) return;
+    var next = edits.kicks;
+    final out = <int>{};
+    final moved = <KickEdit>[];
+    var now = 0.0;
+    for (final k in sel) {
+      if (out.contains(k.tick)) continue;
+      final was = lengthOf(k);
+      final d = trimmedStart(k, dBeats);
+      if (d.abs() < 0.01) continue;
+      final pos = k.pos + d;
+      if (!_plays((pos / 4).floor())) continue;
+      final len = was - d;
+      now = len;
+      final e = next.at(k.tick);
+      final snap = e?.snap ?? KickSnap.of(k.planned);
+      final held = len > 0.5 && (snap.hold != null || len > was);
+      for (var i = k.index - 1; i >= 0; i--) {
+        final x = kicks[i];
+        if (x.pos <= pos - 0.01) break;
+        out.add(x.tick);
+        next = _without(next, x);
+      }
+      next = next.remove(k.tick);
+      final isNew = e?.added ?? false;
+      final inOwned = (e?.gen ?? false) && edits.kicks.owned.contains(k.bar);
+      final from = e?.from ?? (isNew || inOwned ? null : k.pos);
+      // Moved here before, onto a kick of the planner's: that one stays
+      // out while this kick still rings over it.
+      if (d < 0 && (e?.from != null || isNew)) {
+        next = next.put(KickEdit(k.pos, deleted: true));
+      }
+      moved.add(
+        KickEdit(
+          pos,
+          mark: KickMark.keep,
+          snap: held
+              ? snap.withHold(
+                  (snap.hold ?? _holdLike(k)).copyWith(
+                    beats: len,
+                    beatSec: a.beatSec,
+                  ),
+                )
+              : snap.withHold(null).withCap(len * a.beatSec),
+          from: from != null && tickOf(from) == tickOf(pos) ? null : from,
+          semi: k.planned.shift,
+          added: isNew,
+        ),
+      );
+    }
+    if (moved.isEmpty) return;
+    for (final m in moved) {
+      next = next.put(m);
+    }
+    hitSel = {for (final m in moved) m.tick};
+    _commitKicks(next);
+    final n = moved.length;
+    _say(
+      '${n == 1 ? 'The kick is now' : '$n kicks are now up to'} '
+      '${beatsLabel(now)} long (from its start)'
+      '${out.isEmpty ? '' : ', ${out.length} kick${out.length == 1 ? '' : 's'} under it taken out'}.',
+    );
+    notifyListeners();
+  }
+
   /// How long kick [k] rings, in beats (to the nearest 16th).
   double lengthOf(PlanKick k) => math.max(
     sixteenth,
@@ -1534,7 +1629,9 @@ class ZaagEditorController extends ChangeNotifier {
   /// any kick the user shaped. Made longer, a kick is held on its note (a
   /// long kick) and the kicks under its new length are taken out, up to
   /// the next kept one.
-  void resizeKicks(double dBeats) {
+  /// With [to], every selected kick gets that length in beats instead;
+  /// with [fill], each one rings up to the next kick.
+  void resizeKicks(double dBeats, {double? to, bool fill = false}) {
     final sel = selectedKicks;
     if (sel.isEmpty) return;
     var next = edits.kicks;
@@ -1544,7 +1641,12 @@ class ZaagEditorController extends ChangeNotifier {
     for (final k in sel) {
       if (out.contains(k.tick)) continue;
       final was = lengthOf(k);
-      final len = resizedLength(k, dBeats);
+      var d = to == null ? dBeats : to - was;
+      if (fill) {
+        if (k.index + 1 >= kicks.length) continue;
+        d = kicks[k.index + 1].pos - k.pos - was;
+      }
+      final len = resizedLength(k, d);
       if ((len - was).abs() < 0.01) continue;
       n++;
       now = len;
@@ -1609,6 +1711,144 @@ class ZaagEditorController extends ChangeNotifier {
     );
   }
 
+  /// The kicks a chop goes to: the selected ones of a beat or longer; with
+  /// none selected, the long kicks of the selected blocks (of the part at
+  /// block [fallback] without a selection).
+  List<PlanKick> chopTargets({int? fallback}) {
+    final picked = [
+      for (final k in selectedKicks)
+        if (lengthOf(k) >= 1) k,
+    ];
+    if (hitSel.isNotEmpty) return picked;
+    var s = selection;
+    if (s == null && fallback != null && blocks > 0) {
+      final p = partAt(fallback.clamp(0, blocks - 1));
+      if (p != null) s = (p.from, p.to);
+    }
+    if (s == null) return const [];
+    final (from, to) = s;
+    return [
+      for (final k in kicks)
+        if (k.hit.hold != null &&
+            lengthOf(k) >= 1 &&
+            k.block >= from &&
+            k.block < to)
+          k,
+    ];
+  }
+
+  /// Chops the kicks of [chopTargets] into pieces ([chopPieces]) on their
+  /// own note, each piece kept like any kick the user shaped (one Undo
+  /// step).
+  void chopKicks(ChopStyle style, {int? fallback}) {
+    final targets = chopTargets(fallback: fallback);
+    if (targets.isEmpty) {
+      _say('No long kick here to chop: pick one, or a part that has them.');
+      notifyListeners();
+      return;
+    }
+    final wasPicked = hitSel.isNotEmpty;
+    var next = edits.kicks;
+    final made = <int>{};
+    var n = 0;
+    for (final k in targets) {
+      final pieces = chopPieces(style, lengthOf(k));
+      if (pieces.length < 2) continue;
+      final e = next.at(k.tick);
+      final snap = e?.snap ?? KickSnap.of(k.planned);
+      final like = snap.hold ?? k.hit.hold ?? _holdLike(k);
+      KickSnap piece(double len) => len > 0.5
+          ? snap.withHold(
+              like.copyWith(beats: len, beatSec: a.beatSec, end: HoldEnd.cut),
+            )
+          : snap.withHold(null).withCap(len * a.beatSec);
+      n++;
+      for (final p in pieces) {
+        final pos = k.pos + p.at;
+        final tick = tickOf(pos);
+        if (p.at == 0) {
+          next = next.put(
+            (e ?? KickEdit(k.pos)).copyWith(
+              mark: KickMark.keep,
+              snap: piece(p.len),
+              semi: k.planned.shift,
+              gen: false,
+            ),
+          );
+        } else {
+          // (A kick already there is replaced by the piece.)
+          final there = kickAt(tick);
+          if (there != null) next = _without(next, there);
+          next = next.put(
+            KickEdit(
+              pos,
+              mark: KickMark.keep,
+              snap: piece(p.len),
+              semi: k.planned.shift,
+              added: true,
+            ),
+          );
+        }
+        made.add(tick);
+      }
+    }
+    if (n == 0) {
+      _say('Too short to chop.');
+      notifyListeners();
+      return;
+    }
+    if (wasPicked) hitSel = made;
+    _commitKicks(next);
+    _say(
+      '${n == 1 ? 'The long kick is' : '$n long kicks are'} chopped: '
+      '${style.label.toLowerCase()} (Undo brings '
+      '${n == 1 ? 'it' : 'them'} back).',
+    );
+    notifyListeners();
+  }
+
+  /// The long kicks that do not stop dead (they fade out or dive at their
+  /// end): in the selected blocks, or in the whole song without a
+  /// selection.
+  List<PlanKick> get fadingHolds {
+    final s = selection;
+    return [
+      for (final k in kicks)
+        if (k.hit.hold != null &&
+            k.hit.hold!.end != HoldEnd.cut &&
+            (s == null || (k.block >= s.$1 && k.block < s.$2)))
+          k,
+    ];
+  }
+
+  /// Every long kick of [fadingHolds] stops dead instead (one Undo step);
+  /// kept like any kick the user shaped.
+  void removeHoldFades() {
+    final fading = fadingHolds;
+    if (fading.isEmpty) return;
+    var next = edits.kicks;
+    for (final k in fading) {
+      final e = next.at(k.tick);
+      final snap = e?.snap ?? KickSnap.of(k.planned);
+      final h = snap.hold ?? k.hit.hold!;
+      next = next.put(
+        (e ?? KickEdit(k.pos)).copyWith(
+          mark: KickMark.keep,
+          snap: snap.withHold(h.copyWith(end: HoldEnd.cut)),
+          semi: k.planned.shift,
+          gen: false,
+        ),
+      );
+    }
+    _commitKicks(next);
+    final n = fading.length;
+    _say(
+      '${n == 1 ? 'The long kick now stops' : '$n long kicks now stop'} '
+      'without a fade out.',
+    );
+    notifyListeners();
+  }
+
   /// The selected long kicks with another [growl] or [end].
   void setHold({HoldGrowl? growl, HoldEnd? end}) {
     var next = edits.kicks;
@@ -1635,6 +1875,118 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// The selected kicks exactly [d] semitones up (down when negative).
   void nudgeKickNoteBy(int d) => _repitch((_) => d);
+
+  /// The effects kick [k] can have.
+  List<KickFx> fxFor(PlanKick k) => [
+    for (final fx in kKickFx)
+      if (k.hit.hold == null || fx.onHolds) fx,
+  ];
+
+  /// Which of [fxFor] kick [k] plays with, or -1 for a sound of its own
+  /// (the planner's filter on a build, say).
+  int fxIndex(PlanKick k) {
+    final h = k.hit;
+    final list = fxFor(k);
+    for (var i = 0; i < list.length; i++) {
+      final fx = list[i];
+      if ((h.hp - fx.hp).abs() < 1 &&
+          (h.lp - fx.lp).abs() < 1 &&
+          (h.skip - fx.skip).abs() < 1e-3) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  String fxLabel(PlanKick k) {
+    final i = fxIndex(k);
+    return i < 0 ? 'Its own' : fxFor(k)[i].label;
+  }
+
+  /// The selected kicks with the effect [fx] (the long ones only when they
+  /// can have it); kept like any kick the user shaped.
+  void setKickFx(KickFx fx) {
+    var next = edits.kicks;
+    var n = 0;
+    for (final k in selectedKicks) {
+      final e = next.at(k.tick);
+      final snap = e?.snap ?? KickSnap.of(k.planned);
+      if (snap.hold != null && !fx.onHolds) continue;
+      n++;
+      next = next.put(
+        (e ?? KickEdit(k.pos)).copyWith(
+          mark: KickMark.keep,
+          snap: snap.withFx(fx),
+          semi: k.planned.shift,
+          gen: false,
+        ),
+      );
+    }
+    if (n == 0) return;
+    _commitKicks(next);
+    _say('Effect: ${fx.label} (${fx.help.toLowerCase()}).');
+    notifyListeners();
+  }
+
+  /// The selected kicks one effect further ([d] 1) or back (-1), counted
+  /// from the first one's; the new effect's name, or null without kicks.
+  String? nudgeKickFx(int d) {
+    final sel = selectedKicks;
+    if (sel.isEmpty) return null;
+    final list = fxFor(sel.first);
+    final i = fxIndex(sel.first);
+    final to = i < 0
+        ? (d > 0 ? 0 : list.length - 1)
+        : (i + d + list.length) % list.length;
+    setKickFx(list[to]);
+    return list[to].label;
+  }
+
+  /// How much louder or quieter one press makes the selected kicks, dB.
+  static const kickLevelStep = 2.0;
+
+  /// The selected kicks [steps] presses louder (quieter when negative),
+  /// each from a quarter to twice the level its style plays it at; kept
+  /// like any kick the user shaped.
+  void nudgeKickLevel(int steps) {
+    final sel = selectedKicks;
+    if (sel.isEmpty) return;
+    var next = edits.kicks;
+    var n = 0;
+    var db = 0.0;
+    for (final k in sel) {
+      final e = next.at(k.tick);
+      final snap = e?.snap ?? KickSnap.of(k.planned);
+      final was = snap.gain <= 0 ? 1.0 : snap.gain;
+      final g = (was * math.pow(10, steps * kickLevelStep / 20)).clamp(
+        0.25,
+        2.0,
+      );
+      if ((g - was).abs() < 1e-6) continue;
+      n++;
+      db = 20 * math.log(g) / math.ln10;
+      next = next.put(
+        (e ?? KickEdit(k.pos)).copyWith(
+          mark: KickMark.keep,
+          snap: snap.withGain(g.toDouble()),
+          semi: k.planned.shift,
+          gen: false,
+        ),
+      );
+    }
+    if (n == 0) {
+      _say('That is as ${steps > 0 ? 'loud' : 'quiet'} as a kick goes.');
+      notifyListeners();
+      return;
+    }
+    _commitKicks(next);
+    _say(
+      '${n == 1 ? 'The kick is' : '$n kicks are'} now '
+      '${steps > 0 ? 'louder' : 'quieter'} '
+      '(${db >= 0 ? '+' : ''}${db.toStringAsFixed(0)} dB on its own level).',
+    );
+    notifyListeners();
+  }
 
   void _repitch(int Function(PlanKick k) by) {
     final sel = selectedKicks;

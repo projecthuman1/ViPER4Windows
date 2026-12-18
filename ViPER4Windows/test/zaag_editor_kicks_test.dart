@@ -3,6 +3,7 @@
 // it (and its note), the volume slider sets the editor's level (saved),
 // and Regenerate is one Undo step.
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -12,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_hit_preview.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_regen.dart';
@@ -402,6 +404,293 @@ void main() {
     expect(z.edits!.kicks.isEmpty, isTrue);
     now = kicksNow();
     expect(now.map((x) => x.tick), ks.map((x) => x.tick));
+    await done(t);
+  });
+  testWidgets('kick length the easy ways: [ ], the length menu, Shift+drag', (
+    t,
+  ) async {
+    final tl = await pump(t);
+    final k = kicksNow().firstWhere((k) => (k.pos - 36).abs() < 0.01);
+    final beatPx = tl.width / a.duration * a.beatSec;
+    double beats() => z.edits!.kicks.at(k.tick)!.snap!.hold!.beats;
+    await t.tapAt(at(tl, k));
+    await t.pump();
+    // The menu: one click for a whole bar.
+    await t.tap(find.byKey(const ValueKey('zaag-kick-length')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('1 bar').last);
+    await t.pumpAndSettle();
+    expect(beats(), 4);
+    expect(find.textContaining('Length: 4 beats'), findsOneWidget);
+    // The bracket keys: a 16th each.
+    await t.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
+    await t.pump();
+    expect(beats(), 3.75);
+    await t.sendKeyEvent(LogicalKeyboardKey.bracketRight);
+    await t.sendKeyEvent(LogicalKeyboardKey.bracketRight);
+    await t.pump();
+    expect(beats(), 4.25);
+    // Shift: a drag anywhere on the kick changes its length.
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.dragFrom(
+      at(tl, k) + Offset(1.5 * beatPx, 0),
+      Offset(-2.25 * beatPx, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.pump();
+    expect(beats(), 2);
+    // Its end has a big grab area: a third of the bar and the handle
+    // past it.
+    await t.dragFrom(
+      at(tl, k) + Offset(2 * beatPx - 0.3 * 2 * beatPx, 6),
+      Offset(beatPx, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await t.pump();
+    expect(beats(), 3);
+    await t.dragFrom(
+      at(tl, k) + Offset(3 * beatPx + 8, -7),
+      Offset(-beatPx, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await t.pump();
+    expect(beats(), 2);
+    // Up to the next kick.
+    await t.tap(find.byKey(const ValueKey('zaag-kick-length')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Up to the next kick').last);
+    await t.pumpAndSettle();
+    final now = kicksNow();
+    final me = now.firstWhere((x) => x.tick == k.tick);
+    final next = now[now.indexOf(me) + 1];
+    expect(beats(), closeTo(next.pos - me.pos, 0.26));
+    expect(t.takeException(), isNull);
+    await done(t);
+  });
+
+  testWidgets('easy view: the quick changes and a picked kick\'s tools', (
+    t,
+  ) async {
+    z.editorEasy = true;
+    addTearDown(() => z.editorEasy = false);
+    final tl = await pump(t);
+    expect(find.byKey(const ValueKey('zaag-quick')), findsOneWidget);
+    expect(find.byKey(const ValueKey('zaag-regen-section')), findsNothing);
+    expect(
+      find.textContaining('Click a green kick to pick it'),
+      findsOneWidget,
+    );
+    final k = kicksNow().firstWhere((k) => (k.pos - 36).abs() < 0.01);
+    await t.tapAt(at(tl, k));
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('zaag-kick-longer')));
+    await t.tap(find.byKey(const ValueKey('zaag-kick-longer')));
+    await t.pump();
+    expect(z.edits!.kicks.at(k.tick)!.snap!.hold, isNotNull);
+    await t.tap(find.text('Delete'));
+    await t.pump();
+    expect(kicksNow().where((x) => x.tick == k.tick), isEmpty);
+    // Advanced brings everything back.
+    await t.tap(find.byKey(const ValueKey('zaag-mode-advanced')));
+    await t.pump();
+    expect(z.editorEasy, isFalse);
+    expect(find.byKey(const ValueKey('zaag-regen-section')), findsOneWidget);
+    expect(find.byKey(const ValueKey('zaag-quick')), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await done(t);
+  });
+  testWidgets('Louder and Quieter: a picked kick, 2 dB a press', (t) async {
+    final tl = await pump(t);
+    final k = kicksNow().firstWhere((k) => (k.pos - 36).abs() < 0.01);
+    final was = k.hit.gain;
+    await t.tapAt(at(tl, k));
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('zaag-kick-louder')));
+    await t.pump();
+    double gain() => kicksNow().firstWhere((x) => x.tick == k.tick).hit.gain;
+    expect(20 * math.log(gain() / was) / math.ln10, closeTo(2, 0.01));
+    expect(z.edits!.kicks.at(k.tick)!.mark, KickMark.keep);
+    await t.tap(find.byKey(const ValueKey('zaag-kick-quieter')));
+    await t.tap(find.byKey(const ValueKey('zaag-kick-quieter')));
+    await t.pump();
+    expect(20 * math.log(gain() / was) / math.ln10, closeTo(-2, 0.01));
+    // Never past twice its level.
+    for (var i = 0; i < 12; i++) {
+      await t.tap(find.byKey(const ValueKey('zaag-kick-louder')));
+    }
+    await t.pump();
+    expect(gain(), lessThanOrEqualTo(2.0));
+    expect(t.takeException(), isNull);
+    await done(t);
+  });
+  testWidgets('a long kick\'s fade out: picked per kick, removed in one '
+      'press; the song\'s ending', (t) async {
+    z.editorEasy = true;
+    addTearDown(() => z.editorEasy = false);
+    final was = z.options.ending;
+    addTearDown(() => z.options.ending = was);
+    final tl = await pump(t);
+    final k = kicksNow().firstWhere((k) => (k.pos - 36).abs() < 0.01);
+    await t.tapAt(at(tl, k));
+    await t.pump();
+    expect(find.byKey(const ValueKey('zaag-kick-end')), findsNothing);
+    await t.tap(find.byKey(const ValueKey('zaag-kick-length')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('1 bar').last);
+    await t.pumpAndSettle();
+    HoldEnd end() => z.edits!.kicks.at(k.tick)!.snap!.hold!.end;
+    await t.tap(find.byKey(const ValueKey('zaag-kick-end')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Fades out').last);
+    await t.pumpAndSettle();
+    expect(end(), HoldEnd.fade);
+    expect(find.textContaining('Remove fade outs ('), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('zaag-quick-nofade')));
+    await t.pump();
+    expect(end(), HoldEnd.cut);
+    expect(find.text('No fade outs'), findsOneWidget);
+    // The ending: no cut at the end of the song.
+    await t.tap(find.byKey(const ValueKey('zaag-quick-ending')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cut, one last kick').last);
+    await t.pumpAndSettle();
+    expect(z.options.ending, Ending.lastKick);
+    await t.tap(find.byKey(const ValueKey('zaag-quick-ending')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Play out (no cut)').last);
+    await t.pumpAndSettle();
+    expect(z.options.ending, Ending.natural);
+    expect(t.takeException(), isNull);
+    await done(t);
+  });
+  testWidgets('Chop: a picked long kick into pieces, one Undo back', (t) async {
+    final tl = await pump(t);
+    final before = kicksNow().length;
+    final k = kicksNow().firstWhere((k) => (k.pos - 36).abs() < 0.01);
+    await t.tapAt(at(tl, k));
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('zaag-kick-length')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('1 bar').last);
+    await t.pumpAndSettle();
+    final long = kicksNow();
+    expect(find.text('Chop this kick'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('zaag-quick-chop')));
+    await t.pumpAndSettle();
+    await t.tap(find.textContaining('On every beat').last);
+    await t.pumpAndSettle();
+    final now = kicksNow();
+    // Four pieces of a beat on the kick's own note, all kept.
+    final pieces = [
+      for (final x in now)
+        if (x.pos >= k.pos - 0.01 && x.pos < k.pos + 3.99) x,
+    ];
+    expect(pieces.map((x) => x.pos - k.pos), [0, 1, 2, 3]);
+    for (final x in pieces) {
+      expect(
+        x.hit.step + x.hit.rise + x.hit.shift,
+        pieces.first.hit.step + pieces.first.hit.rise + pieces.first.hit.shift,
+      );
+      expect(x.hit.maxLen, closeTo(a.beatSec, 0.02));
+      expect(z.edits!.kicks.at(x.tick)!.mark, KickMark.keep);
+    }
+    expect(now.length, long.length + 3);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump();
+    expect(kicksNow().length, long.length);
+    expect(before, greaterThan(0));
+    expect(t.takeException(), isNull);
+    await done(t);
+  });
+  testWidgets('the handle at a kick\'s start: shorter or longer from the '
+      'front, its end stays', (t) async {
+    final tl = await pump(t);
+    final k = kicksNow().firstWhere((k) => (k.pos - 36).abs() < 0.01);
+    final beatPx = tl.width / a.duration * a.beatSec;
+    await t.tapAt(at(tl, k));
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('zaag-kick-length')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('1 bar').last);
+    await t.pumpAndSettle();
+    PlanKick long() => kicksNow().firstWhere(
+      (x) => x.hit.hold != null && x.pos > 33 && x.pos < 39,
+    );
+    expect(long().pos, 36);
+    // A beat later: 3 beats left, ending where it did.
+    await t.dragFrom(
+      at(tl, k) + const Offset(-7, 0),
+      Offset(beatPx, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await t.pump();
+    expect(long().pos, 37);
+    expect(long().hit.hold!.beats, 3);
+    // Two beats earlier: 5 beats, the kicks under its new front gone.
+    final now = long();
+    await t.dragFrom(
+      at(tl, now) + const Offset(-7, 0),
+      Offset(-2 * beatPx, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await t.pump();
+    expect(long().pos, 35);
+    expect(long().hit.hold!.beats, 5);
+    expect(kicksNow().where((x) => x.pos > 35.01 && x.pos < 39.99), isEmpty);
+    expect(z.edits!.kicks.at(long().tick)!.mark, KickMark.keep);
+    expect(t.takeException(), isNull);
+    await done(t);
+  });
+  testWidgets('hold a kick and scroll: its effect steps on; the Effect '
+      'menu', (t) async {
+    final tl = await pump(t);
+    final k = kicksNow().firstWhere(
+      (k) =>
+          k.bar >= 6 &&
+          k.hit.hp == 0 &&
+          k.hit.lp == 0 &&
+          k.hit.skip == 0 &&
+          k.hit.hold == null,
+    );
+    PlanKick now() => kicksNow().firstWhere((x) => x.tick == k.tick);
+    final g = await t.startGesture(at(tl, k), kind: PointerDeviceKind.mouse);
+    await t.pump();
+    Future<void> scroll(double dy) async {
+      await t.sendEventToBinding(
+        PointerScrollEvent(
+          position: at(tl, k),
+          scrollDelta: Offset(0, dy),
+          kind: PointerDeviceKind.mouse,
+        ),
+      );
+      await t.pump();
+    }
+
+    // Up: the next effect. Down: back, and round to the last one.
+    await scroll(-100);
+    expect(now().hit.lp, 1400);
+    expect(z.edits!.kicks.at(k.tick)!.mark, KickMark.keep);
+    await scroll(-100);
+    expect(now().hit.lp, 600);
+    await scroll(100);
+    await scroll(100);
+    expect(now().hit.lp, 0);
+    await scroll(100);
+    expect(now().hit.skip, closeTo(0.035, 1e-9));
+    await g.up();
+    await t.pump();
+    // It stays picked, with its effect, after the button is let go.
+    expect(find.textContaining('Effect: Soft start'), findsWidgets);
+    await t.tap(find.byKey(const ValueKey('zaag-kick-fx')));
+    await t.pumpAndSettle();
+    await t.tap(find.textContaining('Muffled').last);
+    await t.pumpAndSettle();
+    expect(now().hit.lp, 600);
+    expect(now().hit.skip, 0);
+    expect(t.takeException(), isNull);
     await done(t);
   });
 }

@@ -33,6 +33,7 @@ class ZaagPlayer extends ChangeNotifier {
   String? _path;
   Float32List? _pcm; // the latest render
   Int16List? _prev; // the render before it (half the memory of floats)
+  Float32List? _live; // the editor's live mix, played instead of [_pcm]
   bool _hearingPrev = false;
   bool _loading = false;
   bool _playing = false;
@@ -115,6 +116,7 @@ class ZaagPlayer extends ChangeNotifier {
       _prev = _toInt16(now);
     }
     _hearingPrev = false;
+    _live = null;
     _loading = true;
     _path = file;
     _pcm = null;
@@ -277,6 +279,40 @@ class ZaagPlayer extends ChangeNotifier {
     await _playStraight(at);
   }
 
+  /// Whether a live mix plays instead of the render (see [setLive]).
+  bool get hasLive => _live != null;
+
+  /// The latest render as decoded (the live mix is made from it).
+  Float32List? get pcm => _pcm;
+
+  /// Plays [pcm] instead of the latest render (the editor's live mix: the
+  /// same length, changed in place as the user edits; see [refresh]), or
+  /// the render again with null.
+  void setLive(Float32List? pcm) {
+    final p = _pcm;
+    _live = pcm != null && p != null && pcm.length == p.length ? pcm : null;
+    _loopPcm = null;
+  }
+
+  /// [from, to) seconds of what plays changed: when that is still to come
+  /// (or in the loop), it is sent again from where it plays now.
+  Future<void> refresh(double from, double to) async {
+    if (_disposed || hearingPrevious) return;
+    final l = _loop;
+    if (l != null) {
+      if (to <= l.$1 || from >= l.$2) return;
+      _loopPcm = null;
+      if (!playing) return;
+      final len = l.$2 - l.$1;
+      await _sendLoop((position - l.$1).clamp(0, len - 1e-3).toDouble());
+      return;
+    }
+    if (!playing) return;
+    final p = position;
+    if (to <= p) return;
+    await _playStraight(p);
+  }
+
   /// Sends the loop's clip from [offset] seconds into the loop.
   Future<void> _sendLoop(double offset) async {
     final l = _loop;
@@ -423,7 +459,7 @@ class ZaagPlayer extends ChangeNotifier {
   /// Frames [from, to) of the render being heard, as floats.
   Float32List _floats(int from, int to) {
     if (!hearingPrevious) {
-      return Float32List.sublistView(_pcm!, 2 * from, 2 * to);
+      return Float32List.sublistView(_live ?? _pcm!, 2 * from, 2 * to);
     }
     final p = _prev!;
     final out = Float32List(2 * (to - from));
@@ -474,6 +510,7 @@ class ZaagPlayer extends ChangeNotifier {
     _req++;
     _path = null;
     _pcm = null;
+    _live = null;
     _prev = null;
     _loopPcm = null;
     super.dispose();

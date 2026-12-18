@@ -624,7 +624,8 @@ void main() {
       await t.pump();
       expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
       expect(find.text('Same as the song'), findsNothing);
-      expect(find.text('Style mix (Hard)'), findsOneWidget);
+      // (In the quick changes and in the part's own panel.)
+      expect(find.text('Style mix (Hard)'), findsNWidgets(2));
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));

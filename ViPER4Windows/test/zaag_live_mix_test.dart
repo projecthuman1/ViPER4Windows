@@ -1,0 +1,362 @@
+// The editor's live sound: the edit without its kicks (the bed), and the
+// live mix that plays the changed bars from it.
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_live_mix.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
+
+const _sr = 48000;
+
+Float32List _noise(int frames, double amp, int seed) {
+  final r = math.Random(seed);
+  final x = Float32List(frames * 2);
+  for (var i = 0; i < x.length; i++) {
+    x[i] = amp * (2 * r.nextDouble() - 1);
+  }
+  return x;
+}
+
+/// A kick every half second.
+Float32List _kicks(int frames) {
+  final x = Float32List(frames * 2);
+  for (var at = 0; at < frames; at += _sr ~/ 2) {
+    for (var i = 0; i < _sr ~/ 5 && at + i < frames; i++) {
+      final v = math.exp(-14 * i / _sr) * math.sin(2 * math.pi * 60 * i / _sr);
+      x[2 * (at + i)] = x[2 * (at + i) + 1] = v;
+    }
+  }
+  return x;
+}
+
+double _rms(Float32List x, int from, int to) {
+  var e = 0.0;
+  for (var i = 2 * from; i < 2 * to; i++) {
+    e += x[i] * x[i];
+  }
+  return math.sqrt(e / (2 * (to - from)));
+}
+
+void main() {
+  group('bars that changed', () {
+    double barStart(int b) => 2.0 * b;
+
+    test('a moved kick changes its bar only', () {
+      final was = [
+        const KickHit(0.5, 1, 0.3, 1),
+        const KickHit(2.5, 1, 0.3, 1),
+      ];
+      final now = [
+        const KickHit(0.5, 1, 0.3, 1),
+        const KickHit(3.0, 1, 0.3, 1),
+      ];
+      final a = barKeys(was, 4, barStart, 8);
+      final b = barKeys(now, 4, barStart, 8);
+      expect(changedRuns(a, b), [(1, 2)]);
+      expect(changedRuns(a, a), isEmpty);
+    });
+
+    test('a kick made longer changes the bars it now rings into', () {
+      final was = [const KickHit(1.0, 1, 0.5, 1)];
+      final now = [const KickHit(1.0, 1, 4.5, 1)];
+      final a = barKeys(was, 4, barStart, 8);
+      final b = barKeys(now, 4, barStart, 8);
+      // (A kick is heard for 4 s at most unless it is a held one.)
+      expect(changedRuns(a, b), [(0, 3)]);
+    });
+
+    test('a louder kick or another kick sound is a change', () {
+      const h = KickHit(0.5, 1, 0.3, 1);
+      expect(hitKey(h), isNot(hitKey(const KickHit(0.5, 0.8, 0.3, 1))));
+      expect(hitKey(h), isNot(hitKey(const KickHit(0.5, 1, 0.3, 1, bank: 1))));
+      expect(hitKey(h), hitKey(const KickHit(0.5, 1, 0.3, 1)));
+    });
+  });
+
+  group('live mix', () {
+    const frames = 6 * _sr;
+    final bed = _noise(frames, 0.2, 1);
+    final kicks = _kicks(frames);
+    final render = Float32List(frames * 2);
+    for (var i = 0; i < render.length; i++) {
+      render[i] = bed[i] + 0.5 * kicks[i];
+    }
+
+    test('finds the level the kicks were mixed at', () {
+      final live = ZaagLiveMix(render, bed)..calibrate(kicks);
+      expect(live.gain, closeTo(0.5, 0.01));
+      expect(live.fit, greaterThan(0.98));
+    });
+
+    test('plays the render until a stretch is patched, and again after a '
+        'restore', () {
+      final live = ZaagLiveMix(render, bed)..calibrate(kicks);
+      expect(live.out, render);
+      // No kicks from 2 s to 4 s.
+      live.patch(2, 4, null);
+      expect(
+        _rms(live.out, 0, 2 * _sr),
+        closeTo(_rms(render, 0, 2 * _sr), 1e-9),
+      );
+      expect(
+        _rms(live.out, 2 * _sr + 2000, 4 * _sr - 2000),
+        closeTo(_rms(bed, 2 * _sr + 2000, 4 * _sr - 2000), 2e-4),
+      );
+      expect(live.out[2 * 2 * _sr], render[2 * 2 * _sr]); // faded in
+      expect(
+        _rms(live.out, 4 * _sr, frames),
+        closeTo(_rms(render, 4 * _sr, frames), 1e-9),
+      );
+      // The same kicks again: as the render.
+      live.patch(
+        2,
+        4,
+        Float32List.sublistView(kicks, 2 * 2 * _sr, 2 * 4 * _sr),
+      );
+      for (var i = 2 * 2 * _sr; i < 2 * 4 * _sr; i += 97) {
+        expect(live.out[i], closeTo(render[i], 2e-3));
+      }
+      live.patch(2, 4, null);
+      live.restore(2, 4);
+      expect(live.out, render);
+    });
+
+    test('a loud patch stays under full scale', () {
+      final live = ZaagLiveMix(render, bed)..gain = 8;
+      live.patch(0, 6, kicks);
+      for (final v in live.out) {
+        expect(v.abs(), lessThanOrEqualTo(1.0));
+      }
+    });
+  });
+
+  group('the edit without its kicks', () {
+    test('is the same mix, less the kicks', () {
+      const bpm = 150.0, beat = 60 / bpm, bars = 16;
+      final a = Analysis(
+        bpm: bpm,
+        beats: [for (var i = 0; i < bars * 4 + 1; i++) i * beat],
+        downbeat: 0,
+        key: const SongKey(7, false, 0.8),
+        barDb: List.filled(bars, -12.0),
+        duration: bars * 4 * beat,
+      );
+      final o = ZaagOptions(
+        ending: Ending.natural,
+        structure: Structure.off,
+        pauses: Pauses.off,
+      );
+      final plan = planKicks(a, 1, o);
+      final n = (a.duration * zaagSampleRate).round();
+      final kick = Float32List((0.2 * zaagSampleRate).round() * 2);
+      for (var i = 0; i < kick.length ~/ 2; i++) {
+        kick[2 * i] = kick[2 * i + 1] =
+            math.exp(-12 * i / zaagSampleRate) *
+            math.sin(2 * math.pi * 55 * i / zaagSampleRate);
+      }
+      Float32List song() {
+        final r = math.Random(3);
+        final x = Float32List(n * 2);
+        for (var i = 0; i < x.length; i++) {
+          x[i] = 0.2 * (2 * r.nextDouble() - 1);
+        }
+        return x;
+      }
+
+      final full = song(), bed = song();
+      final s = renderZaag(full, zaagSampleRate, plan, (_) => kick, o);
+      final b = renderZaag(
+        bed,
+        zaagSampleRate,
+        plan,
+        (_) => kick,
+        o,
+        bed: true,
+      );
+      expect(b.frames, s.frames);
+      // What is left when the bed is taken off the edit is the kicks: it
+      // lines up with the plan's hits, and the bed is the quieter of the
+      // two.
+      var onHit = 0.0, off = 0.0, nOn = 0, nOff = 0;
+      final hitAt = <int>{
+        for (final h in plan.hits) (h.t * zaagSampleRate).round(),
+      };
+      for (final at in hitAt) {
+        for (var i = at + 200; i < at + 2000 && i < n; i++) {
+          final d = full[2 * i] - bed[2 * i];
+          onHit += d * d;
+          nOn++;
+        }
+        // Just before the hit: the last one has rung out.
+        for (var i = at - 1500; i < at - 200; i++) {
+          if (i < 0) continue;
+          final d = full[2 * i] - bed[2 * i];
+          off += d * d;
+          nOff++;
+        }
+      }
+      expect(plan.hits, isNotEmpty);
+      expect(onHit / nOn, greaterThan(20 * off / nOff));
+      expect(_rms(bed, 0, n), lessThan(_rms(full, 0, n)));
+    });
+
+    test('has its own file per edit, kept with the result', () {
+      final x = liveBedFor(r'C:\Music\Song (Zaag Edit).mp3');
+      expect(x, liveBedFor(r'c:\music\song (zaag edit).MP3'));
+      expect(x, isNot(liveBedFor(r'C:\Music\Other (Zaag Edit).mp3')));
+      expect(x, endsWith('.mp3'));
+      expect(x, isNot(contains('Song')));
+    });
+
+    test('old live files are cleaned up, new ones stay', () {
+      final dir = Directory.systemTemp.createTempSync('zaag_live');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final old = File('${dir.path}/a.mp3')..writeAsStringSync('x');
+      final fresh = File('${dir.path}/b.mp3')..writeAsStringSync('x');
+      final other = File('${dir.path}/c.txt')..writeAsStringSync('x');
+      old.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 9)));
+      other.setLastModifiedSync(
+        DateTime.now().subtract(const Duration(days: 9)),
+      );
+      cleanLiveBeds(dir.path);
+      expect(old.existsSync(), isFalse);
+      expect(fresh.existsSync(), isTrue);
+      expect(other.existsSync(), isTrue);
+      expect(liveBedFor('x.mp3', dir: dir.path), startsWith(dir.path));
+    });
+  });
+  group('pump under long kicks', () {
+    Analysis song() {
+      const bpm = 150.0, beat = 60 / bpm, bars = 64;
+      return Analysis(
+        bpm: bpm,
+        beats: [for (var i = 0; i < bars * 4 + 1; i++) i * beat],
+        downbeat: 0,
+        key: const SongKey(9, true, 0.8),
+        barDb: [
+          ...List.filled(16, -30.0),
+          ...List.filled(32, -12.0),
+          ...List.filled(16, -28.0),
+        ],
+        duration: bars * 4 * beat,
+      );
+    }
+
+    ZaagOptions style() {
+      final o = ZaagOptions();
+      presetNamed('Long zaag')!.apply(o);
+      return o;
+    }
+
+    test('the song ducks on the beats a long kick holds, and is back up '
+        'before the next', () {
+      final a = song();
+      final blocks = blockStarts(a).length;
+      final edits = ZaagEdits(
+        input: 'song.mp3',
+        blocks: blocks,
+        parts: {
+          for (var i = 0; i < blocks; i++) i: const BlockEdit(pump: true),
+        },
+      );
+      final plain = planKicks(a, 1, style(), take: 1);
+      final plan = planKicks(a, 1, style(), take: 1, edits: edits);
+      // The kicks are the same: only the song moves.
+      expect(
+        [for (final h in plan.hits) hitKey(h)],
+        [for (final h in plain.hits) hitKey(h)],
+      );
+      expect(LongPump.of(plain), isNull);
+      final pump = LongPump.of(plan)!;
+      final holds = [
+        for (final h in plan.hits)
+          if (h.hold != null) h,
+      ];
+      expect(holds, isNotEmpty);
+      expect(pump.times, isNotEmpty);
+      for (final t in pump.times) {
+        // Inside a long kick, a whole beat after its hit or more.
+        final h = holds.lastWhere((h) => h.t <= t);
+        expect(t - h.t, greaterThan(0.9 * a.beatSec));
+        expect(t, lessThan(h.t + h.maxLen));
+        expect(pump.gainAt(t), closeTo(1 - LongPump.depth, 1e-6));
+        expect(pump.gainAt(t - 0.02), greaterThan(0.95));
+        expect(pump.gainAt(t + 0.5 * a.beatSec), greaterThan(0.85));
+      }
+      // Nothing between the long kicks.
+      expect(pump.gainAt(0), 1);
+      expect(pump.gainAt(a.duration - 0.01), 1);
+    });
+
+    test('is kept with the part\'s changes', () {
+      const b = BlockEdit(pump: true);
+      expect(b.isEmpty, isFalse);
+      expect(BlockEdit.fromJson(b.toJson()).pump, isTrue);
+      expect(BlockEdit.fromJson(const BlockEdit().toJson()).pump, isFalse);
+      expect(b.copyWith(pump: false).isEmpty, isTrue);
+    });
+  });
+
+  test('the live version is saved next to the edit', () {
+    expect(
+      liveExportFor(r'C:\Music\Song (Zaag Edit).mp3'),
+      r'C:\Music\Song (Zaag Edit) (Live).mp3',
+    );
+    expect(liveExportFor(r'C:\My.Music\Song'), r'C:\My.Music\Song (Live).mp3');
+  });
+  group('chopping a long kick', () {
+    test('every style: pieces in order, on the 16th grid, inside the kick', () {
+      for (final style in ChopStyle.values) {
+        for (final beats in [2.0, 3.75, 4.0, 7.75, 8.0]) {
+          final p = chopPieces(style, beats);
+          expect(p.length, greaterThanOrEqualTo(2), reason: '$style $beats');
+          expect(p.first.at, 0);
+          var end = 0.0;
+          for (final x in p) {
+            expect(x.at, greaterThanOrEqualTo(end - 1e-9));
+            expect(x.len, greaterThanOrEqualTo(0.25));
+            expect((x.at * 4 - (x.at * 4).round()).abs(), lessThan(1e-9));
+            expect((x.len * 4 - (x.len * 4).round()).abs(), lessThan(1e-9));
+            end = x.at + x.len;
+          }
+          expect(end, lessThanOrEqualTo(beats + 1e-9), reason: '$style $beats');
+        }
+        expect(chopPieces(style, 0.5), isEmpty);
+      }
+    });
+
+    test('the styles are what they say', () {
+      expect(chopPieces(ChopStyle.halves, 4), [
+        (at: 0.0, len: 2.0),
+        (at: 2.0, len: 2.0),
+      ]);
+      expect(chopPieces(ChopStyle.beats, 3).map((p) => p.at), [0, 1, 2]);
+      expect(chopPieces(ChopStyle.stutter, 2).length, 4);
+      // On / off: half a beat of silence after each piece.
+      final gate = chopPieces(ChopStyle.gate, 4);
+      expect(gate.map((p) => p.at), [0, 1, 2, 3]);
+      expect(gate.every((p) => p.len == 0.5), isTrue);
+      expect(chopPieces(ChopStyle.swing, 2).map((p) => p.len), [
+        0.75,
+        0.75,
+        0.5,
+      ]);
+      // Speeds up: never a longer piece after a shorter one.
+      final build = chopPieces(ChopStyle.build, 8);
+      for (var i = 1; i < build.length; i++) {
+        expect(build[i].len, lessThanOrEqualTo(build[i - 1].len));
+      }
+      expect(build.first.len, 4);
+      expect(build.last.len, lessThanOrEqualTo(0.5));
+      final tail = chopPieces(ChopStyle.tail, 4);
+      expect(tail.first, (at: 0.0, len: 2.0));
+      expect(tail.skip(1).every((p) => p.len == 0.5), isTrue);
+    });
+  });
+}

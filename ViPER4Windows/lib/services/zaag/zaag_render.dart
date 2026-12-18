@@ -2774,6 +2774,10 @@ class ZaagPlan {
   /// as [subSpans].
   final List<Section> holdSpans;
 
+  /// Where the song pumps under the long kicks ([LongPump]), by kick time,
+  /// as [subSpans]. Not in the golden plan key.
+  final List<Section> pumpSpans;
+
   /// Per song bar, the note (pitch class) the kicks follow there, as the
   /// plan chose it (the chord root, or the safe note of [safeNote], which
   /// never holds a root across one of this plan's sections), and whether
@@ -2835,6 +2839,7 @@ class ZaagPlan {
     this.ownBass = const [],
     this.subSpans = const [],
     this.holdSpans = const [],
+    this.pumpSpans = const [],
     this.barNotes = const [],
     this.barLoose = const [],
     this.planned = const [],
@@ -2845,6 +2850,74 @@ class ZaagPlan {
 /// Puts the editor's per-part kick levels ([ZaagPlan.partKickDb]) on the
 /// interleaved stereo [track], with 5 ms ramps before each span's edges
 /// (each kick's attack stays whole).
+/// The pump under long kicks: while one holds, the song (its voice with
+/// it) ducks on every song beat and swells back before the next, like a
+/// sidechain compressor keyed by a kick on every beat. The hit itself
+/// already ducks the song; the pump is the beats after it.
+class LongPump {
+  LongPump._(this.times, this._period);
+
+  /// How far down a pump goes (0.6: about 8 dB at its lowest point).
+  static const depth = 0.6;
+  static const _pre = 0.006;
+
+  /// When the song ducks, seconds, in order.
+  final List<double> times;
+  final List<double> _period;
+
+  /// The pump of [plan]'s long kicks in its [ZaagPlan.pumpSpans], or null
+  /// when there is none.
+  static LongPump? of(ZaagPlan plan) {
+    if (plan.pumpSpans.isEmpty) return null;
+    final at = <(double, double)>[];
+    for (final h in plan.hits) {
+      final hold = h.hold;
+      if (hold == null) continue;
+      if (!plan.pumpSpans.any((s) => h.t >= s.start && h.t < s.end)) continue;
+      final period = hold.beatSec > 0 ? hold.beatSec : plan.kickBeat;
+      if (period <= 0.05) continue;
+      // (Not one that could not swell back before the kick ends.)
+      for (var k = 1; k * period < h.maxLen - 0.3 * period; k++) {
+        at.add((h.t + k * period, period));
+      }
+    }
+    if (at.isEmpty) return null;
+    at.sort((x, y) => x.$1.compareTo(y.$1));
+    return LongPump._([for (final x in at) x.$1], [for (final x in at) x.$2]);
+  }
+
+  /// The song's level at [t] seconds, 0..1.
+  double gainAt(double t) {
+    // The last pump that has started (its lead-in included).
+    var lo = 0, hi = times.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (times[mid] - _pre <= t) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    var g = 1.0;
+    for (var k = lo - 2; k < lo; k++) {
+      if (k < 0) continue;
+      final d = t - times[k];
+      final release = 0.85 * _period[k];
+      double env;
+      if (d < 0) {
+        env = (d + _pre) / _pre;
+      } else if (d < release) {
+        final x = 1 - d / release;
+        env = x * x;
+      } else {
+        continue;
+      }
+      g = math.min(g, 1 - depth * env);
+    }
+    return g;
+  }
+}
+
 void applyPartKickDb(
   Float32List track,
   int sr,
@@ -7801,6 +7874,16 @@ ZaagPlan planKicks(
     ownBass: ownBass,
     subSpans: partSpans((x) => x.kickSub),
     holdSpans: partSpans((x) => x.pump == Pump.hold),
+    pumpSpans: [
+      for (var si = 0; si < sections.length; si++)
+        if (runs[si].edit.pump)
+          Section(
+            partFrom[si] - 1e-3,
+            si + 1 < sections.length
+                ? partFrom[si + 1] - 1e-3
+                : double.infinity,
+          ),
+    ],
     barNotes: [
       for (var b = 0; b < a.bars; b++)
         tune != null
@@ -9082,6 +9165,10 @@ RenderStats renderZaag(
   // --- Sound FX (zaag_sfx) ---
   SfxLayer? sfx,
   // --- end Sound FX ---
+  // The same mix without the kicks themselves (everything else as with
+  // them: the song ducked, filtered and levelled, the percussion, the
+  // master): what the editor plays its live kicks over.
+  bool bed = false,
 }) {
   final frames = music.length ~/ 2;
   // The percussion layer: does the song already play a dembow snare in the
@@ -9338,6 +9425,7 @@ RenderStats renderZaag(
   // The last hit that ducks (rolling 16ths between the beats don't): its
   // release keeps running under the hits after it.
   var lastDuck = hits.isNotEmpty && hits[0].duck > 0 ? 0 : -1;
+  final longPump = LongPump.of(plan);
   double duck(double t) {
     while (hi < hits.length - 1 && hits[hi + 1].t - pre <= t) {
       hi++;
@@ -9374,7 +9462,7 @@ RenderStats renderZaag(
       }
       g = math.min(g, 1 - h.duck * env);
     }
-    return g;
+    return longPump == null ? g : math.min(g, longPump.gainAt(t));
   }
 
   // Last-kick ending: the usual short stop just before the final kick,
@@ -10226,8 +10314,10 @@ RenderStats renderZaag(
   // or down moves by just that and the other parts stay as they were.
   applyPartKickDb(kickTrack, sr, plan.partKickDb);
   if (!chopStyle) makeDrumRoom(music, kickTrack, sr, plan.kickSections);
-  for (var i = 0; i < music.length; i++) {
-    music[i] += kickTrack[i] * kickGain;
+  if (!bed) {
+    for (var i = 0; i < music.length; i++) {
+      music[i] += kickTrack[i] * kickGain;
+    }
   }
 
   // 3b. The percussion layer, after the kicks are set (nothing above heard
@@ -10724,7 +10814,7 @@ RenderStats renderZaag(
           m = 1 + g[at] * r;
         }
         if (m == 1) continue;
-        final kg = kickGain * (m - 1);
+        final kg = bed ? 0.0 : kickGain * (m - 1);
         music[2 * i] = music[2 * i] * m - kickTrack[2 * i] * kg;
         music[2 * i + 1] = music[2 * i + 1] * m - kickTrack[2 * i + 1] * kg;
         // The percussion keeps its level too.

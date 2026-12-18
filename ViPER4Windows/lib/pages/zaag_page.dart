@@ -304,6 +304,33 @@ class _ZaagPageState extends State<ZaagPage> {
     if (path != null) _z.pickSong(path);
   }
 
+  /// The editor's place while there is nothing to edit yet.
+  Widget _editorClosed() => Container(
+    key: const ValueKey('zaag-editor-closed'),
+    margin: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    decoration: BoxDecoration(
+      gradient: AppColors.cardGradient,
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: AppColors.cardBorder),
+    ),
+    child: const Row(
+      children: [
+        CardTitle('Edit this zaag', icon: 'pencil'),
+        SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            'Opens here once a song is zaagified: change the kicks and '
+            'hear it right away.',
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+          ),
+        ),
+        Icon(FluentIcons.chevron_down, size: 12, color: AppColors.subtitleText),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final o = _z.options;
@@ -329,6 +356,11 @@ class _ZaagPageState extends State<ZaagPage> {
                   ),
                   const SizedBox(height: 12),
                 ],
+                // The editor first: folded away until there is an edit.
+                if (_z.result?.analysis != null)
+                  ZaagEditor(key: _editorKey, service: _z)
+                else
+                  _editorClosed(),
                 if (_z.result != null && !_z.busy) ...[
                   PopIn(child: _result(_z.result!)),
                   const SizedBox(height: 12),
@@ -336,8 +368,6 @@ class _ZaagPageState extends State<ZaagPage> {
                 _styleCard(o),
                 ZaagSfxCard(service: _z),
                 _kicksCard(),
-                if (_z.result?.analysis != null)
-                  ZaagEditor(key: _editorKey, service: _z),
               ],
             ),
           ),

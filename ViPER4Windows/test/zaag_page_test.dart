@@ -683,7 +683,8 @@ void main() {
       await t.pump();
       expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
       expect(find.text('Applies to the whole drop.'), findsOneWidget);
-      await t.tap(find.text('Same as the song'));
+      // (The part's own panel; the quick changes have the same menu.)
+      await t.tap(find.text('Same as the song').last);
       await t.pumpAndSettle();
       await t.tap(find.text('Terror').last);
       await t.pumpAndSettle();

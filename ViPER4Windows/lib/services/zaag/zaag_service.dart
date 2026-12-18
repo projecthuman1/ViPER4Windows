@@ -132,6 +132,10 @@ class KickTuneInfo {
 
 class ZaagResult {
   final String output;
+
+  /// The edit without its kicks (see renderZaag's bed), for the editor's
+  /// live sound; null when none was made (edits from before, tests).
+  final String? bed;
   final double songBpm;
   final double kickBpm;
   final double speed;
@@ -232,6 +236,7 @@ class ZaagResult {
 
   ZaagResult({
     required this.output,
+    this.bed,
     required this.songBpm,
     required this.kickBpm,
     required this.speed,
@@ -951,6 +956,9 @@ Future<ZaagResult> runZaagify({
   String tag = '',
   PidReport? onPid,
   bool replaceOutput = true,
+  // Where the edit without its kicks goes (the editor's live sound), or
+  // null for none.
+  String? bed,
   // --- Sound FX (zaag_sfx) ---
   SfxJob? sfx,
   // --- end Sound FX ---
@@ -1564,6 +1572,10 @@ Future<ZaagResult> runZaagify({
   // A song with kicks of its own: levelled under the edit's (see
   // zaag_own_kick.dart), so two kicks don't sound on every beat.
   tameOwnKicks(music, zaagSampleRate, plan.kickSections, a.beatSec);
+  final bedMusic = bed == null ? null : Float32List.fromList(music);
+  final percOf = plan.perc.isEmpty
+      ? null
+      : percKit(sr: zaagSampleRate, semitones: pitchShift - pitchShift.round());
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(
     music,
@@ -1577,12 +1589,7 @@ Future<ZaagResult> runZaagify({
     // The percussion is synthesised (tuned in the planner to the key the
     // song plays in; "sped up" adds its fractional shift), the studio and
     // metal kits' recorded (played as they are).
-    percFor: plan.perc.isEmpty
-        ? null
-        : percKit(
-            sr: zaagSampleRate,
-            semitones: pitchShift - pitchShift.round(),
-          ),
+    percFor: percOf,
     // --- Sound FX (zaag_sfx) ---
     sfx: sfxRun?.layer,
     // --- end Sound FX ---
@@ -1596,6 +1603,7 @@ Future<ZaagResult> runZaagify({
       : kickTuning(first, a0.key.root, pitchShift);
 
   step('Saving', 0.9);
+  var levelFix = 1.0;
   final base = input
       .split(RegExp(r'[\\/]'))
       .last
@@ -1619,12 +1627,63 @@ Future<ZaagResult> runZaagify({
   if (peak != null && peak > -0.5) {
     step('Saving (level fix)', 0.95);
     final g = math.pow(10, (-0.8 - peak) / 20).toDouble();
+    levelFix = g;
     for (var i = 0; i < music.length; i++) {
       music[i] *= g;
     }
     await save();
   }
   if (replaceOutput) replaceWithPart(output);
+  // The same without the kicks, for the editor's live sound: mixed once
+  // more (the song's level, duck and master as in the edit), at the
+  // edit's level. A failure only leaves the editor without it.
+  String? bedMade;
+  if (bed != null && bedMusic != null) {
+    step('Getting the editor\'s live sound ready', 0.96);
+    try {
+      renderZaag(
+        bedMusic,
+        zaagSampleRate,
+        plan,
+        kickFor,
+        o,
+        noteHz: holdNote,
+        bassOf: ownBass,
+        adaptiveMix: adaptiveMix,
+        percFor: percOf,
+        // --- Sound FX (zaag_sfx) ---
+        sfx: sfxRun?.layer,
+        // --- end Sound FX ---
+        bed: true,
+      );
+      if (levelFix != 1) {
+        for (var i = 0; i < bedMusic.length; i++) {
+          bedMusic[i] *= levelFix;
+        }
+      }
+      File(bed).parent.createSync(recursive: true);
+      final part = '$bed.part.mp3';
+      await encodeFile(
+        ffmpeg,
+        Float32List.sublistView(
+          bedMusic,
+          0,
+          math.min(bedMusic.length, stats.frames * 2),
+        ),
+        zaagSampleRate,
+        part,
+        onPid: onPid,
+      );
+      final old = File(bed);
+      if (old.existsSync()) old.deleteSync();
+      File(part).renameSync(bed);
+      bedMade = bed;
+    } on ZaagJobError {
+      rethrow;
+    } catch (_) {
+      bedMade = null;
+    }
+  }
   // Output loudness for the editor's waveform.
   final envelope = loudnessDb(
     music,
@@ -1635,6 +1694,7 @@ Future<ZaagResult> runZaagify({
   step('Done', 1);
   return ZaagResult(
     output: output,
+    bed: bedMade,
     songBpm: a0.bpm,
     kickBpm: tp.kickBpm(a0.bpm),
     speed: tp.speed,
@@ -1707,6 +1767,55 @@ Future<ZaagResult> runZaagify({
   );
 }
 
+/// Where the edit saved as [output] keeps its sound without the kicks (the
+/// editor's live sound): a file per edit in the temp folder, replaced by
+/// every remake.
+String liveBedFor(String output, {String? dir}) {
+  var h = 0x811c9dc5;
+  for (final c in output.toLowerCase().codeUnits) {
+    h = ((h ^ c) * 0x01000193) & 0xffffffff;
+  }
+  final sep = Platform.pathSeparator;
+  return '${dir ?? liveBedDir()}$sep'
+      '${h.toRadixString(16).padLeft(8, '0')}.mp3';
+}
+
+/// Where the editor saves what it plays live for the edit at [output]:
+/// next to it, as "name (Live).ext".
+String liveExportFor(String output) {
+  final dot = output.lastIndexOf('.');
+  final slash = output.lastIndexOf(RegExp(r'[\\/]'));
+  return dot > slash + 1
+      ? '${output.substring(0, dot)} (Live)${output.substring(dot)}'
+      : '$output (Live).mp3';
+}
+
+/// Where the editor's live sound files are kept.
+String liveBedDir() {
+  final sep = Platform.pathSeparator;
+  return '${Directory.systemTemp.path}${sep}ViPER4Windows${sep}live';
+}
+
+/// Deletes the live sound files in [dir] not written for [days] days
+/// (edits nobody opened since).
+void cleanLiveBeds(String dir, {int days = 7, DateTime? now}) {
+  try {
+    final d = Directory(dir);
+    if (!d.existsSync()) return;
+    final before = (now ?? DateTime.now()).subtract(Duration(days: days));
+    for (final f in d.listSync()) {
+      if (f is! File || !f.path.toLowerCase().endsWith('.mp3')) continue;
+      try {
+        if (f.lastModifiedSync().isBefore(before)) f.deleteSync();
+      } catch (_) {
+        // in use: next time
+      }
+    }
+  } catch (_) {
+    // nothing to clean
+  }
+}
+
 /// Runs [runZaagify] on a background isolate. Top-level on purpose: a
 /// closure made inside a ZaagService method would carry the service (and,
 /// through its listeners, the whole widget tree) into the isolate message,
@@ -1731,6 +1840,7 @@ Future<ZaagResult> runZaagifyInBackground({
   double? bpmHint,
   String styleLabel = '',
   String tag = '',
+  String? bed,
   void Function(Isolate job)? onStart,
   void Function(SendPort control)? onControl,
   PidReport? onPid,
@@ -1742,6 +1852,7 @@ Future<ZaagResult> runZaagifyInBackground({
     'ffmpeg': ffmpeg,
     'input': input,
     'output': output,
+    'bed': bed,
     'kicks': [
       for (final k in kicks) [k.path, k.name, k.keyPc, k.builtIn],
     ],
@@ -1836,6 +1947,7 @@ Future<void> _zaagJob(List<Object?> message) async {
       ffmpeg: a['ffmpeg'] as String,
       input: a['input'] as String,
       output: a['output'] as String,
+      bed: a['bed'] as String?,
       kicks: [
         for (final k in a['kicks'] as List)
           ZaagKick(
@@ -1951,6 +2063,7 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
   final s = r.stats;
   return {
     'output': r.output,
+    'bed': r.bed,
     'songBpm': r.songBpm,
     'kickBpm': r.kickBpm,
     'speed': r.speed,
@@ -2040,6 +2153,7 @@ ZaagResult zaagResultFromMap(Map m) {
   final s = m['stats'] as Map;
   return ZaagResult(
     output: m['output'] as String,
+    bed: m['bed'] as String?,
     songBpm: d(m, 'songBpm'),
     kickBpm: d(m, 'kickBpm'),
     speed: d(m, 'speed'),
@@ -2263,6 +2377,8 @@ class ZaagService extends ChangeNotifier {
             ? vol.toDouble().clamp(0.0, 1.0)
             : 1.0;
         editorSnapToScale = j['editorSnapToScale'] as bool? ?? true;
+        editorEasy = j['editorEasy'] as bool? ?? true;
+        editorLive = j['editorLive'] as bool? ?? true;
         styleMix = [
           for (final s in (j['styleMix'] as List? ?? const []))
             if (zaagPresets.any((p) => p.name == s)) s as String,
@@ -2327,6 +2443,8 @@ class ZaagService extends ChangeNotifier {
           'useBuiltIn': useBuiltIn,
           'editorVolume': editorVolume,
           'editorSnapToScale': editorSnapToScale,
+          'editorEasy': editorEasy,
+          'editorLive': editorLive,
           'styleMix': styleMix,
           'mixOn': _mixOn,
           'bpmHints': bpmHints,
@@ -2775,6 +2893,19 @@ class ZaagService extends ChangeNotifier {
   /// Moving a kick up or down in the editor keeps it on its bar's key.
   bool editorSnapToScale = true;
 
+  /// The editor shows its easy view (the quick changes and the timeline)
+  /// instead of everything. Saved with the settings; easy for settings
+  /// from before it.
+  bool editorEasy = false;
+
+  /// Changes in the editor are heard at once (its live sound). Every edit
+  /// is then also mixed without its kicks, which takes some seconds more;
+  /// off, only Remake lets a change be heard. Saved with the settings.
+  bool editorLive = true;
+
+  /// Where the live sound files go (null: the temp folder).
+  String? liveDir;
+
   /// The running job re-renders the edit in place (the editor stays).
   bool remaking = false;
 
@@ -2964,10 +3095,12 @@ class ZaagService extends ChangeNotifier {
       if (!File(ffmpeg).existsSync()) {
         throw StateError('ffmpeg is missing (reinstall ViPER4Windows).');
       }
+      if (editorLive) cleanLiveBeds(liveDir ?? liveBedDir());
       final made = await runZaagifyInBackground(
         ffmpeg: ffmpeg,
         input: input,
         output: out,
+        bed: editorLive ? liveBedFor(out, dir: liveDir) : null,
         kicks: kicks,
         options: opts,
         mix: _stylesFor(take),

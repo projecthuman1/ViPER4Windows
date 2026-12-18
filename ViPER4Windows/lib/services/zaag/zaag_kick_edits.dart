@@ -60,6 +60,36 @@ double kickTimeOf(Analysis a, double pos) => beatTimeOf(a, a.downbeat + pos);
 /// A kick as the planner made it (before its length and the parts' pitch):
 /// which kick of the pool, its note, filters, level and length cap. A kept
 /// kick plays exactly this, whatever the planner does around it.
+/// A way a kick can be made to sound (the editor's effect of a kick): a
+/// filter on it, or its click left out.
+class KickFx {
+  final String label;
+  final String help;
+  final double hp, lp, skip;
+  const KickFx(
+    this.label,
+    this.help, {
+    this.hp = 0,
+    this.lp = 0,
+    this.skip = 0,
+  });
+
+  /// A long kick can have it (its hold has no high-pass and always starts
+  /// at its hit).
+  bool get onHolds => hp == 0 && skip == 0;
+}
+
+/// The effects, in the order the mouse wheel steps through them.
+const kKickFx = [
+  KickFx('Normal', 'The kick as it is'),
+  KickFx('Dark', 'The sharp top taken off', lp: 1400),
+  KickFx('Muffled', 'As if heard through a wall', lp: 600),
+  KickFx('Deep', 'Only the low rumble', lp: 220),
+  KickFx('Thin', 'The low end taken out', hp: 260),
+  KickFx('Radio', 'Small and nasal, like a radio', hp: 450, lp: 3200),
+  KickFx('Soft start', 'Without the click at its start', skip: 0.035),
+];
+
 class KickSnap {
   final int bank, step, rise;
   final double gain, duck, cap, hp, lp, skip, gate, gateFade;
@@ -138,6 +168,40 @@ class KickSnap {
     gateFade: h == null ? kChokeFade : kHoldFade,
     lift: lift,
     hold: h,
+  );
+
+  /// This kick with the effect [fx].
+  KickSnap withFx(KickFx fx) => KickSnap(
+    bank: bank,
+    step: step,
+    rise: rise,
+    gain: gain,
+    duck: duck,
+    cap: cap,
+    hp: fx.hp,
+    lp: fx.lp,
+    skip: fx.skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+    hold: hold,
+  );
+
+  /// This kick at level [g] (1: as the style plays it).
+  KickSnap withGain(double g) => KickSnap(
+    bank: bank,
+    step: step,
+    rise: rise,
+    gain: g,
+    duck: duck,
+    cap: cap,
+    hp: hp,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+    hold: hold,
   );
 
   KickSnap withStep(int s) => KickSnap(
