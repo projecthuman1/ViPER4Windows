@@ -60,6 +60,24 @@ String redactPaths(String s, {Map<String, String>? env}) {
       );
 }
 
+/// The shortest of the user's own long zaag kicks that holds, seconds; a
+/// shorter one is a hit.
+const kOwnHoldSec = 1.0;
+
+/// How far one of the user's own long zaag kicks (on the note [kickPc]) is
+/// re-tuned for a song in [root], semitones: onto the song's root or its
+/// fifth, whichever is nearer, and only up to 2 either way. A kick further
+/// off, or without a note, plays exactly as it was recorded.
+int ownKickSemis(int? kickPc, int root) {
+  if (kickPc == null) return 0;
+  var best = 99;
+  for (final note in [root, root + 7]) {
+    final d = ((note - kickPc) % 12 + 18) % 12 - 6;
+    if (d.abs() < best.abs()) best = d;
+  }
+  return best.abs() <= 2 ? best : 0;
+}
+
 String get _appDir => File(Platform.resolvedExecutable).parent.path;
 String get bundledFfmpeg => '$_appDir\\ffmpeg\\ffmpeg.exe';
 
@@ -1261,7 +1279,32 @@ Future<ZaagResult> runZaagify({
   // (A long zaag style strikes the zaag kicks, which have their hit and
   // their bass from the start; its holds come from [holdPool].)
   KickKind struck(KickKind k) => k == KickKind.long ? KickKind.zaag : k;
-  final mainPool = await pick(struck(o.kickKind));
+  // The user's own long zaag kicks (in their kick folder, "long zaag" in
+  // the name or the folder's) come first and play as they were recorded
+  // (see [ownKickSemis]): the long ones ([kOwnHoldSec]) hold, the short
+  // ones are the hits between them.
+  final ownHolds = <(ZaagKick, int?)>[], ownHits = <(ZaagKick, int?)>[];
+  for (final k in keyed) {
+    if (k.$1.builtIn || k.$1.kind != KickKind.long) continue;
+    final sec = (await raw(k.$1)).length / 2 / zaagSampleRate;
+    (sec >= kOwnHoldSec ? ownHolds : ownHits).add(k);
+  }
+  List<(ZaagKick, int?)> nearest(List<(ZaagKick, int?)> own, int most) {
+    final by = [...own]
+      ..sort((x, y) {
+        final d = ownKickSemis(
+          x.$2,
+          a0.key.root,
+        ).abs().compareTo(ownKickSemis(y.$2, a0.key.root).abs());
+        return d != 0 ? d : x.$1.name.compareTo(y.$1.name);
+      });
+    // (Those that need no re-tuning at all, or the few that need least.)
+    return by.take(most).toList();
+  }
+
+  final mainPool = o.kickKind == KickKind.long && ownHits.isNotEmpty
+      ? nearest(ownHits, 4)
+      : await pick(struck(o.kickKind));
   final otherPools = <KickKind, List<(ZaagKick, int?)>>{
     for (final m in mix)
       if (m.kickKind != o.kickKind) m.kickKind: await pick(struck(m.kickKind)),
@@ -1273,7 +1316,9 @@ Future<ZaagResult> runZaagify({
   // What every long kick plays, in any style: the recorded kicks that hold
   // ("Long Zaag Kick"). Without any (only the user's own kicks), a long one
   // is made of the part's own (see [HoldCache]).
-  final holdPool = keyed.any((k) => k.$1.kind == KickKind.long)
+  final holdPool = ownHolds.isNotEmpty
+      ? nearest(ownHolds, 6)
+      : keyed.any((k) => k.$1.kind == KickKind.long)
       ? await pick(KickKind.long)
       : const <(ZaagKick, int?)>[];
   // Each chosen kick tuned by the note its tail is heard at (see
@@ -1298,6 +1343,7 @@ Future<ZaagResult> runZaagify({
       ? played + h.bank % holdPool.length
       : h.bank % played;
   final cache = <String, Float32List>{}, tidy = <String, Float32List>{};
+  bool ownLong(ZaagKick k) => !k.builtIn && k.kind == KickKind.long;
   final heard = <String, ({double semis, bool saturated})>{};
   // Banks whose heard-tail correction hit its limit (see heardSemisCheck)
   // on a hit that plays the bar's note (not a riff or roll note).
@@ -1305,6 +1351,13 @@ Future<ZaagResult> runZaagify({
   Float32List kickFor(KickHit h) {
     final bank = bankOf(h);
     final k = chosen[bank];
+    if (ownLong(k.$1)) {
+      final s = ownKickSemis(k.$3, a0.key.root);
+      return cache.putIfAbsent(
+        '$bank:own',
+        () => prepareKick(k.$2, s.toDouble()),
+      );
+    }
     final note = (a0.key.root + h.step + 12) % 12;
     final semis =
         kickSemis(kickPc: k.$3, notePc: note, pitchShift: pitchShift, h: h) +
@@ -1344,6 +1397,11 @@ Future<ZaagResult> runZaagify({
   // The note a long kick holds: the one [kickFor] tunes the hit to.
   double holdNote(KickHit h) {
     final pc = chosen[bankOf(h)].$3;
+    if (ownLong(chosen[bankOf(h)].$1)) {
+      // (F1 = 43.65 Hz; C1 to B1.)
+      final st = (pc ?? 5) + ownKickSemis(pc, a0.key.root);
+      return 32.703 * math.pow(2, ((st % 12 + 12) % 12) / 12);
+    }
     final note = (a0.key.root + h.step + 12) % 12;
     return holdHz(
       kickPc: pc,
@@ -1471,6 +1529,8 @@ Future<ZaagResult> runZaagify({
           chosen[b].$1.name,
           chosen[b].$3 == null
               ? null
+              : ownLong(chosen[b].$1)
+              ? ownKickSemis(chosen[b].$3, a0.key.root).toDouble()
               : kickTuning(chosen[b].$3!, a0.key.root, pitchShift),
         ),
     ],

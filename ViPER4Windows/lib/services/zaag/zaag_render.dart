@@ -782,9 +782,8 @@ void makeDrumRoom(
   Float32List music,
   Float32List kicks,
   int sr,
-  List<Section> parts, {
-  List<double> hits = const [],
-}) {
+  List<Section> parts,
+) {
   if (parts.isEmpty) return;
   Float32List topOf(Float32List x) {
     final lp = _Biquad.lowpass(1500, 0.707, sr);
@@ -796,24 +795,17 @@ void makeDrumRoom(
   }
 
   final song = topOf(music), kick = topOf(kicks);
-  final drums = drumHits(song, sr);
-  if (drums.isEmpty) return;
+  final hits = drumHits(song, sr);
+  if (hits.isEmpty) return;
   final step = sr ~/ 200;
-  // Not on a kick's own hit: there the kick leads.
-  for (final t in hits) {
-    final a = (t * 200).round();
-    for (var k = math.max(0, a - 2); k < math.min(drums.length, a + 12); k++) {
-      drums[k] = 0;
-    }
-  }
   for (final s in parts) {
     final a = math.max(0, (s.start * sr).round());
     final b = math.min(music.length ~/ 2, (s.end * sr).round());
     for (var i = a; i < b; i++) {
-      final p = i / step, k = math.min(drums.length - 1, p.floor());
+      final p = i / step, k = math.min(hits.length - 1, p.floor());
       final g =
-          drums[k] +
-          (drums[math.min(drums.length - 1, k + 1)] - drums[k]) * (p - k);
+          hits[k] +
+          (hits[math.min(hits.length - 1, k + 1)] - hits[k]) * (p - k);
       if (g <= 0) continue;
       final down = math.pow(10, -kDrumRoomDb * g / 20) - 1;
       final up = math.pow(10, kDrumLiftDb * g / 20) - 1;
@@ -2301,185 +2293,6 @@ Float32List kickSubLayer(Float32List stereo, int sr) {
 
 // ---------------------------------------------------------------- plan
 
-/// How far a kick's bass stands over the rest of it at least, dB, and the
-/// most it is turned up for that (see [solidBass]). Hard dance releases: 3
-/// to 6 dB over it, level from the first cycles to the choke.
-const kKickBassOver = 4.0, kKickBassMaxDb = 12.0;
-
-/// [stereo] (a kick as it plays) with a solid bass: its own low end (under
-/// 1.5 times its note [hz], zero phase), followed a cycle at a time and
-/// turned up wherever it is less than [kKickBassOver] over the rest of the
-/// kick. Nothing is added and nothing is turned down; a kick that has its
-/// bass comes back as it is.
-Float32List solidBass(Float32List stereo, int sr, double hz) {
-  final n = stereo.length ~/ 2;
-  final period = math.max(1, (sr / hz).round());
-  if (n < 4 * period) return stereo;
-  final low = Float64List(n);
-  for (var i = 0; i < n; i++) {
-    low[i] = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5;
-  }
-  for (final back in [false, true]) {
-    final fs = [
-      _Biquad.lowpass(1.5 * hz, 0.707, sr),
-      _Biquad.lowpass(1.5 * hz, 0.707, sr),
-    ];
-    for (var j = 0; j < n; j++) {
-      final i = back ? n - 1 - j : j;
-      var v = low[i];
-      for (final f in fs) {
-        v = f.run(0, v);
-      }
-      low[i] = v;
-    }
-  }
-  // The level of each over a cycle around every frame.
-  Float64List level(double Function(int) x) {
-    final sum = Float64List(n + 1);
-    for (var i = 0; i < n; i++) {
-      final v = x(i);
-      sum[i + 1] = sum[i] + v * v;
-    }
-    final h = period ~/ 2, out = Float64List(n);
-    for (var i = 0; i < n; i++) {
-      final a = math.max(0, i - h), b = math.min(n, i + h + 1);
-      out[i] = math.sqrt((sum[b] - sum[a]) / (b - a));
-    }
-    return out;
-  }
-
-  final bass = level((i) => low[i]);
-  final rest = level((i) => (stereo[2 * i] + stereo[2 * i + 1]) * 0.5 - low[i]);
-  // The rest's usual level: one bass for the whole kick, not one that moves
-  // with its growl; it lets go with the kick's own tail.
-  final sorted = Float64List.fromList(rest)..sort();
-  final usual = sorted[(0.6 * (n - 1)).round()];
-  final want = usual * math.pow(10, kKickBassOver / 20);
-  final most = math.pow(10, kKickBassMaxDb / 20).toDouble();
-  final gain = Float64List(n);
-  var any = false;
-  for (var i = 0; i < n; i++) {
-    final fade = math.min(1.0, rest[i] / (0.35 * usual + 1e-9));
-    gain[i] = (want * fade / (bass[i] + 1e-9)).clamp(1.0, most);
-    // (The filter itself dips over the first and the last cycle.)
-    if (gain[i] > 1.05 && i >= period && i < n - period) any = true;
-  }
-  if (!any) return stereo;
-  // No faster than a cycle.
-  final sum = Float64List(n + 1);
-  for (var i = 0; i < n; i++) {
-    sum[i + 1] = sum[i] + gain[i];
-  }
-  final out = Float32List.fromList(stereo);
-  for (var i = 0; i < n; i++) {
-    final a = math.max(0, i - period ~/ 2);
-    final b = math.min(n, i + period ~/ 2 + 1);
-    final d = low[i] * ((sum[b] - sum[a]) / (b - a) - 1);
-    out[2 * i] += d;
-    out[2 * i + 1] += d;
-  }
-  return out;
-}
-
-/// How far a kick's opening (its first 40 ms over 300 Hz) stands over its
-/// tail, dB, and the most it is turned up for that (see [punchHits]). Hard
-/// dance releases: 6 to 8 dB.
-const kPunchOver = 8.0, kPunchMaxDb = 10.0;
-
-/// ...and over the song under it, dB: a hit the song covers is none.
-const kPunchOverSong = 6.0;
-
-/// Gives every kick of the kick track its hit, in place: at each of [hits]
-/// (seconds) the kick's own opening comes up until it stands [kPunchOver]
-/// over the tail behind it (and [kPunchOverSong] over the [song] there, the
-/// kicks played at [kickGain]), and its bass waits 30 ms for it, the way the
-/// kicks of hard dance releases open. Returns the lift, dB.
-double punchHits(
-  Float32List kicks,
-  int sr,
-  List<double> hits, {
-  Float32List? song,
-  double kickGain = 1,
-}) {
-  final n = kicks.length ~/ 2;
-  if (hits.isEmpty || n == 0) return 0;
-  final low = Float32List.fromList(kicks);
-  for (final back in [false, true]) {
-    final lp = _Biquad.lowpass(300, 0.707, sr);
-    for (var j = 0; j < n; j++) {
-      final i = back ? n - 1 - j : j;
-      for (var c = 0; c < 2; c++) {
-        low[2 * i + c] = lp.run(c, low[2 * i + c].toDouble());
-      }
-    }
-  }
-  double power(double from, double to) {
-    final a = math.max(0, (from * sr).round());
-    final b = math.min(n, (to * sr).round());
-    var e = 0.0;
-    for (var i = 2 * a; i < 2 * b; i++) {
-      final d = kicks[i] - low[i];
-      e += d * d;
-    }
-    return b > a ? e / (2 * (b - a)) : 0;
-  }
-
-  // One lift for the whole track (the middle hit's): a hit is as hard as
-  // the one before.
-  final over = <double>[];
-  final songLow = song == null ? null : _Biquad.lowpass(300, 0.707, sr);
-  final songTop = song == null ? null : Float32List(song.length);
-  if (song != null) {
-    for (var i = 0; i < song.length; i++) {
-      songTop![i] = song[i] - songLow!.run(i & 1, song[i].toDouble());
-    }
-  }
-  for (var k = 0; k < hits.length; k++) {
-    final t = hits[k];
-    final next = k + 1 < hits.length ? hits[k + 1] : n / sr;
-    if (next - t < 0.15) continue;
-    final open = power(t, t + 0.04);
-    final tail = power(t + 0.08, math.min(next, t + 0.3));
-    if (open <= 1e-12 || tail <= 1e-12) continue;
-    var stands = 10 * math.log(open / tail) / math.ln10;
-    if (songTop != null) {
-      var e = 1e-12;
-      final a = math.max(0, (t * sr).round());
-      final b = math.min(n, a + (0.04 * sr).round());
-      for (var i = 2 * a; i < 2 * b; i++) {
-        e += songTop[i] * songTop[i] / (2 * (b - a));
-      }
-      final song = 10 * math.log(open * kickGain * kickGain / e) / math.ln10;
-      stands = math.min(stands, song - kPunchOverSong + kPunchOver);
-    }
-    over.add(stands);
-  }
-  if (over.isEmpty) return 0;
-  over.sort();
-  final liftDb = (kPunchOver - over[over.length ~/ 2]).clamp(0.0, kPunchMaxDb);
-  final lift = math.pow(10, liftDb / 20) - 1;
-  for (final t in hits) {
-    final a = (t * sr).round();
-    for (var i = math.max(0, a); i < math.min(n, a + 0.07 * sr); i++) {
-      final s = (i - a) / sr;
-      // All of it for 30 ms, gone by 70; the bass back in by 50.
-      final w = s < 0.03
-          ? 1.0
-          : 0.5 + 0.5 * math.cos(math.pi * (s - 0.03) / 0.04);
-      final v = s < 0.02
-          ? 1.0
-          : s < 0.05
-          ? 0.5 + 0.5 * math.cos(math.pi * (s - 0.02) / 0.03)
-          : 0.0;
-      for (var j = 2 * i; j < 2 * i + 2; j++) {
-        final b = low[j], h = kicks[j] - b;
-        kicks[j] = b * (1 - 0.4 * v) + h * (1 + lift * w);
-      }
-    }
-  }
-  return liftDb;
-}
-
 /// The bass (under 110 Hz) of a raw kick's first 20 to 120 ms against all
 /// of it there, dB: near 0 for one that hits with its bass.
 double kickBassAtHit(Float32List stereo, int sr) {
@@ -2519,53 +2332,8 @@ double kickHardnessDb(Float32List stereo, int sr) {
   return 10 * math.log(open / all) / math.ln10;
 }
 
-/// The kicks driven into a soft ceiling, in place, as every hard dance
-/// release does: [over] dB over their level while they sound ([spans]). It
-/// makes them dense, so they can be loud without pushing the song down.
-void driveKicks(
-  Float32List kicks,
-  List<(int, int)> spans, {
-  double over = 4.0,
-}) {
-  var e = 0.0, all = 0, n = 0;
-  for (final (a, b) in spans) {
-    for (var i = math.max(0, a); i < math.min(b, kicks.length ~/ 2); i++) {
-      final x = kicks[2 * i], y = kicks[2 * i + 1];
-      e += (x * x + y * y) / 2;
-      all++;
-    }
-  }
-  if (all == 0) return;
-  // Without the gaps between the kicks.
-  final quiet = e / all / 10;
-  e = 0;
-  for (final (a, b) in spans) {
-    for (
-      var i = math.max(0, a);
-      i + 441 <= math.min(b, kicks.length ~/ 2);
-      i += 441
-    ) {
-      var s = 0.0;
-      for (var j = 2 * i; j < 2 * i + 882; j++) {
-        s += kicks[j] * kicks[j];
-      }
-      if (s / 882 < quiet) continue;
-      e += s / 882;
-      n++;
-    }
-  }
-  if (n == 0) return;
-  final top = math.sqrt(e / n) * math.pow(10, over / 20);
-  final knee = 0.65 * top, room = top - knee;
-  for (var i = 0; i < kicks.length; i++) {
-    final x = kicks[i], a = x.abs();
-    if (a <= knee) continue;
-    final u = (a - knee) / room;
-    // tanh
-    final t = 1 - 2 / (math.exp(2 * u) + 1);
-    kicks[i] = x.sign * (knee + room * t);
-  }
-}
+/// The most a long kick is turned down for standing far over the song, dB.
+const kHoldDownMax = 3.0;
 
 /// The fade at the end of a kick hit where the next one chokes it,
 /// seconds (every style but the Latin chops program).
@@ -10041,34 +9809,18 @@ RenderStats renderZaag(
   final kickTrack = Float32List(music.length);
   final tailMask = KickTailMask(sr);
   final holds = HoldCache();
-  // (Latin zaag's kicks have their own bass, see [kickSubLayer].)
-  final solid = Map<Float32List, Float32List>.identity();
-  Float32List withBass(Float32List k, double? hz) {
-    if (styleGroupOf(o, o) == StyleGroup.latin) return k;
-    return solid.putIfAbsent(k, () {
-      var f = hz ?? kickTailHz(k, sr);
-      if (f == null) return k;
-      while (f! > 90) {
-        f /= 2;
-      }
-      return solidBass(k, sr, f);
-    });
-  }
-
   for (final h in hits) {
     final fade = math.max(1, (h.gateFade * sr).round());
     final kick = h.hold == null
-        ? withBass(playedKick(h), null)
-        : withBass(
-            holds.of(playedKick(h), sr, h, noteHz?.call(h)),
-            noteHz?.call(h),
-          );
+        ? playedKick(h)
+        : holds.of(playedKick(h), sr, h, noteHz?.call(h));
     final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
     final kFrames = kick.length ~/ 2 - skip;
     final s0 = (h.t * sr).round();
     final len = math.min(kFrames, (h.maxLen * sr).round());
     final cuts = [
-      if (skip == 0 && h.hp == 0)
+      // (A long kick plays as it was recorded.)
+      if (skip == 0 && h.hp == 0 && h.hold == null)
         for (final f in tailMask.clashes(music, s0, kick, len))
           _Biquad.bandpass(f, 13, sr),
     ];
@@ -10272,32 +10024,11 @@ RenderStats renderZaag(
               gain: kickGain,
             ) -
             _spansDb(music, holdBodies, kWeight, mid: false, pre: settle);
-  // The growl of the long kicks comes up while they hold (a wide lift
-  // around 900 Hz; their sub and every attack stay as they are). After the
-  // level match, which would take it straight back.
-  void growl(double liftDb) {
-    final lift = _Biquad.peaking(900, 0.35, liftDb, sr);
-    holdSpan = 0;
-    for (var i = 0; i < frames; i++) {
-      final g = holding(i / sr - 0.04);
-      for (var c = 0; c < 2; c++) {
-        final x = kickTrack[2 * i + c].toDouble();
-        final y = lift.run(c, x);
-        if (g > 0) kickTrack[2 * i + c] = x + (y - x) * g;
-      }
-    }
-  }
-
-  if (holdSpans.isNotEmpty && o.power.growlDb > 0) growl(o.power.growlDb);
   var holdVsMusic = holdOver();
-  final growlShort = math.min(2.0, o.power.holdOver - holdVsMusic);
-  if (holdBodies.isNotEmpty && o.power.holdOver > 4 && growlShort > 0.3) {
-    growl(growlShort);
-    holdVsMusic = holdOver();
-  }
   // And no further over the song than that: a long kick sounds all the
-  // time, so it buries a song that a short one leaves alone.
-  final tooMuch = math.min(8.0, holdVsMusic - o.power.holdOver);
+  // time, so it buries a song that a short one leaves alone. (By a little
+  // only: its bass goes down with it, and a long kick is its bass.)
+  final tooMuch = math.min(kHoldDownMax, holdVsMusic - o.power.holdOver);
   if (holdBodies.isNotEmpty && tooMuch > 0.3) {
     final down = math.pow(10, -tooMuch / 20).toDouble() - 1;
     holdSpan = 0;
@@ -10308,34 +10039,6 @@ RenderStats renderZaag(
       kickTrack[2 * i + 1] *= 1 + down * g;
     }
     holdVsMusic = holdOver();
-  }
-  // The kicks' peak before they are driven: how high a snare may stand.
-  var openPeak = 0.0;
-  if (styleGroupOf(o, o) != StyleGroup.latin) {
-    for (final v in kickTrack) {
-      openPeak = math.max(openPeak, v.abs() * kickGain);
-    }
-    driveKicks(kickTrack, secSpans);
-    // (Not where a snare of the percussion lands: there it is the hit.)
-    final snares = [
-      if (percFor != null)
-        for (final h in plan.perc)
-          if (h.voice.backbeat || h.voice == PercVoice.snare) h.t,
-    ];
-    punchHits(
-      kickTrack,
-      sr,
-      [
-        for (final h in hits)
-          if (h.skip == 0 &&
-              h.hp == 0 &&
-              h.lp == 0 &&
-              !snares.any((t) => (t - h.t).abs() < 0.03))
-            h.t,
-      ],
-      song: music,
-      kickGain: kickGain,
-    );
   }
   // Voice range of the song against the kicks' (dB), for the stats.
   final vocalVsKick = musicBand - (kickBand + db(kickGain));
@@ -10446,15 +10149,7 @@ RenderStats renderZaag(
   // the rules above measured the kicks without them, so a part turned up
   // or down moves by just that and the other parts stay as they were.
   applyPartKickDb(kickTrack, sr, plan.partKickDb);
-  if (!chopStyle) {
-    makeDrumRoom(
-      music,
-      kickTrack,
-      sr,
-      plan.kickSections,
-      hits: [for (final h in hits) h.t],
-    );
-  }
+  if (!chopStyle) makeDrumRoom(music, kickTrack, sr, plan.kickSections);
   for (var i = 0; i < music.length; i++) {
     music[i] += kickTrack[i] * kickGain;
   }
@@ -10504,7 +10199,7 @@ RenderStats renderZaag(
       List<_Biquad> snareBand() => _band(1200, 3000, sr);
       final snareBandDb =
           _spansDb(snareSound, [(0, win)], snareBand, mid: true) + db(pg0);
-      var snarePeak = 0.0, kickPeak = openPeak;
+      var snarePeak = 0.0, kickPeak = 0.0;
       for (final v in snareSound) {
         snarePeak = math.max(snarePeak, v.abs() * pg0);
       }
@@ -10571,8 +10266,7 @@ RenderStats renderZaag(
         if (snDb >= bedDb + kSnareOverBed) continue;
         // The room left over the rule: its first 60 ms (kick - 15 dB at
         // the rule) and its loudest hit's peak.
-        final bodyRoom =
-            15 - kSnareUnderKickDb - gDb + (chopStyle ? 0 : kSnareDrivenDb);
+        final bodyRoom = 15 - kSnareUnderKickDb - gDb;
         double peakRoom(double pk) => pk > 0 && kickPeak > 0
             ? db(kickPeak / (pk * gMax)) + kSnarePeakOverKickDb
             : 0.0;
@@ -10774,7 +10468,7 @@ RenderStats renderZaag(
   //    limiter.
   final mixDb = _rmsDb(music, sections, sr);
   final master0 = math
-      .pow(10, ((chopStyle ? -9 : kMasterRms) + o.power.drive - mixDb) / 20)
+      .pow(10, (-9 + o.power.drive - mixDb) / 20)
       .toDouble()
       .clamp(0.1, 4.0);
   var master = master0;
@@ -10803,9 +10497,8 @@ RenderStats renderZaag(
   var trialMaster = 0.0;
   var loudCutDb = 0.0;
   if (ref != null && enough) {
-    final allowed =
-        math.max(1.0, ref.limitDb) + o.power.drive + (chopStyle ? 0 : 1);
-    final loudest = (chopStyle ? kMasterMaxK : kMasterMaxKHard) + o.power.drive;
+    final allowed = math.max(1.0, ref.limitDb) + o.power.drive;
+    final loudest = kMasterMaxK + o.power.drive;
     final inKicks = Uint8List(frames);
     for (final s in sections) {
       inKicks.fillRange(
@@ -10817,7 +10510,6 @@ RenderStats renderZaag(
     for (var round = 0; round < 4; round++) {
       final gains = Float32List(frames);
       trial = Float32List.fromList(music);
-      if (!chopStyle) clipPeaks(trial, master, ceiling, secSpans);
       _limit(trial, sr, master, ceiling, gains: gains);
       trialMaster = master;
       final red = onHitRed(gains);
@@ -10985,7 +10677,6 @@ RenderStats renderZaag(
     for (var round = 0; round < 2; round++) {
       if (round > 0 || trial == null || trialMaster != master) {
         trial = Float32List.fromList(music);
-        if (!chopStyle) clipPeaks(trial, master, ceiling, secSpans);
         _limit(trial, sr, master, ceiling);
       }
       final kp = _kPower(trial, sr);
@@ -11141,7 +10832,6 @@ RenderStats renderZaag(
         // the difference, and stays at most there.
         final gains = Float32List(frames);
         trial = Float32List.fromList(music);
-        if (!chopStyle) clipPeaks(trial, master, ceiling, secSpans);
         _limit(trial, sr, master, ceiling, gains: gains);
         final red = [for (var r = 0; r < nb + 2; r++) <double>[]];
         var bk = 0;
@@ -11211,7 +10901,6 @@ RenderStats renderZaag(
   // --- end Sound FX ---
 
   final gains = Float32List(frames);
-  if (!chopStyle) clipPeaks(music, master, ceiling, secSpans);
   final maxRed = _limit(music, sr, master, ceiling, gains: gains);
 
   // The balance as it came out (for the stats).
@@ -11404,10 +11093,6 @@ void naturalEndFade(
 /// down to this; the others (Latin zaag -7.85..-8.14) keep the RMS rule.
 const kMasterMaxK = -7.5;
 
-/// The same for every style but the Latin chops, and what the master brings
-/// them to (dB RMS): hard dance releases play at -2 to -3 dB RMS.
-const kMasterMaxKHard = -6.0, kMasterRms = -6.5;
-
 /// How much a build rises over its course (LU, its last moments against
 /// its first quarter) at least: see [liftBuilds].
 const kBuildRiseLu = 2.0;
@@ -11566,32 +11251,6 @@ List<double> liftBuilds(
     }
   }
   return lifts;
-}
-
-/// How much closer to a driven kick (see [driveKicks]) a snare may come,
-/// dB: the driven kicks are denser and cover more of it.
-const kSnareDrivenDb = 5.0;
-
-/// The peaks of [x] (played at [gain]) rounded off in [spans], in place:
-/// untouched up to 1.5 dB under [ceiling], never more than 1 dB over it. The
-/// hits of the kicks go there, so the limiter doesn't pull the whole mix
-/// down for each of them.
-void clipPeaks(
-  Float32List x,
-  double gain,
-  double ceiling,
-  List<(int, int)> spans,
-) {
-  final knee = 0.84 * ceiling / gain;
-  final room = 1.122 * ceiling / gain - knee;
-  for (final (a, b) in spans) {
-    for (int i = 2 * math.max(0, a); i < math.min(2 * b, x.length); i++) {
-      final v = x[i], m = v.abs();
-      if (m <= knee) continue;
-      final t = 1 - 2 / (math.exp(2 * (m - knee) / room) + 1);
-      x[i] = v.sign * (knee + room * t);
-    }
-  }
 }
 
 /// Lookahead peak limiter, in place. Returns the largest gain reduction (dB).

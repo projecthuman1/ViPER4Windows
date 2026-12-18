@@ -401,6 +401,20 @@ class HoldCache {
       while (f > 74) {
         f /= 2;
       }
+      // Long enough as it is (or nearly: it then rings out a little
+      // early): played as it was recorded.
+      if (kick.length ~/ 2 >= 0.7 * frames) {
+        return _ending(
+          Float32List.sublistView(
+            kick,
+            0,
+            2 * math.min(frames, kick.length ~/ 2),
+          ),
+          sr,
+          f,
+          hold,
+        );
+      }
       final own = heldFrames(kick, sr, f);
       if (own >= kOwnHold * sr) {
         return loopKick(kick, sr, hz: f, held: own, len: h.maxLen, hold: hold);

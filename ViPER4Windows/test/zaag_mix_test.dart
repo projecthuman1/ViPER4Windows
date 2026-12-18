@@ -305,8 +305,7 @@ void main() {
       expect(off.limOnHitDb, greaterThan(1.2));
       final allowed = math.max(1.0, mixRefFor(o).limitDb);
       expect(on.limOnHitDb, lessThanOrEqualTo(allowed + 0.15));
-      // (The driven kicks leave the limiter little to do.)
-      expect(on.masterTrimDb, lessThanOrEqualTo(0));
+      expect(on.masterTrimDb, lessThan(0));
       expect(on.outPeak, lessThanOrEqualTo(0.8411));
     });
 
