@@ -11,26 +11,28 @@ import 'dart:typed_data';
 class ZaagSynth {
   static const screech = ZaagSynth(
     dropSemis: 22.07,
-    dropSec: 0.0162,
+    dropSec: 0.0185,
     square: 0.1,
-    dip: 0.3185,
+    dip: 0.8,
     riseSec: 0.05,
-    lowPass: 6000.0,
+    lowPass: 5253.0,
     cutHz: 90.0,
-    cutDb: -13.27,
-    peakHz: 1069.0,
-    peakDb: 11.32,
-    peakQ: 8.0,
+    cutDb: -11.56,
+    peakHz: 1115.0,
+    peakDb: 6.65,
+    peakQ: 7.62,
     preHz: 5000.0,
-    preQ: 5.53,
+    preQ: 5.72,
     drive: 400.0,
-    subDb: 2.82,
-    bodyDb: -22.74,
-    biteDb: -13.09,
-    dirtySubDb: -16.13,
+    subDb: 5.33,
+    bodyDb: -30.0,
+    biteDb: -12.35,
+    dirtySubDb: -40.0,
     top: 18000.0,
-    moveDb: 2.5,
-    edgeDb: -6.19,
+    moveDb: 4.5,
+    edgeDb: -6.15,
+    detune: 22.0,
+    noise: 0.04,
   );
 
   /// How far the sine starts above its note, semitones, and how fast it
@@ -65,31 +67,38 @@ class ZaagSynth {
   /// growl and the screech live here.
   final double edgeDb;
 
+  /// What makes it growl: two more voices of the sine a few cents either
+  /// side ([detune], cents) and a little noise ([noise], against the sine)
+  /// before the squaring, so every harmonic flickers at its own rate.
+  final double detune, noise;
+
   /// The top end, Hz.
   final double top;
 
   const ZaagSynth({
     this.dropSemis = 26.68,
-    this.dropSec = 0.0162,
+    this.dropSec = 0.0161,
     this.square = 0.1,
-    this.dip = 0.725,
+    this.dip = 0.8,
     this.riseSec = 0.05,
-    this.lowPass = 5721.0,
-    this.cutHz = 106.0,
-    this.cutDb = -9.48,
-    this.peakHz = 1652.0,
-    this.peakDb = 6.12,
-    this.peakQ = 6.51,
+    this.lowPass = 6000.0,
+    this.cutHz = 105.5,
+    this.cutDb = -8.75,
+    this.peakHz = 1209.0,
+    this.peakDb = 0.62,
+    this.peakQ = 6.11,
     this.preHz = 5000.0,
-    this.preQ = 7.49,
+    this.preQ = 4.07,
     this.drive = 400.0,
     this.subDb = 3.35,
-    this.bodyDb = -14.87,
-    this.biteDb = -20.75,
-    this.dirtySubDb = -17.85,
+    this.bodyDb = -15.29,
+    this.biteDb = -20.63,
+    this.dirtySubDb = -20.82,
     this.top = 18000.0,
-    this.moveDb = 4.0,
-    this.edgeDb = -20.0,
+    this.moveDb = 6.5,
+    this.edgeDb = -21.26,
+    this.detune = 25.0,
+    this.noise = 0.02,
   });
 
   /// The fields in the order of [ZaagSynth.of].
@@ -115,6 +124,8 @@ class ZaagSynth {
     top,
     moveDb,
     edgeDb,
+    detune,
+    noise,
   ];
 
   factory ZaagSynth.of(List<double> v) => ZaagSynth(
@@ -139,6 +150,8 @@ class ZaagSynth {
     top: v[18],
     moveDb: v.length > 19 ? v[19] : 4,
     edgeDb: v.length > 20 ? v[20] : -20,
+    detune: v.length > 21 ? v[21] : 12,
+    noise: v.length > 22 ? v[22] : 0.05,
   );
 }
 
@@ -230,12 +243,31 @@ Float32List synthZaagKick({
   final odd = [for (var h = 1; h * sq < 9000; h += 2) h];
   final low = Float64List(on), mid = Float64List(on), high = Float64List(on);
   final still = Float64List(on);
-  var phase = 0.0;
+  // (The outer voices start out of step: it growls from the first cycle.)
+  var phase = 0.0, phase2 = 0.37, phase3 = 0.71;
+  // (Not quite mirrored, so the three never line up the same way twice in
+  // a kick; the outer two quieter, so they never cancel the middle one.)
+  final up = math.pow(2, s.detune / 1200),
+      down = math.pow(2, -0.62 * s.detune / 1200);
+  var seed = 0x2545f491 ^ (hz * 1000).round();
+  var hiss = 0.0;
+  final hissK = 1 - math.exp(-2 * math.pi * 1500 / osr);
   for (var i = 0; i < on; i++) {
     final t = i / osr;
     final f = hz * math.pow(2, s.dropSemis * math.exp(-t / s.dropSec) / 12);
     phase += f / osr;
-    final a = math.sin(2 * math.pi * phase);
+    phase2 += f * up / osr;
+    phase3 += f * down / osr;
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    hiss += hissK * ((seed / 0x40000000 - 1) - hiss);
+    final a =
+        math.sin(2 * math.pi * phase) +
+        (s.detune > 0
+            ? 0.35 *
+                  (math.sin(2 * math.pi * phase2) +
+                      math.sin(2 * math.pi * phase3))
+            : 0) +
+        s.noise * 3 * hiss;
     var b = 0.0;
     final w = 2 * math.pi * sq * t;
     for (final h in odd) {
@@ -294,7 +326,8 @@ Float32List synthZaagKick({
     final subIn = math.min(1.0, t / 0.05);
     var mb = 1.0, mt = 1.0;
     if (moveSec > 0) {
-      final m = swell((t % moveSec) / moveSec);
+      // (The hit itself is open: the first swell starts after it.)
+      final m = math.max(swell((t % moveSec) / moveSec), 1 - 2 * t / 0.06);
       mb = g(s.moveDb * m);
       mt = g(0.6 * s.moveDb * m);
     }
