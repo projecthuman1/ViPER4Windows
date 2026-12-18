@@ -9,6 +9,22 @@ ViPER4Windows brings the ViPER audio processing engine to Windows. It installs a
 Windows Audio Processing Object (APO) that hooks into the system audio pipeline and applies
 ViPER effects in real time to all audio output, with a modern Fluent UI front-end.
 
+![Home page](docs/images/home.jpg)
+
+## A look inside
+
+| Zaagify: turn any song into a hard kick edit | Cleanify: clean up and sharpen a song |
+| --- | --- |
+| ![Zaagify](docs/images/zaagify.jpg) | ![Cleanify](docs/images/cleanify.jpg) |
+
+| Remaster a file with your sound | Voice: a clearer mic, or a voice changer |
+| --- | --- |
+| ![Remaster](docs/images/remaster.jpg) | ![Voice](docs/images/voice.jpg) |
+
+| Presets: ready-made sounds | Text to speech through your mic |
+| --- | --- |
+| ![Presets](docs/images/presets.jpg) | ![Text to speech](docs/images/text-to-speech.jpg) |
+
 ## Additions in this fork
 
 - **Windows 11 repair** (Devices page → *Repair* / *Repair all outputs*, or
