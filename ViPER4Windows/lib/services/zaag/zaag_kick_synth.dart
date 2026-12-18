@@ -29,8 +29,8 @@ class ZaagSynth {
     biteDb: -14.53,
     dirtySubDb: -40.0,
     top: 18000.0,
-    moveDb: 9.0,
-    edgeDb: -7.5,
+    moveDb: 5.0,
+    edgeDb: -6.19,
     detune: 22.0,
     noise: 0.01,
   );
@@ -59,8 +59,8 @@ class ZaagSynth {
   /// 2.5 kHz). [subDb] is how hard it all goes into the soft ceiling.
   final double subDb, bodyDb, biteDb, dirtySubDb;
 
-  /// How high the resonance stands that glides up and back with every
-  /// beat of a long kick, dB (the "owaa").
+  /// How far the body around 520 Hz comes up and goes down with every
+  /// beat of a long kick, dB either way (the "owaa").
   final double moveDb;
 
   /// The edge of the sound, 450 Hz to 2.5 kHz, against the sub, dB: the
@@ -91,12 +91,12 @@ class ZaagSynth {
     this.preQ = 4.07,
     this.drive = 400.0,
     this.subDb = 3.35,
-    this.bodyDb = -19.3,
+    this.bodyDb = -15.29,
     this.biteDb = -20.63,
     this.dirtySubDb = -20.82,
     this.top = 18000.0,
-    this.moveDb = 9.0,
-    this.edgeDb = -22.3,
+    this.moveDb = 5.0,
+    this.edgeDb = -21.26,
     this.detune = 25.0,
     this.noise = 0.006,
   });
@@ -193,11 +193,6 @@ class _Bq {
   }
 }
 
-/// Where the resonance of the beat's "owaa" sits with the mouth shut and
-/// open, Hz. A recorded long kick moves there, around 500 Hz, and hardly
-/// anywhere else: moving all of the top is heard as a zap.
-const _mouthShut = 230.0, _mouthOpen = 620.0;
-
 double _tanh(double x) {
   if (x > 20) return 1;
   if (x < -20) return -1;
@@ -207,8 +202,7 @@ double _tanh(double x) {
 
 /// A zaag kick on [hz] (its sub's note) for [sec] seconds, stereo
 /// interleaved at [sr], peak 1. [moveSec] > 0 (a beat of the song) makes
-/// its body say "owaa" that often: a resonance [ZaagSynth.moveDb] high that
-/// glides up and back.
+/// it say "owaa" that often ([ZaagSynth.moveDb]).
 Float32List synthZaagKick({
   required double hz,
   required double sec,
@@ -258,6 +252,21 @@ Float32List synthZaagKick({
   var seed = 0x2545f491 ^ (hz * 1000).round();
   var hiss = 0.0;
   final hissK = 1 - math.exp(-2 * math.pi * 1500 / osr);
+  // The mouth of a beat, 0..1. It starts over on every beat: shut ("o")
+  // for the first fifth, open ("a") by two thirds, held, then shut again
+  // faster and faster so that it is closed right on the next beat.
+  // (Up and down alike is one unbroken wobble, not a kick on every beat.)
+  double mouth(double p) {
+    if (p < 0.2) return 0;
+    if (p < 0.65) {
+      final u = (p - 0.2) / 0.45;
+      return u * u * (3 - 2 * u);
+    }
+    if (p < 0.8) return 1;
+    final u = (p - 0.8) / 0.2;
+    return 1 - u * u;
+  }
+
   for (var i = 0; i < on; i++) {
     final t = i / osr;
     final f = hz * math.pow(2, s.dropSemis * math.exp(-t / s.dropSec) / 12);
@@ -314,52 +323,41 @@ Float32List synthZaagKick({
   final push = g(s.subDb);
   final top1 = _Bq.lowPass(s.top, 0.707, osr),
       top2 = _Bq.lowPass(s.top, 0.707, osr);
-  // The mouth of a beat, 0..1. It starts over on every beat: shut ("o")
-  // for the first fifth, opening to "a" by two thirds, held, then shut
-  // again faster and faster so that it is closed right on the next beat.
-  // (Up and down alike is one unbroken wobble, not a kick on every beat.)
-  double mouth(double p) {
-    if (p < 0.2) return 0;
-    if (p < 0.65) {
-      final u = (p - 0.2) / 0.45;
-      return u * u * (3 - 2 * u);
-    }
-    if (p < 0.8) return 1;
-    final u = (p - 0.8) / 0.2;
-    return 1 - u * u;
-  }
-
-  // (A resonance that glides, as a vowel does; its two states.)
-  var ic1 = 0.0, ic2 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0, open = 0.0;
-  const kq = 1 / 1.6;
+  // The "owaa" is two places in the body that trade loudness: the "a"
+  // around 520 Hz comes up as the "o" around 220 Hz goes down. Both stay
+  // where they are (a resonance that glides is heard to bend like a
+  // spring), and the top does not move (that is heard as a zap).
+  final ga = math.tan(math.pi * 520 / osr), go = math.tan(math.pi * 220 / osr);
+  const ka = 1 / 1.1, ko = 1 / 1.4;
+  final a1 = 1 / (1 + ga * (ga + ka)), o1 = 1 / (1 + go * (go + ko));
+  var ax = 0.0, ay = 0.0, ox = 0.0, oy = 0.0, open = 0.0;
   final y = Float64List(n);
   for (var i = 0; i < on; i++) {
     final t = i / osr;
     // The clean sub comes in with the body, not on the hit.
     final subIn = math.min(1.0, t / 0.05);
     var body = gb * still[i] + ge * mid[i];
-    var mt = 1.0;
     if (moveSec > 0) {
-      if (i % 16 == 0) {
-        open = mouth((t % moveSec) / moveSec);
-        final fc = _mouthShut * math.pow(_mouthOpen / _mouthShut, open);
-        final gg = math.tan(math.pi * fc / osr);
-        a1 = 1 / (1 + gg * (gg + kq));
-        a2 = gg * a1;
-        a3 = gg * a2;
-      }
-      final v3 = body - ic2;
-      final v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3;
-      ic1 = 2 * v1 - ic1;
-      ic2 = 2 * v2 - ic2;
-      body += (g(s.moveDb) - 1) * kq * v1;
-      mt = g(0.15 * s.moveDb * (2 * open - 1));
+      if (i % 16 == 0) open = 2 * mouth((t % moveSec) / moveSec) - 1;
+      var d = body - ay;
+      final av = a1 * ax + ga * a1 * d;
+      final aw = ay + ga * a1 * ax + ga * ga * a1 * d;
+      ax = 2 * av - ax;
+      ay = 2 * aw - ay;
+      d = body - oy;
+      final ov = o1 * ox + go * o1 * d;
+      final ow = oy + go * o1 * ox + go * go * o1 * d;
+      ox = 2 * ov - ox;
+      oy = 2 * ow - oy;
+      body +=
+          (g(s.moveDb * open) - 1) * ka * av +
+          (g(-0.4 * s.moveDb * open) - 1) * ko * ov;
     }
     var v =
         subIn * math.sin(2 * math.pi * hz * t) +
         gs * low[i] +
         body +
-        mt * gt * high[i];
+        gt * high[i];
     v = top2.run(top1.run(_tanh(push * v)));
     if (i % over == 0) y[i ~/ over] = v;
   }
