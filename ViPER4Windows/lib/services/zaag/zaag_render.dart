@@ -14,6 +14,7 @@ import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_key.dart'
     show majorSteps, minorSteps;
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
@@ -970,6 +971,16 @@ class ZaagOptions {
   /// saved before there was one).
   GrowlBass growlBass;
 
+  /// Which engine makes the synthesized kicks (the second in anything
+  /// saved before there was a third).
+  KickEngine kickEngine;
+
+  /// The kick the third engine plays: the style's own or another kind.
+  KickSound3 kickSound;
+
+  /// The third engine's screech layer over its kicks.
+  bool screech;
+
   /// The tune the kicks play (see [kickMelodyNotes]). Follows the song in
   /// everything saved before there was a choice.
   KickMelody melody;
@@ -1026,6 +1037,9 @@ class ZaagOptions {
     this.latinVoice = LatinVoice.original,
     this.growlEngine = kMainGrowlEngine,
     this.growlBass = kMainGrowlBass,
+    this.kickEngine = kMainKickEngine,
+    this.kickSound = KickSound3.style,
+    this.screech = false,
     this.melody = KickMelody.song,
     this.power = KickPower.balanced,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
@@ -1082,6 +1096,9 @@ class ZaagOptions {
     'latinVoice': latinVoice.name,
     'growlEngine': growlEngine.name,
     'growlBass': growlBass.name,
+    'kickEngine': kickEngine.name,
+    'kickSound': kickSound.name,
+    'screech': screech,
     'melody': melody.name,
     'power': power.name,
   };
@@ -1200,6 +1217,9 @@ class ZaagOptions {
     latinVoice: LatinVoice.named(j['latinVoice']),
     growlEngine: GrowlEngine.named(j['growlEngine']),
     growlBass: GrowlBass.named(j['growlBass']),
+    kickEngine: KickEngine.named(j['kickEngine']),
+    kickSound: KickSound3.named(j['kickSound']),
+    screech: j['screech'] == true,
     melody: KickMelody.values.firstWhere(
       (v) => v.name == j['melody'],
       orElse: () => KickMelody.song,

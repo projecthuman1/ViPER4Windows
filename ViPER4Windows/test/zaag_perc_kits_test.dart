@@ -1185,6 +1185,9 @@ void main() {
         'latinVoice': 'original',
         'growlEngine': 'v2',
         'growlBass': 'higher',
+        'kickEngine': 'v2',
+        'kickSound': 'style',
+        'screech': false,
         'melody': 'song',
         'power': 'front',
       });

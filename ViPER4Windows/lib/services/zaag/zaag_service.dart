@@ -10,6 +10,7 @@ import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_growl_bass.dart';
@@ -1347,6 +1348,18 @@ Future<ZaagResult> runZaagify({
   Float32List struckSynth(SynthBank b, double semis, int shape) =>
       shape >= 0 && shaped && b.growl != null
       ? growlStrike(b, semis, kickBeat, zaagSampleRate, shape)
+      : b.growl == null && o.kickEngine == KickEngine.v3
+      // (The third engine: every kick but the growls, which have engines
+      // of their own.)
+      ? strikeV3(
+          b.voice.name,
+          hz: b.hz(semis),
+          beat: kickBeat,
+          sr: zaagSampleRate,
+          bank: b.local,
+          sound: o.kickSound,
+          screech: o.screech,
+        )
       : b.strike(semis, kickBeat, zaagSampleRate);
 
   final mainPool = synth
@@ -2696,10 +2709,15 @@ class ZaagService extends ChangeNotifier {
     // nor is what the long kicks are made of.
     update((o) {
       final melody = o.melody, sound = o.longSound, source = o.kickSource;
+      // (Nor is the engine that makes the synthesized kicks.)
+      final engine = o.kickEngine, kick = o.kickSound, screech = o.screech;
       p.apply(o);
       o.melody = melody;
       o.longSound = sound;
       o.kickSource = source;
+      o.kickEngine = engine;
+      o.kickSound = kick;
+      o.screech = screech;
     });
   }
 
@@ -3876,6 +3894,9 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'latinVoice': (o) => 'Latin kick: ${o.latinVoice.label}',
   'growlEngine': (o) => 'Growl: ${o.growlEngine.label}',
   'growlBass': (o) => 'Growl bass: ${o.growlBass.label}',
+  'kickEngine': (o) => 'Kick engine: ${o.kickEngine.label}',
+  'kickSound': (o) => 'Kick sound: ${o.kickSound.label}',
+  'screech': (o) => 'Screech layer: ${_onOff(o.screech)}',
   'groove': (o) => 'Groove: ${o.groove.label}',
   'perc': (o) => 'Percussion: ${o.perc.label}',
   'percDb': (o) => 'Percussion level ${_signedDb(o.percDb)}',

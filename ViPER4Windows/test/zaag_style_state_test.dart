@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
@@ -127,6 +128,9 @@ void main() {
       'latinVoice': (o) => o.latinVoice = LatinVoice.swing,
       'growlEngine': (o) => o.growlEngine = GrowlEngine.v1,
       'growlBass': (o) => o.growlBass = GrowlBass.off,
+      'kickEngine': (o) => o.kickEngine = KickEngine.v3,
+      'kickSound': (o) => o.kickSound = KickSound3.gated,
+      'screech': (o) => o.screech = true,
     };
     expect(
       change.keys.toSet(),

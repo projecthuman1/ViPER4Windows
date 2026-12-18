@@ -8,6 +8,7 @@ import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
@@ -988,6 +989,51 @@ class _ZaagPageState extends State<ZaagPage> {
           style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ),
+      if (o.kickSource == KickSource.synth) ...[
+        _comboRow<KickEngine>(
+          'Kick engine',
+          o.kickEngine,
+          KickEngine.values,
+          (s) => s.label,
+          busy ? null : (v) => _z.update((o) => o.kickEngine = v),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 112, bottom: 8),
+          child: Text(
+            o.kickEngine.help,
+            style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+        ),
+        if (o.kickEngine == KickEngine.v3) ...[
+          _comboRow<KickSound3>(
+            'Kick sound',
+            o.kickSound,
+            KickSound3.values,
+            (s) => s.label,
+            busy ? null : (v) => _z.update((o) => o.kickSound = v),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 112, bottom: 8),
+            child: Text(
+              o.kickSound.help,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.subtitleText,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 112, bottom: 8),
+            child: ToggleSwitch(
+              checked: o.screech,
+              onChanged: busy ? null : (v) => _z.update((o) => o.screech = v),
+              content: const Text(
+                'Screech layer (the note four octaves up, over every kick)',
+              ),
+            ),
+          ),
+        ],
+      ],
       if (arrangeStyle(o.style) == kLatinStyle) ...[
         _comboRow<LatinVoice>(
           'Latin kick',

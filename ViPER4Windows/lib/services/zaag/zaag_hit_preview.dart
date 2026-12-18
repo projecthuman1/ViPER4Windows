@@ -11,6 +11,7 @@ import 'dart:typed_data';
 import 'zaag_analysis.dart';
 import 'zaag_kick_tune.dart';
 import 'zaag_growl_bass.dart';
+import 'zaag_kick_v3.dart';
 import 'zaag_kick_voice.dart';
 import 'zaag_latin_v2.dart';
 import 'zaag_long_kick.dart';
@@ -128,10 +129,26 @@ class ZaagHitPreview {
               beatSec: a.beatSec,
             )
           : -1;
+      // (The third engine's kick, as the render makes it.)
+      final v3 =
+          synth.growl == null &&
+              KickEngine.named(r.options?['kickEngine']) == KickEngine.v3
+          ? '${r.options?['kickSound']}:${r.options?['screech']}'
+          : null;
       var kick = _prepared.putIfAbsent(
         '${synth.name}:${semis.toStringAsFixed(3)}:'
-        '${beat.toStringAsFixed(6)}:$shape',
-        () => shape < 0
+        '${beat.toStringAsFixed(6)}:$shape:$v3',
+        () => v3 != null
+            ? strikeV3(
+                synth.voice.name,
+                hz: synth.hz(semis),
+                beat: beat,
+                sr: sr,
+                bank: synth.local,
+                sound: KickSound3.named(r.options?['kickSound']),
+                screech: r.options?['screech'] == true,
+              )
+            : shape < 0
             ? synth.strike(semis, beat, sr)
             : growlStrike(synth, semis, beat, sr, shape),
       );

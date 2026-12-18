@@ -1,0 +1,1033 @@
+// The third kick engine: a struck kick built from layers (a noise click,
+// a punch that drops onto the note, a clean sub, a tail source) with the
+// punch and the tail sent through an EQ > distortion > EQ > distortion
+// chain at four times the rate. Each style is a set of values for it.
+//
+// Rules it keeps: the pitch only moves inside the punch (the first tens of
+// milliseconds of a hit); after that every tail holds its note. The EQ
+// peaks stay on fixed frequencies: only their gain moves. Nothing is read
+// from a file, and the same note in gives the same samples out.
+
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'zaag_style_voice.dart';
+
+/// Which engine makes the synthesized kicks.
+enum KickEngine {
+  /// [synthStyleStrike]: the vowel voice shaped into a struck kick.
+  v2('Version 2', 'The synthesized kicks as they have been.'),
+
+  /// [strikeV3].
+  v3(
+    'Version 3 (trial)',
+    'New kicks: a click, a punch on the note, a clean sub and a tail driven '
+        'hard through two rounds of EQ and distortion. To try by ear.',
+  );
+
+  final String label, help;
+  const KickEngine(this.label, this.help);
+
+  /// The engine saved as [name] (the second for a missing or unknown one).
+  static KickEngine named(Object? name) =>
+      values.firstWhere((v) => v.name == name, orElse: () => v2);
+}
+
+/// The engine unless another is picked.
+const kMainKickEngine = KickEngine.v2;
+
+/// The kick the third engine plays: the style's own, or one of the kinds
+/// only this engine has.
+enum KickSound3 {
+  style('By the style', 'Every style plays its own kick.'),
+  gated('Gated', 'A punch into a dense room, cut off hard.'),
+  reverse('Reverse bass', 'A short kick, then its tail swelling backwards.'),
+  piep('Piep', 'An uptempo zaag with a held beep in its hit.'),
+  kloenk('Kloenk', 'Hollow and pitched, like a pipe being struck.'),
+  helicopter('Helicopter', 'One long zaag chopping several times a beat.'),
+  hardTechno('Hard techno zaag', 'A rounder, folded zaag with a short room.');
+
+  final String label, help;
+  const KickSound3(this.label, this.help);
+
+  static KickSound3 named(Object? name) =>
+      values.firstWhere((v) => v.name == name, orElse: () => style);
+}
+
+// Tail sources and shapers, as the numbers the tables below hold.
+const _stack = 0.0, _grain = 1.0, _voice = 2.0, _sine = 3.0, _rumble = 4.0;
+const _off = 0.0, _tanh = 1.0, _hard = 2.0, _square = 3.0, _fold = 4.0;
+
+/// Every value of a kick, with what a style that names nothing gets.
+const _base = <String, double>{
+  'tail': _stack,
+  'tailLvl': 0.7, // the tail source against the punch sine
+  'body': 0.6, // the punch sine once it sits on the note
+  'detune': 12, // cents, the stripped oscillator's two outer voices
+  // Click: noise, added after the chain.
+  'clickMs': 5, 'clickLo': 2500, 'clickHi': 8000, 'clickDb': -16,
+  // Punch: p0 > p1 > p2 > the note; p1 and p2 are for F1 and follow the
+  // note. p2 0: two stages (p1 goes straight to the note in t2).
+  'p0': 1800, 'p1': 240, 'p2': 115, 't1': 5, 't2': 30, 't3': 15,
+  // Chain.
+  'lowCut': 38,
+  'b1Hz': 540, 'b1Q': 3, 'b1Db': 18, 'b1Punch': 0, 'b1PunchMs': 25,
+  'hollowHz': 250, 'hollowDb': -8,
+  's1': _hard, 's1Db': 24,
+  'b2Hz': 0, 'b2Q': 3, 'b2Db': 0, // b2Hz 0: 1.04 x b1Hz
+  'b3Hz': 0, 'b3Q': 1, 'b3Db': 0, // a second band of Bell 2
+  's2': _off, 's2Db': 0, 'foldK': 1.5, 'foldMix': 1,
+  'crushBits': 0, 'crushHz': 10000, 'crushMix': 0,
+  'notchHz': 3200, 'notchDb': 0,
+  'scoopHz': 700, 'scoopDb': 0, // after the chain
+  'lp': 9000,
+  'monoHz': 220, 'width': 0.1,
+  'ott': 0.3,
+  // Sub.
+  'subDb': 3, 'subDuck': 3, 'subIn': 35, 'subLp': 130,
+  // Shape.
+  'hold': 0.9, 'relMs': 20, 'decayDb': 0, 'pocket': 0, 'swell': 0,
+  // Extras (0 = off).
+  'resMul': 0, 'resQ': 8, 'resDb': 14, // a resonance at resMul x the note
+  'piepDb': 0, 'piepMs': 60, // a peak on the harmonic nearest 2 kHz
+  'chops': 0, 'chopDb': 9, // the EQ punch again, this many times a beat
+  'resLp': 0, 'resLpQ': 2, // a resonant low-pass on the tail source
+  'owaa': 0, // dB the first bell's gain moves over each beat
+  'room': 0, 'roomHz': 641, // a short room on the top band
+  'reverse': 0,
+  'screech': 0,
+};
+
+final _uptempo = <String, double>{
+  'tail': _grain,
+  'tailLvl': 0.9,
+  'body': 0.5,
+  'clickDb': -24,
+  'p0': 1500,
+  'p1': 220,
+  'p2': 0,
+  't1': 3,
+  't2': 20,
+  't3': 0,
+  'b1Hz': 600,
+  'b1Q': 5,
+  'b1Db': 22,
+  's1': _hard,
+  's1Db': 30,
+  'b2Hz': 1100,
+  'b2Q': 3,
+  'b2Db': 10,
+  's2': _hard,
+  's2Db': 12,
+  'notchDb': -6,
+  'monoHz': 220,
+  'ott': 0.5,
+  'subDuck': 4,
+  'hold': 0.95,
+  'relMs': 12,
+};
+
+final _raw = <String, double>{
+  'tail': _stack,
+  'clickMs': 4,
+  'clickLo': 3000,
+  'clickHi': 8000,
+  'clickDb': -16,
+  'p0': 1800,
+  'p1': 250,
+  'p2': 120,
+  't1': 5,
+  't2': 30,
+  't3': 15,
+  'lowCut': 40,
+  'b1Hz': 540,
+  'b1Q': 4,
+  'b1Db': 20,
+  'b1Punch': 6,
+  'hollowHz': 250,
+  'hollowDb': -8,
+  's1': _hard,
+  's1Db': 24,
+  'b2Hz': 560,
+  'b2Q': 6,
+  'b2Db': 12,
+  's2': _fold,
+  's2Db': 12,
+  'foldK': 1.5,
+  'lp': 10000,
+  'monoHz': 200,
+  'ott': 0.35,
+  'subDuck': 6,
+  'hold': 0.9,
+  'relMs': 20,
+};
+
+final _euphoric = <String, double>{
+  'tail': _sine,
+  'tailLvl': 0.25,
+  'body': 1,
+  'clickMs': 8,
+  'clickLo': 2000,
+  'clickHi': 6000,
+  'clickDb': -14,
+  'p0': 2000,
+  'p1': 230,
+  'p2': 110,
+  't1': 6,
+  't2': 40,
+  't3': 150,
+  'lowCut': 35,
+  'b1Hz': 383,
+  'b1Q': 1.2,
+  'b1Db': 11.8,
+  'hollowHz': 170,
+  'hollowDb': -11.5,
+  's1': _tanh,
+  's1Db': 14,
+  'b2Hz': 1860,
+  'b2Q': 0.7,
+  'b2Db': 10.5,
+  'b3Hz': 979,
+  'b3Q': 0.3,
+  'b3Db': 5.8,
+  's2': _tanh,
+  's2Db': 8,
+  'crushBits': 6,
+  'crushHz': 9900,
+  'crushMix': 0.66,
+  'scoopHz': 861,
+  'scoopDb': -8,
+  'subDuck': 0,
+  'monoHz': 250,
+  'ott': 0.2,
+  'hold': 0.75,
+  'relMs': 170,
+  'decayDb': -4,
+};
+
+final _hardstyle = <String, double>{
+  ..._euphoric,
+  'p0': 2000,
+  'p1': 240,
+  'p2': 115,
+  't1': 5,
+  't2': 35,
+  't3': 90,
+  'b1Hz': 500,
+  'b1Q': 1.5,
+  'b1Db': 14,
+  's1': _hard,
+  's1Db': 20,
+  'b2Hz': 1100,
+  'b2Q': 1.5,
+  'b2Db': 8,
+  'b3Db': 0,
+  'crushBits': 0,
+  'crushMix': 0,
+  'scoopDb': 0,
+  'hold': 0.85,
+  'relMs': 25,
+  'decayDb': 0,
+};
+
+final _tekk = <String, double>{
+  ..._hardstyle,
+  'tail': _stack,
+  'tailLvl': 0.7,
+  'body': 0.7,
+  's1': _tanh,
+  's1Db': 18,
+  'swell': 0.3,
+  'hold': 0.5,
+  'relMs': 14,
+};
+
+final _gabber = <String, double>{
+  'tail': _sine,
+  'tailLvl': 0.3,
+  'body': 1,
+  'clickDb': -20,
+  'p0': 300,
+  'p1': 300,
+  'p2': 0,
+  't1': 1,
+  't2': 90,
+  't3': 0,
+  'b1Db': 0,
+  'hollowDb': 0,
+  's1': _hard,
+  's1Db': 40,
+  'scoopHz': 700,
+  'scoopDb': -8,
+  'lp': 9000,
+  'width': 0,
+  'ott': 0.15,
+  'subDb': -1,
+  'subDuck': 0,
+  'hold': 0.8,
+  'relMs': 30,
+};
+
+final _terror = <String, double>{
+  ..._uptempo,
+  'p0': 1500,
+  'p1': 220,
+  'p2': 0,
+  't1': 2,
+  't2': 10,
+  't3': 0,
+  's1Db': 36,
+  's2Db': 18,
+  'crushBits': 8,
+  'crushHz': 11000,
+  'crushMix': 0.4,
+  'lp': 7000,
+  'hold': 0.95,
+  'relMs': 10,
+};
+
+final _french = <String, double>{
+  'tail': _stack,
+  'tailLvl': 0.9,
+  'body': 0.8,
+  'p0': 2000,
+  'p1': 250,
+  'p2': 0,
+  't1': 5,
+  't2': 40,
+  't3': 0,
+  'resLp': 900,
+  'resLpQ': 2.2,
+  'b1Hz': 1200,
+  'b1Q': 2,
+  'b1Db': 8,
+  'owaa': 6,
+  'hollowDb': -4,
+  's1': _square,
+  's1Db': 24,
+  'swell': 0.4,
+  'hold': 0.7,
+  'relMs': 25,
+  'subDuck': 2,
+};
+
+// The vowel voice and the Latin kicks keep their sound: only roughened.
+final _mild = <String, double>{
+  'tail': _voice,
+  'b1Hz': 520,
+  'b1Q': 1.5,
+  'b1Db': 10,
+  'hollowDb': 0,
+  's1': _tanh,
+  's1Db': 12,
+  's2': _off,
+  'subDuck': 3,
+  'subDb': -14,
+  'ott': 0.15,
+  'hold': 1,
+  'relMs': 20,
+};
+
+final _slow = <String, double>{..._raw, 'hold': 0.7, 'relMs': 30};
+
+/// The values of each style of the app, and of the kinds only this engine
+/// has (see [KickSound3]).
+final kick3Styles = <String, Map<String, double>>{
+  'Uptempo': _uptempo,
+  'Zaagphoric': {..._uptempo, 'b1Db': 16, 's1Db': 24, 'decayDb': -3},
+  'Hard': {..._uptempo, 's1Db': 36, 'b1Hz': 900},
+  'Raw uptempo': {..._uptempo, 's1Db': 36, 'b1Hz': 750},
+  'Long zaag': _mild,
+  'Frenchcore': _french,
+  'Hardstyle': _hardstyle,
+  'Rawstyle': _raw,
+  'Euphoric hardstyle': _euphoric,
+  'Hardtekk': _tekk,
+  'Tekk bounce': {..._tekk, 'hold': 0.6, 'pocket': 0.34},
+  'Oldschool hardcore': _gabber,
+  'Terror': _terror,
+  'Switch-up': {..._raw, 's1Db': 18},
+  'Slowtempo': _slow,
+  'Zaagahton': _slow,
+  'Zaag bounce': {..._slow, 'pocket': 0.38},
+  'Latin zaag': _mild,
+  'Downtempo': _slow,
+  'Sped up': {..._uptempo, 'b1Hz': 800},
+  'Happy hardcore': {..._hardstyle, 'b1Hz': 800, 'hold': 0.6},
+  'Drops only': _uptempo,
+  // Only in this engine.
+  'gated': {
+    'tail': _rumble,
+    'p0': 2000,
+    'p1': 220,
+    'p2': 0,
+    't1': 5,
+    't2': 25,
+    't3': 0,
+    'b1Hz': 900,
+    'b1Q': 1.2,
+    'b1Db': 6,
+    'hollowHz': 300,
+    'hollowDb': -12,
+    's1': _tanh,
+    's1Db': 18,
+    's2': _tanh,
+    's2Db': 9,
+    'lp': 3000,
+    'monoHz': 290,
+    'ott': 0.6,
+    'subDuck': 0,
+    'hold': 0.85,
+    'relMs': 10,
+  },
+  'reverse': {..._euphoric, 'reverse': 1, 'decayDb': 0, 'relMs': 12},
+  'piep': {..._uptempo, 'piepDb': 18, 'piepMs': 60},
+  'kloenk': {
+    'tail': _sine,
+    'tailLvl': 0.3,
+    'body': 1,
+    'p0': 1500,
+    'p1': 300,
+    'p2': 0,
+    't1': 4,
+    't2': 25,
+    't3': 0,
+    'resMul': 4,
+    'resQ': 8,
+    'resDb': 16,
+    'b1Db': 0,
+    'hollowHz': 300,
+    'hollowDb': -10,
+    's1': _tanh,
+    's1Db': 12,
+    'hold': 0.6,
+    'relMs': 30,
+    'subDuck': 0,
+  },
+  'helicopter': {..._uptempo, 'chops': 3, 'chopDb': 10},
+  'hardTechno': {
+    'tail': _sine,
+    'tailLvl': 0.3,
+    'body': 1,
+    'clickMs': 10,
+    'clickLo': 2000,
+    'clickHi': 8000,
+    'clickDb': -12,
+    'p0': 247,
+    'p1': 247,
+    'p2': 0,
+    't1': 1,
+    't2': 30,
+    't3': 0,
+    'b1Hz': 500,
+    'b1Q': 1.5,
+    'b1Db': 9,
+    'b1Punch': 6,
+    's1': _square,
+    's1Db': 30,
+    's2': _fold,
+    's2Db': 0,
+    'foldK': 3,
+    'foldMix': 0.3,
+    'room': 0.25,
+    'roomHz': 641,
+    'subLp': 150,
+    'subDuck': 0,
+    'hold': 0.85,
+    'relMs': 18,
+  },
+};
+
+/// The values of the kick of [style] in its variation [bank] (0 main,
+/// 1 dark, 2 bright), as [sound] has it.
+Map<String, double> kick3Settings(
+  String style, {
+  int bank = 0,
+  KickSound3 sound = KickSound3.style,
+  bool screech = false,
+}) {
+  final own = sound == KickSound3.style
+      ? kick3Styles[style] ?? _uptempo
+      : kick3Styles[sound.name]!;
+  final p = {..._base, ...own};
+  if (p['b2Hz'] == 0) p['b2Hz'] = 1.04 * p['b1Hz']!;
+  switch (bank % 3) {
+    case 1:
+      p['b1Hz'] = 0.85 * p['b1Hz']!;
+      p['lp'] = 0.6 * p['lp']!;
+    case 2:
+      p['b1Hz'] = 1.15 * p['b1Hz']!;
+      p['b2Db'] = p['b2Db']! + 3;
+  }
+  if (screech) p['screech'] = 1;
+  return p;
+}
+
+// ------------------------------------------------------------ the blocks
+
+class _Bq {
+  double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+  _Bq.lowPass(double hz, double q, double sr) {
+    final w = 2 * pi * min(hz, 0.45 * sr) / sr;
+    final al = sin(w) / (2 * q), c = cos(w), a0 = 1 + al;
+    b0 = (1 - c) / 2 / a0;
+    b1 = (1 - c) / a0;
+    b2 = b0;
+    a1 = -2 * c / a0;
+    a2 = (1 - al) / a0;
+  }
+  _Bq.highPass(double hz, double q, double sr) {
+    final w = 2 * pi * min(hz, 0.45 * sr) / sr;
+    final al = sin(w) / (2 * q), c = cos(w), a0 = 1 + al;
+    b0 = (1 + c) / 2 / a0;
+    b1 = -(1 + c) / a0;
+    b2 = b0;
+    a1 = -2 * c / a0;
+    a2 = (1 - al) / a0;
+  }
+
+  /// A band-pass whose peak passes at 1: a bell is the sound plus this
+  /// times (gain - 1), so its gain can move while its frequency stays.
+  _Bq.band(double hz, double q, double sr) {
+    final w = 2 * pi * min(hz, 0.45 * sr) / sr;
+    final al = sin(w) / (2 * q), c = cos(w), a0 = 1 + al;
+    b0 = al / a0;
+    b1 = 0;
+    b2 = -al / a0;
+    a1 = -2 * c / a0;
+    a2 = (1 - al) / a0;
+  }
+  _Bq.peak(double hz, double q, double db, double sr) {
+    final w = 2 * pi * min(hz, 0.45 * sr) / sr;
+    final a = pow(10, db / 40).toDouble();
+    final al = sin(w) / (2 * q), c = cos(w), a0 = 1 + al / a;
+    b0 = (1 + al * a) / a0;
+    b1 = -2 * c / a0;
+    b2 = (1 - al * a) / a0;
+    a1 = -2 * c / a0;
+    a2 = (1 - al / a) / a0;
+  }
+  double run(double x) {
+    final y = b0 * x + z1;
+    z1 = b1 * x - a1 * y + z2;
+    z2 = b2 * x - a2 * y;
+    return y;
+  }
+
+  void filter(Float64List x) {
+    for (var i = 0; i < x.length; i++) {
+      x[i] = run(x[i]);
+    }
+  }
+}
+
+double _db(double db) => pow(10, db / 20).toDouble();
+
+double _tanhOf(double x) {
+  if (x > 20) return 1;
+  if (x < -20) return -1;
+  final e = exp(2 * x);
+  return (e - 1) / (e + 1);
+}
+
+double _smooth(double t) {
+  t = t.clamp(0.0, 1.0);
+  return t * t * (3 - 2 * t);
+}
+
+double _shape(double kind, double x, double k, double mix) {
+  if (kind == _tanh) return _tanhOf(x);
+  if (kind == _hard) return x.clamp(-1.0, 1.0);
+  if (kind == _square) return x.sign * (1 - exp(-4 * x.abs()));
+  if (kind == _fold) {
+    final wet = sin(k * pi / 2 * x.clamp(-4.0, 4.0));
+    return mix * wet + (1 - mix) * _tanhOf(x);
+  }
+  return x;
+}
+
+// The half-band low-pass both ways between a rate and twice it: a
+// windowed sinc at a quarter of the high rate.
+final Float64List _half = () {
+  const n = 95;
+  final h = Float64List(n);
+  var sum = 0.0;
+  for (var i = 0; i < n; i++) {
+    final m = i - (n - 1) / 2;
+    final sinc = m == 0 ? 0.5 : sin(pi * m / 2) / (pi * m);
+    final w =
+        0.42 -
+        0.5 * cos(2 * pi * i / (n - 1)) +
+        0.08 * cos(4 * pi * i / (n - 1));
+    h[i] = sinc * w;
+    sum += h[i];
+  }
+  for (var i = 0; i < n; i++) {
+    h[i] /= sum;
+  }
+  return h;
+}();
+
+/// [x] at half its rate.
+Float64List _down2(Float64List x) {
+  final h = _half, c = (h.length - 1) ~/ 2;
+  final y = Float64List(x.length ~/ 2);
+  for (var i = 0; i < y.length; i++) {
+    var s = 0.0;
+    final at = 2 * i;
+    for (var k = 0; k < h.length; k++) {
+      final j = at + k - c;
+      if (j >= 0 && j < x.length) s += h[k] * x[j];
+    }
+    y[i] = s;
+  }
+  return y;
+}
+
+/// [x] at twice its rate.
+Float64List _up2(Float64List x) {
+  final h = _half, c = (h.length - 1) ~/ 2;
+  final y = Float64List(2 * x.length);
+  for (var i = 0; i < y.length; i++) {
+    var s = 0.0;
+    for (var k = (i + c) & 1; k < h.length; k += 2) {
+      final j = (i + c - k) ~/ 2;
+      if (j >= 0 && j < x.length) s += h[k] * x[j];
+    }
+    y[i] = 2 * s;
+  }
+  return y;
+}
+
+/// Noise that is the same on every run (a small generator of its own:
+/// nothing here depends on the platform's).
+class _Noise {
+  int _s;
+  _Noise(int seed) : _s = (seed * 2654435761 + 12345) & 0x7fffffff;
+  double next() {
+    _s = (_s * 1103515245 + 12345) & 0x7fffffff;
+    return _s / 0x40000000 - 1;
+  }
+}
+
+/// A dense room without movement: four combs into two all-passes, fully
+/// wet, ringing about [sec] seconds.
+Float64List _room(Float64List x, double sr, double sec) {
+  final out = Float64List(x.length);
+  const combs = [0.0297, 0.0371, 0.0411, 0.0437];
+  for (final d in combs) {
+    final n = max(1, (d * sr).round());
+    final g = pow(10, -3 * d / sec).toDouble();
+    final buf = Float64List(n);
+    var at = 0, lp = 0.0;
+    for (var i = 0; i < x.length; i++) {
+      final y = buf[at];
+      lp += 0.35 * (y - lp);
+      buf[at] = x[i] + g * lp;
+      at = (at + 1) % n;
+      out[i] += 0.25 * y;
+    }
+  }
+  for (final d in const [0.005, 0.0017]) {
+    final n = max(1, (d * sr).round());
+    final buf = Float64List(n);
+    var at = 0;
+    for (var i = 0; i < out.length; i++) {
+      final b = buf[at];
+      final y = b - 0.6 * out[i];
+      buf[at] = out[i] + 0.6 * y;
+      at = (at + 1) % n;
+      out[i] = y;
+    }
+  }
+  return out;
+}
+
+/// Upward compression in three bands (split at 150 Hz and 2.5 kHz): what
+/// is quiet in a band comes up, at most 12 dB, mixed in by [mix].
+void _ott(Float64List x, double sr, double mix) {
+  if (mix <= 0) return;
+  final lo1 = _Bq.lowPass(150, 0.707, sr), lo2 = _Bq.lowPass(150, 0.707, sr);
+  final hi1 = _Bq.highPass(2500, 0.707, sr),
+      hi2 = _Bq.highPass(2500, 0.707, sr);
+  final env = [0.0, 0.0, 0.0];
+  final att = 1 - exp(-1 / (0.005 * sr)), rel = 1 - exp(-1 / (0.08 * sr));
+  final thr = _db(-30);
+  for (var i = 0; i < x.length; i++) {
+    final lo = lo2.run(lo1.run(x[i]));
+    final hi = hi2.run(hi1.run(x[i]));
+    final bands = [lo, x[i] - lo - hi, hi];
+    var y = 0.0;
+    for (var b = 0; b < 3; b++) {
+      final a = bands[b].abs();
+      env[b] += (a > env[b] ? att : rel) * (a - env[b]);
+      final e = env[b];
+      final g = e < thr && e > 1e-5 ? min(4.0, sqrt(thr / e)) : 1.0;
+      y += bands[b] * g;
+    }
+    x[i] += mix * (y - x[i]);
+  }
+}
+
+/// The note's frequency [t] seconds into a hit: the punch's drop onto it.
+double _pitch(Map<String, double> p, double hz, double t) {
+  final k = hz / 43.65;
+  final p0 = max(hz, p['p0']!);
+  final p1 = max(hz, p['p1']! * k);
+  final two = p['p2'] == 0;
+  final p2 = two ? hz : max(hz, p['p2']! * k);
+  final t1 = p['t1']! / 1000, t2 = p['t2']! / 1000, t3 = p['t3']! / 1000;
+  if (t < t1) return p0 * pow(p1 / p0, t / t1).toDouble();
+  if (t < t1 + t2) return p1 * pow(p2 / p1, (t - t1) / t2).toDouble();
+  if (two || t3 <= 0 || t >= t1 + t2 + t3) return hz;
+  return p2 * pow(hz / p2, (t - t1 - t2) / t3).toDouble();
+}
+
+/// When the pitch of a kick with [p] sits on its note, seconds.
+double kick3PitchEnd(Map<String, double> p) =>
+    (p['t1']! + p['t2']! + (p['p2'] == 0 ? 0 : p['t3']!)) / 1000;
+
+/// A kick of the third engine on [hz], on a kick grid of [beat] seconds:
+/// stereo interleaved, peak 0.89, as [synthStyleStrike] gives its own.
+/// [style] names the style ([kick3Styles]); [sound] another kind of kick.
+Float32List strikeV3(
+  String style, {
+  required double hz,
+  required double beat,
+  int sr = 44100,
+  int bank = 0,
+  KickSound3 sound = KickSound3.style,
+  bool screech = false,
+  Map<String, double> edits = const {},
+}) {
+  final p = kick3Settings(style, bank: bank, sound: sound, screech: screech)
+    ..addAll(edits);
+  if (!hz.isFinite || hz <= 0 || !beat.isFinite || beat <= 0 || sr < 22050) {
+    throw ArgumentError('Invalid kick settings');
+  }
+  final voice = styleVoice(style, bpm: 60 / beat);
+  final tail = p['tail']!;
+  // As long as the style's kick rings in the second engine, so the planner
+  // finds the same room after it.
+  final ring = sound == KickSound3.reverse ? 1.0 : voice.ring;
+  final sec = beat * ring, n = (sec * sr).round();
+  final os = 4.0 * sr, m = 4 * n;
+  final seed = style.codeUnits.fold(7, (a, c) => a * 31 + c) + 97 * (bank % 3);
+
+  // ---- The sources, at four times the rate.
+  final phase = Float64List(m); // of the note
+  var ph = 0.0;
+  final end = kick3PitchEnd(p);
+  for (var i = 0; i < m; i++) {
+    phase[i] = ph;
+    final t = i / os;
+    ph += 2 * pi * (t < end ? _pitch(p, hz, t) : hz) / os;
+  }
+  final x = Float64List(m);
+  final body = p['body']!, lvl = p['tailLvl']!, swell = p['swell']!;
+  final holdSec = sec * p['hold']!;
+  double tailIn(double t) => swell > 0
+      ? 0.15 + 0.85 * _smooth(t / (swell * holdSec))
+      : _smooth(t / 0.015);
+  if (tail == _voice) {
+    // The vowel voice's own strike, its two sides as one.
+    final v = synthStyleStrike(voice, hz: hz, beat: beat, sr: sr, bank: bank);
+    final mono = Float64List(n);
+    for (var i = 0; i < n && 2 * i + 1 < v.length; i++) {
+      mono[i] = 0.5 * (v[2 * i] + v[2 * i + 1]) / 0.89;
+    }
+    final up = _up2(_up2(mono));
+    for (var i = 0; i < m && i < up.length; i++) {
+      x[i] = up[i];
+    }
+  } else if (tail == _rumble) {
+    // A short punch into a comb on the note and a dense room.
+    final dry = Float64List(m);
+    for (var i = 0; i < m; i++) {
+      final t = i / os;
+      dry[i] = sin(phase[i]) * exp(-t / 0.012) * _smooth(t / 0.0003);
+    }
+    final d = max(1, (os / (4 * hz)).round());
+    final comb = Float64List(m);
+    for (var i = 0; i < m; i++) {
+      comb[i] = dry[i] + (i >= d ? 0.5 * comb[i - d] : 0);
+    }
+    final wet = _room(comb, os, 0.9);
+    var peak = 1e-9;
+    for (final v in wet) {
+      peak = max(peak, v.abs());
+    }
+    for (var i = 0; i < m; i++) {
+      x[i] = dry[i] + 0.8 * wet[i] / peak;
+    }
+  } else {
+    // A slice of noise looped at the note: its length is the pitch, what
+    // is in it the timbre.
+    const table = 2048;
+    final grain = Float64List(table + 1);
+    if (tail == _grain) {
+      final noise = _Noise(seed);
+      var lp = 0.0, mean = 0.0;
+      for (var i = 0; i < table; i++) {
+        lp += 0.2 * (noise.next() - lp);
+        grain[i] = lp;
+        mean += lp / table;
+      }
+      // (The seam: the last 2 % fades into the start.)
+      const seam = 40;
+      for (var i = 0; i < seam; i++) {
+        final w = i / seam;
+        grain[table - seam + i] =
+            (1 - w) * grain[table - seam + i] + w * grain[i];
+      }
+      var peak = 1e-9;
+      for (var i = 0; i < table; i++) {
+        grain[i] -= mean;
+        peak = max(peak, grain[i].abs());
+      }
+      for (var i = 0; i < table; i++) {
+        grain[i] /= peak;
+      }
+      grain[table] = grain[0];
+    }
+    final cents = p['detune']!;
+    final det = [1.0, pow(2, cents / 1200), pow(2, -cents / 1200)];
+    final rlp = p['resLp']! > 0
+        ? _Bq.lowPass(p['resLp']!, p['resLpQ']!, os)
+        : null;
+    for (var i = 0; i < m; i++) {
+      final t = i / os, f = phase[i];
+      final after = _smooth(t / max(0.001, end));
+      final punch = sin(f) * (1 - (1 - body) * after);
+      double src;
+      if (tail == _sine) {
+        // A sine with some triangle in it.
+        src = asin(sin(f).clamp(-1.0, 1.0)) * 2 / pi;
+      } else if (tail == _grain) {
+        final c = f / (2 * pi), at = (c - c.floor()) * table;
+        final a = at.floor();
+        src = grain[a] + (at - a) * (grain[a + 1] - grain[a]);
+      } else {
+        // A saw an octave above the note without its fundamental (three
+        // voices, the outer two a few cents off), and a saw on the note
+        // an octave under it.
+        var a = 0.0;
+        for (final r in det) {
+          final c = 2 * f * r / (2 * pi), s = 2 * (c - (c + 0.5).floor());
+          a += (s - 0.6366 * sin(2 * f * r)) / 3;
+        }
+        final c = f / (2 * pi), b = 2 * (c - (c + 0.5).floor());
+        src = 0.6 * a + 0.4 * (b - 0.6366 * sin(f));
+      }
+      if (rlp != null) src = rlp.run(src);
+      x[i] = punch + lvl * tailIn(t) * src;
+    }
+  }
+
+  // ---- The chain.
+  final lowCut = _Bq.highPass(p['lowCut']!, 0.707, os);
+  final b1 = _Bq.band(p['b1Hz']!, p['b1Q']!, os);
+  final hollow = _Bq.peak(p['hollowHz']!, 1.4, p['hollowDb']!, os);
+  final b2 = _Bq.peak(p['b2Hz']!, p['b2Q']!, p['b2Db']!, os);
+  final b3 = p['b3Db'] != 0
+      ? _Bq.peak(p['b3Hz']!, p['b3Q']!, p['b3Db']!, os)
+      : null;
+  final res = p['resMul']! > 0
+      ? _Bq.band(p['resMul']! * hz, p['resQ']!, os)
+      : null;
+  // (The harmonic of the note nearest 2 kHz: a beep that holds, in key.)
+  final piep = p['piepDb']! > 0
+      ? _Bq.band(max(1, (2000 / hz).round()) * hz, 12, os)
+      : null;
+  final notch = p['notchDb'] != 0
+      ? _Bq.peak(p['notchHz']!, 3, p['notchDb']!, os)
+      : null;
+  final lp = _Bq.lowPass(p['lp']!, 0.707, os);
+  final dc = exp(-2 * pi * 7 / os);
+  final s1 = p['s1']!, s2 = p['s2']!;
+  final g1 = _db(p['s1Db']!), g2 = _db(p['s2Db']!);
+  final foldK = p['foldK']!, foldMix = p['foldMix']!;
+  final b1Db = p['b1Db']!, b1Punch = p['b1Punch']!;
+  final punchSec = p['b1PunchMs']! / 1000;
+  final chops = p['chops']!.round(), chopDb = p['chopDb']!, owaa = p['owaa']!;
+  final resG = _db(p['resDb']!) - 1, piepG = _db(p['piepDb']!) - 1;
+  final piepSec = p['piepMs']! / 1000;
+  final bits = p['crushBits']!.round();
+  final crushStep = bits > 0 ? max(1, (os / p['crushHz']!).round()) : 1;
+  final crushQ = bits > 0 ? pow(2, bits - 1).toDouble() : 1.0;
+  final crushMix = p['crushMix']!;
+  var d1x = 0.0, d1y = 0.0, d2x = 0.0, d2y = 0.0, held = 0.0;
+  for (var i = 0; i < m; i++) {
+    final t = i / os;
+    var v = lowCut.run(x[i]);
+    // The first bell: its gain moves (harder at the hit, again on every
+    // chop, and over the beat), its frequency never does.
+    var db = b1Db + b1Punch * exp(-t / punchSec);
+    if (chops > 0) {
+      final u = t / (beat / chops);
+      db += chopDb * exp(-(u - u.floor()) * (beat / chops) / 0.03) - chopDb / 3;
+    }
+    if (owaa != 0) db += owaa * 0.5 * (1 - cos(2 * pi * t / beat)) - owaa / 2;
+    final band = b1.run(v);
+    v += (_db(db) - 1) * band;
+    v = hollow.run(v);
+    if (res != null) v += resG * res.run(v);
+    if (piep != null) {
+      final on = piepSec >= sec ? 1.0 : 1 - _smooth((t - piepSec) / 0.012);
+      v += piepG * on * piep.run(v);
+    }
+    if (s1 != _off) {
+      final y = _shape(s1, g1 * v, foldK, foldMix);
+      d1y = y - d1x + dc * d1y;
+      d1x = y;
+      v = d1y;
+    }
+    v = b2.run(v);
+    if (b3 != null) v = b3.run(v);
+    if (s2 != _off) {
+      final y = _shape(s2, g2 * v, foldK, foldMix);
+      d2y = y - d2x + dc * d2y;
+      d2x = y;
+      v = d2y;
+    }
+    if (bits > 0) {
+      if (i % crushStep == 0) held = (v * crushQ).roundToDouble() / crushQ;
+      v += crushMix * (held - v);
+    }
+    if (notch != null) v = notch.run(v);
+    x[i] = lp.run(v);
+  }
+
+  // ---- Down to the rate, and what joins after the chain.
+  final y = _down2(_down2(x));
+  // The chain leaves the note itself to the sub (the vowel voice keeps
+  // its own low end).
+  if (tail != _voice) _Bq.highPass(1.5 * hz, 0.707, sr.toDouble()).filter(y);
+  if (p['scoopDb'] != 0) {
+    _Bq.peak(p['scoopHz']!, 1.2, p['scoopDb']!, sr.toDouble()).filter(y);
+  }
+  if (p['room']! > 0) {
+    // A short room on the top band only.
+    final top = Float64List.fromList(y);
+    _Bq.highPass(p['roomHz']!, 0.707, sr.toDouble()).filter(top);
+    final wet = _room(top, sr.toDouble(), 0.25);
+    for (var i = 0; i < n; i++) {
+      y[i] += p['room']! * wet[i];
+    }
+  }
+  var peak = 1e-9;
+  for (var i = 0; i < n; i++) {
+    peak = max(peak, y[i].abs());
+  }
+  for (var i = 0; i < n; i++) {
+    y[i] /= peak;
+  }
+  if (p['screech']! > 0) {
+    // The note four octaves up, in a band and clipped, under the kick.
+    final a = _Bq.band(min(3200.0, 16 * hz), 1.2, sr.toDouble());
+    final b = _Bq.lowPass(4000, 0.707, sr.toDouble());
+    final c = _Bq.highPass(1000, 0.707, sr.toDouble());
+    for (var i = 0; i < n; i++) {
+      final f = 16 * phase[4 * i];
+      final saw = sin(f) + sin(2 * f) / 2 + sin(3 * f) / 3;
+      final s = (6 * a.run(saw)).clamp(-1.0, 1.0);
+      y[i] += _db(-10) * c.run(b.run(s)) * _smooth(i / sr / 0.03);
+    }
+  }
+  _ott(y, sr.toDouble(), p['ott']!);
+
+  // The sub: a clean sine on the note, in step with the punch, coming in
+  // as the punch lands.
+  final sub = Float64List(n);
+  final subIn = max(end, p['subIn']! / 1000);
+  for (var i = 0; i < n; i++) {
+    sub[i] = sin(phase[4 * i]) * _smooth((i / sr) / subIn);
+  }
+  _Bq.lowPass(p['subLp']!, 0.707, sr.toDouble()).filter(sub);
+  _Bq.lowPass(p['subLp']!, 0.707, sr.toDouble()).filter(sub);
+  final subG = _db(p['subDb']! - p['subDuck']!);
+
+  // The click: a burst of noise in its band, kept clean.
+  final click = Float64List(n);
+  final noise = _Noise(seed + 1);
+  final clickSec = p['clickMs']! / 1000;
+  final clickN = min(n, (6 * clickSec * sr).round());
+  for (var i = 0; i < clickN; i++) {
+    click[i] = noise.next() * exp(-(i / sr) / clickSec);
+  }
+  _Bq.highPass(p['clickLo']!, 0.707, sr.toDouble()).filter(click);
+  _Bq.lowPass(p['clickHi']!, 0.707, sr.toDouble()).filter(click);
+  final clickG = _db(p['clickDb']!) * 2;
+
+  // ---- The shape over the kick, and out.
+  final rel = max(p['relMs']! / 1000, 1 / hz); // a period of the note or more
+  final pocket = p['pocket']!, decay = p['decayDb']!;
+  final stop = min(sec, holdSec + rel);
+  final mid = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    final t = i / sr, u = t / beat;
+    final dip = _smooth((u - 0.075) / 0.13) * (1 - _smooth((u - 0.32) / 0.19));
+    final env =
+        _smooth(t / 0.0003) *
+        (1 - pocket * dip) *
+        _db(decay * min(1.0, t / holdSec)) *
+        (1 - _smooth((t - (stop - rel)) / rel));
+    mid[i] = (y[i] + subG * sub[i]) * env + clickG * click[i];
+  }
+  if (p['reverse']! > 0) _reverseBass(mid, beat, sr, hz);
+  _Bq.highPass(12, 0.707, sr.toDouble()).filter(mid);
+  // The sides: only above the low end, and only a little.
+  final side = Float64List(n);
+  final width = p['width']!;
+  if (width > 0) {
+    final d = max(1, (0.0006 * sr).round());
+    for (var i = d; i < n; i++) {
+      side[i] = width * (mid[i] - mid[i - d]);
+    }
+    final cut = max(600.0, p['monoHz']!);
+    _Bq.highPass(cut, 0.707, sr.toDouble()).filter(side);
+    _Bq.highPass(cut, 0.707, sr.toDouble()).filter(side);
+  }
+  final out = Float32List(2 * n);
+  var top = 1e-9;
+  for (var i = 0; i < n; i++) {
+    // A soft clip against full scale, without drive.
+    final a = mid[i].abs();
+    final c = a <= 0.8 ? a : 0.8 + 0.2 * _tanhOf((a - 0.8) / 0.2);
+    mid[i] = mid[i].sign * c;
+    top = max(top, max((mid[i] + side[i]).abs(), (mid[i] - side[i]).abs()));
+  }
+  final g = 0.89 / top;
+  for (var i = 0; i < n; i++) {
+    out[2 * i] = (mid[i] + side[i]) * g;
+    out[2 * i + 1] = (mid[i] - side[i]) * g;
+  }
+  if (n > 0) out[2 * n - 2] = out[2 * n - 1] = 0;
+  return out;
+}
+
+/// The reverse bass: the kick stops at the half beat, and its own tail,
+/// turned around, swells up to just before the next kick.
+void _reverseBass(Float64List x, double beat, int sr, double hz) {
+  final half = (0.5 * beat * sr).round();
+  if (x.length < 2 * half || half < 64) return;
+  final fade = max(1, (sr / hz).round());
+  final from = (0.12 * beat * sr).round();
+  final len = half - (0.012 * sr).round();
+  final rev = Float64List(len);
+  for (var i = 0; i < len; i++) {
+    final src = from + (len - 1 - i);
+    rev[i] = src < half ? x[src] : 0;
+  }
+  _Bq.highPass(100, 0.707, sr.toDouble()).filter(rev);
+  for (var i = 0; i < x.length; i++) {
+    if (i >= half - fade) {
+      x[i] *= 1 - _smooth((i - (half - fade)) / fade);
+    }
+  }
+  for (var i = 0; i < len && half + i < x.length; i++) {
+    final u = i / len;
+    final env = u * u * (1 - _smooth((i - (len - 64)) / 64));
+    x[half + i] += _tanhOf(4 * rev[i]) * 0.8 * env;
+  }
+}
