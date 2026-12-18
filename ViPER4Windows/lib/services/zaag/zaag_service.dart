@@ -1362,6 +1362,20 @@ Future<ZaagResult> runZaagify({
       if (styleLib[name] case final s? when s.kickKind != o.kickKind)
         s.kickKind: await pool(s),
   };
+  // The kinds the editor gave a part as its sound profile: a synthesized
+  // one in the voice of the first style of that kind, a recorded one from
+  // that kind's kicks.
+  for (final kind in editSoundKinds(
+    ed,
+  ).toList()..sort((x, y) => x.index.compareTo(y.index))) {
+    if (kind == o.kickKind || otherPools.containsKey(kind)) continue;
+    final like = styleLib.values.where((s) => s.kickKind == kind).firstOrNull;
+    otherPools[kind] = synth
+        ? voiced(like ?? o)
+        : kind == KickKind.long && ownHits.isNotEmpty
+        ? nearest(ownHits, 4)
+        : await pick(struck(kind));
+  }
   // What every long kick plays, in any style: the recorded kicks that hold
   // ("Long Zaag Kick"). Without any (only the user's own kicks), a long one
   // is made of the part's own (see [HoldCache]).

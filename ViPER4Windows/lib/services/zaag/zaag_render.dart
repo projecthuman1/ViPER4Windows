@@ -5638,10 +5638,13 @@ ZaagPlan planKicks(
     seed = runSeed(baseSeed, run.first, r.reroll);
     final phraseSeed = seed;
     // A part whose style plays another kind of kick plays from that pool.
-    final pool = poolStart[o.kickKind];
+    // (Or from the pool the editor gave it: its sound profile. Until a
+    // render has that pool, the part keeps the main kicks.)
+    final poolKind = r.sound ?? o.kickKind;
+    final pool = poolStart[poolKind];
     int mapBank(int b) => pool == null
         ? b % math.max(1, banks)
-        : pool + b % otherBanks[o.kickKind]!;
+        : pool + b % otherBanks[poolKind]!;
     final sec = sections[si];
     final b0 = beatIndex(sec.start);
     final dropBank = o.variety == KickVariety.one ? 0 : si % banks;

@@ -254,6 +254,42 @@ void main() {
       return o;
     }
 
+    test('a sound profile: the parts play from the kicks of that kind, in the '
+        'same places', () {
+      final a = song();
+      final blocks = blockStarts(a).length;
+      final edits = ZaagEdits(
+        input: 'song.mp3',
+        blocks: blocks,
+        parts: {
+          for (var i = 0; i < blocks; i++)
+            i: const BlockEdit(sound: KickKind.hardstyle),
+        },
+      );
+      final plain = planKicks(a, 1, style(), take: 1, banks: 3);
+      // Without that kind's kicks in the render: the style's own.
+      final waiting = planKicks(a, 1, style(), take: 1, banks: 3, edits: edits);
+      expect(
+        [for (final h in waiting.hits) hitKey(h)],
+        [for (final h in plain.hits) hitKey(h)],
+      );
+      final plan = planKicks(
+        a,
+        1,
+        style(),
+        take: 1,
+        banks: 3,
+        otherBanks: {KickKind.hardstyle: 2},
+        edits: edits,
+      );
+      expect(plan.hits.length, plain.hits.length);
+      for (var i = 0; i < plan.hits.length; i++) {
+        expect(plan.hits[i].t, plain.hits[i].t);
+        if (plain.hits[i].bank < 0) continue;
+        expect(plan.hits[i].bank, inInclusiveRange(3, 4));
+      }
+    });
+
     test('the song ducks on the beats a long kick holds, and is back up '
         'before the next', () {
       final a = song();

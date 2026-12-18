@@ -1706,6 +1706,63 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
               ),
               Builder(
                 builder: (context) {
+                  String short(KickKind k) => k.label.split(' (').first;
+                  final kinds = [
+                    for (final k in KickKind.values)
+                      if (k != KickKind.auto) k,
+                  ];
+                  final hasPart = c.selectionHasKicks;
+                  final now = run.sound;
+                  MenuFlyoutItem item(KickKind? k, {required bool song}) =>
+                      MenuFlyoutItem(
+                        leading: Icon(
+                          FluentIcons.check_mark,
+                          size: 12,
+                          color: !song && hasPart && now == k ? null : _clear,
+                        ),
+                        text: Text(k == null ? 'The style\'s own' : short(k)),
+                        onPressed: () => c.setPartSound(k, song: song),
+                      );
+                  return Tooltip(
+                    message:
+                        'Sound profile: which kind of kick plays, for the '
+                        'picked part or the whole song. The rhythm, the '
+                        'notes and your changes stay as they are. Needs a '
+                        'Remake to be heard.',
+                    child: DropDownButton(
+                      key: const ValueKey('zaag-quick-profile'),
+                      title: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(FluentIcons.equalizer, size: 12),
+                          const SizedBox(width: 6),
+                          Text(
+                            now == null
+                                ? 'Sound profile'
+                                : 'Sound profile: ${short(now)}',
+                          ),
+                        ],
+                      ),
+                      items: [
+                        if (hasPart) ...[
+                          item(null, song: false),
+                          for (final k in kinds) item(k, song: false),
+                          const MenuFlyoutSeparator(),
+                        ],
+                        MenuFlyoutSubItem(
+                          text: const Text('Whole song'),
+                          items: (context) => [
+                            item(null, song: true),
+                            for (final k in kinds) item(k, song: true),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              Builder(
+                builder: (context) {
                   final picked = c.hasKickSelection;
                   final n = c.chopTargets(fallback: _playheadBlock).length;
                   return Tooltip(

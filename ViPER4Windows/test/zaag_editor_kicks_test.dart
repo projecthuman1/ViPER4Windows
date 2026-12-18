@@ -693,4 +693,28 @@ void main() {
     expect(t.takeException(), isNull);
     await done(t);
   });
+  testWidgets('Sound profile: another kind of kick for the whole song, '
+      'and back', (t) async {
+    await pump(t);
+    Set<KickKind?> sounds() => {for (final b in z.edits!.parts.values) b.sound};
+    Future<void> pick(String what) async {
+      await t.tap(find.byKey(const ValueKey('zaag-quick-profile')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Whole song').last);
+      await t.pumpAndSettle();
+      await t.tap(find.text(what).last);
+      await t.pumpAndSettle();
+    }
+
+    await pick('Hardstyle');
+    expect(sounds(), contains(KickKind.hardstyle));
+    expect(editSoundKinds(z.edits), {KickKind.hardstyle});
+    // Saved with the edit and read back.
+    final back = ZaagEdits.fromJson(z.edits!.toJson());
+    expect(editSoundKinds(back), {KickKind.hardstyle});
+    await pick("The style's own");
+    expect(editSoundKinds(z.edits), isEmpty);
+    expect(t.takeException(), isNull);
+    await done(t);
+  });
 }

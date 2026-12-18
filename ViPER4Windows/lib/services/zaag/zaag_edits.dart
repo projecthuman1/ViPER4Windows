@@ -73,6 +73,10 @@ class BlockEdit {
   /// while one holds (see LongPump).
   final bool pump;
 
+  /// The kind of kick this part plays (its sound profile), whatever its
+  /// style's own is; the rhythm stays the style's. null = the style's.
+  final KickKind? sound;
+
   const BlockEdit({
     this.kicks,
     this.pitch = 0,
@@ -89,6 +93,7 @@ class BlockEdit {
     this.perc,
     this.longKicks,
     this.pump = false,
+    this.sound,
   });
 
   bool get isEmpty =>
@@ -106,7 +111,8 @@ class BlockEdit {
       stopCount == null &&
       perc == null &&
       longKicks == null &&
-      !pump;
+      !pump &&
+      sound == null;
 
   BlockEdit copyWith({
     Object? kicks = _keep,
@@ -124,6 +130,7 @@ class BlockEdit {
     Object? perc = _keep,
     Object? longKicks = _keep,
     bool? pump,
+    Object? sound = _keep,
   }) => BlockEdit(
     kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
     pitch: pitch ?? this.pitch,
@@ -142,6 +149,7 @@ class BlockEdit {
         ? this.longKicks
         : longKicks as LongKicks?,
     pump: pump ?? this.pump,
+    sound: identical(sound, _keep) ? this.sound : sound as KickKind?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -160,6 +168,7 @@ class BlockEdit {
     if (perc != null) 'pc': perc!.name,
     if (longKicks != null) 'lk': longKicks!.name,
     if (pump) 'pm': true,
+    if (sound != null) 'sk': sound!.name,
   };
 
   factory BlockEdit.fromJson(Map j) {
@@ -192,6 +201,10 @@ class BlockEdit {
       perc: named(Percussion.values, j['pc']),
       longKicks: named(LongKicks.values, j['lk']),
       pump: j['pm'] == true,
+      sound: named(
+        KickKind.values.where((k) => k != KickKind.auto).toList(),
+        j['sk'],
+      ),
     );
   }
 }
@@ -211,6 +224,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   LongKicks? longKicks;
   var kickDb = 0, reroll = 0;
   var pump = false;
+  KickKind? sound;
   var build = BuildStyle.auto;
   var open = DropOpen.auto;
   for (var i = from; i < to; i++) {
@@ -224,6 +238,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     perc ??= b.perc;
     longKicks ??= b.longKicks;
     pump = pump || b.pump;
+    sound ??= b.sound;
     if (kickDb == 0) kickDb = b.kickDb;
     if (build == BuildStyle.auto) build = b.build;
     if (reroll == 0) reroll = b.reroll;
@@ -242,8 +257,15 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     perc: perc,
     longKicks: longKicks,
     pump: pump,
+    sound: sound,
   );
 }
+
+/// Every kind of kick a part is told to play ([BlockEdit.sound]).
+Set<KickKind> editSoundKinds(ZaagEdits? e) => {
+  if (e != null)
+    for (final b in e.parts.values) ?b.sound,
+};
 
 /// Every style name used by the edits.
 Set<String> editStyleNames(ZaagEdits? e) => {

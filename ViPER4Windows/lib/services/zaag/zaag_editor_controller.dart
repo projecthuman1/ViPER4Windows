@@ -441,6 +441,27 @@ class ZaagEditorController extends ChangeNotifier {
       _perRun((b, _) => b.copyWith(longKicks: l));
 
   /// The selected drops' kicks louder or softer by [d] dB.
+  /// The kind of kick (sound profile) the selected drops play, or every
+  /// drop of the song with [song]; null: their style's own again. The
+  /// rhythm stays as it is.
+  void setPartSound(KickKind? kind, {bool song = false}) {
+    final runs = song ? parts.where((p) => p.kicks).toList() : _selRuns;
+    if (runs.isEmpty) {
+      _say('Pick a part with kicks first.');
+      notifyListeners();
+      return;
+    }
+    _perRunOf(runs, (b, _) => b.copyWith(sound: kind));
+    final what = kind == null
+        ? 'the style\'s own'
+        : kind.label.split(' (').first;
+    _say(
+      'Sound profile of ${song ? 'the whole song' : selectionTitle}: $what. '
+      'Remake to hear it (a new kind of kick has to be tuned to the song).',
+    );
+    notifyListeners();
+  }
+
   /// The song pumps under the long kicks of the selected drops, or not.
   void setPartPump(bool on) => _perRun((b, _) => b.copyWith(pump: on));
 
@@ -459,6 +480,7 @@ class ZaagEditorController extends ChangeNotifier {
       perc: null,
       longKicks: null,
       pump: false,
+      sound: null,
     ),
   );
 
