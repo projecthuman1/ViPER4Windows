@@ -10,25 +10,27 @@ import 'dart:typed_data';
 /// matching the band levels of recorded long kicks, hit, body and tail.
 class ZaagSynth {
   static const screech = ZaagSynth(
-    dropSemis: 24.2,
-    dropSec: 0.0132,
-    square: 0.143,
-    dip: 0.27,
-    riseSec: 0.089,
-    lowPass: 3276,
-    cutHz: 101,
-    cutDb: -22.6,
-    peakHz: 1252,
-    peakDb: 27,
-    peakQ: 2.56,
-    preHz: 2861,
-    preQ: 8,
-    drive: 400,
-    subDb: 15.7,
-    bodyDb: -4.6,
-    biteDb: -9.3,
-    cleanSubDb: -7.8,
-    top: 14000,
+    dropSemis: 22.07,
+    dropSec: 0.0162,
+    square: 0.1,
+    dip: 0.3185,
+    riseSec: 0.05,
+    lowPass: 6000.0,
+    cutHz: 90.0,
+    cutDb: -13.27,
+    peakHz: 1069.0,
+    peakDb: 11.32,
+    peakQ: 8.0,
+    preHz: 5000.0,
+    preQ: 5.53,
+    drive: 400.0,
+    subDb: 2.82,
+    bodyDb: -22.74,
+    biteDb: -13.09,
+    dirtySubDb: -16.13,
+    top: 18000.0,
+    moveDb: 2.5,
+    edgeDb: -6.19,
   );
 
   /// How far the sine starts above its note, semitones, and how fast it
@@ -49,37 +51,45 @@ class ZaagSynth {
   /// The resonant filter before the squaring, and how hard it is squared.
   final double preHz, preQ, drive;
 
-  /// The bands after it: how hard the sub (under 110 Hz at F1) is pushed
-  /// into the ceiling, dB, and the body and the bite (over 2.5 kHz) against
-  /// the sub, dB.
-  final double subDb, bodyDb, biteDb;
+  /// The sub is a clean sine on the note. Over it, against that sine, dB:
+  /// the squared sound's own low end ([dirtySubDb]), its body (up to
+  /// 450 Hz), its edge (450 Hz to 2.5 kHz, see [edgeDb]) and its bite (over
+  /// 2.5 kHz). [subDb] is how hard it all goes into the soft ceiling.
+  final double subDb, bodyDb, biteDb, dirtySubDb;
 
-  /// A clean sine under it all, dB against the squared sound's sub.
-  final double cleanSubDb;
+  /// How far the body and the bite swell and fall with every beat of a
+  /// long kick, dB either way (the "owaa").
+  final double moveDb;
+
+  /// The edge of the sound, 450 Hz to 2.5 kHz, against the sub, dB: the
+  /// growl and the screech live here.
+  final double edgeDb;
 
   /// The top end, Hz.
   final double top;
 
   const ZaagSynth({
-    this.dropSemis = 20.6,
-    this.dropSec = 0.0147,
+    this.dropSemis = 26.68,
+    this.dropSec = 0.0162,
     this.square = 0.1,
-    this.dip = 0.8,
-    this.riseSec = 0.09,
-    this.lowPass = 6000,
-    this.cutHz = 108,
-    this.cutDb = -9.6,
-    this.peakHz = 1082,
-    this.peakDb = 3.1,
-    this.peakQ = 8,
-    this.preHz = 5000,
-    this.preQ = 3.1,
-    this.drive = 400,
-    this.subDb = 15.7,
-    this.bodyDb = -3.2,
-    this.biteDb = -23.9,
-    this.cleanSubDb = -26.3,
-    this.top = 14000,
+    this.dip = 0.725,
+    this.riseSec = 0.05,
+    this.lowPass = 5721.0,
+    this.cutHz = 106.0,
+    this.cutDb = -9.48,
+    this.peakHz = 1652.0,
+    this.peakDb = 6.12,
+    this.peakQ = 6.51,
+    this.preHz = 5000.0,
+    this.preQ = 7.49,
+    this.drive = 400.0,
+    this.subDb = 3.35,
+    this.bodyDb = -14.87,
+    this.biteDb = -20.75,
+    this.dirtySubDb = -17.85,
+    this.top = 18000.0,
+    this.moveDb = 4.0,
+    this.edgeDb = -20.0,
   });
 
   /// The fields in the order of [ZaagSynth.of].
@@ -101,8 +111,10 @@ class ZaagSynth {
     subDb,
     bodyDb,
     biteDb,
-    cleanSubDb,
+    dirtySubDb,
     top,
+    moveDb,
+    edgeDb,
   ];
 
   factory ZaagSynth.of(List<double> v) => ZaagSynth(
@@ -123,8 +135,10 @@ class ZaagSynth {
     subDb: v[14],
     bodyDb: v[15],
     biteDb: v[16],
-    cleanSubDb: v[17],
+    dirtySubDb: v[17],
     top: v[18],
+    moveDb: v.length > 19 ? v[19] : 4,
+    edgeDb: v.length > 20 ? v[20] : -20,
   );
 }
 
@@ -174,12 +188,14 @@ double _tanh(double x) {
 }
 
 /// A zaag kick on [hz] (its sub's note) for [sec] seconds, stereo
-/// interleaved at [sr], peak 1.
+/// interleaved at [sr], peak 1. [moveSec] > 0 (a beat of the song) makes
+/// its body and bite swell and fall that often ([ZaagSynth.moveDb]).
 Float32List synthZaagKick({
   required double hz,
   required double sec,
   int sr = 44100,
   ZaagSynth s = const ZaagSynth(),
+  double moveSec = 0,
 }) {
   // (Four times the rate: squaring makes harmonics far over the top, and
   // those that fold back are heard as a wobble in a long note.)
@@ -195,13 +211,25 @@ Float32List synthZaagKick({
   final pre = _Bq.lowPass(s.preHz, s.preQ, osr);
   final lo1 = _Bq.lowPass(110 * k, 0.707, osr),
       lo2 = _Bq.lowPass(110 * k, 0.707, osr);
+  // (Each band through its own pair of filters: taking the low end away by
+  // subtraction leaves the note itself in the body, out of step with the
+  // clean sub, and the two then cancel differently on every note.)
+  final up1 = _Bq.highPass(110 * k, 0.707, osr),
+      up2 = _Bq.highPass(110 * k, 0.707, osr);
   final hi1 = _Bq.highPass(2500, 0.707, osr),
       hi2 = _Bq.highPass(2500, 0.707, osr);
+  final md1 = _Bq.lowPass(2500, 0.707, osr),
+      md2 = _Bq.lowPass(2500, 0.707, osr);
+  // The body under 450 Hz holds still; over it, it moves with the bite.
+  final st1 = _Bq.lowPass(450, 0.707, osr), st2 = _Bq.lowPass(450, 0.707, osr);
+  final mv1 = _Bq.highPass(450, 0.707, osr),
+      mv2 = _Bq.highPass(450, 0.707, osr);
   // The square, three octaves over the sine, from its odd harmonics up to
   // 9 kHz (a drawn square folds back too).
   final sq = 8 * hz;
   final odd = [for (var h = 1; h * sq < 9000; h += 2) h];
   final low = Float64List(on), mid = Float64List(on), high = Float64List(on);
+  final still = Float64List(on);
   var phase = 0.0;
   for (var i = 0; i < on; i++) {
     final t = i / osr;
@@ -220,10 +248,12 @@ Float32List synthZaagKick({
     var x = a + s.square * level * b;
     x = peak.run(cut.run(lp.run(x)));
     x = _tanh(s.drive * 0.05 * pre.run(x));
-    final l = lo2.run(lo1.run(x)), h = hi2.run(hi1.run(x));
-    low[i] = l;
-    high[i] = h;
-    mid[i] = x - l - h;
+    final rest = up2.run(up1.run(x));
+    final m = md2.run(md1.run(rest));
+    low[i] = lo2.run(lo1.run(x));
+    high[i] = hi2.run(hi1.run(rest));
+    mid[i] = mv2.run(mv1.run(m));
+    still[i] = st2.run(st1.run(m));
   }
   // Levelled per band, as a multiband compressor does to a sound this
   // steady: each band of the body comes to its own level whatever the note,
@@ -238,23 +268,43 @@ Float32List synthZaagKick({
   }
 
   double g(double db) => math.pow(10, db / 20).toDouble();
-  final gs = 0.5 * g(s.subDb) / rms(low);
-  final gb = 0.5 * g(s.subDb + s.bodyDb) / rms(mid);
-  final gt = 0.5 * g(s.subDb + s.biteDb) / rms(high);
-  final gc = 0.7 * g(s.subDb + s.cleanSubDb);
+  // (Against a full-scale sine: 0.707.)
+  final gs = 0.707 * g(s.dirtySubDb) / rms(low);
+  final gb = 0.707 * g(s.bodyDb) / rms(still);
+  final ge = 0.707 * g(s.edgeDb) / rms(mid);
+  final gt = 0.707 * g(s.biteDb) / rms(high);
+  final push = g(s.subDb);
   final top1 = _Bq.lowPass(s.top, 0.707, osr),
       top2 = _Bq.lowPass(s.top, 0.707, osr);
+  // The swell of a beat, -1..1: dark for the first sixth, up by a third,
+  // open until past two thirds, then down again.
+  double swell(double p) => p < 0.15
+      ? -1
+      : p < 0.35
+      ? -1 + 2 * (p - 0.15) / 0.2
+      : p < 0.7
+      ? 1
+      : p < 0.82
+      ? 1 - 1.75 * (p - 0.7) / 0.12
+      : -0.75;
   final y = Float64List(n);
   for (var i = 0; i < on; i++) {
     final t = i / osr;
     // The clean sub comes in with the body, not on the hit.
     final subIn = math.min(1.0, t / 0.05);
+    var mb = 1.0, mt = 1.0;
+    if (moveSec > 0) {
+      final m = swell((t % moveSec) / moveSec);
+      mb = g(s.moveDb * m);
+      mt = g(0.6 * s.moveDb * m);
+    }
     var v =
+        subIn * math.sin(2 * math.pi * hz * t) +
         gs * low[i] +
-        gb * mid[i] +
-        gt * high[i] +
-        gc * subIn * math.sin(2 * math.pi * hz * t);
-    v = top2.run(top1.run(_tanh(v)));
+        gb * still[i] +
+        mb * ge * mid[i] +
+        mt * gt * high[i];
+    v = top2.run(top1.run(_tanh(push * v)));
     if (i % over == 0) y[i ~/ over] = v;
   }
   // (Width: the bite a few ms apart left and right; the sub stays centred.)
