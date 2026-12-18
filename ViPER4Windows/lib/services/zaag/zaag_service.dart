@@ -10,6 +10,7 @@ import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
@@ -2447,11 +2448,13 @@ class ZaagService extends ChangeNotifier {
   /// Sets every option to [p]'s (and leaves the saved style picked before).
   void applyPreset(ZaagPreset p) {
     userStyle = '';
-    // The kicks' melody is picked next to the styles, not part of them.
+    // The kicks' melody is picked next to the styles, not part of them;
+    // nor is what the long kicks are made of.
     update((o) {
-      final melody = o.melody;
+      final melody = o.melody, sound = o.longSound;
       p.apply(o);
       o.melody = melody;
+      o.longSound = sound;
     });
   }
 
@@ -2470,6 +2473,7 @@ class ZaagService extends ChangeNotifier {
     final p = presetNamed(styleState.base);
     if (p == null) return;
     options.melody = KickMelody.song;
+    options.longSound = kMainLongSound;
     applyPreset(p);
   }
 
@@ -3483,11 +3487,12 @@ Map withStylePerc(Map options, {required bool current}) {
 /// [options] (settings or a saved style) from before the long kicks, with
 /// them left to the take's dice, as every style has them. (Saved edits and
 /// takes keep [ZaagOptions.fromJson]'s off, as with [withStylePerc].)
-Map withLongKicks(Map options) => _withKickPower(
-  options.containsKey('longKicks')
-      ? options
-      : {...options, 'longKicks': LongKicks.auto.name},
-);
+Map withLongKicks(Map options) => _withKickPower({
+  if (!options.containsKey('longKicks')) 'longKicks': LongKicks.auto.name,
+  // (From before the long kicks had a sound of their own to pick.)
+  if (!options.containsKey('longSound')) 'longSound': kMainLongSound.name,
+  ...options,
+});
 
 /// [options] of settings or a saved style from before there was a kick
 /// power: what their style has now (Long zaag's kicks lead).
@@ -3586,6 +3591,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'kicks': (o) => 'Kick type: ${o.kicks.label}',
   'pattern': (o) => 'Kick pattern: ${o.pattern.label}',
   'longKicks': (o) => 'Long kicks: ${o.longKicks.label}',
+  'longSound': (o) => 'Long kick sound: ${o.longSound.label}',
   'groove': (o) => 'Groove: ${o.groove.label}',
   'perc': (o) => 'Percussion: ${o.perc.label}',
   'percDb': (o) => 'Percussion level ${_signedDb(o.percDb)}',

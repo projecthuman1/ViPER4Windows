@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
 import 'zaag_kick_tune.dart';
+import 'zaag_kick_voice.dart';
 import 'zaag_long_kick.dart';
 import 'zaag_render.dart';
 import 'zaag_service.dart';
@@ -146,6 +147,8 @@ class ZaagHitPreview {
         notePc: note + h.rise + h.shift + r.songSemitones,
         cents: r.kickCents,
       ),
+      // (As in the render: the long kicks' sound the edit was made with.)
+      sound: LongSound.named(r.options?['longSound']),
     );
   }
 

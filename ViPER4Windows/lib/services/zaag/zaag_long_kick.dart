@@ -5,6 +5,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'zaag_kick_voice.dart';
 import 'zaag_render.dart' show KickHit, Section, kickTailHz;
 import 'zaag_script.dart';
 
@@ -333,6 +334,61 @@ Float32List restrikeKick(
   return _ending(out, sr, hz, hold);
 }
 
+/// The loudest quarter second of [x] (RMS), and its peak.
+(double, double) _level(Float32List x, int sr) {
+  final n = x.length ~/ 2, win = math.min(n, sr ~/ 4);
+  if (n == 0) return (0, 0);
+  var sum = 0.0, top = 0.0, peak = 0.0;
+  for (var i = 0; i < n; i++) {
+    final l = x[2 * i], r = x[2 * i + 1];
+    sum += l * l + r * r;
+    if (i >= win) {
+      final a = x[2 * (i - win)], b = x[2 * (i - win) + 1];
+      sum -= a * a + b * b;
+    }
+    if (i >= win - 1 && sum > top) top = sum;
+    peak = math.max(peak, math.max(l.abs(), r.abs()));
+  }
+  return (math.sqrt(top / (2 * win)), peak);
+}
+
+/// A synthesized long kick ([synthZaagVoice]) of [frames] frames on [hz]
+/// in place of [kick]: as loud as [kick]'s loudest quarter second and
+/// peaking no higher, its vowel on the kick beat (or halves, thirds), with
+/// the hold's ending.
+Float32List voicedKick(
+  Float32List kick,
+  int sr,
+  double hz,
+  int frames,
+  KickHold hold,
+  LongSound sound,
+) {
+  final beat =
+      hold.kickBeat /
+      switch (hold.growl) {
+        HoldGrowl.beat => 1,
+        HoldGrowl.half => 2,
+        HoldGrowl.triplet => 3,
+      };
+  final out = synthZaagVoice(
+    hz: hz,
+    sec: frames / sr,
+    sr: sr,
+    p: sound.controls,
+    beat: beat,
+  );
+  final (want, wantPeak) = _level(kick, sr);
+  final (has, hasPeak) = _level(out, sr);
+  if (want > 0 && has > 0 && hasPeak > 0) {
+    final g = math.min(want / has, wantPeak / hasPeak);
+    for (var i = 0; i < out.length; i++) {
+      out[i] *= g;
+    }
+  }
+  return _ending(out, sr, hz, hold);
+}
+
 /// [x] with the hold's ending on it.
 Float32List _ending(Float32List x, int sr, double hz, KickHold hold) {
   final n = x.length ~/ 2;
@@ -389,17 +445,27 @@ class HoldCache {
   final _made = Map<Float32List, Map<String, Float32List>>.identity();
 
   /// [kick] held as [h] asks, for as long as it rings, on [hz] (null: the
-  /// kick's own tail's note).
-  Float32List of(Float32List kick, int sr, KickHit h, double? hz) {
+  /// kick's own tail's note). A synthesized [sound] is played in its place,
+  /// as loud as [kick] is.
+  Float32List of(
+    Float32List kick,
+    int sr,
+    KickHit h,
+    double? hz, {
+    LongSound sound = LongSound.recorded,
+  }) {
     final hold = h.hold!;
     final frames = (h.maxLen * sr).round();
     final key =
         '${hz?.toStringAsFixed(3)}|$frames|${hold.growl.name}|'
-        '${hold.end.name}|${hold.kickBeat.toStringAsFixed(6)}';
+        '${hold.end.name}|${hold.kickBeat.toStringAsFixed(6)}|${sound.name}';
     return _made.putIfAbsent(kick, () => {}).putIfAbsent(key, () {
       var f = hz ?? kickTailHz(kick, sr) ?? 49;
       while (f > 74) {
         f /= 2;
+      }
+      if (sound.synthesized) {
+        return voicedKick(kick, sr, f, frames, hold, sound);
       }
       // Long enough as it is: played as it was recorded.
       if (kick.length ~/ 2 >= frames) {

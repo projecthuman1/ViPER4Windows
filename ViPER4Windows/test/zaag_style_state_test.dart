@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -120,6 +121,7 @@ void main() {
       'melody': (o) => o.melody = KickMelody.low,
       'power': (o) => o.power = KickPower.max,
       'longKicks': (o) => o.longKicks = LongKicks.always,
+      'longSound': (o) => o.longSound = LongSound.razor,
     };
     expect(
       change.keys.toSet(),

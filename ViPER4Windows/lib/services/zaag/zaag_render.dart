@@ -14,6 +14,7 @@ import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_key.dart'
     show majorSteps, minorSteps;
+import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 // --- Sound FX (zaag_sfx) ---
@@ -929,6 +930,12 @@ class ZaagOptions {
   /// from before get auto, see withLongKicks in zaag_service.dart).
   LongKicks longKicks;
 
+  /// What the long kicks are made of: the recorded ones in edits and takes
+  /// saved before there was a choice, so those play as they did (settings
+  /// and saved styles from before get the main sound, see withLongKicks in
+  /// zaag_service.dart).
+  LongSound longSound;
+
   /// The tune the kicks play (see [kickMelodyNotes]). Follows the song in
   /// everything saved before there was a choice.
   KickMelody melody;
@@ -980,6 +987,7 @@ class ZaagOptions {
     this.kickSub = false,
     this.pump = Pump.quick,
     this.longKicks = LongKicks.auto,
+    this.longSound = kMainLongSound,
     this.melody = KickMelody.song,
     this.power = KickPower.balanced,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
@@ -1031,6 +1039,7 @@ class ZaagOptions {
     'kickSub': kickSub,
     'pump': pump.name,
     'longKicks': longKicks.name,
+    'longSound': longSound.name,
     'melody': melody.name,
     'power': power.name,
   };
@@ -1144,6 +1153,7 @@ class ZaagOptions {
       (v) => v.name == j['longKicks'],
       orElse: () => LongKicks.off,
     ),
+    longSound: LongSound.named(j['longSound']),
     melody: KickMelody.values.firstWhere(
       (v) => v.name == j['melody'],
       orElse: () => KickMelody.song,
@@ -9822,7 +9832,7 @@ RenderStats renderZaag(
     final fade = math.max(1, (h.gateFade * sr).round());
     final kick = h.hold == null
         ? playedKick(h)
-        : holds.of(playedKick(h), sr, h, noteHz?.call(h));
+        : holds.of(playedKick(h), sr, h, noteHz?.call(h), sound: o.longSound);
     final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
     final kFrames = kick.length ~/ 2 - skip;
     final s0 = (h.t * sr).round();

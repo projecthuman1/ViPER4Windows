@@ -8,6 +8,7 @@ import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -990,6 +991,22 @@ class _ZaagPageState extends State<ZaagPage> {
           'program plays none by itself; in the editor any kick can '
           'be made longer.',
           style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<LongSound>(
+        'Long kick sound',
+        o.longSound,
+        LongSound.values,
+        (s) => s.label,
+        busy ? null : (v) => _z.update((o) => o.longSound = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          '${o.longSound.help} The four synthesized sounds are made for '
+          'each kick\'s own note, length and tempo: one punch at the '
+          'start, then a growl that opens on every kick beat.',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ),
       _comboRow<KickTone>(
