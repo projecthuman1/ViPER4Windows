@@ -314,9 +314,21 @@ Float32List synthZaagKick({
   final push = g(s.subDb);
   final top1 = _Bq.lowPass(s.top, 0.707, osr),
       top2 = _Bq.lowPass(s.top, 0.707, osr);
-  // The mouth of a beat, 0..1: closed ("o") on the beat, open ("a") past
-  // its middle, and round all the way, with no step to hear as a click.
-  double mouth(double p) => 0.5 - 0.5 * math.cos(2 * math.pi * (p - 0.04));
+  // The mouth of a beat, 0..1. It starts over on every beat: shut ("o")
+  // for the first fifth, opening to "a" by two thirds, held, then shut
+  // again faster and faster so that it is closed right on the next beat.
+  // (Up and down alike is one unbroken wobble, not a kick on every beat.)
+  double mouth(double p) {
+    if (p < 0.2) return 0;
+    if (p < 0.65) {
+      final u = (p - 0.2) / 0.45;
+      return u * u * (3 - 2 * u);
+    }
+    if (p < 0.8) return 1;
+    final u = (p - 0.8) / 0.2;
+    return 1 - u * u;
+  }
+
   // (A resonance that glides, as a vowel does; its two states.)
   var ic1 = 0.0, ic2 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0, open = 0.0;
   const kq = 1 / 1.6;
