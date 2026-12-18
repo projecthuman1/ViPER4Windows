@@ -27,6 +27,32 @@ ViPER effects in real time to all audio output, with a modern Fluent UI front-en
 
 ## Additions in this fork
 
+- **A new look and a Home page**: big buttons for the things people do most (better
+  sound, more bass, Zaagify a song, clean up a song, soundboard, my voice, let the PC
+  talk, app volumes, no sound?), 3D icons and colour gradients across the app.
+- **Zaagify**: turns any song into a hard kick edit. Pick a style (Uptempo, Hardstyle,
+  Frenchcore, Terror, Long zaag, Latin zaag, Latin Growl and more, or mix styles), and
+  it finds the tempo and key, adds kicks that follow the song's chords, builds, drops,
+  fills and percussion, and masters the result. *Simple tuning* asks plain questions
+  (how loud, how fast, how crazy); *Advanced fine tuning* has every setting. Kicks can
+  be recorded or synthesized, with long held kicks, kick melody modes (follow the song,
+  own melody, low motion), your own kick samples, saved styles, and an editor to change
+  single kicks and parts afterwards.
+- **Cleanify**: cleans up a song and makes it sharp, made for AI-generated songs and
+  safe on any other. It tunes an off-key song, tames harsh vocals, restores soft kicks
+  and attacks, and masters it. *Studio mode* first splits the song into stems with an
+  offline AI model (downloaded on first use) and repairs each on its own.
+- **Voice**: makes your microphone sound better in every app: noise suppression
+  (RNNoise), noise gate, voice EQ, compressor, ready-made voice presets, a voice
+  changer, mic monitoring, and ducking of game or music while someone talks.
+- **Text to speech**: type something and the app says it through your microphone
+  (Windows, TikTok or offline Piper voices), with pitch, speed and voice changer.
+- **Soundboard**: play sounds into your mic with shortcuts, at a safe volume, with an
+  effect per sound. Your sounds are kept when you update.
+- **Presets**: starter presets (Gaming, Music, Movies, Bass Boost, Voice / Podcast),
+  your own presets, and automatic presets per app.
+- **Shortcuts, backups and updates**: global keyboard shortcuts, a setup wizard,
+  diagnostics reports, copies of your settings, and one-click updates.
 - **Windows 11 repair** (Devices page → *Repair* / *Repair all outputs*, or
   `tools\Repair-ViPER4Windows.ps1`). Fixes endpoints where the APO never loads
   (status stuck at "APO connected, idle", sample rate 0 Hz). It removes effect slots
@@ -59,7 +85,7 @@ ViPER effects in real time to all audio output, with a modern Fluent UI front-en
   See [docs/STREAMING.md](docs/STREAMING.md#music-into-your-microphone-mic-mix).
 - **`v4w-cli mixer …`**: control the mixer from the command line (assign apps, LIVE/MIC,
   levels, Mic mix setup, status).
-- **Remaster file**: processes an audio file offline with the current ViPER settings
+- **Remaster file** (on the *Remaster & Cleanify* page): processes an audio file offline with the current ViPER settings
   and saves it as WAV (24-bit), MP3 or OGG Vorbis (`v4w-render.exe`, with a bundled
   LGPL ffmpeg build fetched by `make ffmpeg`).
 
