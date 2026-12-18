@@ -11,6 +11,7 @@ import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_plan_checks.dart' show zaagTempDir;
 
@@ -653,6 +654,10 @@ void main() {
     });
 
     testWidgets('the sound of a drop: pick a style', (t) async {
+      // (No kick library here: with recorded kicks, Ctrl+R's remake stops
+      // at once instead of starting a render.)
+      z.options.kickSource = KickSource.recorded;
+      addTearDown(() => z.options.kickSource = kMainKickSource);
       t.view.physicalSize = const Size(1500, 5200);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);

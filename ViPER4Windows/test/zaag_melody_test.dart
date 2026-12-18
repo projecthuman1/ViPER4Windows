@@ -14,8 +14,9 @@ import 'package:viper4windows/services/zaag/zaag_simple.dart';
 
 import 'zaag_plan_checks.dart';
 
-/// 160 BPM, B minor, a new chord every bar: Bm G D A.
-Analysis _song({bool chords = true}) {
+/// 160 BPM, B minor, a new chord every bar: Bm G D A. [late]: what the
+/// last two bars of every eight play instead (its first note the root).
+Analysis _song({bool chords = true, List<int>? late}) {
   const beat = 60 / 160;
   final bars = [
     ...List.filled(8, -30.0),
@@ -39,11 +40,17 @@ Analysis _song({bool chords = true}) {
     barDb: bars,
     duration: beats.last,
     barRoots: chords
-        ? [for (var b = 0; b < bars.length; b++) roots[b % 4]]
+        ? [
+            for (var b = 0; b < bars.length; b++)
+              late != null && b % 8 >= 6 ? late.first : roots[b % 4],
+          ]
         : const [],
     barRootConf: chords ? List.filled(bars.length, 0.9) : const [],
     barTopPcs: chords
-        ? [for (var b = 0; b < bars.length; b++) triads[b % 4]]
+        ? [
+            for (var b = 0; b < bars.length; b++)
+              late != null && b % 8 >= 6 ? late : triads[b % 4],
+          ]
         : const [],
     bassClarity: 0.8,
     barBassClarity: List.filled(bars.length, 0.8),
@@ -139,6 +146,93 @@ void main() {
         expect(home, greaterThanOrEqualTo(20), reason: '$line');
         expect(line.toSet().length, greaterThan(1), reason: '$line');
       }
+    });
+
+    test('low motion keeps to the notes of the song', () {
+      // B minor: no A sharp, no C. A bar with one note heard (F sharp, as
+      // a thin bar of a real song) must not pull the kick a half step out
+      // of the scale because that note alone sits well on it.
+      final a = _song();
+      final thin = _song(late: const [6]);
+      const scale = {11, 1, 2, 4, 6, 7, 9};
+      for (final song in [a, thin]) {
+        for (var seed = 1; seed < 200; seed++) {
+          final line = kickMelodyNotes(
+            song,
+            KickMelody.low,
+            parts: const [(8, 40), (48, 80)],
+            seed: seed,
+          );
+          expect(scale.containsAll(line), isTrue, reason: 'seed $seed: $line');
+        }
+      }
+      // Also where a bar seems to play a note from outside it (the major
+      // chord on the fifth: F sharp, A sharp, C sharp).
+      final major = _song(late: const [6, 10, 1]);
+      for (var seed = 1; seed < 200; seed++) {
+        final line = kickMelodyNotes(
+          major,
+          KickMelody.low,
+          parts: const [(8, 40), (48, 80)],
+          seed: seed,
+        );
+        expect(scale.containsAll(line), isTrue, reason: 'seed $seed: $line');
+      }
+      // Where the song sits on one note that home carries well (its
+      // fifth), the kicks stay home: a move there is a wrong note.
+      for (var seed = 1; seed < 200; seed++) {
+        final line = kickMelodyNotes(
+          thin,
+          KickMelody.low,
+          parts: const [(8, 40)],
+          seed: seed,
+        );
+        if (line[8] != 11) continue;
+        for (final b in [14, 15, 22, 23, 30, 31, 38, 39]) {
+          expect(line[b], 11, reason: 'seed $seed bar $b: $line');
+        }
+      }
+    });
+
+    test('low motion is mostly long kicks of three to four seconds', () {
+      final a = _song();
+      for (final style in ['Terror', 'Uptempo', 'Hardstyle', 'Slowtempo']) {
+        for (var take = 0; take < 6; take++) {
+          final o = _opts(style, KickMelody.low);
+          final p = _plan(a, o, take);
+          final holds = [
+            for (final h in p.hits)
+              if (h.hold != null) h,
+          ];
+          final why = '$style take $take';
+          expect(holds, isNotEmpty, reason: why);
+          final kb = a.beatSec / tempoPlanFor(a.bpm, o).kickRatio;
+          final bar = 4 * kb;
+          // As many bars as come closest to 3.5 s, less a short rest.
+          final want = (3.5 / bar).round().clamp(1, 4) * bar;
+          expect(want, inInclusiveRange(2.6, 4.6), reason: why);
+          // (Some end a beat early or give their last bar to short kicks.)
+          final full = holds.where((h) => h.maxLen > 0.6 * want).length;
+          expect(full, greaterThanOrEqualTo(holds.length * 0.5), reason: why);
+          for (final h in holds) {
+            expect(h.maxLen, lessThanOrEqualTo(want + 1e-6), reason: why);
+          }
+          // Most of the time the kicks play, one of them is held.
+          final held = holds.fold(0.0, (s, h) => s + h.maxLen);
+          final plays = p.kickSections.fold(0.0, (s, x) => s + x.end - x.start);
+          expect(held, greaterThan(0.5 * plays), reason: why);
+          // The style's own kicks still drive between them.
+          expect(p.hits.length - holds.length, greaterThan(8), reason: why);
+        }
+      }
+      // Long kicks set to Off stay off, and the Latin chops keep theirs.
+      final off = _opts('Terror', KickMelody.low)..longKicks = LongKicks.off;
+      expect(_plan(a, off, 2).hits.any((h) => h.hold != null), isFalse);
+      final latin = _plan(a, _opts('Latin zaag', KickMelody.low), 2);
+      expect(latin.hits.any((h) => h.hold != null), isFalse);
+      // The other melodies are not touched: take 0 has none.
+      final song = _plan(a, _opts('Terror', KickMelody.song), 0);
+      expect(song.hits.any((h) => h.hold != null), isFalse);
     });
 
     test('the rhythm, fills and drops stay the same', () {

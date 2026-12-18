@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_plan_checks.dart';
 
@@ -452,7 +453,7 @@ void main() {
           input: song,
           output: '${dir.path}${Platform.pathSeparator}out_$style.mp3',
           kicks: kicks,
-          o: preset(style),
+          o: preset(style)..kickSource = KickSource.recorded,
         );
         expect(r.banks, inInclusiveRange(1, 3));
         final ratios = <double>[];

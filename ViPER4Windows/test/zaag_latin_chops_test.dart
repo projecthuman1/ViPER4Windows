@@ -13,6 +13,7 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_golden_test.dart' show goldenSongs;
 import 'zaag_plan_checks.dart';
@@ -1020,7 +1021,7 @@ void main() {
       for (final s in goldenSongs.entries) {
         for (final pr in zaagPresets) {
           // (The style made for it plays it.)
-          if (pr.name == 'Latin zaag') continue;
+          if (arrangeStyle(pr.name) == 'Latin zaag') continue;
           final p = planFor(s.value, preset(pr.name), take: 1);
           expect(p.latinBars, isEmpty);
           expect(p.kickFree, isEmpty);

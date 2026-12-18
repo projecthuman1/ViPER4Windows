@@ -11,6 +11,7 @@ import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_plan_checks.dart';
 
@@ -122,6 +123,10 @@ void main() {
       'power': (o) => o.power = KickPower.max,
       'longKicks': (o) => o.longKicks = LongKicks.always,
       'longSound': (o) => o.longSound = LongSound.razor,
+      'kickSource': (o) => o.kickSource = KickSource.recorded,
+      'latinVoice': (o) => o.latinVoice = LatinVoice.swing,
+      'growlEngine': (o) => o.growlEngine = GrowlEngine.v1,
+      'growlBass': (o) => o.growlBass = GrowlBass.off,
     };
     expect(
       change.keys.toSet(),

@@ -160,12 +160,11 @@ void main() {
       );
     });
 
-    test('only the Latin zaag preset turns them on', () {
+    test('no preset turns them on (the Latin ones play Long zaag\'s kick)', () {
       for (final p in zaagPresets) {
         final o = preset(p.name);
-        final latin = p.name == 'Latin zaag';
-        expect(o.kickSub, latin, reason: p.name);
-        expect(o.pump, latin ? Pump.hold : Pump.quick, reason: p.name);
+        expect(o.kickSub, isFalse, reason: p.name);
+        expect(o.pump, Pump.quick, reason: p.name);
       }
     });
 
@@ -175,7 +174,12 @@ void main() {
         ...List.filled(32, -10.0),
         ...List.filled(8, -30.0),
       ]);
-      final latin = planFor(a, preset('Latin zaag'));
+      final latin = planFor(
+        a,
+        preset('Latin zaag')
+          ..kickSub = true
+          ..pump = Pump.hold,
+      );
       expect(latin.subSpans, isNotEmpty);
       expect(latin.holdSpans, isNotEmpty);
       for (final h in latin.hits) {

@@ -16,6 +16,7 @@ import 'package:viper4windows/services/zaag/zaag_key.dart'
     show majorSteps, minorSteps;
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 // --- Sound FX (zaag_sfx) ---
 import 'package:viper4windows/services/zaag/zaag_sfx_mix.dart';
@@ -668,6 +669,7 @@ Percussion styleKit(
   'Hardtekk' || 'Tekk bounce' => Percussion.tekk,
   'Zaagahton' => Percussion.full,
   'Latin zaag' ||
+  'Latin Growl' ||
   'Zaag bounce' ||
   'Slowtempo' ||
   'Downtempo' => Percussion.dembow,
@@ -936,6 +938,38 @@ class ZaagOptions {
   /// zaag_service.dart).
   LongSound longSound;
 
+  /// Where the kicks come from: the style synth, unless the recordings are
+  /// picked. Edits and takes saved before there was a choice keep their
+  /// recorded kicks (settings and saved styles from before get the synth,
+  /// see withLongKicks in zaag_service.dart).
+  KickSource kickSource;
+
+  /// Whether the kicks are a growl: a Latin style with one picked.
+  bool get growls =>
+      arrangeStyle(style) == kLatinStyle &&
+      latinVoice != LatinVoice.original &&
+      !latinVoice.isLong;
+
+  /// Whether a Latin style plays the kicks of Long zaag.
+  bool get longVoiced =>
+      arrangeStyle(style) == kLatinStyle && latinVoice.isLong;
+
+  /// Where the kicks really come from: a growl is always synthesized (no
+  /// recording of it exists), whatever [kickSource] says.
+  KickSource get kickSourceUsed => growls ? KickSource.synth : kickSource;
+
+  /// Which synthesized kick the Latin styles play (the original in
+  /// anything saved before there was a choice).
+  LatinVoice latinVoice;
+
+  /// How the growls are performed (the first engine in anything saved
+  /// before there was a second).
+  GrowlEngine growlEngine;
+
+  /// The bass under the growls of the second engine (off in anything
+  /// saved before there was one).
+  GrowlBass growlBass;
+
   /// The tune the kicks play (see [kickMelodyNotes]). Follows the song in
   /// everything saved before there was a choice.
   KickMelody melody;
@@ -988,6 +1022,10 @@ class ZaagOptions {
     this.pump = Pump.quick,
     this.longKicks = LongKicks.auto,
     this.longSound = kMainLongSound,
+    this.kickSource = kMainKickSource,
+    this.latinVoice = LatinVoice.original,
+    this.growlEngine = kMainGrowlEngine,
+    this.growlBass = kMainGrowlBass,
     this.melody = KickMelody.song,
     this.power = KickPower.balanced,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
@@ -1040,6 +1078,10 @@ class ZaagOptions {
     'pump': pump.name,
     'longKicks': longKicks.name,
     'longSound': longSound.name,
+    'kickSource': kickSource.name,
+    'latinVoice': latinVoice.name,
+    'growlEngine': growlEngine.name,
+    'growlBass': growlBass.name,
     'melody': melody.name,
     'power': power.name,
   };
@@ -1154,6 +1196,10 @@ class ZaagOptions {
       orElse: () => LongKicks.off,
     ),
     longSound: LongSound.named(j['longSound']),
+    kickSource: KickSource.named(j['kickSource']),
+    latinVoice: LatinVoice.named(j['latinVoice']),
+    growlEngine: GrowlEngine.named(j['growlEngine']),
+    growlBass: GrowlBass.named(j['growlBass']),
     melody: KickMelody.values.firstWhere(
       (v) => v.name == j['melody'],
       orElse: () => KickMelody.song,
@@ -7532,6 +7578,7 @@ ZaagPlan planKicks(
     beatTime: beatTime,
     barOfBeat: barOfBeat,
     chordAt: chordStep,
+    low: o.melody == KickMelody.low,
   );
   // The user's changes to single kicks (deleted, added, moved, kept and
   // regenerated ones): last, so they land exactly where the user put them.
@@ -8677,7 +8724,7 @@ const mixRefs = <String, MixRef>{
 /// kick, preferably the same rhythm too.
 MixRef mixRefFor(ZaagOptions o) {
   final kind = o.kickKind;
-  final own = mixRefs[o.style];
+  final own = mixRefs[arrangeStyle(o.style)];
   if (own != null && own.kind == kind && own.pattern == o.pattern) return own;
   MixRef? best;
   var bestScore = -1;
@@ -9015,7 +9062,8 @@ const kSnareDipMaxK = 0.684;
 /// [percKit]); null leaves the layer out (and the edit exactly as without
 /// one).
 ///
-/// [noteHz] gives the note a long kick ([KickHit.hold]) is held on, Hz (see
+/// [bassOf] says which hits bring a bass of their own (no sine sub is
+/// laid under those). [noteHz] gives the note a long kick ([KickHit.hold]) is held on, Hz (see
 /// [holdHz]); null: its kick's own tail's.
 ///
 /// [sfx] holds the sound FX hits, summed after the level corrections and
@@ -9028,6 +9076,7 @@ RenderStats renderZaag(
   Float32List Function(KickHit h) kickFor,
   ZaagOptions o, {
   double? Function(KickHit h)? noteHz,
+  bool Function(KickHit h)? bassOf,
   bool adaptiveMix = true,
   Float32List Function(PercHit h)? percFor,
   // --- Sound FX (zaag_sfx) ---
@@ -9709,6 +9758,8 @@ RenderStats renderZaag(
       plan.subSpans.any((s) => t >= s.start && t < s.end);
   Float32List kickOf(KickHit h, {bool? sub}) {
     final k = kickFor(h);
+    // (A kick that comes with a bass of its own gets no sine under it.)
+    if (bassOf?.call(h) ?? false) return k;
     if (!(sub ?? subUnder(h.t))) return k;
     return layered.putIfAbsent(k, () => kickSubLayer(k, sr));
   }
@@ -9832,7 +9883,13 @@ RenderStats renderZaag(
     final fade = math.max(1, (h.gateFade * sr).round());
     final kick = h.hold == null
         ? playedKick(h)
-        : holds.of(playedKick(h), sr, h, noteHz?.call(h), sound: o.longSound);
+        : holds.of(
+            playedKick(h),
+            sr,
+            h,
+            noteHz?.call(h),
+            sound: holdSound(o.kickSourceUsed, o.longSound),
+          );
     final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
     final kFrames = kick.length ~/ 2 - skip;
     final s0 = (h.t * sr).round();

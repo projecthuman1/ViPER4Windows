@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 const _ffmpeg = r'C:\Program Files\ViPER4Windows\ffmpeg\ffmpeg.exe';
 
@@ -193,12 +194,16 @@ void main() {
         final o = ZaagOptions();
         p.apply(o);
         expect(o.style, p.name);
-        expect(mixRefFor(o), same(mixRefs[p.name]), reason: p.name);
+        expect(
+          mixRefFor(o),
+          same(mixRefs[arrangeStyle(p.name)]),
+          reason: p.name,
+        );
         // A style's own kick level does not move its targets; another
         // one keeps the reference (only the targets move with it).
         expect(
           mixRefFor(ZaagOptions.fromJson(o.toJson())..kickDb += 3),
-          same(mixRefs[p.name]),
+          same(mixRefs[arrangeStyle(p.name)]),
         );
       }
       // Kicks changed by hand: the closest style's reference.

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 /// A synthetic pop-style loop: kick on every beat, snare on 2 and 4, a bass
 /// note and a chord per bar. [chords] are root pitch classes with minor flags.
@@ -1042,6 +1043,8 @@ void serviceJobTests() {
       z.addListener(listener);
       addTearDown(() => z.removeListener(listener));
 
+      // (The kick library's kicks, not the style synth's.)
+      z.update((o) => o.kickSource = KickSource.recorded);
       await z.zaagify('${dir.path}/song.wav');
       expect(z.error, isNull);
       expect(z.result, isNotNull);

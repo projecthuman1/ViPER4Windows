@@ -893,6 +893,7 @@ void main() {
         'Zaagahton': Percussion.full,
         'Zaag bounce': Percussion.dembow,
         'Latin zaag': Percussion.dembow,
+        'Latin Growl': Percussion.dembow,
         'Downtempo': Percussion.dembow,
         'Sped up': Percussion.uptempo,
         'Happy hardcore': Percussion.hardcore,
@@ -1122,7 +1123,7 @@ void main() {
       );
     });
 
-    test('2.17 Latin zaag with the dembow loads as it was, not modified', () {
+    test('2.17 Latin zaag with the dembow loads as it was', () {
       // The settings as 2.17.0 wrote them.
       final latin = {
         'options': {
@@ -1180,13 +1181,18 @@ void main() {
         ...(latin['options'] as Map).cast<String, dynamic>(),
         'longKicks': 'auto',
         'longSound': 'screech',
+        'kickSource': 'synth',
+        'latinVoice': 'original',
+        'growlEngine': 'v2',
+        'growlBass': 'higher',
         'melody': 'song',
-        'power': 'balanced',
+        'power': 'front',
       });
+      // (Its kick too, the one from before the style took Long zaag's:
+      // shown as a changed Latin zaag.)
       expect(z.styleState.base, 'Latin zaag');
-      expect(z.styleState.modified, isFalse);
-      expect(styleDisplay(z.styleState), 'Latin zaag');
-      expect(z.changesFromStyle, isEmpty);
+      expect(z.styleState.modified, isTrue);
+      expect(z.changesFromStyle, isNotEmpty);
       // Full stays too.
       final full = old('Latin zaag', 'full');
       expect(loaded({'options': full}).perc, Percussion.full);

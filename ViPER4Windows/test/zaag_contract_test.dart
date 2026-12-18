@@ -444,12 +444,13 @@ void main() {
         ('Tekk bounce', 'Hardtekk'),
         ('Zaag bounce', 'Zaagahton'),
         ('Latin zaag', 'Zaag bounce'),
+        ('Latin Growl', 'Latin zaag'),
         ('Happy hardcore', 'Sped up'),
       ]) {
         expect(names.indexOf(name), names.indexOf(after) + 1, reason: name);
       }
       expect(names.first, 'Uptempo');
-      expect(names.length, 22);
+      expect(names.length, 23);
       expect(names.toSet().length, names.length);
 
       final zp = of('Zaagphoric');

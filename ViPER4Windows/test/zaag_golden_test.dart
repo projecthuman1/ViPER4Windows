@@ -13,6 +13,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_plan_checks.dart';
 
@@ -99,7 +100,9 @@ void main() {
       for (final s in goldenSongs.entries)
         for (final p in zaagPresets)
           for (var t = 0; t <= 3; t++)
-            '${s.key}|${p.name}|$t': fnv64(planKey(goldenPlan(s.value, p, t))),
+            '${s.key}|${arrangeStyle(p.name)}|$t': fnv64(
+              planKey(goldenPlan(s.value, p, t)),
+            ),
     };
     if (Platform.environment['ZAAG_GOLDEN_UPDATE'] == '1') {
       final b = StringBuffer('const _golden = <String, String>{\n');
@@ -127,7 +130,7 @@ void main() {
         for (final p in zaagPresets)
           for (final r in [Randomize.some, Randomize.lots])
             for (var t = 1; t <= 3; t++)
-              '${s.key}|${p.name}|${r.name}|$t': fnv64(
+              '${s.key}|${arrangeStyle(p.name)}|${r.name}|$t': fnv64(
                 planKey(
                   goldenPlan(
                     s.value,
@@ -166,7 +169,7 @@ void main() {
       for (final p in zaagPresets) {
         for (final r in [Randomize.some, Randomize.lots]) {
           for (var t = 0; t <= 3; t++) {
-            final why = '${s.key}|${p.name}|${r.name}|$t';
+            final why = '${s.key}|${arrangeStyle(p.name)}|${r.name}|$t';
             final auto = goldenPlan(s.value, p, t, randomize: r);
             final off = goldenPlan(
               s.value,
@@ -212,7 +215,7 @@ void main() {
         final first = goldenPlan(s.value, p, 0);
         expect(first.script.isNone, isTrue);
         for (var t = 1; t <= 3; t++) {
-          final why = '${s.key}|${p.name}|$t';
+          final why = '${s.key}|${arrangeStyle(p.name)}|$t';
           final plan = goldenPlan(s.value, p, t);
           expect(plan.script.isNone, isTrue, reason: why);
           expect(plan.blockOn, first.blockOn, reason: why);
@@ -292,10 +295,10 @@ const _golden = <String, String>{
   'G|Zaag bounce|1': 'b8b4be09d59e8c03',
   'G|Zaag bounce|2': '882c6006adceb892',
   'G|Zaag bounce|3': 'bfb39138296b10bf',
-  'G|Latin zaag|0': '981d01016cd732e2',
-  'G|Latin zaag|1': '1dd20cd99bd6c2cf',
-  'G|Latin zaag|2': '78d40a8f355fa0b5',
-  'G|Latin zaag|3': '97362b2f0be8055d',
+  'G|Latin zaag|0': '03e427b9b9392bd9',
+  'G|Latin zaag|1': '44a64aa07d863642',
+  'G|Latin zaag|2': '53135bbb21327598',
+  'G|Latin zaag|3': '9b7deb7f25f01740',
   'G|Downtempo|0': '91b58112a8925301',
   'G|Downtempo|1': '3fe2e2cb9fd5ad91',
   'G|Downtempo|2': 'ee3292953ec19033',
@@ -380,10 +383,10 @@ const _golden = <String, String>{
   'E|Zaag bounce|1': '3d02ee30375b5835',
   'E|Zaag bounce|2': 'd0012b20c23d272d',
   'E|Zaag bounce|3': '0057d088d924cabd',
-  'E|Latin zaag|0': 'c18f6b4ec07b9999',
-  'E|Latin zaag|1': 'f4125f70b351ad96',
-  'E|Latin zaag|2': '7944df97a10150d0',
-  'E|Latin zaag|3': '11f6d8dd49956ee3',
+  'E|Latin zaag|0': '5921135e31590d0c',
+  'E|Latin zaag|1': '652ccd70639e4935',
+  'E|Latin zaag|2': '9859c08d81ad957f',
+  'E|Latin zaag|3': 'e6a95a77eb92550e',
   'E|Downtempo|0': '25503920ecef3d59',
   'E|Downtempo|1': '8c5c830034a48222',
   'E|Downtempo|2': 'cf5e0335113d0740',
@@ -468,10 +471,10 @@ const _golden = <String, String>{
   'R|Zaag bounce|1': 'b9301743d6221e54',
   'R|Zaag bounce|2': '98c3960cd086f2b9',
   'R|Zaag bounce|3': 'c39827a673d2c307',
-  'R|Latin zaag|0': '1728d3ba82836c22',
-  'R|Latin zaag|1': '9c67b8e121203daf',
-  'R|Latin zaag|2': 'c75c9fcc87395d00',
-  'R|Latin zaag|3': '130134027e8978b9',
+  'R|Latin zaag|0': '404e90498a73a1f9',
+  'R|Latin zaag|1': '6a7cb3aa56a627d2',
+  'R|Latin zaag|2': '6ca3624a5e77d8d3',
+  'R|Latin zaag|3': '183f2dea0e5dfee4',
   'R|Downtempo|0': '433f70611eff49c1',
   'R|Downtempo|1': '21c4a347eed606a3',
   'R|Downtempo|2': '20f6055c806a8023',
@@ -593,12 +596,12 @@ const _goldenRandom = <String, String>{
   'G|Zaag bounce|lots|1': '46b59c300bfc1009',
   'G|Zaag bounce|lots|2': 'c0f34a885a9c0830',
   'G|Zaag bounce|lots|3': '4160955beb43b068',
-  'G|Latin zaag|some|1': '12aa544b6c463222',
-  'G|Latin zaag|some|2': '6f9a723d92f3db79',
-  'G|Latin zaag|some|3': '9560d284a34003b0',
-  'G|Latin zaag|lots|1': '9ee3a47b70163fa8',
-  'G|Latin zaag|lots|2': '61b9d65b8bcb6e27',
-  'G|Latin zaag|lots|3': '7e39c3435b79a306',
+  'G|Latin zaag|some|1': 'a82886c26c2671d1',
+  'G|Latin zaag|some|2': '948cb394631787b8',
+  'G|Latin zaag|some|3': '9955cdd98019a813',
+  'G|Latin zaag|lots|1': '347c52254f9c6ce7',
+  'G|Latin zaag|lots|2': '6cce10c6e1286dae',
+  'G|Latin zaag|lots|3': '9938b20b4d14ccf9',
   'G|Downtempo|some|1': '6c5feee8845cbc30',
   'G|Downtempo|some|2': 'c3286048952cbc80',
   'G|Downtempo|some|3': '6377623289b7942f',
@@ -725,12 +728,12 @@ const _goldenRandom = <String, String>{
   'E|Zaag bounce|lots|1': '3ecc2e36e436edca',
   'E|Zaag bounce|lots|2': '79b4ba92213d872b',
   'E|Zaag bounce|lots|3': 'f7ae0c62356e1a42',
-  'E|Latin zaag|some|1': '87934b20417fd185',
-  'E|Latin zaag|some|2': '2d79f4fe4839e64f',
-  'E|Latin zaag|some|3': 'c3155095313b6856',
-  'E|Latin zaag|lots|1': '87934b20417fd185',
-  'E|Latin zaag|lots|2': '2d79f4fe4839e64f',
-  'E|Latin zaag|lots|3': 'b54a5e7636beb522',
+  'E|Latin zaag|some|1': 'e8db287d5ea077ae',
+  'E|Latin zaag|some|2': 'c999be48365f023e',
+  'E|Latin zaag|some|3': '62f7a0d8ac1db455',
+  'E|Latin zaag|lots|1': 'e8db287d5ea077ae',
+  'E|Latin zaag|lots|2': 'c999be48365f023e',
+  'E|Latin zaag|lots|3': '493e182c13515719',
   'E|Downtempo|some|1': '84c24b5c10bbc72c',
   'E|Downtempo|some|2': '88088b8a9069a07e',
   'E|Downtempo|some|3': '98acbd2572996ab4',
@@ -857,12 +860,12 @@ const _goldenRandom = <String, String>{
   'R|Zaag bounce|lots|1': 'f89e0338bfcbbc65',
   'R|Zaag bounce|lots|2': 'c6626b30598882d9',
   'R|Zaag bounce|lots|3': '6e21694335d2b135',
-  'R|Latin zaag|some|1': '238e9e2df08659d3',
-  'R|Latin zaag|some|2': 'bf747bff114a4b2e',
-  'R|Latin zaag|some|3': '61701e01f6e1dbfc',
-  'R|Latin zaag|lots|1': 'd88304b7608eb129',
-  'R|Latin zaag|lots|2': 'e060f4f4136ecb3e',
-  'R|Latin zaag|lots|3': 'a2da23caba8dfaab',
+  'R|Latin zaag|some|1': '80845b5b7651e0b2',
+  'R|Latin zaag|some|2': 'ba73e0f88b669a21',
+  'R|Latin zaag|some|3': '9823b161e9988de7',
+  'R|Latin zaag|lots|1': '9f87dc22a6e82778',
+  'R|Latin zaag|lots|2': '3551887e4f6d2f59',
+  'R|Latin zaag|lots|3': '8f4e5f288bc01a92',
   'R|Downtempo|some|1': '921ed02d76f1de33',
   'R|Downtempo|some|2': 'fff262a21c783859',
   'R|Downtempo|some|3': '7a3f88ffbad2d99b',

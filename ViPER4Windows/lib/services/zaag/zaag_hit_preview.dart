@@ -10,8 +10,11 @@ import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
 import 'zaag_kick_tune.dart';
+import 'zaag_growl_bass.dart';
 import 'zaag_kick_voice.dart';
+import 'zaag_latin_v2.dart';
 import 'zaag_long_kick.dart';
+import 'zaag_style_voice.dart';
 import 'zaag_render.dart';
 import 'zaag_service.dart';
 
@@ -84,6 +87,90 @@ class ZaagHitPreview {
     KickHit h, {
     required bool sub,
   }) async {
+    final sound = holdSound(
+      r.options == null
+          ? KickSource.recorded
+          : ZaagOptions.fromJson(r.options!).kickSourceUsed,
+      LongSound.named(r.options?['longSound']),
+    );
+    // A synthesized bank: made for the note, as in the render's kickFor.
+    final names = r.bankNames.isNotEmpty
+        ? r.bankNames
+        : r.kickName.split(' / ');
+    final synth = names.isEmpty
+        ? null
+        : SynthBank.named(names[h.bank % names.length]);
+    if (synth != null) {
+      final beat = a.beatSec / r.kickRatio;
+      final root = (a.key.root - r.songSemitones.round()) % 12;
+      final note = (root + h.step + 12) % 12;
+      final semis =
+          kickSemis(
+            kickPc: kSynthKickPc,
+            notePc: note,
+            pitchShift: r.songSemitones,
+            h: h,
+          ) +
+          r.kickCents / 100;
+      // (A growl of the second engine in its hit's shape, as the render
+      // makes it: see growlShape.)
+      final shape =
+          synth.growl != null &&
+              h.hold == null &&
+              GrowlEngine.named(r.options?['growlEngine']) == GrowlEngine.v2
+          ? growlShape(
+              t: h.t,
+              maxLen: h.maxLen,
+              gate: h.gate,
+              beat: beat,
+              beats: a.beats,
+              downbeat: a.downbeat,
+              beatSec: a.beatSec,
+            )
+          : -1;
+      var kick = _prepared.putIfAbsent(
+        '${synth.name}:${semis.toStringAsFixed(3)}:'
+        '${beat.toStringAsFixed(6)}:$shape',
+        () => shape < 0
+            ? synth.strike(semis, beat, sr)
+            : growlStrike(synth, semis, beat, sr, shape),
+      );
+      // (With its own bass, as long as the hit is heard, and then without
+      // the sine sub: as in the render.)
+      final bassed =
+          shape >= 0 &&
+          GrowlBass.named(r.options?['growlBass']) == GrowlBass.higher;
+      if (bassed) {
+        final frames = h.maxLen > 0 ? ((h.skip + h.maxLen) * sr).round() : 0;
+        final dry = kick;
+        kick = _prepared.putIfAbsent(
+          '${synth.name}:${semis.toStringAsFixed(3)}:'
+          '${beat.toStringAsFixed(6)}:$shape:bass:$frames',
+          () => withGrowlBass(
+            dry,
+            sr,
+            hz: synth.hz(semis),
+            beat: beat,
+            frames: frames,
+          ),
+        );
+      } else if (sub) {
+        kick = kickSubLayer(kick, sr);
+      }
+      if (h.hold == null) return kick;
+      return (sub ? HoldCache() : _holds).of(
+        kick,
+        sr,
+        h,
+        holdHz(
+          kickPc: kSynthKickPc,
+          semis: semis,
+          notePc: note + h.rise + h.shift + r.songSemitones,
+          cents: r.kickCents,
+        ),
+        sound: sound,
+      );
+    }
     final longs = [
       for (final (i, n) in r.bankNames.indexed)
         if (ZaagKick(n, n, null).kind == KickKind.long) i,
@@ -148,7 +235,7 @@ class ZaagHitPreview {
         cents: r.kickCents,
       ),
       // (As in the render: the long kicks' sound the edit was made with.)
-      sound: LongSound.named(r.options?['longSound']),
+      sound: sound,
     );
   }
 

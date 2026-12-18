@@ -28,8 +28,9 @@ enum KickMelody {
   /// Nearly still.
   low(
     'Low motion',
-    'The kicks stay on one note and only move now and then: a half step, '
-        'or over to the sister key. Heavy and hypnotic.',
+    'The kicks stay on one note and only move now and then: to a '
+        'neighbouring note of the song\'s scale, or over to the sister key. '
+        'Heavy and hypnotic.',
   );
 
   final String label;
@@ -289,7 +290,7 @@ List<int> _ownMelody(Analysis a, int b0, int b1, int seed) {
 
 /// Where an eight-bar phrase of [KickMelody.low] leaves its home note: the
 /// first bar of the move, its bars, and whether it goes to the sister key
-/// or a half step away.
+/// or to a neighbouring note.
 const _moves = [
   (at: 7, len: 1, sister: false),
   (at: 4, len: 4, sister: true),
@@ -328,42 +329,48 @@ List<int> _lowMotion(Analysis a, int b0, int b1, int seed) {
     final to = math.min(b1, from + move.len);
     if (from >= b1) continue;
     final scale = _scale(a, from);
-    final List<int> goals;
+    // Never a note outside the song's scale: it sounds off key, however
+    // well it sits on the one or two notes heard in a thin bar (and what
+    // is heard in a bar is not sure enough to take a note from).
+    bool sings(int pc) => scale.contains(pc);
+    // Each goal with what it is preferred by.
+    final List<(int, double)> goals;
     if (move.sister) {
       // The sister key's home, or its neighbours in the scale a third away.
       goals = [
-        home == sister ? key.root : sister,
+        (home == sister ? key.root : sister, 0.3),
         for (final d in const [3, 4, -3, -4])
-          if (scale.contains(_mod12(home + d))) _mod12(home + d),
+          if (scale.contains(_mod12(home + d))) (_mod12(home + d), 0.0),
       ];
     } else {
-      // A half step up or down (the tension that pulls back home), else
-      // the scale's own neighbour.
+      // A half step up or down (the tension that pulls back home) where
+      // the song has that note, else the scale's own neighbour.
       goals = [
-        _mod12(home + 1),
-        _mod12(home - 1),
+        if (sings(_mod12(home + 1))) (_mod12(home + 1), 0.3),
+        if (sings(_mod12(home - 1))) (_mod12(home - 1), 0.2),
         for (final d in const [-2, 2])
-          if (scale.contains(_mod12(home + d))) _mod12(home + d),
+          if (scale.contains(_mod12(home + d))) (_mod12(home + d), 0.0),
       ];
     }
     var best = home;
     var score = double.negativeInfinity;
     for (var i = 0; i < goals.length; i++) {
       final v =
-          over(from, to, goals[i]) +
-          (i == 0
-              ? 0.3
-              : i == 1
-              ? 0.2
-              : 0) +
+          over(from, to, goals[i].$1) +
+          goals[i].$2 +
           0.25 * _unit(seed, 40 + 8 * p + i);
       if (v > score) {
         score = v;
-        best = goals[i];
+        best = goals[i].$1;
       }
     }
-    // A half step over a bar it would really fight stays home.
-    if (over(from, to, best) < -0.45) continue;
+    // A move over bars it would fight stays home, and so does one to a
+    // note that carries those bars clearly worse than home does: where
+    // the song sits still on a note home fits (its fifth, say), a move
+    // away from it is heard as a wrong note, not as motion.
+    if (goals.isEmpty) continue;
+    final fit = over(from, to, best);
+    if (fit < kMelodyFitMin || fit < over(from, to, home) - 0.1) continue;
     for (var b = from; b < to; b++) {
       line[b - b0] = best;
     }

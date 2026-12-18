@@ -321,7 +321,8 @@ void main() {
                 holds++;
                 final end = h.t + h.maxLen;
                 expect(h.maxLen, greaterThan(0.1), reason: why);
-                expect(h.maxLen, lessThanOrEqualTo(kMaxHoldSec + 1e-6));
+                // (A very long one: the bars closest to kLowHoldSec.)
+                expect(h.maxLen, lessThanOrEqualTo(4.6));
                 // Inside a span the plan tells.
                 expect(
                   plan.longKicks.any(
@@ -418,8 +419,18 @@ void main() {
       return n;
     }
 
-    test('most styles draw them on some takes, more with Lots', () {
-      for (final name in ['Uptempo', 'Hardstyle', 'Terror', 'Slowtempo']) {
+    test('the zaag styles have them on every randomized take', () {
+      // (The kick they are made of is those styles' own sound.)
+      for (final name in ['Uptempo', 'Terror', 'Raw uptempo']) {
+        final some = takes(name, Randomize.some);
+        expect(some, greaterThan(100), reason: name);
+        expect(takes(name, Randomize.lots), some, reason: name);
+        expect(takes(name, Randomize.off), 0, reason: name);
+      }
+    });
+
+    test('the other styles draw them on some takes, more with Lots', () {
+      for (final name in ['Hardstyle', 'Slowtempo']) {
         final some = takes(name, Randomize.some);
         final lots = takes(name, Randomize.lots);
         expect(some, greaterThan(20), reason: name);

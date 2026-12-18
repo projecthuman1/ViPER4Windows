@@ -770,6 +770,7 @@ void main() {
       'Zaagahton': 'slow',
       'Zaag bounce': 'slow',
       'Latin zaag': 'latin',
+      'Latin Growl': 'latin',
       'Downtempo': 'slow',
       'Sped up': 'uptempo',
       'Happy hardcore': 'uptempo',

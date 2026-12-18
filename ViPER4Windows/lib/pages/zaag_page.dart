@@ -10,6 +10,7 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_simple.dart';
@@ -166,6 +167,7 @@ String styleIcon(String name) =>
       'Zaagahton': 'sun',
       'Zaag bounce': 'drum',
       'Latin zaag': 'maracas',
+      'Latin Growl': 'maracas',
       'Downtempo': 'drop',
       'Sped up': 'forward',
       'Happy hardcore': 'smile',
@@ -939,6 +941,85 @@ class _ZaagPageState extends State<ZaagPage> {
         ),
       ),
       ..._arrangementRows(o, busy),
+      _comboRow<KickSource>(
+        'Kicks from',
+        o.kickSource,
+        KickSource.values,
+        (s) => s.label,
+        busy ? null : (v) => _z.update((o) => o.kickSource = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          o.growls && o.kickSource != KickSource.synth
+              ? 'The growl picked under Latin kick is always synthesized; the '
+                    'recorded kicks are left out while it is picked.'
+              : o.kickSource.help,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      if (arrangeStyle(o.style) == kLatinStyle) ...[
+        _comboRow<LatinVoice>(
+          'Latin kick',
+          o.latinVoice,
+          const [
+            LatinVoice.original,
+            LatinVoice.long,
+            LatinVoice.longHard,
+            LatinVoice.motor,
+            LatinVoice.swing,
+            LatinVoice.snarl,
+            LatinVoice.rotate,
+          ],
+          (s) => s.label,
+          busy ? null : (v) => _z.update((o) => o.latinVoice = v),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 112, bottom: 8),
+          child: Text(
+            o.latinVoice.help,
+            style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+        ),
+        if (o.growls) ...[
+          _comboRow<GrowlEngine>(
+            'Growl',
+            o.growlEngine,
+            GrowlEngine.values,
+            (s) => s.label,
+            busy ? null : (v) => _z.update((o) => o.growlEngine = v),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 112, bottom: 8),
+            child: Text(
+              o.growlEngine.help,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.subtitleText,
+              ),
+            ),
+          ),
+          if (o.growlEngine == GrowlEngine.v2) ...[
+            _comboRow<GrowlBass>(
+              'Growl bass',
+              o.growlBass,
+              GrowlBass.values,
+              (s) => s.label,
+              busy ? null : (v) => _z.update((o) => o.growlBass = v),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                o.growlBass.help,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ],
       _comboRow<KickKind>(
         'Kick type',
         o.kicks,
@@ -1407,7 +1488,8 @@ class _ZaagPageState extends State<ZaagPage> {
   Widget _songBar() {
     final busy = _z.busy;
     final song = _z.picked;
-    final noKicks = _z.kicks.isEmpty;
+    final noKicks =
+        _z.kicks.isEmpty && _z.options.kickSourceUsed != KickSource.synth;
     final name = song?.split(RegExp(r'[\\/]')).last;
     final hint = busy
         ? '${_z.step}…'

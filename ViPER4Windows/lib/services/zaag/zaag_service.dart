@@ -12,7 +12,11 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_growl_bass.dart';
+import 'package:viper4windows/services/zaag/zaag_latin_v2.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
+import 'package:viper4windows/services/zaag/zaag_own_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
@@ -953,7 +957,10 @@ Future<ZaagResult> runZaagify({
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
-  if (kicks.isEmpty) throw StateError('Choose a kick first.');
+  // Synthesized kicks (see zaag_style_voice.dart) need no kick library:
+  // nothing below is decoded, measured or picked for them.
+  final synth = o.kickSourceUsed == KickSource.synth;
+  if (kicks.isEmpty && !synth) throw StateError('Choose a kick first.');
 
   step('Reading the song', 0.02);
   final mono = await decodeFile(
@@ -1028,7 +1035,7 @@ Future<ZaagResult> runZaagify({
     ),
     zaagSampleRate,
   );
-  for (final k in kicks.take(400)) {
+  for (final k in synth ? const <ZaagKick>[] : kicks.take(400)) {
     keyed.add((k, k.keyPc ?? detectKickKey(await raw(k), zaagSampleRate)));
   }
   int dist((ZaagKick, int?) k) =>
@@ -1148,7 +1155,8 @@ Future<ZaagResult> runZaagify({
     return spreads[k.$1] = worst;
   }
 
-  Future<List<(ZaagKick, int?)>> pick(KickKind kind) async {
+  Future<List<(ZaagKick, int?)>> pick(KickKind kind, {bool? hardOnly}) async {
+    final hardOnes = hardOnly ?? o.kickKind == KickKind.long;
     // No kicks of that kind: the nearest kind that has some, else any.
     var from = <(ZaagKick, int?)>[];
     for (final k in [kind, ..._kickFallback[kind]!]) {
@@ -1162,7 +1170,7 @@ Future<ZaagResult> runZaagify({
     // Between long kicks only hard ones will do (a dull one sounds like a
     // thud, a thin one like a click): the hardest 4 near the song's key
     // that come with their bass.
-    if (o.kickKind == KickKind.long && kind != KickKind.long) {
+    if (hardOnes && kind != KickKind.long) {
       final hard = <((ZaagKick, int?), double)>[
         for (final k in from)
           if (k.$2 != null &&
@@ -1282,21 +1290,76 @@ Future<ZaagResult> runZaagify({
     return by.take(most).toList();
   }
 
-  final mainPool = o.kickKind == KickKind.long && ownHits.isNotEmpty
-      ? nearest(ownHits, 4)
+  // A synthesized pool: the style's voice in its variations (main, dark,
+  // bright), each "recorded" on F.
+  List<(ZaagKick, int?)> voiced(ZaagOptions s) => [
+    for (var i = 0; i < poolSize; i++)
+      (
+        ZaagKick(
+          '',
+          synthBankFor(
+            s.style,
+            s.latinVoice,
+            i,
+            family: s.kickKind.name,
+            bpm: 60 / kickBeat,
+          ).name,
+          kSynthKickPc,
+          builtIn: true,
+        ),
+        kSynthKickPc,
+      ),
+  ];
+  // The kicks of Long zaag, for the style itself and for a Latin style
+  // that plays them: the user's own hits, else the hardest zaag kicks.
+  // (The hardest of the own ones where those are picked, else the first.)
+  Future<List<(ZaagKick, int?)>> longPool(ZaagOptions s) async {
+    if (ownHits.isEmpty) return pick(KickKind.zaag, hardOnly: true);
+    if (s.latinVoice != LatinVoice.longHard || !s.longVoiced) {
+      return nearest(ownHits, 4);
+    }
+    final by = [
+      for (final k in ownHits)
+        (k, kickHardnessDb(await raw(k.$1), zaagSampleRate)),
+    ]..sort((x, y) => y.$2.compareTo(x.$2));
+    return [for (final k in by.take(4)) k.$1];
+  }
+
+  Future<List<(ZaagKick, int?)>> pool(ZaagOptions s) async => synth
+      ? voiced(s)
+      : s.longVoiced
+      ? await longPool(s)
+      : await pick(struck(s.kickKind));
+
+  // A synthesized bank's kick: a growl of the second engine in [shape]
+  // (see growlShape; -1: the kick as the first engine and every other
+  // voice make it).
+  final shaped = o.growlEngine == GrowlEngine.v2;
+  final bassed = shaped && o.growlBass == GrowlBass.higher;
+  Float32List struckSynth(SynthBank b, double semis, int shape) =>
+      shape >= 0 && shaped && b.growl != null
+      ? growlStrike(b, semis, kickBeat, zaagSampleRate, shape)
+      : b.strike(semis, kickBeat, zaagSampleRate);
+
+  final mainPool = synth
+      ? voiced(o)
+      : o.longVoiced || (o.kickKind == KickKind.long && ownHits.isNotEmpty)
+      ? await longPool(o)
       : await pick(struck(o.kickKind));
   final otherPools = <KickKind, List<(ZaagKick, int?)>>{
     for (final m in mix)
-      if (m.kickKind != o.kickKind) m.kickKind: await pick(struck(m.kickKind)),
+      if (m.kickKind != o.kickKind) m.kickKind: await pool(m),
     // Sorted, so the pools come in the same order on every run.
     for (final name in editStyleNames(ed).toList()..sort())
       if (styleLib[name] case final s? when s.kickKind != o.kickKind)
-        s.kickKind: await pick(struck(s.kickKind)),
+        s.kickKind: await pool(s),
   };
   // What every long kick plays, in any style: the recorded kicks that hold
   // ("Long Zaag Kick"). Without any (only the user's own kicks), a long one
   // is made of the part's own (see [HoldCache]).
-  final holdPool = ownHolds.isNotEmpty
+  final holdPool = synth
+      ? const <(ZaagKick, int?)>[]
+      : ownHolds.isNotEmpty
       ? nearest(ownHolds, 12)
       : keyed.any((k) => k.$1.kind == KickKind.long)
       ? await pick(KickKind.long)
@@ -1310,7 +1373,10 @@ Future<ZaagResult> runZaagify({
       ...otherPools.values.expand((p) => p),
       ...holdPool,
     ])
-      (k.$1, await raw(k.$1), await heardPc(k)),
+      synth
+          // (Its kick on F1: what a bank's own sound is measured by.)
+          ? (k.$1, struckSynth(SynthBank.named(k.$1.name)!, 0, 0), k.$2)
+          : (k.$1, await raw(k.$1), await heardPc(k)),
   ];
 
   // One prepared copy per kick and pitch, made on first use. Each hit plays
@@ -1355,6 +1421,12 @@ Future<ZaagResult> runZaagify({
     return played + longest;
   }
 
+  // Whether [h] plays a growl that brings its own bass (see kickFor).
+  bool ownBass(KickHit h) =>
+      synth &&
+      bassed &&
+      h.hold == null &&
+      SynthBank.named(chosen[bankOf(h)].$1.name)?.growl != null;
   final cache = <String, Float32List>{}, tidy = <String, Float32List>{};
   final heard = <String, ({double semis, bool saturated})>{};
   // Banks whose heard-tail correction hit its limit (see heardSemisCheck)
@@ -1373,6 +1445,42 @@ Future<ZaagResult> runZaagify({
           homePc: a0.key.root,
         ) +
         cents / 100;
+    // Synthesized on its note: nothing is re-pitched, tidied or corrected.
+    if (synth) {
+      final b = SynthBank.named(k.$1.name)!;
+      // A growl of the second engine is shaped by where the hit falls and
+      // how long it rings; a held one keeps the kick its hold is made of.
+      final shape = shaped && b.growl != null && h.hold == null
+          ? growlShape(
+              t: h.t,
+              maxLen: h.maxLen,
+              gate: h.gate,
+              beat: kickBeat,
+              beats: a.beats,
+              downbeat: a.downbeat,
+              beatSec: a.beatSec,
+            )
+          : -1;
+      // (By its name: a pool can hold one bank more than once. The grid
+      // and the rate are the render's own.)
+      final id = '${k.$1.name}:${semis.toStringAsFixed(3)}:$shape';
+      final dry = cache.putIfAbsent(id, () => struckSynth(b, semis, shape));
+      if (shape < 0 || !bassed) return dry;
+      // Its bass lasts as long as the hit is heard.
+      final frames = h.maxLen > 0
+          ? ((h.skip + h.maxLen) * zaagSampleRate).round()
+          : 0;
+      return cache.putIfAbsent(
+        '$id:bass:$frames',
+        () => withGrowlBass(
+          dry,
+          zaagSampleRate,
+          hz: b.hz(semis),
+          beat: kickBeat,
+          frames: frames,
+        ),
+      );
+    }
     Float32List prepared(double s) => cache.putIfAbsent(
       '$bank:${s.toStringAsFixed(3)}',
       () => prepareKick(k.$2, s),
@@ -1453,6 +1561,9 @@ Future<ZaagResult> runZaagify({
     );
   }
   // --- end Sound FX ---
+  // A song with kicks of its own: levelled under the edit's (see
+  // zaag_own_kick.dart), so two kicks don't sound on every beat.
+  tameOwnKicks(music, zaagSampleRate, plan.kickSections, a.beatSec);
   step('Mixing and mastering', 0.7);
   final stats = renderZaag(
     music,
@@ -1461,6 +1572,7 @@ Future<ZaagResult> runZaagify({
     kickFor,
     o,
     noteHz: holdNote,
+    bassOf: ownBass,
     adaptiveMix: adaptiveMix,
     // The percussion is synthesised (tuned in the planner to the key the
     // song plays in; "sped up" adds its fractional shift), the studio and
@@ -2451,10 +2563,11 @@ class ZaagService extends ChangeNotifier {
     // The kicks' melody is picked next to the styles, not part of them;
     // nor is what the long kicks are made of.
     update((o) {
-      final melody = o.melody, sound = o.longSound;
+      final melody = o.melody, sound = o.longSound, source = o.kickSource;
       p.apply(o);
       o.melody = melody;
       o.longSound = sound;
+      o.kickSource = source;
     });
   }
 
@@ -2798,7 +2911,7 @@ class ZaagService extends ChangeNotifier {
     this.input = song;
     picked = song;
     final kicks = _kicksForJob;
-    if (kicks.isEmpty) {
+    if (kicks.isEmpty && options.kickSourceUsed != KickSource.synth) {
       error = 'Add kicks first (Add sounds…) or turn on the built-in kicks.';
       notifyListeners();
       return;
@@ -3036,6 +3149,7 @@ void Function(ZaagOptions) _style({
   Pump pump = Pump.quick,
   LongKicks longKicks = LongKicks.auto,
   KickPower power = KickPower.balanced,
+  LatinVoice latinVoice = LatinVoice.original,
 }) =>
     (o) => o
       ..setKickTempo(bpm)
@@ -3075,7 +3189,10 @@ void Function(ZaagOptions) _style({
       ..pump = pump
       ..longKicks = longKicks
       ..melody = KickMelody.song
-      ..power = power;
+      ..power = power
+      ..latinVoice = latinVoice
+      ..growlEngine = kMainGrowlEngine
+      ..growlBass = kMainGrowlBass;
 
 /// The styles one kick part can be switched to in the editor, by name:
 /// every preset but Switch-up (a mix of styles, not one part's sound).
@@ -3089,6 +3206,21 @@ Map<String, ZaagOptions> presetLibrary() {
   }
   return lib;
 }
+
+/// Latin zaag's settings, with [voice] as the synthesized kick.
+void Function(ZaagOptions) _latinStyle(LatinVoice voice) => _style(
+  bpm: 110,
+  range: (100, 120),
+  kicks: KickKind.slow,
+  fills: Fills.phrase,
+  sidechain: 0.65,
+  variation: Variation.subtle,
+  ending: Ending.lastKick,
+  // The kick of Long zaag (no sine sub under it, up front), unless
+  // another one is picked.
+  power: KickPower.front,
+  latinVoice: voice,
+);
 
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
@@ -3342,19 +3474,16 @@ final zaagPresets = <ZaagPreset>[
     '110 BPM slow latin zaag: long slow kicks four on the floor that chop '
         'every 4th bar, beat-4 rolls and gated stutters, a dembow snare '
         'between the kicks, short builds and bass cuts.',
-    _style(
-      bpm: 110,
-      range: (100, 120),
-      kicks: KickKind.slow,
-      fills: Fills.phrase,
-      sidechain: 0.65,
-      variation: Variation.subtle,
-      ending: Ending.lastKick,
-      // The reference's kick is a near pure sine sub at full level from
-      // the hit on, and the song breathes with it.
-      kickSub: true,
-      pump: Pump.hold,
-    ),
+    _latinStyle(LatinVoice.long),
+  ),
+  // Latin zaag in everything but its kick: the growling synth voices
+  // (see zaag_latin_growl.dart).
+  ZaagPreset(
+    'Latin Growl',
+    'Latin zaag with growling kicks that open late: the same chops, '
+        'rolls, dembow snare and builds. Pick Motor, Swing or Snarl, or let '
+        'them take turns (Latin kick, under Kicks from).',
+    _latinStyle(LatinVoice.longHard),
   ),
   ZaagPreset(
     'Downtempo',
@@ -3491,6 +3620,10 @@ Map withLongKicks(Map options) => _withKickPower({
   if (!options.containsKey('longKicks')) 'longKicks': LongKicks.auto.name,
   // (From before the long kicks had a sound of their own to pick.)
   if (!options.containsKey('longSound')) 'longSound': kMainLongSound.name,
+  if (!options.containsKey('kickSource')) 'kickSource': kMainKickSource.name,
+  // (From before the growls: nothing saved then plays one.)
+  if (!options.containsKey('growlEngine')) 'growlEngine': kMainGrowlEngine.name,
+  if (!options.containsKey('growlBass')) 'growlBass': kMainGrowlBass.name,
   ...options,
 });
 
@@ -3592,6 +3725,10 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'pattern': (o) => 'Kick pattern: ${o.pattern.label}',
   'longKicks': (o) => 'Long kicks: ${o.longKicks.label}',
   'longSound': (o) => 'Long kick sound: ${o.longSound.label}',
+  'kickSource': (o) => 'Kicks: ${o.kickSource.label}',
+  'latinVoice': (o) => 'Latin kick: ${o.latinVoice.label}',
+  'growlEngine': (o) => 'Growl: ${o.growlEngine.label}',
+  'growlBass': (o) => 'Growl bass: ${o.growlBass.label}',
   'groove': (o) => 'Groove: ${o.groove.label}',
   'perc': (o) => 'Percussion: ${o.perc.label}',
   'percDb': (o) => 'Percussion level ${_signedDb(o.percDb)}',

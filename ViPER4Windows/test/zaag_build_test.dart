@@ -12,6 +12,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_golden_test.dart' show goldenSongs, goldenPlan;
 import 'zaag_plan_checks.dart';
@@ -85,7 +86,7 @@ void main() {
       for (final s in goldenSongs.entries)
         for (final p in zaagPresets)
           for (var t = 0; t <= 3; t++)
-            '${s.key}|${p.name}|$t': fnv64(
+            '${s.key}|${arrangeStyle(p.name)}|$t': fnv64(
               firstBuildKey(goldenPlan(s.value, p, t)),
             ),
     };
