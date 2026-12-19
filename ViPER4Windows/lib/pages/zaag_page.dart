@@ -1004,7 +1004,7 @@ class _ZaagPageState extends State<ZaagPage> {
             style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
           ),
         ),
-        if (o.kickEngine == KickEngine.v3) ...[
+        if (o.kickEngine.third) ...[
           _comboRow<KickSound3>(
             'Kick sound',
             o.kickSound,

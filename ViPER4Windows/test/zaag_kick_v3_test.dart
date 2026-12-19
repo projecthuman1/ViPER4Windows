@@ -192,4 +192,107 @@ void main() {
     expect(was.kickSound, KickSound3.style);
     expect(was.screech, isFalse);
   });
+  group('the second set of the raw and slow kicks', () {
+    // A band of [x]: two high-passes at [lo] and two low-passes at [hi].
+    Float64List band(Float64List x, double lo, double hi) {
+      final y = Float64List.fromList(x);
+      for (var pass = 0; pass < 2; pass++) {
+        for (final (hz, high) in [(lo, true), (hi, false)]) {
+          final w = 2 * math.pi * hz / sr;
+          final al = math.sin(w) / (2 * 0.707), c = math.cos(w), a0 = 1 + al;
+          final b0 = (high ? (1 + c) : (1 - c)) / 2 / a0;
+          final b1 = (high ? -(1 + c) : (1 - c)) / a0;
+          final a1 = -2 * c / a0, a2 = (1 - al) / a0;
+          var z1 = 0.0, z2 = 0.0;
+          for (var i = 0; i < y.length; i++) {
+            final v = b0 * y[i] + z1;
+            z1 = b1 * y[i] - a1 * v + z2;
+            z2 = b0 * y[i] - a2 * v;
+            y[i] = v;
+          }
+        }
+      }
+      return y;
+    }
+
+    double db(Float64List x, double from, double to) {
+      var e = 0.0;
+      final a = (from * sr).round(), b = math.min(x.length, (to * sr).round());
+      for (var i = a; i < b; i++) {
+        e += x[i] * x[i];
+      }
+      return 10 * math.log(e / math.max(1, b - a) + 1e-30) / math.ln10;
+    }
+
+    for (final (note, hz) in const [('F1', 43.65), ('E1', 41.2)]) {
+      test('Slowtempo on $note: weight in the hit, the growl under the '
+          'sub, a quiet click, a mono low end', () {
+        const beat = 60 / 110;
+        final k = strikeV3('Slowtempo', hz: hz, beat: beat, rev: 1);
+        expect(k, strikeV3('Slowtempo', hz: hz, beat: beat, rev: 1));
+        expect(k, isNot(strikeV3('Slowtempo', hz: hz, beat: beat)));
+        final n = k.length ~/ 2;
+        final mid = Float64List(n), side = Float64List(n);
+        for (var i = 0; i < n; i++) {
+          mid[i] = 0.5 * (k[2 * i] + k[2 * i + 1]);
+          side[i] = 0.5 * (k[2 * i] - k[2 * i + 1]);
+        }
+        final sub = band(mid, 25, 70);
+        final mids = band(mid, 300, 3000);
+        final highs = band(mid, 4000, 12000);
+        // The low end is there from the hit: within 10 dB of its loudest
+        // 30 ms.
+        var most = double.negativeInfinity;
+        for (var t = 0.0; t + 0.03 < n / sr; t += 0.01) {
+          most = math.max(most, db(sub, t, t + 0.03));
+        }
+        // (12 with these plain filters: the figure it was tuned to, 10,
+        // was taken with sharper ones.)
+        expect(most - db(sub, 0.01, 0.04), lessThan(12));
+        // In the tail the growl sits under the sub, and the top under
+        // the growl.
+        final growl = db(mids, 0.12, 0.2) - db(sub, 0.12, 0.2);
+        expect(growl, inInclusiveRange(-14, -8), reason: 'growl $growl');
+        final top = db(highs, 0.12, 0.2) - db(mids, 0.12, 0.2);
+        expect(top, inInclusiveRange(-13, -8), reason: 'top $top');
+        // The click: the top of the first 10 ms well under the rest of it.
+        final rest = Float64List(n);
+        for (var i = 0; i < n; i++) {
+          rest[i] = mid[i] - highs[i];
+        }
+        final click = db(highs, 0, 0.01) - db(rest, 0, 0.01);
+        expect(click, lessThan(-12), reason: 'click $click');
+        // Under 150 Hz the sides are one; above, they differ.
+        expect(
+          db(low(side, 150), 0, n / sr) - db(low(mid, 150), 0, n / sr),
+          lessThan(-30),
+        );
+        expect(db(side, 0.05, 0.25) - db(mid, 0.05, 0.25), greaterThan(-40));
+      });
+    }
+
+    test('only the raw and slow kicks change; every other style plays its '
+        'kick of the third engine', () {
+      for (final v in styleVoices) {
+        final a = kick3Settings(v.name), b = kick3Settings(v.name, rev: 1);
+        expect(
+          a.toString() == b.toString(),
+          !kick3Styles31.containsKey(v.name),
+          reason: v.name,
+        );
+      }
+      expect(kick3Styles31.keys.toSet(), {
+        'Rawstyle',
+        'Switch-up',
+        'Slowtempo',
+        'Zaagahton',
+        'Zaag bounce',
+        'Downtempo',
+      });
+      expect(KickEngine.v2.third, isFalse);
+      expect(KickEngine.v3.third, isTrue);
+      expect(KickEngine.v31.third, isTrue);
+      expect(KickEngine.named('v31'), KickEngine.v31);
+    });
+  });
 }

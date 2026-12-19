@@ -1348,7 +1348,7 @@ Future<ZaagResult> runZaagify({
   Float32List struckSynth(SynthBank b, double semis, int shape) =>
       shape >= 0 && shaped && b.growl != null
       ? growlStrike(b, semis, kickBeat, zaagSampleRate, shape)
-      : b.growl == null && o.kickEngine == KickEngine.v3
+      : b.growl == null && o.kickEngine.third
       // (The third engine: every kick but the growls, which have engines
       // of their own.)
       ? strikeV3(
@@ -1359,6 +1359,7 @@ Future<ZaagResult> runZaagify({
           bank: b.local,
           sound: o.kickSound,
           screech: o.screech,
+          rev: o.kickEngine == KickEngine.v31 ? 1 : 0,
         )
       : b.strike(semis, kickBeat, zaagSampleRate);
 
