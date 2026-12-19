@@ -305,6 +305,54 @@ class Analysis {
     return 100 * (midi - midi.round());
   }
 
+  /// The same song with its bars counted from a phrase line or a half line
+  /// (see [phraseBar]): the first `phraseBar % 4` bars go before bar 0
+  /// (they play as the song's lead-in), so the planner's 4-bar blocks start
+  /// on the song's phrases. Unchanged when they already do.
+  Analysis phraseAligned() {
+    final k = phraseBar % 4;
+    if (k == 0 || bars <= k + 8) return this;
+    List<T> cut<T>(List<T> v, [int per = 1]) =>
+        v.length > per * k ? v.sublist(per * k) : (v.isEmpty ? v : <T>[]);
+    return Analysis(
+      bpm: bpm,
+      beats: beats,
+      downbeat: downbeat + 4 * k,
+      key: key,
+      barDb: cut(barDb),
+      barLowDb: cut(barLowDb),
+      barMidDb: cut(barMidDb),
+      barDensity: cut(barDensity),
+      barRoots: cut(barRoots),
+      duration: duration,
+      steady: steady,
+      tempoDrift: tempoDrift,
+      beatLock: beatLock,
+      lockOnHalf: lockOnHalf,
+      bassHz: bassHz,
+      bassHzQ75: bassHzQ75,
+      bassClarity: bassClarity,
+      barBassClarity: cut(barBassClarity),
+      barBassPc: cut(barBassPc),
+      tuningCents: tuningCents,
+      shiftCents: shiftCents,
+      barBassHz: cut(barBassHz),
+      barBassStable: cut(barBassStable),
+      barKey: cut(barKey),
+      barKeyConf: cut(barKeyConf),
+      barRootConf: cut(barRootConf),
+      barTopPcs: cut(barTopPcs),
+      halfNotes: cut(halfNotes, 2),
+      keySure: keySure,
+      keyRunnerUp: keyRunnerUp,
+      keyMargin: keyMargin,
+      barNovelty: cut(barNovelty),
+      phraseBar: phraseBar - k,
+      phraseSure: phraseSure,
+      barHook: cut(barHook),
+    );
+  }
+
   /// "A minor · A=431 Hz · 81%": the key, the song's tuning and how sure
   /// the analyzer is ([SongKey.confidence] for older results).
   String get keySummary => '$keyName · $keyDetails';

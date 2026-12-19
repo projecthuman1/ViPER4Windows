@@ -784,6 +784,21 @@ class _ZaagPageState extends State<ZaagPage> {
     ],
     const SizedBox(height: 8),
     _check(
+      o.djMode,
+      busy ? null : (v) => _z.update((o) => o.djMode = v),
+      'DJ mode',
+    ),
+    Padding(
+      padding: const EdgeInsets.only(left: 28, top: 2),
+      child: Text(
+        'Mixes the edit the way a DJ would: every part lands on the '
+        'song\'s 8-bar phrases, drops last 16 or 32 bars, and breaks sit '
+        'between them. Works with every kick tune and Remix parts.',
+        style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+      ),
+    ),
+    const SizedBox(height: 8),
+    _check(
       o.remixParts,
       busy ? null : (v) => _z.update((o) => o.remixParts = v),
       'Remix parts',

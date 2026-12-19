@@ -430,7 +430,8 @@ class ZaagEdits {
 String arrangementBasis(ZaagOptions o, Analysis a) =>
     '${o.structure.name}|${o.amount.name}|${o.ending.name}|'
     '${(16 * a.beatSec).toStringAsFixed(2)}|'
-    '${o.dropLen.name}|${o.breakLen.name}|${o.randomize.name}';
+    '${o.dropLen.name}|${o.breakLen.name}|${o.randomize.name}'
+    '${o.djMode ? '|dj' : ''}';
 
 /// Distinct bars (0-based from [part]'s start) whose kicks stop inside
 /// [part]: kick pauses that start after the part's start and end before

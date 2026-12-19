@@ -855,6 +855,14 @@ class ZaagOptions {
   /// Trial: the song's low end in mono (under 120 Hz) and a cleaner reverb
   /// on the remix parts (see [monoLowEnd]). Off: the edit as before.
   bool tidyMix;
+
+  /// DJ mode: the edit mixed the way a DJ would (parts on the song's 8-bar
+  /// phrases, see [djArrange]). Off: the edit as before.
+  bool djMode;
+
+  /// With [djMode]: 16 or 32 bars of kicks at the start and end, so the
+  /// edit mixes into a DJ set.
+  bool djIntro;
   KickVariety variety;
   Fills fills;
   KickPattern pattern;
@@ -1023,6 +1031,8 @@ class ZaagOptions {
     this.followChords = true,
     this.remixParts = false,
     this.tidyMix = false,
+    this.djMode = false,
+    this.djIntro = true,
     this.remixFlavor = RemixFlavor.style,
     this.remixSound = RemixSound.auto,
     this.variety = KickVariety.perDrop,
@@ -1086,6 +1096,8 @@ class ZaagOptions {
     'followChords': followChords,
     if (remixParts) 'remixParts': true,
     if (tidyMix) 'tidyMix': true,
+    if (djMode) 'djMode': true,
+    if (!djIntro) 'djIntro': false,
     if (remixFlavor != RemixFlavor.style) 'remixFlavor': remixFlavor.name,
     if (remixSound != RemixSound.auto) 'remixSound': remixSound.name,
     'variety': variety.name,
@@ -1144,6 +1156,8 @@ class ZaagOptions {
     followChords: j['followChords'] as bool? ?? true,
     remixParts: j['remixParts'] as bool? ?? false,
     tidyMix: j['tidyMix'] as bool? ?? false,
+    djMode: j['djMode'] as bool? ?? false,
+    djIntro: j['djIntro'] as bool? ?? true,
     remixFlavor: RemixFlavor.values.firstWhere(
       (v) => v.name == j['remixFlavor'],
       orElse: () => RemixFlavor.style,
@@ -3922,6 +3936,78 @@ bool moveOffQuietest(
   novelty: novelty,
 );
 
+/// DJ mode's arrangement of [on] (kicks per 4-bar block of [a], whose
+/// blocks start on phrase or half lines, see [Analysis.phraseAligned]):
+/// every drop starts on a phrase line (a start on a half line moves 4 bars
+/// to the phrase line where a hook starts, else to the later one), lasts
+/// 16 or 32 bars ([len]; auto: 32 for a drop of 24 bars or more), and a
+/// break between drops is 8 bars at least, 16 when it would be 24. A drop
+/// that would run past the song's end is cut back to 16 bars, or runs to
+/// the end when even that does not fit. [locks] (the editor's pinned
+/// blocks) always win.
+List<bool> djArrange(
+  List<bool> on,
+  Analysis a,
+  DropLength len, {
+  List<bool?> locks = const [],
+}) {
+  final n = on.length;
+  bool phrase(int b) => a.isPhraseLine(4 * b);
+  bool hookStarts(int b) {
+    final h = a.barHook;
+    final bar = 4 * b;
+    if (bar >= h.length) return false;
+    return h[bar] >= 0.85 && (bar == 0 || h[bar - 1] < 0.85);
+  }
+
+  final runs = <(int, int)>[];
+  for (var i = 0; i < n;) {
+    if (!on[i]) {
+      i++;
+      continue;
+    }
+    var j = i;
+    while (j < n && on[j]) {
+      j++;
+    }
+    runs.add((i, j));
+    i = j;
+  }
+  final out = List.filled(n, false);
+  var end = -1; // where the last drop ended
+  for (final (s, e) in runs) {
+    var start = s;
+    if (!phrase(s)) {
+      final early = s - 1, late = s + 1;
+      start = early >= 0 && hookStarts(early) && !hookStarts(late)
+          ? early
+          : late;
+    }
+    if (end >= 0) {
+      var gap = start - end;
+      if (gap < 2) gap = 2;
+      if (gap == 6) gap = 4;
+      start = end + gap;
+    }
+    if (start >= n) break;
+    final want = switch (len) {
+      DropLength.short => 4,
+      DropLength.long => 8,
+      DropLength.auto => e - s >= 6 ? 8 : 4,
+    };
+    var stop = start + want;
+    if (stop > n) stop = start + 4 <= n ? start + 4 : n;
+    if (stop - start < 2) break;
+    for (var b = start; b < stop; b++) {
+      out[b] = true;
+    }
+    end = stop;
+  }
+  return [
+    for (var b = 0; b < n; b++) b < locks.length ? locks[b] ?? out[b] : out[b],
+  ];
+}
+
 /// Per 4-bar block, how much the song changes where it starts (0 for the
 /// first): the mid band (dB, see [Analysis.barMidDb]), how busy it is (3
 /// dB for the whole range, [Analysis.barDensity]) and the chords (2 dB when
@@ -4954,7 +5040,7 @@ ZaagPlan planKicks(
     final frozen = [for (var i = 0; i < n; i++) locks[i] ?? ar.on[i]];
     arr = (on: frozen, introForced: introForcedFor(frozen, blockDb));
   } else {
-    arr = autoArrange(
+    final auto = autoArrange(
       blockDb,
       o,
       a.beatSec,
@@ -4962,6 +5048,13 @@ ZaagPlan planKicks(
       dice: dice,
       novelty: blockNovelty(a),
     );
+    // DJ mode: the parts on the song's phrases.
+    if (o.djMode && o.structure != Structure.off) {
+      final dj = djArrange(auto.on, a, o.dropLen, locks: e?.locks ?? const []);
+      arr = (on: dj, introForced: introForcedFor(dj, blockDb));
+    } else {
+      arr = auto;
+    }
   }
   final on = arr.on;
   final starts = blockStarts(a);

@@ -1002,13 +1002,15 @@ Future<ZaagResult> runZaagify({
   // Speed changes keep timing exact: scale the beats instead of analysing
   // the changed audio again (that would add drift). The bass frequency
   // moves by the exact speed when the pitch follows it.
-  final a = a0.scaled(
+  final a1 = a0.scaled(
     tp.speed,
     semitones: pitchShift.round(),
     pitchRatio: o.pitchWithSpeed ? tp.speed : null,
     // (The key readout's tuning; the kicks and percussion add it below.)
     cents: 100 * (pitchShift - pitchShift.round()),
   );
+  // DJ mode: the bars counted from the song's phrases.
+  final a = o.djMode ? a1.phraseAligned() : a1;
 
   step(tp.speed == 1 ? 'Preparing the song' : 'Changing the speed', 0.3);
   final music = await decodeSong(
@@ -4018,6 +4020,8 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'power': (o) => 'Kick power: ${o.power.label}',
   'followChords': (o) => 'Kick follows the chords: ${_onOff(o.followChords)}',
   'remixParts': (o) => 'Remix parts: ${_onOff(o.remixParts)}',
+  'djMode': (o) => 'DJ mode: ${_onOff(o.djMode)}',
+  'djIntro': (o) => 'Mixable intro and outro: ${_onOff(o.djIntro)}',
   'remixFlavor': (o) => 'Remix flavour: ${o.remixFlavor.label}',
   'remixSound': (o) => 'Melody sound: ${o.remixSound.label}',
   'vocalDb': (o) =>
