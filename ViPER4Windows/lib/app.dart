@@ -616,34 +616,9 @@ class _ShellState extends State<_Shell> with WindowListener {
             NavigationView(
               titleBar: TitleBar(
                 isBackButtonVisible: false,
-                title: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _paneButton(),
-                    const SizedBox(width: 6),
-                    const StatusIndicator(),
-                    const SizedBox(width: 10),
-                    Text(
-                      l.appTitle,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.accent,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Padding(
-                      padding: EdgeInsets.only(top: 4),
-                      child: EditionName(),
-                    ),
-                    const SizedBox(width: 14),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: KofiButton(onPressed: () => openUrl(kKofiUrl)),
-                    ),
-                  ],
-                ),
+                // (The title bar hides the whole title when it doesn't
+                // fit, so it is kept to what the window has room for.)
+                title: _titleRow(l, MediaQuery.sizeOf(context).width),
                 endHeader: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -803,6 +778,53 @@ class _ShellState extends State<_Shell> with WindowListener {
     title: Text(name),
     body: body,
   );
+
+  /// The title: the menu button, the status light, the app's name, the
+  /// edition's and the support link. The title bar gives it about half the
+  /// window and hides all of it when it is wider, so on a narrow window the
+  /// app's name steps aside for the support link (the window's own title
+  /// shows the name), and narrower still the link is its heart alone.
+  Widget _titleRow(S l, double width) {
+    // (With the real fonts the full title is about 470 px wide, without the
+    // app's name about 350; each step keeps about 50 px to spare.)
+    final room = width / 2;
+    final full = room >= 520;
+    final text = room >= 400;
+    final heart = room >= 335;
+    final name = full || !heart;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _paneButton(),
+        const SizedBox(width: 6),
+        const StatusIndicator(),
+        const SizedBox(width: 10),
+        if (name) ...[
+          Text(
+            l.appTitle,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: AppColors.accent,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
+        const Padding(padding: EdgeInsets.only(top: 4), child: EditionName()),
+        if (heart) ...[
+          const SizedBox(width: 12),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: KofiButton(
+              onPressed: () => openUrl(kKofiUrl),
+              showText: text,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
 
   Widget _paneButton() => Tooltip(
     message: _paneCollapsed ? 'Show menu names' : 'Hide menu names',

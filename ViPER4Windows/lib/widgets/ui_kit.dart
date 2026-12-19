@@ -457,13 +457,21 @@ class EditionName extends StatelessWidget {
   );
 }
 
-/// The support link: "Click here to support", handwritten like the
+/// The support link: "Support", handwritten like the
 /// edition name beside it; it glows and lifts a little under the mouse.
 /// [onPressed] opens the donation page.
 class KofiButton extends StatefulWidget {
   final VoidCallback onPressed;
   final double size;
-  const KofiButton({super.key, required this.onPressed, this.size = 14});
+
+  /// The words (false: the heart alone, where there is little room).
+  final bool showText;
+  const KofiButton({
+    super.key,
+    required this.onPressed,
+    this.size = 14,
+    this.showText = true,
+  });
 
   @override
   State<KofiButton> createState() => _KofiButtonState();
@@ -504,12 +512,10 @@ class _KofiButtonState extends State<KofiButton> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 5),
-                EditionName(
-                  size: widget.size,
-                  text: 'Click here to support',
-                  glow: _hover,
-                ),
+                if (widget.showText) ...[
+                  const SizedBox(width: 5),
+                  EditionName(size: widget.size, text: 'Support', glow: _hover),
+                ],
               ],
             ),
           ),
