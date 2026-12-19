@@ -504,25 +504,25 @@ class _KofiPainter extends CustomPainter {
     }
     canvas.drawCircle(c, s / 2, Paint()..color = const Color(0xFF29ABE0));
     final white = Paint()..color = const Color(0xFFFFFFFF);
-    // The cup and its handle.
+    // The cup and its handle, the two together centred in the circle.
     final cup = RRect.fromRectAndCorners(
-      Rect.fromLTWH(s * 0.22, s * 0.30, s * 0.44, s * 0.40),
-      bottomLeft: Radius.circular(s * 0.12),
-      bottomRight: Radius.circular(s * 0.12),
+      Rect.fromLTWH(s * 0.24, s * 0.31, s * 0.38, s * 0.38),
+      bottomLeft: Radius.circular(s * 0.11),
+      bottomRight: Radius.circular(s * 0.11),
       topLeft: Radius.circular(s * 0.03),
       topRight: Radius.circular(s * 0.03),
     );
     canvas.drawRRect(cup, white);
     canvas.drawCircle(
-      Offset(s * 0.68, s * 0.46),
-      s * 0.10,
+      Offset(s * 0.65, s * 0.45),
+      s * 0.085,
       Paint()
         ..color = const Color(0xFFFFFFFF)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = s * 0.06,
+        ..strokeWidth = s * 0.055,
     );
-    // The heart.
-    final h = s * 0.16, hx = s * 0.44, hy = s * 0.47;
+    // The heart, in the middle of the cup.
+    final h = s * 0.15, hx = s * 0.43, hy = s * 0.49;
     final heart = Path()
       ..moveTo(hx, hy + h * 0.55)
       ..cubicTo(
