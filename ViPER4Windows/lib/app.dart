@@ -33,6 +33,7 @@ import 'package:viper4windows/services/soundboard/soundboard_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:viper4windows/services/ui_prefs.dart';
+import 'package:viper4windows/app_version.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/status_indicator.dart';
@@ -636,6 +637,8 @@ class _ShellState extends State<_Shell> with WindowListener {
                       padding: EdgeInsets.only(top: 4),
                       child: EditionName(),
                     ),
+                    const SizedBox(width: 10),
+                    KofiButton(onPressed: () => openUrl(kKofiUrl)),
                   ],
                 ),
                 endHeader: Row(

@@ -443,3 +443,108 @@ class EditionName extends StatelessWidget {
     height: 1.5,
   );
 }
+
+/// The Ko-fi button: Ko-fi's cup with a heart, in its colours, drawn here
+/// (no image file). [onPressed] opens the donation page.
+class KofiButton extends StatefulWidget {
+  final VoidCallback onPressed;
+  final double size;
+  const KofiButton({super.key, required this.onPressed, this.size = 26});
+
+  @override
+  State<KofiButton> createState() => _KofiButtonState();
+}
+
+class _KofiButtonState extends State<KofiButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: 'Support the project on Ko-fi',
+    child: Semantics(
+      button: true,
+      label: 'Support the project on Ko-fi',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          key: const ValueKey('kofi-button'),
+          onTap: widget.onPressed,
+          child: AnimatedScale(
+            scale: _hover ? 1.12 : 1,
+            duration: const Duration(milliseconds: 120),
+            child: CustomPaint(
+              size: Size.square(widget.size),
+              painter: _KofiPainter(glow: _hover),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _KofiPainter extends CustomPainter {
+  final bool glow;
+  const _KofiPainter({this.glow = false});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width;
+    final c = Offset(s / 2, s / 2);
+    if (glow) {
+      canvas.drawCircle(
+        c,
+        s / 2,
+        Paint()
+          ..color = const Color(0x8829ABE0)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+      );
+    }
+    canvas.drawCircle(c, s / 2, Paint()..color = const Color(0xFF29ABE0));
+    final white = Paint()..color = const Color(0xFFFFFFFF);
+    // The cup and its handle.
+    final cup = RRect.fromRectAndCorners(
+      Rect.fromLTWH(s * 0.22, s * 0.30, s * 0.44, s * 0.40),
+      bottomLeft: Radius.circular(s * 0.12),
+      bottomRight: Radius.circular(s * 0.12),
+      topLeft: Radius.circular(s * 0.03),
+      topRight: Radius.circular(s * 0.03),
+    );
+    canvas.drawRRect(cup, white);
+    canvas.drawCircle(
+      Offset(s * 0.68, s * 0.46),
+      s * 0.10,
+      Paint()
+        ..color = const Color(0xFFFFFFFF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = s * 0.06,
+    );
+    // The heart.
+    final h = s * 0.16, hx = s * 0.44, hy = s * 0.47;
+    final heart = Path()
+      ..moveTo(hx, hy + h * 0.55)
+      ..cubicTo(
+        hx - h * 1.1,
+        hy - h * 0.1,
+        hx - h * 0.45,
+        hy - h * 0.85,
+        hx,
+        hy - h * 0.3,
+      )
+      ..cubicTo(
+        hx + h * 0.45,
+        hy - h * 0.85,
+        hx + h * 1.1,
+        hy - h * 0.1,
+        hx,
+        hy + h * 0.55,
+      )
+      ..close();
+    canvas.drawPath(heart, Paint()..color = const Color(0xFFFF5E5B));
+  }
+
+  @override
+  bool shouldRepaint(_KofiPainter old) => old.glow != glow;
+}

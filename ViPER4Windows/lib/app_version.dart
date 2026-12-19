@@ -5,3 +5,6 @@ const kAppVersion = '2.23.0';
 
 const kRepoSlug = 'projecthuman1/ViPER4Windows';
 const kRepoUrl = 'https://github.com/$kRepoSlug';
+
+/// The project's donation page (the title bar's Ko-fi button).
+const kKofiUrl = 'https://ko-fi.com/projectandbunny';
