@@ -2336,6 +2336,14 @@ class ZaagEditorController extends ChangeNotifier {
   /// the melody in it (or there is none), so only a Remake plays a change.
   double? get melodyGain => (result?.remix?['gain'] as num?)?.toDouble();
 
+  /// The trial's cleaner remix reverb: on, the drops' times and the beat.
+  bool get melodyClean => result?.remix?['clean'] == true;
+  List<double> get melodyDrops => [
+    for (final x in (result?.remix?['drops'] as List?) ?? const [])
+      (x as num).toDouble(),
+  ];
+  double get melodyBeat => (result?.remix?['beat'] as num?)?.toDouble() ?? 0.5;
+
   /// The song's held vowel (what its vowel melody plays), when it has one.
   List<RemixSlice> melodySlices = const [];
 

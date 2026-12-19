@@ -1762,6 +1762,21 @@ void _reverb(Float32List x, int from, int sr, double seconds, int shift) {
   }
 }
 
+/// The song's low end in mono: the Side (left minus right) of [x]
+/// (interleaved stereo, in place) high-passed at [hz] with a 4th-order
+/// Linkwitz-Riley filter (two 2nd-order Butterworths); the Mid is left as
+/// it is. Under [hz] both ears then carry the same bass, as on a club
+/// system.
+void monoLowEnd(Float32List x, int sr, {double hz = 120}) {
+  final h1 = _Bq.highpass(hz, sr), h2 = _Bq.highpass(hz, sr);
+  for (var i = 0; i + 1 < x.length; i += 2) {
+    final m = 0.5 * (x[i] + x[i + 1]);
+    final s = h2.run(h1.run(0.5 * (x[i] - x[i + 1])));
+    x[i] = m + s;
+    x[i + 1] = m - s;
+  }
+}
+
 /// The remix track of [parts] (interleaved stereo, [frames] long): every
 /// hit at its part's level against the song's ([remixPartDb]), the chops
 /// with a 2 ms fade in and 8 ms out, the reverb's share on top, all of it
@@ -1774,6 +1789,9 @@ Float32List buildRemixTrack(
   int sr, {
   bool? tune,
   double from = 0,
+  bool clean = false,
+  List<double> drops = const [],
+  double beat = 0.5,
 }) {
   final track = Float32List(2 * frames);
   if (parts.hits.isEmpty || parts.songRms <= 0) return track;
@@ -1895,6 +1913,32 @@ Float32List buildRemixTrack(
     final right = Float32List.fromList(bus);
     _reverb(bus, busFrom, sr, 2.2, 0);
     _reverb(right, busFrom, sr, 2.2, 23);
+    if (clean) {
+      // A cleaner return: no rumble under 300 Hz, no fizz over 10 kHz, and
+      // a drop starts dry (the tail fades out 50 ms before its downbeat and
+      // comes back a beat later).
+      for (final side in [bus, right]) {
+        _filter(side, [_Bq.highpass(300, sr), _Bq.lowpass(10000, sr)]);
+      }
+      final fade = (0.05 * sr).round();
+      for (final d in drops) {
+        final at = ((d - from) * sr).round();
+        final back = at + (beat * sr).round();
+        for (
+          var i = math.max(0, at - fade);
+          i < math.min(frames, back + fade);
+          i++
+        ) {
+          final g = i < at
+              ? (at - i) / fade
+              : i < back
+              ? 0.0
+              : (i - back) / fade;
+          bus[i] *= g;
+          right[i] *= g;
+        }
+      }
+    }
     for (var i = busFrom; i < frames; i++) {
       track[2 * i] += bus[i];
       track[2 * i + 1] += right[i];

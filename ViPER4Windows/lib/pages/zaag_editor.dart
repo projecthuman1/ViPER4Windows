@@ -545,6 +545,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       ((to - from) * ZaagPlayer.sr).round(),
       ZaagPlayer.sr,
       from: from,
+      clean: c.melodyClean,
+      drops: c.melodyDrops,
+      beat: c.melodyBeat,
     );
     for (var i = 0; i < track.length; i++) {
       track[i] *= g;

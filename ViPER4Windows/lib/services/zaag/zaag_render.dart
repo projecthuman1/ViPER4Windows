@@ -851,6 +851,10 @@ class ZaagOptions {
   /// around the kicks (see zaag_remix.dart). Off: the edit exactly as
   /// without them.
   bool remixParts;
+
+  /// Trial: the song's low end in mono (under 120 Hz) and a cleaner reverb
+  /// on the remix parts (see [monoLowEnd]). Off: the edit as before.
+  bool tidyMix;
   KickVariety variety;
   Fills fills;
   KickPattern pattern;
@@ -1018,6 +1022,7 @@ class ZaagOptions {
     this.dropStops = true,
     this.followChords = true,
     this.remixParts = false,
+    this.tidyMix = false,
     this.remixFlavor = RemixFlavor.style,
     this.remixSound = RemixSound.auto,
     this.variety = KickVariety.perDrop,
@@ -1080,6 +1085,7 @@ class ZaagOptions {
     'dropStops': dropStops,
     'followChords': followChords,
     if (remixParts) 'remixParts': true,
+    if (tidyMix) 'tidyMix': true,
     if (remixFlavor != RemixFlavor.style) 'remixFlavor': remixFlavor.name,
     if (remixSound != RemixSound.auto) 'remixSound': remixSound.name,
     'variety': variety.name,
@@ -1137,6 +1143,7 @@ class ZaagOptions {
     dropStops: j['dropStops'] as bool? ?? true,
     followChords: j['followChords'] as bool? ?? true,
     remixParts: j['remixParts'] as bool? ?? false,
+    tidyMix: j['tidyMix'] as bool? ?? false,
     remixFlavor: RemixFlavor.values.firstWhere(
       (v) => v.name == j['remixFlavor'],
       orElse: () => RemixFlavor.style,

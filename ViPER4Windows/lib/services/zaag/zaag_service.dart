@@ -1018,6 +1018,8 @@ Future<ZaagResult> runZaagify({
     semitones: tp.semitones,
     onPid: onPid,
   );
+  // (Trial: the song's low end in mono, before anything else.)
+  if (o.tidyMix) monoLowEnd(music, zaagSampleRate);
 
   // The beats need no lining up afterwards: the stretch keeps the timeline
   // exact (a hit at t plays at t / the ratio, within a fraction of a
@@ -1648,6 +1650,9 @@ Future<ZaagResult> runZaagify({
           ),
           music.length ~/ 2,
           zaagSampleRate,
+          clean: o.tidyMix,
+          drops: [for (final s in plan.kickSections) s.start],
+          beat: a.beatSec,
         );
       }
     }
@@ -1882,6 +1887,12 @@ Future<ZaagResult> runZaagify({
             'slices': [for (final x in remixPlan.slices) sliceToJson(x)],
             // (Only with a live file that leaves the melody out.)
             if (bedMade != null && melodyGain != null) 'gain': melodyGain,
+            // (The trial's cleaner reverb, for the editor's live sound.)
+            if (o.tidyMix) ...{
+              'clean': true,
+              'drops': [for (final s in plan.kickSections) s.start],
+              'beat': a.beatSec,
+            },
           },
   );
 }
