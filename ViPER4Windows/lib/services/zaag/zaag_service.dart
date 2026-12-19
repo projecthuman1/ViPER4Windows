@@ -1359,7 +1359,7 @@ Future<ZaagResult> runZaagify({
           bank: b.local,
           sound: o.kickSound,
           screech: o.screech,
-          rev: o.kickEngine == KickEngine.v31 ? 1 : 0,
+          rev: o.kickEngine.rev,
         )
       : b.strike(semis, kickBeat, zaagSampleRate);
 

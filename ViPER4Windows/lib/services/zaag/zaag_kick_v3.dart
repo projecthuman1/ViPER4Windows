@@ -32,10 +32,27 @@ enum KickEngine {
     'Version 3 with the raw and slow kicks reworked: the sub from the '
         'first millisecond, a faster punch, a quieter click, a darker and '
         'less noisy tail, width from the tail itself.',
+  ),
+
+  /// [strikeV3] with the third set of values for the raw and slow kicks
+  /// ([kick3Styles32]).
+  v32(
+    'Version 3.2 (trial)',
+    'Version 3.1 with the sub and the tail closer to one sound: a sub with '
+        'harmonics of its own, a tighter tail with clearer notes in it, '
+        'the top left open.',
   );
 
   /// Whether [strikeV3] makes its kicks.
   bool get third => this != v2;
+
+  /// Which set of values [strikeV3] takes for the raw and slow kicks
+  /// (0: the first).
+  int get rev => switch (this) {
+    v31 => 1,
+    v32 => 2,
+    _ => 0,
+  };
 
   final String label, help;
   const KickEngine(this.label, this.help);
@@ -110,6 +127,9 @@ const _base = <String, double>{
   'screech': 0,
   // The sub as the punch's own sine until the punch lands (1 = on).
   'subSweep': 0,
+  // The sub driven into a soft curve, off centre by subBias, so it has
+  // harmonics of its own (subSat 0: a clean sine).
+  'subSat': 0, 'subBias': 0,
   // After the chain: a body bell and a high shelf.
   'bodyHz': 130, 'bodyQ': 0.7, 'bodyDb': 0,
   'tiltHz': 1500, 'tiltDb': 0,
@@ -396,6 +416,30 @@ final kick3Styles31 = <String, Map<String, double>>{
   'Downtempo': _slow31,
 };
 
+// The raw and slow kicks, third set: the sub and the tail as one sound. A
+// sub with harmonics of its own, the stack's voices closer together (less
+// noise between the tail's harmonics once it is clipped), the top open.
+final _raw32 = <String, double>{
+  ..._raw31,
+  'detune': 4,
+  'subSat': 2.5,
+  'subBias': 0.15,
+  'tiltDb': 0,
+  'spread': 0.07,
+};
+final _slow32 = <String, double>{..._raw32, 'hold': 0.7, 'relMs': 30};
+
+/// What [KickEngine.v32] plays in place of [kick3Styles], as
+/// [kick3Styles31] for [KickEngine.v31].
+final kick3Styles32 = <String, Map<String, double>>{
+  'Rawstyle': _raw32,
+  'Switch-up': {..._raw32, 's1Db': 18},
+  'Slowtempo': _slow32,
+  'Zaagahton': _slow32,
+  'Zaag bounce': {..._slow32, 'pocket': 0.38},
+  'Downtempo': _slow32,
+};
+
 final kick3Styles = <String, Map<String, double>>{
   'Uptempo': _uptempo,
   'Zaagphoric': {..._uptempo, 'b1Db': 16, 's1Db': 24, 'decayDb': -3},
@@ -512,7 +556,11 @@ Map<String, double> kick3Settings(
   int rev = 0,
 }) {
   final own = sound == KickSound3.style
-      ? (rev > 0 ? kick3Styles31[style] : null) ??
+      ? (rev > 1
+                ? kick3Styles32[style]
+                : rev > 0
+                ? kick3Styles31[style]
+                : null) ??
             kick3Styles[style] ??
             _uptempo
       : kick3Styles[sound.name]!;
@@ -1074,6 +1122,20 @@ Float32List strikeV3(
     for (var i = 0; i < n; i++) {
       final w = _smooth((i / sr - end) / 0.010);
       sub[i] = (1 - w) * plain[i] + w * sub[i];
+    }
+  }
+  if (p['subSat']! > 0) {
+    // Into a soft curve, off centre: even and odd harmonics on the sub's
+    // own note. What the curve adds at 0 Hz goes out again.
+    final k = p['subSat']!, bias = p['subBias']!;
+    final zero = _tanhOf(k * bias), full = _tanhOf(k);
+    final a = exp(-2 * pi * 20 / sr);
+    var was = 0.0, out = 0.0;
+    for (var i = 0; i < n; i++) {
+      final v = (_tanhOf(k * (sub[i] + bias)) - zero) / full;
+      out = a * (out + v - was);
+      was = v;
+      sub[i] = out;
     }
   }
   final subG = _db(p['subDb']! - p['subDuck']!);

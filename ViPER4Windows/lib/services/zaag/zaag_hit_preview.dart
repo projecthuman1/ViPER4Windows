@@ -148,10 +148,7 @@ class ZaagHitPreview {
                 bank: synth.local,
                 sound: KickSound3.named(r.options?['kickSound']),
                 screech: r.options?['screech'] == true,
-                rev:
-                    KickEngine.named(r.options?['kickEngine']) == KickEngine.v31
-                    ? 1
-                    : 0,
+                rev: KickEngine.named(r.options?['kickEngine']).rev,
               )
             : shape < 0
             ? synth.strike(semis, beat, sr)

@@ -295,4 +295,109 @@ void main() {
       expect(KickEngine.named('v31'), KickEngine.v31);
     });
   });
+
+  group('the third set of the raw and slow kicks', () {
+    // The level of [x] at [hz] from [from] to [to], dB (a Hann window).
+    double at(Float64List x, double hz, double from, double to) {
+      var re = 0.0, im = 0.0, sum = 0.0;
+      final a = (from * sr).round(), n = ((to - from) * sr).round();
+      for (var i = 0; i < n && a + i < x.length; i++) {
+        final w = 0.5 - 0.5 * math.cos(2 * math.pi * i / n);
+        final ph = 2 * math.pi * hz * (a + i) / sr;
+        re += w * x[a + i] * math.cos(ph);
+        im += w * x[a + i] * math.sin(ph);
+        sum += w;
+      }
+      final m = 2 * math.sqrt(re * re + im * im) / sum;
+      return 20 * math.log(m + 1e-15) / math.ln10;
+    }
+
+    Float64List midOf(Float32List k) {
+      final m = Float64List(k.length ~/ 2);
+      for (var i = 0; i < m.length; i++) {
+        m[i] = 0.5 * (k[2 * i] + k[2 * i + 1]);
+      }
+      return m;
+    }
+
+    // How far harmonics 3 to 10 of [hz] stand over what lies halfway
+    // between them, dB: all of them together. (One harmonic alone can be
+    // low for a while, where the stack's voices beat against each other.)
+    double clear(Float64List x, double hz) {
+      double power(double f) => math.pow(10, at(x, f, 0.08, 0.28) / 10) + 0.0;
+      var notes = 0.0, between = 0.0;
+      for (var h = 3; h <= 10; h++) {
+        notes += power(h * hz);
+        between += 0.5 * (power((h - 0.5) * hz) + power((h + 0.5) * hz));
+      }
+      return 10 * math.log(notes / between) / math.ln10;
+    }
+
+    for (final (note, hz) in const [('F1', 43.65), ('E1', 41.2)]) {
+      test('Slowtempo on $note: the sub has harmonics of its own, and the '
+          'tail clear notes', () {
+        const beat = 60 / 110;
+        final k = strikeV3('Slowtempo', hz: hz, beat: beat, rev: 2);
+        expect(k, strikeV3('Slowtempo', hz: hz, beat: beat, rev: 2));
+        final before = strikeV3('Slowtempo', hz: hz, beat: beat, rev: 1);
+        expect(k, isNot(before));
+        final m = midOf(k), was = midOf(before);
+        // 80 to 280 ms after the hit: the second harmonic within 18 dB of
+        // the note itself.
+        final second = at(m, hz, 0.08, 0.28) - at(m, 2 * hz, 0.08, 0.28);
+        expect(second, lessThan(18), reason: 'second $second');
+        // Harmonics 3 to 10 at least 15 dB over what lies between them,
+        // and clearer than they were.
+        final c = clear(m, hz);
+        expect(c, greaterThan(15), reason: 'clear $c');
+        expect(c, greaterThan(clear(was, hz)));
+        // On the note, and one low end.
+        expect(drift(m, hz, 0.1, 0.2).abs(), lessThan(10));
+        final side = Float64List(m.length);
+        for (var i = 0; i < m.length; i++) {
+          side[i] = 0.5 * (k[2 * i] - k[2 * i + 1]);
+        }
+        expect(
+          10 *
+              math.log((energy(low(side, 150)) + 1e-30) / energy(low(m, 150))) /
+              math.ln10,
+          lessThan(-30),
+        );
+        var peak = 0.0;
+        for (final v in k) {
+          peak = math.max(peak, v.abs());
+        }
+        expect(peak, closeTo(0.89, 0.005));
+      });
+    }
+
+    test('the same six styles, every other value as the second set', () {
+      expect(kick3Styles32.keys.toSet(), kick3Styles31.keys.toSet());
+      const changed = {'detune', 'subSat', 'subBias', 'tiltDb', 'spread'};
+      for (final name in kick3Styles32.keys) {
+        final a = kick3Settings(name, rev: 1), b = kick3Settings(name, rev: 2);
+        for (final key in a.keys) {
+          expect(
+            b[key] == a[key],
+            !changed.contains(key),
+            reason: '$name $key',
+          );
+        }
+      }
+      for (final v in styleVoices) {
+        if (kick3Styles32.containsKey(v.name)) continue;
+        expect(
+          kick3Settings(v.name, rev: 2).toString(),
+          kick3Settings(v.name).toString(),
+        );
+        // (A clean sub everywhere else.)
+        expect(kick3Settings(v.name)['subSat'], 0);
+      }
+      expect(KickEngine.v32.third, isTrue);
+      expect(KickEngine.v32.rev, 2);
+      expect(KickEngine.v31.rev, 1);
+      expect(KickEngine.v3.rev, 0);
+      expect(KickEngine.named('v32'), KickEngine.v32);
+    });
+  });
 }
