@@ -200,6 +200,12 @@ class Analysis {
   /// measured (then roots are taken as read).
   final List<List<int>> barTopPcs;
 
+  /// Two per bar (its first and second half): the note the bass or the
+  /// chord plays there (a pitch class) in a bar that changes chord halfway,
+  /// -1 twice in a bar that holds one (see [halfNotesOf]). Empty when not
+  /// measured: then every bar holds one chord.
+  final List<int> halfNotes;
+
   /// How sure the key analyzer is of [key] (0..1; 0 = not measured, then
   /// [SongKey.confidence] is all there is), the next best key (a key code,
   /// -1 = none) and how much worse that one fits.
@@ -235,6 +241,7 @@ class Analysis {
     this.barKeyConf = const [],
     this.barRootConf = const [],
     this.barTopPcs = const [],
+    this.halfNotes = const [],
     this.keySure = 0,
     this.keyRunnerUp = -1,
     this.keyMargin = 0,
@@ -318,6 +325,7 @@ class Analysis {
     List<double>? barBassHz,
     List<int>? barKey,
     List<List<int>>? barTopPcs,
+    List<int>? halfNotes,
     int? keyRunnerUp,
     double? shiftCents,
   }) => Analysis(
@@ -348,6 +356,7 @@ class Analysis {
     barKeyConf: barKeyConf,
     barRootConf: barRootConf,
     barTopPcs: barTopPcs ?? this.barTopPcs,
+    halfNotes: halfNotes ?? this.halfNotes,
     keySure: keySure,
     keyRunnerUp: keyRunnerUp ?? this.keyRunnerUp,
     keyMargin: keyMargin,
@@ -389,6 +398,7 @@ class Analysis {
       barTopPcs: [
         for (final t in barTopPcs) [for (final p in t) up(p)],
       ],
+      halfNotes: [for (final p in halfNotes) p < 0 ? p : up(p)],
       keyRunnerUp: upKey(keyRunnerUp),
       shiftCents: shiftCents + cents,
     );
@@ -425,6 +435,7 @@ class Analysis {
     'barKeyConf': barKeyConf,
     'barRootConf': barRootConf,
     'barTopPcs': barTopPcs,
+    if (halfNotes.isNotEmpty) 'halfNotes': halfNotes,
     'keySure': keySure,
     'keyRunnerUp': keyRunnerUp,
     'keyMargin': keyMargin,
@@ -451,6 +462,10 @@ class Analysis {
       barTopPcs: [
         for (final t in (j['barTopPcs'] as List? ?? const []))
           [for (final p in t as List) (p as num).toInt()],
+      ],
+      halfNotes: [
+        for (final v in (j['halfNotes'] as List? ?? const []))
+          (v as num).toInt(),
       ],
       keySure: n('keySure'),
       keyRunnerUp: (j['keyRunnerUp'] as num?)?.toInt() ?? -1,
@@ -1315,6 +1330,8 @@ bool _trackedIsBetter(
   List<int> barPc,
   List<double> barHz,
   List<double> barStable,
+  List<double> halfHz,
+  List<double> halfStable,
 })
 _bassAnalysis(
   Float32List mono,
@@ -1364,6 +1381,8 @@ _bassAnalysis(
   final barFrames = Int32List(bars);
   final frameBar = <int>[];
   final frameHz = <double>[];
+  // (Which half of its bar a frame's middle falls in.)
+  final frameHalf = <int>[];
   var bar = 0;
   for (var o = 0; o + n <= x.length; o += hop) {
     final t = (o + n / 2) / dsr;
@@ -1414,6 +1433,7 @@ _bassAnalysis(
     if (peakMag > 0) {
       frameBar.add(bar);
       frameHz.add(peakHz);
+      frameHalf.add(t >= beats[downbeat + 4 * bar + 2] ? 1 : 0);
     }
   }
   // The bass note in Hz per bar (grid-free): the median of the frames'
@@ -1424,11 +1444,11 @@ _bassAnalysis(
   }
   final barHz = <double>[];
   final barStable = <double>[];
-  for (final v in perBar) {
+  void held(List<double> v, List<double> hz, List<double> stable) {
     if (v.isEmpty) {
-      barHz.add(0);
-      barStable.add(0);
-      continue;
+      hz.add(0);
+      stable.add(0);
+      return;
     }
     final s = [...v]..sort();
     final med = s[(s.length - 1) ~/ 2];
@@ -1436,8 +1456,22 @@ _bassAnalysis(
     for (final h in v) {
       if ((1200 * math.log(h / med) / math.ln2).abs() <= 30) near++;
     }
-    barHz.add(med);
-    barStable.add(near / v.length);
+    hz.add(med);
+    stable.add(near / v.length);
+  }
+
+  for (final v in perBar) {
+    held(v, barHz, barStable);
+  }
+  // The same per half bar.
+  final perHalf = [for (var b = 0; b < 2 * bars; b++) <double>[]];
+  for (var i = 0; i < frameHz.length; i++) {
+    perHalf[2 * frameBar[i] + frameHalf[i]].add(frameHz[i]);
+  }
+  final halfHz = <double>[];
+  final halfStable = <double>[];
+  for (final v in perHalf) {
+    held(v, halfHz, halfStable);
   }
 
   final barClarity = <double>[];
@@ -1487,6 +1521,10 @@ _bassAnalysis(
     barHz: barHz,
     // (A bar without audible bass holds no bass note.)
     barStable: [for (var b = 0; b < bars; b++) audible[b] ? barStable[b] : 0.0],
+    halfHz: halfHz,
+    halfStable: [
+      for (var h = 0; h < 2 * bars; h++) audible[h ~/ 2] ? halfStable[h] : 0.0,
+    ],
   );
 }
 
@@ -1907,6 +1945,42 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
   final barTopPcs = [
     for (final c in barChroma) barTopPcsOf(Float64List.sublistView(c, 24, 36)),
   ];
+  // The bars that change chord halfway.
+  final halfNotes = <int>[];
+  for (var b = 0; b < nBars; b++) {
+    final i = downbeat + 4 * b;
+    final halves = <Float64List>[];
+    for (var h = 0; h < 2; h++) {
+      final ca = math.max(0, ((beats[i + 2 * h] - cOff) / cSec).ceil());
+      final cb = math.min(
+        chroma.length,
+        ((beats[i + 2 * h + 2] - cOff) / cSec).ceil(),
+      );
+      final c = Float64List(36);
+      for (var fr = ca; fr < cb; fr++) {
+        for (var k = 0; k < 36; k++) {
+          c[k] += chroma[fr][k];
+        }
+      }
+      halves.add(c);
+    }
+    int? bassOf(int h) {
+      final hz = bass.halfHz[2 * b + h];
+      if (hz <= 0 || bass.halfStable[2 * b + h] < halfBassStable) return null;
+      final midi = 12 * math.log(hz / 440) / math.ln2 + 69 - tuning / 100;
+      return (midi.round() % 12 + 12) % 12;
+    }
+
+    halfNotes.addAll(
+      halfNotesOf(
+        halves[0],
+        halves[1],
+        keyOf(reading.barKey[b]),
+        bass0: bassOf(0),
+        bass1: bassOf(1),
+      ),
+    );
+  }
   final bpm = steady
       ? 60 / beatSec
       : 60 * (beats.length - 1) / (beats.last - beats.first);
@@ -1946,10 +2020,56 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     barKeyConf: reading.barSure,
     barRootConf: barRootConf,
     barTopPcs: barTopPcs,
+    halfNotes: halfNotes,
     keySure: keySure,
     keyRunnerUp: reading.runnerUp,
     keyMargin: reading.margin,
   );
+}
+
+/// The share of a half bar's bass frames on one note from which that note
+/// is the half's bass ([halfNotesOf]).
+const halfBassStable = 0.4;
+
+/// Under this the two halves of a bar sound alike (the correlation of
+/// their chroma), and how sure each half's chord root has to be, for the
+/// bar to count as two chords ([halfNotesOf]).
+const halfAlike = 0.60, halfRootSure = 0.50;
+
+/// The notes of the two halves of a bar from their chroma ([first],
+/// [second]: 36 values each, as a bar's) in [key], and each half's steady
+/// bass note ([bass0], [bass1]: null where it holds none): the bass note,
+/// else the chord root, of each half when the bar changes chord halfway,
+/// else -1 twice. A bar changes chord when its halves sound different,
+/// each half has a chord root that is sure, and the bass moves too (or
+/// isn't clear in one of them).
+List<int> halfNotesOf(
+  Float64List first,
+  Float64List second,
+  SongKey key, {
+  int? bass0,
+  int? bass1,
+}) {
+  const same = [-1, -1];
+  var ma = 0.0, mb = 0.0;
+  for (var k = 0; k < 12; k++) {
+    ma += first[k] / 12;
+    mb += second[k] / 12;
+  }
+  var ab = 0.0, aa = 0.0, bb = 0.0;
+  for (var k = 0; k < 12; k++) {
+    final x = first[k] - ma, y = second[k] - mb;
+    ab += x * y;
+    aa += x * x;
+    bb += y * y;
+  }
+  if (aa <= 0 || bb <= 0) return same;
+  if (ab / math.sqrt(aa * bb) >= halfAlike) return same;
+  final r0 = chordRoot(first, key), r1 = chordRoot(second, key);
+  if (r0.conf < halfRootSure || r1.conf < halfRootSure) return same;
+  if (bass0 != null && bass1 != null && bass0 == bass1) return same;
+  final n0 = bass0 ?? r0.root, n1 = bass1 ?? r1.root;
+  return n0 == n1 ? same : [n0, n1];
 }
 
 /// Share of a bar's bass frames on one note (see [Analysis.barBassStable])

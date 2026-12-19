@@ -31,6 +31,14 @@ enum KickMelody {
     'The kicks stay on one note and only move now and then: to a '
         'neighbouring note of the song\'s scale, or over to the sister key. '
         'Heavy and hypnotic.',
+  ),
+
+  /// The song's bass line, as often as the style moves ([remixLine]).
+  remix(
+    'Remix',
+    'The kicks play the song\'s bass line the way a remix in this style '
+        'would: on its chords, in its key, moving as often as the style '
+        'does. Pairs well with Remix parts.',
   );
 
   final String label;
@@ -115,6 +123,130 @@ List<int> kickMelodyNotes(
       out[b] = line.first;
     }
     out.setRange(b0, b1, line);
+    from = b1;
+  }
+  return out;
+}
+
+/// How the kicks of a style move in [KickMelody.remix]: the fewest beats a
+/// note is held ([beats]: 2, 4 or 8), and what is special about it.
+enum RemixMove { chords, phrase, phraseTurn, home }
+
+/// The rule of [style] ([RemixMove.chords]: every chord change that lasts
+/// [beats]; [RemixMove.phrase]: the first chord of every two bars;
+/// [RemixMove.phraseTurn]: that, and the eighth bar its own note;
+/// [RemixMove.home]: the song's root, and its fourth or fifth where the
+/// song stays there for two bars or more).
+({int beats, RemixMove move}) remixRule(String style) => switch (style) {
+  'Zaagphoric' ||
+  'Frenchcore' ||
+  'Hardstyle' ||
+  'Euphoric hardstyle' ||
+  'Downtempo' ||
+  'Happy hardcore' ||
+  'Zaagahton' => (beats: 2, move: RemixMove.chords),
+  'Hard' || 'Raw uptempo' => (beats: 8, move: RemixMove.phrase),
+  'Rawstyle' => (beats: 8, move: RemixMove.phraseTurn),
+  'Oldschool hardcore' => (beats: 8, move: RemixMove.home),
+  _ => (beats: 4, move: RemixMove.chords),
+};
+
+/// The note a kick may answer with in [KickMelody.remix], semitones over
+/// its own, on the fourth beat of every [everyBars]-th bar (0: the style
+/// has no answer): a fifth where the key has it, else the octave
+/// ([fifth]), or only the octave.
+({int everyBars, bool fifth}) remixReply(String style) => switch (style) {
+  'Uptempo' || 'Sped up' || 'Drops only' => (everyBars: 2, fifth: true),
+  'Hard' || 'Raw uptempo' => (everyBars: 4, fifth: false),
+  _ => (everyBars: 0, fifth: false),
+};
+
+/// The kicks' notes in [KickMelody.remix], two per bar of [a] (its halves)
+/// as pitch classes. [parts]: the kick parts as (first bar, bar after the
+/// last); [barNote]: the planner's safe note of a bar (what Follow the song
+/// plays). Each bar's note is its steady bass note, else its chord root
+/// where that is sure, else the safe note; kept in the bar's scale (a note
+/// outside it stays only as the root of a chord that is clearly there),
+/// and in a song whose key is unsure the safe note alone. Then the style's
+/// rule ([remixRule]) says how often it may move.
+List<int> remixLine(
+  Analysis a, {
+  required List<(int, int)> parts,
+  required String style,
+  required int Function(int bar) barNote,
+}) {
+  final n = a.bars;
+  final out = List<int>.filled(2 * n, a.key.root);
+  if (n == 0) return out;
+  int keyed(int bar, int pc, {required bool root}) {
+    final scale = _scale(a, bar);
+    if (scale.contains(pc)) return pc;
+    final conf = a.barRootConf.isEmpty
+        ? 1.0
+        : a.barRootConf[bar.clamp(0, a.barRootConf.length - 1)];
+    if (root && conf >= 0.70) return pc;
+    // The nearest note of the scale, one the bar plays first.
+    final top = a.barTopPcs.isEmpty
+        ? const <int>[]
+        : a.barTopPcs[bar.clamp(0, a.barTopPcs.length - 1)];
+    for (final d in const [-1, 1, -2, 2]) {
+      final c = _mod12(pc + d);
+      if (scale.contains(c) && top.contains(c)) return c;
+    }
+    for (final d in const [-1, 1, -2, 2]) {
+      final c = _mod12(pc + d);
+      if (scale.contains(c)) return c;
+    }
+    return barNote(bar);
+  }
+
+  int base(int bar) {
+    if (a.keyUnsure || a.barRoots.isEmpty) return barNote(bar);
+    final b = bar.clamp(0, a.barRoots.length - 1);
+    final bass = a.stableBassPc(b, stable: 0.40);
+    if (bass != null) return keyed(b, bass, root: bass == a.barRoots[b]);
+    final conf = a.barRootConf.isEmpty ? 1.0 : a.barRootConf[b];
+    if (conf >= 0.50) return keyed(b, a.barRoots[b], root: true);
+    return barNote(bar);
+  }
+
+  final bars = [for (var b = 0; b < n; b++) base(b)];
+  final rule = remixRule(style);
+  final fourth = _mod12(a.key.root + 5), fifth = _mod12(a.key.root + 7);
+  var from = 0;
+  for (final part in parts) {
+    final b0 = part.$1.clamp(0, n), b1 = part.$2.clamp(0, n);
+    if (b1 <= b0) continue;
+    for (var b = b0; b < b1; b++) {
+      var first = bars[b], second = bars[b];
+      switch (rule.move) {
+        case RemixMove.chords:
+          if (rule.beats <= 2 &&
+              !a.keyUnsure &&
+              2 * b + 1 < a.halfNotes.length &&
+              a.halfNotes[2 * b] >= 0) {
+            first = keyed(b, a.halfNotes[2 * b], root: false);
+            second = keyed(b, a.halfNotes[2 * b + 1], root: false);
+          }
+        case RemixMove.phrase || RemixMove.phraseTurn:
+          final k = b - b0;
+          final own = rule.move == RemixMove.phraseTurn && k % 8 == 7;
+          first = second = own ? bars[b] : bars[b0 + (k ~/ 2) * 2];
+        case RemixMove.home:
+          final p = bars[b];
+          final stays =
+              (p == fourth || p == fifth) &&
+              ((b > b0 && bars[b - 1] == p) ||
+                  (b + 1 < b1 && bars[b + 1] == p));
+          first = second = stays ? p : a.key.root;
+      }
+      out[2 * b] = first;
+      out[2 * b + 1] = second;
+    }
+    // (The bars before a part lead to its first note.)
+    for (var b = from; b < b0; b++) {
+      out[2 * b] = out[2 * b + 1] = out[2 * b0];
+    }
     from = b1;
   }
   return out;

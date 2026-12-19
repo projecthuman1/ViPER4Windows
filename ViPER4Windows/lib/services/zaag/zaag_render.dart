@@ -2597,6 +2597,25 @@ class KickHit {
     hold: hold,
   );
 
+  /// This hit on another note ([step]) or with another [rise].
+  KickHit withNote({int? step, int? rise}) => KickHit(
+    t,
+    gain,
+    maxLen,
+    duck,
+    bank: bank,
+    step: step ?? this.step,
+    rise: rise ?? this.rise,
+    hp: hp,
+    shift: shift,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+    hold: hold,
+  );
+
   /// This hit with [lift] set.
   KickHit lifted() => KickHit(
     t,
@@ -5013,20 +5032,28 @@ ZaagPlan planKicks(
   // The kicks' own tune (see [kickMelodyNotes]): each bar's note, null
   // while they follow the song.
   final melody = o.melody;
+  List<(int, int)> partBars() => [
+    for (final s in sections)
+      (
+        ((beatIndex(s.start) - a.downbeat) / 4).round(),
+        ((beatIndex(s.end) - a.downbeat) / 4).ceil(),
+      ),
+  ];
+  // The remix line (see [remixLine]): two notes per bar, null in every
+  // other tune.
+  late final List<int>? remix = melody != KickMelody.remix || a.bars == 0
+      ? null
+      : remixLine(
+          a,
+          parts: partBars(),
+          style: arrangeStyle(o.style),
+          barNote: (b) => noteOf(b).pc,
+        );
   late final List<int>? tune = melody == KickMelody.song || a.bars == 0
       ? null
-      : kickMelodyNotes(
-          a,
-          melody,
-          parts: [
-            for (final s in sections)
-              (
-                ((beatIndex(s.start) - a.downbeat) / 4).round(),
-                ((beatIndex(s.end) - a.downbeat) / 4).ceil(),
-              ),
-          ],
-          seed: takeSeed(a, take),
-        );
+      : remix != null
+      ? [for (var b = 0; b < a.bars; b++) remix[2 * b]]
+      : kickMelodyNotes(a, melody, parts: partBars(), seed: takeSeed(a, take));
 
   int chordStep(int bar) {
     if (tune case final t?) {
@@ -7877,6 +7904,57 @@ ZaagPlan planKicks(
           si + 1 < sections.length ? partFrom[si + 1] - 1e-3 : double.infinity,
         ),
   ];
+  // The remix line's second halves and answers: a plain kick in the second
+  // half of a bar that changes chord there plays that chord's note, and
+  // the style's answer comes on the fourth beat (see [remixReply]). Only
+  // kicks that play their bar's note as it is: a roll, a riff, a held or a
+  // filtered kick keeps what the plan gave it.
+  if (remix case final line?) {
+    final reply = remixReply(arrangeStyle(o.style));
+    int stepOf(int pc) => ((pc - a.key.root + 6) % 12 + 12) % 12 - 6;
+    var k = 0;
+    for (var i = 0; i < hits.length; i++) {
+      final h = hits[i];
+      while (k + 1 < a.beats.length && a.beats[k + 1] <= h.t + 1e-3) {
+        k++;
+      }
+      final rel = k - a.downbeat;
+      if (rel < 0) continue;
+      final bar = rel ~/ 4, beat = rel % 4;
+      if (bar >= a.bars) continue;
+      final plain =
+          h.rise == 0 &&
+          h.hp == 0 &&
+          h.skip == 0 &&
+          h.gate == 0 &&
+          h.hold == null &&
+          !h.lift &&
+          h.step == stepOf(line[2 * bar]);
+      if (!plain) continue;
+      var step = h.step, rise = 0;
+      if (beat >= 2 && line[2 * bar + 1] != line[2 * bar]) {
+        step = stepOf(line[2 * bar + 1]);
+      }
+      final onBeat = (h.t - a.beats[k]).abs() < 0.02;
+      if (reply.everyBars > 0 &&
+          beat == 3 &&
+          onBeat &&
+          bar % reply.everyBars == reply.everyBars - 1 &&
+          sections.any((s) => h.t >= s.start && h.t < s.end)) {
+        // (A fifth that stays a kick's note; else the octave, where the
+        // note is low enough for one.)
+        final tail = tailOf(step);
+        if (reply.fifth && inKey(step + 7, bar) && tail + 7 <= 16) {
+          rise = 7;
+        } else if (tail + 12 <= 16) {
+          rise = 12;
+        }
+      }
+      if (step != h.step || rise != 0) {
+        hits[i] = h.withNote(step: step, rise: rise);
+      }
+    }
+  }
   return ZaagPlan(
     hits,
     planned: planned,

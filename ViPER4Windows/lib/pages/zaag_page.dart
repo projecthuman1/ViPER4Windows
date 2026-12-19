@@ -1543,6 +1543,7 @@ class _ZaagPageState extends State<ZaagPage> {
         KickMelody.song => o.followChords ? 'kick follows the chords' : null,
         KickMelody.own => 'kicks play their own melody',
         KickMelody.low => 'kicks stay on one note and move now and then',
+        KickMelody.remix => 'kicks play the song\'s bass line, remixed',
       },
       ?switch (o.power) {
         KickPower.soft => 'soft kicks',
