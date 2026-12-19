@@ -150,12 +150,14 @@ class ZaagLiveMix {
   /// at [sr] from [from] on, or null for none), faded into the render at
   /// both ends.
   /// [bedGain]: a level for the bed by time (seconds into the edit), for
-  /// what changed in how the song ducks.
+  /// what changed in how the song ducks. [extra]: more to play over the bed
+  /// as it is (stereo at [sr] from [from] on; the melody).
   void patch(
     double from,
     double to,
     Float32List? kicks, {
     double Function(double t)? bedGain,
+    Float32List? extra,
   }) {
     final f0 = _frame(from), f1 = _frame(to);
     final n = f1 - f0;
@@ -175,7 +177,10 @@ class ZaagLiveMix {
             ? kicks[2 * i + c] * gain
             : 0.0;
         final b = at < _bed.length ? _bedAt(at) * bg : 0.0;
-        final live = _soft(b + k);
+        final x = extra != null && 2 * i + c < extra.length
+            ? extra[2 * i + c]
+            : 0.0;
+        final live = _soft(b + k + x);
         out[at] = w >= 1 ? live : render[at] + (live - render[at]) * w;
       }
     }

@@ -23,6 +23,9 @@ import 'package:viper4windows/services/zaag/zaag_live_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
+import 'package:viper4windows/services/zaag/zaag_remix.dart';
+import 'package:viper4windows/services/zaag/zaag_remix_notes.dart';
+import 'package:viper4windows/pages/zaag_melody_lane.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -516,6 +519,59 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     return out;
   }
 
+  /// [keys] with the melody [notes] in each bar (only when the live file
+  /// leaves the melody out: else it can't follow a change).
+  List<String> _withMelody(List<String> keys, List<MelodyNote> notes) {
+    if (c.melodyGain == null || notes.isEmpty) return keys;
+    final m = c.melodyBarKeys(notes);
+    return [
+      for (var b = 0; b < keys.length; b++)
+        b < m.length && m[b].isNotEmpty ? '${keys[b]}|m${m[b]}' : keys[b],
+    ];
+  }
+
+  /// The melody as it is now over [from, to) seconds, at the level it has
+  /// over the live sound (null: none there, or the live file has it).
+  Float32List? _melodyOver(double from, double to) {
+    final g = c.melodyGain;
+    if (g == null || c.melodyRms <= 0) return null;
+    final hits = [
+      for (final h in melodyHits(c.melody))
+        if (h.t < to && h.t + h.len + 1.2 > from) h,
+    ];
+    if (hits.isEmpty) return null;
+    final track = buildRemixTrack(
+      RemixParts(hits, const [], c.melodyRms, c.melodyCents),
+      ((to - from) * ZaagPlayer.sr).round(),
+      ZaagPlayer.sr,
+      from: from,
+    );
+    for (var i = 0; i < track.length; i++) {
+      track[i] *= g;
+    }
+    return track;
+  }
+
+  /// Plays one melody note on its own.
+  Future<void> _hearNote(MelodyNote n) async {
+    final x = remixSynth(
+      n.hit.kind,
+      remixHz(n.hit.midi, c.melodyCents),
+      n.hit.len,
+      ZaagPlayer.sr,
+      sound: n.hit.sound,
+    );
+    var peak = 1e-6;
+    for (final v in x) {
+      peak = math.max(peak, v.abs());
+    }
+    final pcm = Float32List(2 * x.length);
+    for (var i = 0; i < x.length; i++) {
+      pcm[2 * i] = pcm[2 * i + 1] = 0.5 * x[i] / peak;
+    }
+    await player.playHit(pcm);
+  }
+
   /// [layer] (the kicks from [from] seconds on, at the player's rate) at
   /// the levels of [plan]'s parts.
   Float32List? _leveled(Float32List? layer, ZaagPlan plan, double from) {
@@ -574,7 +630,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       } else {
         live = ZaagLiveMix(pcm, bed)..calibrate(_leveled(layer, plan, 0)!);
         _livePump = LongPump.of(plan);
-        _liveBase = _withPump(_barKeys(plan), _livePump);
+        _liveBase = _withMelody(
+          _withPump(_barKeys(plan), _livePump),
+          c.renderedMelody,
+        );
         _liveShown = [..._liveBase];
       }
     } catch (_) {
@@ -619,7 +678,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       final plan = c.plan;
       final pump = LongPump.of(plan);
       final was = _livePump;
-      final now = _withPump(_barKeys(plan), pump);
+      final now = _withMelody(_withPump(_barKeys(plan), pump), c.melody);
       // The song under the kicks, where the pump is not as rendered.
       final bedGain = pump == null && was == null
           ? null
@@ -644,7 +703,13 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             subSpans: subs,
           );
           if (!mounted || gen != _liveGen) return;
-          live.patch(t0, t1, _leveled(layer, plan, t0), bedGain: bedGain);
+          live.patch(
+            t0,
+            t1,
+            _leveled(layer, plan, t0),
+            bedGain: bedGain,
+            extra: _melodyOver(t0, t1),
+          );
         }
         for (var b = run.$1; b < run.$2; b++) {
           _liveShown[b] = now[b];
@@ -1427,6 +1492,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       const SizedBox(height: 8),
       _timeline(),
       const SizedBox(height: 8),
+      if (c.hasMelody) ...[
+        MelodyBar(c: c, onHear: _hearNote, busy: z.busy),
+        const SizedBox(height: 8),
+      ],
       if (z.editorEasy) _easyKickRow() else _kickBar(),
       if (!z.editorEasy) ...[const SizedBox(height: 8), _legend()],
     ],
@@ -2147,69 +2216,94 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
               physics: const ClampingScrollPhysics(),
               child: SizedBox(
                 width: contentW,
-                height: TimelineLanes.height + 10,
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: SizedBox(
-                    width: contentW,
-                    height: TimelineLanes.height,
-                    child: FlyoutTarget(
-                      controller: _menu,
-                      child: MouseRegion(
-                        cursor:
-                            _edgeHover ||
-                                _endHover ||
-                                _endGrab != null ||
-                                _startGrab
-                            ? SystemMouseCursors.resizeColumn
-                            : _kickDragging
-                            ? SystemMouseCursors.grabbing
-                            : _kickHover
-                            ? SystemMouseCursors.click
-                            : MouseCursor.defer,
-                        onHover: (e) => _hover(g, e.localPosition),
-                        onExit: (_) {
-                          if (_edgeHover) setState(() => _edgeHover = false);
-                          if (_kickHover) setState(() => _kickHover = false);
-                          if (_endHover) setState(() => _endHover = false);
-                          _kickUi.value = _kickUi.value.copyWith(hover: -1);
-                        },
-                        child: Listener(
-                          onPointerDown: (e) => _kickDown(g, e),
-                          onPointerMove: (e) => _kickMove(g, e),
-                          onPointerUp: (e) => _kickUp(g, e),
-                          onPointerCancel: (_) => _kickReset(),
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            // The drag starts where the button went down (an
-                            // edge is grabbed exactly there).
-                            dragStartBehavior: DragStartBehavior.down,
-                            onTapUp: (d) => _tap(g, d.localPosition),
-                            onSecondaryTapUp: (d) => _contextMenu(g, d),
-                            onHorizontalDragStart: (d) =>
-                                _dragStart(g, d.localPosition),
-                            onHorizontalDragUpdate: (d) =>
-                                _dragUpdate(g, d.localPosition),
-                            onHorizontalDragEnd: (_) => _dragEnd(),
-                            child: RepaintBoundary(
-                              child: CustomPaint(
-                                key: const ValueKey('zaag-timeline'),
-                                painter: TimelinePainter(
-                                  c,
-                                  g,
-                                  hearingPrevious: player.hearingPrevious,
-                                  rulerBars: _rulerBars,
-                                ),
-                                foregroundPainter: _OverlayPainter(
-                                  c,
-                                  g,
-                                  playhead,
-                                  _flash,
-                                  loop: player.loop,
-                                  edge: _edgeGhost,
-                                  kickUi: _kickUi,
-                                  fx: _fxHint,
-                                  blink: _blink,
+                height:
+                    TimelineLanes.height +
+                    10 +
+                    (c.hasMelody ? MelodyLane.height + 6 : 0),
+                child: Stack(
+                  children: [
+                    if (c.hasMelody)
+                      Positioned(
+                        left: 0,
+                        top: TimelineLanes.height + 6,
+                        width: contentW,
+                        height: MelodyLane.height,
+                        child: MelodyLane(
+                          c: c,
+                          pxPerSec: _pxPerSec,
+                          playhead: playhead,
+                          onHear: _hearNote,
+                          enabled: !z.busy,
+                        ),
+                      ),
+                    Align(
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                        width: contentW,
+                        height: TimelineLanes.height,
+                        child: FlyoutTarget(
+                          controller: _menu,
+                          child: MouseRegion(
+                            cursor:
+                                _edgeHover ||
+                                    _endHover ||
+                                    _endGrab != null ||
+                                    _startGrab
+                                ? SystemMouseCursors.resizeColumn
+                                : _kickDragging
+                                ? SystemMouseCursors.grabbing
+                                : _kickHover
+                                ? SystemMouseCursors.click
+                                : MouseCursor.defer,
+                            onHover: (e) => _hover(g, e.localPosition),
+                            onExit: (_) {
+                              if (_edgeHover) {
+                                setState(() => _edgeHover = false);
+                              }
+                              if (_kickHover) {
+                                setState(() => _kickHover = false);
+                              }
+                              if (_endHover) setState(() => _endHover = false);
+                              _kickUi.value = _kickUi.value.copyWith(hover: -1);
+                            },
+                            child: Listener(
+                              onPointerDown: (e) => _kickDown(g, e),
+                              onPointerMove: (e) => _kickMove(g, e),
+                              onPointerUp: (e) => _kickUp(g, e),
+                              onPointerCancel: (_) => _kickReset(),
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                // The drag starts where the button went down (an
+                                // edge is grabbed exactly there).
+                                dragStartBehavior: DragStartBehavior.down,
+                                onTapUp: (d) => _tap(g, d.localPosition),
+                                onSecondaryTapUp: (d) => _contextMenu(g, d),
+                                onHorizontalDragStart: (d) =>
+                                    _dragStart(g, d.localPosition),
+                                onHorizontalDragUpdate: (d) =>
+                                    _dragUpdate(g, d.localPosition),
+                                onHorizontalDragEnd: (_) => _dragEnd(),
+                                child: RepaintBoundary(
+                                  child: CustomPaint(
+                                    key: const ValueKey('zaag-timeline'),
+                                    painter: TimelinePainter(
+                                      c,
+                                      g,
+                                      hearingPrevious: player.hearingPrevious,
+                                      rulerBars: _rulerBars,
+                                    ),
+                                    foregroundPainter: _OverlayPainter(
+                                      c,
+                                      g,
+                                      playhead,
+                                      _flash,
+                                      loop: player.loop,
+                                      edge: _edgeGhost,
+                                      kickUi: _kickUi,
+                                      fx: _fxHint,
+                                      blink: _blink,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -2217,7 +2311,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                         ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),

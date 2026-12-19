@@ -11,6 +11,9 @@ import 'zaag_analysis.dart';
 import 'zaag_edits.dart';
 import 'zaag_kick_regen.dart';
 import 'zaag_long_kick.dart';
+import 'zaag_melody.dart' show RemixSound;
+import 'zaag_remix.dart';
+import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
 import 'zaag_script.dart';
 import 'zaag_service.dart';
@@ -85,6 +88,7 @@ class ZaagEditorController extends ChangeNotifier {
     if (sel != null && sel.$2 > n) selection = null;
     _undo.clear();
     _redo.clear();
+    _loadMelody();
     replan();
   }
 
@@ -155,6 +159,7 @@ class ZaagEditorController extends ChangeNotifier {
     _autoPlans.clear();
     parts = partsOf(plan.blockOn, endTime: plan.endTime, starts: starts);
     _indexKicks();
+    _remelody();
     revision++;
     notifyListeners();
   }
@@ -255,7 +260,7 @@ class ZaagEditorController extends ChangeNotifier {
         c++;
       }
     }
-    return c;
+    return c == 0 && melodyUnheard ? 1 : c;
   }
 
   // A block's changes without its kicks pin (counted on their own above).
@@ -2312,6 +2317,262 @@ class ZaagEditorController extends ChangeNotifier {
       added: added,
       regen: edits.kicks.owned.length,
     );
+  }
+
+  // ---------------------------------------------------------------- melody
+  /// The melody notes of the remix parts as the render planned them.
+  List<RemixHit> _plannedNotes = const [];
+
+  /// Whether the edit has remix parts (their melody shows in the editor).
+  bool get hasMelody => result?.remix != null;
+
+  /// The song's level the melody is set against and its tuning.
+  double get melodyRms => (result?.remix?['rms'] as num?)?.toDouble() ?? 0;
+  double get melodyCents => (result?.remix?['cents'] as num?)?.toDouble() ?? 0;
+
+  /// How loud the notes play over the live sound; null: the live file has
+  /// the melody in it (or there is none), so only a Remake plays a change.
+  double? get melodyGain => (result?.remix?['gain'] as num?)?.toDouble();
+
+  /// The melody sound in the settings now.
+  RemixSound get melodyBase => service.options.remixSound;
+
+  /// The notes now and as the file has them.
+  List<MelodyNote> melody = const [];
+  List<MelodyNote> renderedMelody = const [];
+  String _melodySig = '', _renderedSig = '';
+
+  /// The selected notes ([MelodyNote.key]).
+  Set<String> noteSel = {};
+
+  /// The melody differs from what the file has.
+  bool get melodyUnheard => hasMelody && _melodySig != _renderedSig;
+
+  static String _sigOf(List<MelodyNote> notes) =>
+      [for (final n in notes) n.sig].join(',');
+
+  void _loadMelody() {
+    final r = result;
+    final list = r?.remix?['notes'];
+    _plannedNotes = [
+      for (final x in list is List ? list : const []) ?RemixHit.fromJson(x),
+    ];
+    renderedMelody = melodyNotes(
+      _plannedNotes,
+      _renderedEdits.melody,
+      RemixSound.named(r?.options?['remixSound']),
+      starts,
+    );
+    _renderedSig = _sigOf(renderedMelody);
+    noteSel = {};
+  }
+
+  void _remelody() {
+    melody = hasMelody
+        ? melodyNotes(_plannedNotes, edits.melody, melodyBase, starts)
+        : const [];
+    _melodySig = _sigOf(melody);
+    if (noteSel.isNotEmpty) {
+      final keys = {for (final n in melody) n.key};
+      noteSel = noteSel.where(keys.contains).toSet();
+    }
+  }
+
+  /// Per bar, what [notes] sound like there (a note that rings on counts
+  /// in the next bar too), for telling which bars changed.
+  List<String> melodyBarKeys(List<MelodyNote> notes) {
+    final out = List<String>.filled(a.bars, '');
+    var b = 0;
+    for (final n in notes) {
+      if (n.off) continue;
+      while (b + 1 < a.bars && a.barStart(b + 1) <= n.hit.t) {
+        b++;
+      }
+      if (b >= out.length) break;
+      out[b] = '${out[b]};${n.sig}';
+      for (var x = b + 1; x < a.bars; x++) {
+        if (a.barStart(x) >= n.hit.t + n.hit.len + 1.0) break;
+        out[x] = '${out[x]};${n.sig}';
+      }
+    }
+    return out;
+  }
+
+  MelodyNote? noteOf(String key) {
+    for (final n in melody) {
+      if (n.key == key) return n;
+    }
+    return null;
+  }
+
+  List<MelodyNote> get selectedNotes => [
+    for (final n in melody)
+      if (noteSel.contains(n.key)) n,
+  ];
+
+  /// Selects the note [key] (with [add]: adds it, or takes it out).
+  void selectNote(String key, {bool add = false}) {
+    if (add) {
+      noteSel = {...noteSel};
+      if (!noteSel.remove(key)) noteSel.add(key);
+    } else {
+      noteSel = {key};
+    }
+    revision++;
+    notifyListeners();
+  }
+
+  void clearNotes() {
+    if (noteSel.isEmpty) return;
+    noteSel = {};
+    revision++;
+    notifyListeners();
+  }
+
+  void _commitMelody(MelodyEdits next) {
+    if (jsonEncode(next.toJson()) == jsonEncode(edits.melody.toJson())) return;
+    _commit(edits.withMelody(next));
+  }
+
+  /// The selected notes changed: planned ones by [f], added ones by [g].
+  void _onNotes(
+    NoteEdit Function(MelodyNote, NoteEdit) f,
+    AddedNote? Function(AddedNote) g,
+  ) {
+    var m = edits.melody;
+    for (final n in selectedNotes) {
+      m = n.added ? m.withAdded(n.key, g) : m.withNote(n.key, (e) => f(n, e));
+    }
+    _commitMelody(m);
+  }
+
+  /// The selected notes [d] semitones up (down under 0).
+  void nudgeNotes(int d) => _onNotes((n, e) {
+    final to = (n.planned!.midi + e.shift + d).clamp(24, 108);
+    return e.copyWith(shift: to - n.planned!.midi);
+  }, (x) => x.copyWith(midi: x.midi + d));
+
+  /// The selected notes [f] times as long.
+  void scaleNotes(double f) => _onNotes(
+    (n, e) => e.copyWith(len: e.len * f),
+    (x) => x.copyWith(len: x.len * f),
+  );
+
+  /// Every selected note is taken out already.
+  bool get selectedNotesOff {
+    final s = selectedNotes;
+    return s.isNotEmpty && s.every((n) => n.off);
+  }
+
+  /// Takes the selected notes out (a planned one can come back).
+  void deleteNotes() {
+    final n = noteSel.length;
+    if (n == 0) return;
+    _onNotes((_, e) => e.copyWith(off: true), (_) => null);
+    _say('$n melody ${n == 1 ? 'note' : 'notes'} taken out.');
+  }
+
+  void restoreNotes() => _onNotes((_, e) => e.copyWith(off: false), (x) => x);
+
+  /// The selected notes play [s] (null: their part's sound again).
+  void setNoteSound(RemixSound? s) => _onNotes(
+    (_, e) => e.copyWith(sound: s, clearSound: s == null),
+    (x) => x.copyWith(sound: s, clearSound: s == null),
+  );
+
+  /// The melody of the picked part (or with [song], or without one, of
+  /// the whole song) plays [s]; null: as the song's (the settings' for
+  /// the whole song). A sound for the whole song takes the parts' and the
+  /// notes' own away.
+  void setMelodySound(RemixSound? s, {bool song = false}) {
+    final m = edits.melody, sel = selection;
+    if (song || sel == null) {
+      _commitMelody(
+        MelodyEdits(
+          sound: s,
+          notes: {
+            for (final e in m.notes.entries)
+              if (!e.value.copyWith(clearSound: true).isEmpty)
+                e.key: e.value.copyWith(clearSound: true),
+          },
+          added: [for (final x in m.added) x.copyWith(clearSound: true)],
+          db: m.db,
+        ),
+      );
+      return;
+    }
+    final next = {...m.blocks};
+    for (var i = sel.$1; i < sel.$2; i++) {
+      if (s == null) {
+        next.remove(i);
+      } else {
+        next[i] = s;
+      }
+    }
+    _commitMelody(m.copyWith(blocks: next));
+  }
+
+  /// The sound to show as picked: of the selected notes, else of the
+  /// picked part, else of the song (null: they differ).
+  RemixSound? get shownMelodySound {
+    final notes = selectedNotes;
+    if (notes.isNotEmpty) {
+      final s = notes.first.hit.sound;
+      return notes.every((n) => n.hit.sound == s) ? s : null;
+    }
+    final m = edits.melody, sel = selection;
+    final song = m.sound ?? melodyBase;
+    if (sel == null) return song;
+    final s = m.blocks[sel.$1] ?? song;
+    for (var i = sel.$1; i < sel.$2; i++) {
+      if ((m.blocks[i] ?? song) != s) return null;
+    }
+    return s;
+  }
+
+  /// The whole melody [d] dB louder (quieter under 0).
+  void nudgeMelodyDb(int d) =>
+      _commitMelody(edits.melody.copyWith(db: edits.melody.db + d));
+
+  /// A new note near [t] seconds on [midi], on the nearest half beat and
+  /// half a beat long; it is selected. Null: no room for one there.
+  String? addNote(double t, int midi) {
+    if (!hasMelody || a.beats.length < 2) return null;
+    // The nearest half beat.
+    var best = a.beats.first;
+    for (var i = 0; i + 1 < a.beats.length; i++) {
+      for (final x in [a.beats[i], 0.5 * (a.beats[i] + a.beats[i + 1])]) {
+        if ((x - t).abs() < (best - t).abs()) best = x;
+      }
+    }
+    if (best < 0 || best >= a.duration) return null;
+    // It plays as a part like the nearest planned note's.
+    RemixKind kind = RemixKind.lead;
+    var near = double.infinity;
+    for (final h in _plannedNotes) {
+      if ((h.t - best).abs() < near) {
+        near = (h.t - best).abs();
+        kind = h.kind;
+      }
+    }
+    final m = edits.melody;
+    final note = AddedNote(
+      m.nextId,
+      best,
+      0.45 * a.beatSec,
+      midi.clamp(24, 108),
+      kind: kind == RemixKind.stab ? RemixKind.lead : kind,
+    );
+    _commitMelody(m.copyWith(added: [...m.added, note]));
+    noteSel = {note.key};
+    return note.key;
+  }
+
+  /// The melody as it was planned again.
+  void resetMelody() {
+    if (edits.melody.isEmpty) return;
+    _commitMelody(MelodyEdits.none);
+    _say('Melody reset (Undo brings the changes back).');
   }
 
   @override

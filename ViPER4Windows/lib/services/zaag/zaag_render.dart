@@ -989,6 +989,9 @@ class ZaagOptions {
   /// How much of a drop the long kicks take under [KickMelody.remix].
   RemixFlavor remixFlavor;
 
+  /// The sound of the melody notes among the remix parts.
+  RemixSound remixSound;
+
   /// The tune the kicks play (see [kickMelodyNotes]). Follows the song in
   /// everything saved before there was a choice.
   KickMelody melody;
@@ -1016,6 +1019,7 @@ class ZaagOptions {
     this.followChords = true,
     this.remixParts = false,
     this.remixFlavor = RemixFlavor.style,
+    this.remixSound = RemixSound.auto,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
     this.pattern = KickPattern.straight,
@@ -1077,6 +1081,7 @@ class ZaagOptions {
     'followChords': followChords,
     if (remixParts) 'remixParts': true,
     if (remixFlavor != RemixFlavor.style) 'remixFlavor': remixFlavor.name,
+    if (remixSound != RemixSound.auto) 'remixSound': remixSound.name,
     'variety': variety.name,
     'fills': fills.name,
     'pattern': pattern.name,
@@ -1136,6 +1141,7 @@ class ZaagOptions {
       (v) => v.name == j['remixFlavor'],
       orElse: () => RemixFlavor.style,
     ),
+    remixSound: RemixSound.named(j['remixSound']),
     variety: KickVariety.values.firstWhere(
       (v) => v.name == j['variety'],
       orElse: () => KickVariety.perDrop,

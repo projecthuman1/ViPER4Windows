@@ -796,6 +796,40 @@ class _ZaagPageState extends State<ZaagPage> {
         style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
       ),
     ),
+    if (o.remixParts) ...[
+      const SizedBox(height: 10),
+      Text(
+        'Melody sound',
+        style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      ),
+      const SizedBox(height: 4),
+      ComboBox<RemixSound>(
+        key: const ValueKey('zaag-remix-sound'),
+        value: o.remixSound,
+        items: [
+          for (final s in RemixSound.values)
+            ComboBoxItem(
+              value: s,
+              child: Text(
+                s == RemixSound.auto ? s.label : '${s.group}: ${s.label}',
+              ),
+            ),
+        ],
+        onChanged: busy
+            ? null
+            : (v) => _z.update((o) => o.remixSound = v ?? RemixSound.auto),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text(
+          '${o.remixSound.help} '
+          'The synth that plays the added melody notes. In the editor you '
+          'can change it per part or per note, and move, add or remove '
+          'the notes.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+    ],
   ];
 
   /// Answers side by side, the picked one filled, its meaning under them.

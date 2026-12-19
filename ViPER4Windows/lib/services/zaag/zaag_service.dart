@@ -20,6 +20,7 @@ import 'package:viper4windows/services/zaag/zaag_own_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
+import 'package:viper4windows/services/zaag/zaag_remix_notes.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 // --- Sound FX (zaag_sfx) ---
@@ -222,6 +223,13 @@ class ZaagResult {
   final List<Map<String, dynamic>> sfxHits;
   // --- end Sound FX ---
 
+  /// The melody notes of the remix parts as planned ('notes':
+  /// [RemixHit.toJson] maps), the song's level they are set against
+  /// ('rms') and its tuning ('cents'), and how loud they play over the
+  /// editor's live file ('gain'; without it that file has them in it).
+  /// Null: no remix parts, or made before they were kept.
+  final Map<String, dynamic>? remix;
+
   /// Each kick of the pool as it was tuned to the song's root (see
   /// [KickTuneInfo]); empty for results made before this was kept.
   final List<KickTuneInfo> kickTunings;
@@ -279,6 +287,7 @@ class ZaagResult {
     // --- Sound FX (zaag_sfx) ---
     this.sfxHits = const [],
     // --- end Sound FX ---
+    this.remix,
     this.kickTunings = const [],
     this.kickCents = 0,
     this.kickCentsSource = 'harmony',
@@ -1604,9 +1613,14 @@ Future<ZaagResult> runZaagify({
   tameOwnKicks(music, zaagSampleRate, plan.kickSections, a.beatSec);
   // The remix parts go into the song itself, so the mix treats them as
   // part of it (ducked, filtered and silenced with it).
+  // Their melody notes (the ones the editor shows and changes) go in after
+  // the copy for the editor's live sound is taken: the editor plays them
+  // over that itself, as they are changed.
+  RemixParts? remixPlan;
+  Float32List? melodyTrack;
   if (o.remixParts) {
     step('Adding the remix parts', 0.68);
-    addRemixParts(
+    remixPlan = planRemixParts(
       music,
       zaagSampleRate,
       a,
@@ -1615,8 +1629,65 @@ Future<ZaagResult> runZaagify({
       seed: takeSeed(a, take),
       cents: a.tuningCents + a.shiftCents,
     );
+    if (remixPlan != null) {
+      final frames = music.length ~/ 2;
+      final rest = buildRemixTrack(
+        remixPlan,
+        frames,
+        zaagSampleRate,
+        tune: false,
+      );
+      for (var i = 0; i < music.length; i++) {
+        music[i] += rest[i];
+      }
+      final tune = melodyHits(
+        melodyNotes(
+          remixPlan.hits,
+          ed?.melody ?? MelodyEdits.none,
+          o.remixSound,
+          blockStarts(a),
+        ),
+      );
+      if (tune.isNotEmpty) {
+        melodyTrack = buildRemixTrack(
+          RemixParts(
+            tune,
+            remixPlan.slices,
+            remixPlan.songRms,
+            remixPlan.cents,
+          ),
+          frames,
+          zaagSampleRate,
+        );
+      }
+    }
   }
   final bedMusic = bed == null ? null : Float32List.fromList(music);
+  if (melodyTrack != null) {
+    for (var i = 0; i < music.length; i++) {
+      music[i] += melodyTrack[i];
+    }
+  }
+  // How loud the song is in the kick parts before the mix (for the level
+  // the editor plays the melody at over its live sound).
+  double kickPartsRms(Float32List x) {
+    var sum = 0.0, n = 0;
+    for (final s in plan.kickSections) {
+      final f0 = (s.start * zaagSampleRate).round().clamp(0, x.length ~/ 2);
+      final f1 = (s.end * zaagSampleRate).round().clamp(0, x.length ~/ 2);
+      for (var i = f0; i < f1; i += 5) {
+        final m = 0.5 * (x[2 * i] + x[2 * i + 1]);
+        sum += m * m;
+        n++;
+      }
+    }
+    return n == 0 ? 0 : math.sqrt(sum / n);
+  }
+
+  final bedInRms = bedMusic == null || remixPlan == null
+      ? 0.0
+      : kickPartsRms(bedMusic);
+  double? melodyGain;
   final percOf = plan.perc.isEmpty
       ? null
       : percKit(sr: zaagSampleRate, semitones: pitchShift - pitchShift.round());
@@ -1704,6 +1775,9 @@ Future<ZaagResult> runZaagify({
         for (var i = 0; i < bedMusic.length; i++) {
           bedMusic[i] *= levelFix;
         }
+      }
+      if (bedInRms > 0) {
+        melodyGain = (kickPartsRms(bedMusic) / bedInRms).clamp(0.05, 8.0);
       }
       File(bed).parent.createSync(recursive: true);
       final part = '$bed.part.mp3';
@@ -1808,6 +1882,18 @@ Future<ZaagResult> runZaagify({
     // --- Sound FX (zaag_sfx) ---
     sfxHits: [for (final h in sfxRun?.mixedHits ?? const []) h.toJson()],
     // --- end Sound FX ---
+    remix: remixPlan == null
+        ? null
+        : {
+            'notes': [
+              for (final h in remixPlan.hits)
+                if (h.kind.tune) h.toJson(),
+            ],
+            'rms': remixPlan.songRms,
+            'cents': remixPlan.cents,
+            // (Only with a live file that leaves the melody out.)
+            if (bedMade != null && melodyGain != null) 'gain': melodyGain,
+          },
   );
 }
 
@@ -2179,6 +2265,7 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
     // --- Sound FX (zaag_sfx) ---
     'sfxHits': r.sfxHits,
     // --- end Sound FX ---
+    if (r.remix != null) 'remix': r.remix,
     'kickTunings': [for (final k in r.kickTunings) k.toJson()],
     'kickCents': r.kickCents,
     'kickCentsSource': r.kickCentsSource,
@@ -2275,6 +2362,9 @@ ZaagResult zaagResultFromMap(Map m) {
         if (x is Map) Map<String, dynamic>.from(x),
     ],
     // --- end Sound FX ---
+    remix: m['remix'] is Map
+        ? Map<String, dynamic>.from(m['remix'] as Map)
+        : null,
     kickTunings: [
       for (final x
           in m['kickTunings'] is List ? m['kickTunings'] as List : const [])
@@ -3929,6 +4019,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'followChords': (o) => 'Kick follows the chords: ${_onOff(o.followChords)}',
   'remixParts': (o) => 'Remix parts: ${_onOff(o.remixParts)}',
   'remixFlavor': (o) => 'Remix flavour: ${o.remixFlavor.label}',
+  'remixSound': (o) => 'Melody sound: ${o.remixSound.label}',
   'vocalDb': (o) =>
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
   'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',

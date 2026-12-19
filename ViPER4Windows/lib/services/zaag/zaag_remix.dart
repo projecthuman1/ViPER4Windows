@@ -23,6 +23,7 @@ import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
 import 'zaag_key.dart';
+import 'zaag_melody.dart' show RemixPatch, RemixSound;
 import 'zaag_render.dart';
 
 /// What a [RemixHit] plays.
@@ -57,6 +58,11 @@ enum RemixKind {
   bass;
 
   bool get synth => index >= lead.index;
+
+  /// The melody notes: the synth parts the editor shows and changes, and
+  /// that take a [RemixSound].
+  bool get tune =>
+      this == lead || this == arp || this == stab || this == dembow;
 }
 
 /// One part hit: at [t] seconds for [len], playing [kind]. [slice]: which
@@ -71,6 +77,9 @@ class RemixHit {
   final double gain;
   final double tone;
   final int bar;
+
+  /// The sound a melody note plays ([RemixSound.auto]: its part's own).
+  final RemixSound sound;
   const RemixHit(
     this.t,
     this.len,
@@ -80,7 +89,58 @@ class RemixHit {
     this.gain = 1,
     this.tone = 1,
     this.bar = 0,
+    this.sound = RemixSound.auto,
   });
+
+  /// Names a planned note: the same after a Remake of the same plan.
+  String get key => '${kind.index}|${(t * 1000).round()}|$midi';
+
+  RemixHit copyWith({
+    double? t,
+    double? len,
+    int? midi,
+    double? gain,
+    RemixSound? sound,
+  }) => RemixHit(
+    t ?? this.t,
+    len ?? this.len,
+    kind,
+    slice: slice,
+    midi: midi ?? this.midi,
+    gain: gain ?? this.gain,
+    tone: tone,
+    bar: bar,
+    sound: sound ?? this.sound,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'k': kind.name,
+    't': t,
+    'len': len,
+    'midi': midi,
+    if (gain != 1) 'gain': gain,
+    if (tone != 1) 'tone': tone,
+    'bar': bar,
+  };
+
+  /// Null for a map that is no synth note.
+  static RemixHit? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final kind = RemixKind.values.where((k) => k.name == j['k']).firstOrNull;
+    final t = j['t'], len = j['len'], midi = j['midi'];
+    if (kind == null || !kind.synth) return null;
+    if (t is! num || len is! num || midi is! num) return null;
+    if (!t.isFinite || !len.isFinite || len <= 0) return null;
+    return RemixHit(
+      t.toDouble(),
+      len.toDouble(),
+      kind,
+      midi: midi.toInt(),
+      gain: (j['gain'] as num?)?.toDouble() ?? 1,
+      tone: (j['tone'] as num?)?.toDouble() ?? 1,
+      bar: (j['bar'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 /// A chop cut from the song: mono [pcm], and the note it holds in Hz (0: no
@@ -153,6 +213,11 @@ class _Bq {
   factory _Bq.lowpass(double f, int sr, [double q = 0.707]) {
     final w = _w(f, sr), c = math.cos(w), al = math.sin(w) / (2 * q);
     return _Bq((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
+  }
+
+  factory _Bq.bandpass(double f, int sr, [double q = 0.707]) {
+    final w = _w(f, sr), c = math.cos(w), al = math.sin(w) / (2 * q);
+    return _Bq(al, 0, -al, 1 + al, -2 * c, 1 - al);
   }
 
   double run(double x) {
@@ -1192,7 +1257,16 @@ Float32List remixSynth(
   double len,
   int sr, {
   double tone = 1,
+  RemixSound sound = RemixSound.auto,
 }) {
+  if (sound != RemixSound.auto && kind.tune) {
+    final out = _soundSynth(sound, hz, len, sr);
+    // (A build's filter still opens over it.)
+    if (tone < 0.999) {
+      _filter(out, [_Bq.lowpass(800 * math.pow(10, tone).toDouble(), sr)]);
+    }
+    return out;
+  }
   final hold = (len * sr).round();
   switch (kind) {
     case RemixKind.lead:
@@ -1317,6 +1391,280 @@ Float32List remixSynth(
   }
 }
 
+/// [out] held for [hold] frames: [att] seconds in, the rest of it out.
+void _gate(Float32List out, int hold, double att, int sr) {
+  final n = out.length, a = math.max(1, (att * sr).round());
+  for (var i = 0; i < n; i++) {
+    final e = i < a
+        ? i / a
+        : i < hold
+        ? 1.0
+        : 1 - (i - hold) / math.max(1, n - hold);
+    out[i] *= e;
+  }
+}
+
+/// One note of [sound] on [hz] (see [remixSynth]). Every sound holds its
+/// note: nothing slides in pitch.
+Float32List _soundSynth(RemixSound sound, double hz, double len, int sr) {
+  final patch = sound.patch;
+  if (patch != null) return _patchSynth(patch, hz, len, sr);
+  final hold = (len * sr).round();
+  const tau = 2 * math.pi;
+  switch (sound) {
+    case RemixSound.marimba:
+      return remixSynth(RemixKind.dembow, hz, len, sr);
+    case RemixSound.supersaw:
+      return remixSynth(RemixKind.lead, hz, len, sr);
+    case RemixSound.stab:
+      return remixSynth(RemixKind.stab, hz, len, sr);
+    case RemixSound.pluck:
+      // A saw and a quieter one an octave up, 90 ms decay, its low-pass
+      // closing with it.
+      final n = math.max(hold, (0.3 * sr).round());
+      final out = Float32List(n);
+      final dp = hz / sr;
+      var p = 0.0, q = 0.25, lp = 0.0;
+      for (var i = 0; i < n; i++) {
+        final e = math.exp(-i / (0.09 * sr));
+        final x = (_saw(p, dp) + 0.4 * _saw(q, 2 * dp)) * e;
+        // (One pole, from 9 kHz down to 1.2 kHz.)
+        final k = 1 - math.exp(-tau * (1200 + 7800 * e) / sr);
+        lp += k * (x - lp);
+        out[i] = lp * math.min(1.0, i / (0.001 * sr));
+        p += dp;
+        if (p >= 1) p -= 1;
+        q += 2 * dp;
+        if (q >= 1) q -= 1;
+      }
+      return out;
+    case RemixSound.steel:
+      // A pan: the note, its octave and the fifth over it, each ringing
+      // shorter than the one below.
+      final n = math.max(hold, (0.6 * sr).round());
+      final out = Float32List(n);
+      for (var i = 0; i < n; i++) {
+        final t = i / sr;
+        out[i] =
+            (math.sin(tau * hz * t) * math.exp(-t / 0.22) +
+                0.6 * math.sin(tau * 2 * hz * t) * math.exp(-t / 0.12) +
+                0.3 * math.sin(tau * 3 * hz * t) * math.exp(-t / 0.07) +
+                0.15 * math.sin(tau * 4 * hz * t) * math.exp(-t / 0.03)) *
+            math.min(1.0, i / (0.002 * sr));
+      }
+      return out;
+    case RemixSound.bell:
+      // Partials off the harmonic row, the high ones dying first.
+      final n = math.max(hold, (0.9 * sr).round());
+      final out = Float32List(n);
+      const ratio = [1.0, 2.76, 5.4, 8.93];
+      const amp = [1.0, 0.5, 0.25, 0.12];
+      const ring = [0.45, 0.28, 0.14, 0.07];
+      for (var i = 0; i < n; i++) {
+        final t = i / sr;
+        var v = 0.0;
+        for (var k = 0; k < 4; k++) {
+          final f = hz * ratio[k];
+          if (f > 0.45 * sr) continue;
+          v += amp[k] * math.sin(tau * f * t) * math.exp(-t / ring[k]);
+        }
+        out[i] = v * math.min(1.0, i / (0.001 * sr));
+      }
+      return out;
+    case RemixSound.square:
+      // A square (two saws half a turn apart), low-passed.
+      final n = hold + (0.06 * sr).round();
+      final out = Float32List(n);
+      final dp = hz / sr;
+      var p = 0.0;
+      for (var i = 0; i < n; i++) {
+        final q = p + 0.5 >= 1 ? p - 0.5 : p + 0.5;
+        out[i] = 0.5 * (_saw(p, dp) - _saw(q, dp));
+        p += dp;
+        if (p >= 1) p -= 1;
+      }
+      _filter(out, [_Bq.lowpass(5000, sr)]);
+      _gate(out, hold, 0.003, sr);
+      return out;
+    case RemixSound.screech:
+      // A saw and a square driven hard into a narrow band.
+      final n = hold + (0.05 * sr).round();
+      final out = Float32List(n);
+      final dp = hz / sr;
+      var p = 0.0;
+      for (var i = 0; i < n; i++) {
+        final q = p + 0.5 >= 1 ? p - 0.5 : p + 0.5;
+        out[i] = _saw(p, dp) + 0.5 * (_saw(p, dp) - _saw(q, dp));
+        p += dp;
+        if (p >= 1) p -= 1;
+      }
+      _filter(out, [_Bq.highpass(300, sr), _Bq.bandpass(2200, sr, 2.5)]);
+      for (var i = 0; i < n; i++) {
+        final v = 6 * out[i];
+        out[i] = v / (1 + v.abs());
+      }
+      _filter(out, [_Bq.lowpass(7000, sr)]);
+      _gate(out, hold, 0.004, sr);
+      return out;
+    case RemixSound.organ:
+      // Four drawbars.
+      final n = hold + (0.04 * sr).round();
+      final out = Float32List(n);
+      for (var i = 0; i < n; i++) {
+        final t = i / sr;
+        out[i] =
+            math.sin(tau * hz * t) +
+            0.6 * math.sin(tau * 2 * hz * t) +
+            0.35 * math.sin(tau * 3 * hz * t) +
+            0.2 * math.sin(tau * 4 * hz * t);
+      }
+      _gate(out, hold, 0.005, sr);
+      return out;
+    case RemixSound.brass:
+      // Two saws a little apart; the low-pass opens over the first 50 ms.
+      final n = hold + (0.08 * sr).round();
+      final out = Float32List(n);
+      for (final c in const [-5.0, 5.0]) {
+        final dp = hz * math.pow(2, c / 1200) / sr;
+        var p = c < 0 ? 0.0 : 0.4;
+        for (var i = 0; i < n; i++) {
+          out[i] += 0.5 * _saw(p, dp);
+          p += dp;
+          if (p >= 1) p -= 1;
+        }
+      }
+      var l1 = 0.0, l2 = 0.0;
+      for (var i = 0; i < n; i++) {
+        final open = 1 - math.exp(-i / (0.02 * sr));
+        final k = 1 - math.exp(-tau * (500 + 3200 * open) / sr);
+        l1 += k * (out[i] - l1);
+        l2 += k * (l1 - l2);
+        out[i] = l2;
+      }
+      _gate(out, hold, 0.012, sr);
+      return out;
+    case RemixSound.soft:
+      final n = hold + (0.1 * sr).round();
+      final out = Float32List(n);
+      for (var i = 0; i < n; i++) {
+        final t = i / sr;
+        out[i] = math.sin(tau * hz * t) + 0.15 * math.sin(tau * 2 * hz * t);
+      }
+      _gate(out, hold, 0.008, sr);
+      return out;
+    default:
+      return Float32List(0);
+  }
+}
+
+/// One note of the sound [p] describes on [hz] (see [RemixPatch]).
+Float32List _patchSynth(RemixPatch p, double hz, double len, int sr) {
+  const tau = 2 * math.pi;
+  final int hold = math.max(1, (len * sr).round());
+  // A note that dies away rings on past its length; one that holds ends
+  // with its release.
+  final rings = p.dec > 0 && p.sus <= 0;
+  final int n = rings
+      ? math.max(hold, (math.min(1.2, 4 * p.dec) * sr).round())
+      : hold + math.max(1, (p.rel * sr).round());
+  final out = Float32List(n);
+  final voices = p.voices.clamp(1, 7);
+  for (var v = 0; v < voices; v++) {
+    final cents = voices == 1 ? 0.0 : p.detune * (2 * v / (voices - 1) - 1);
+    final f = hz * math.pow(2, cents / 1200);
+    final dp = f / sr;
+    var ph = (v * 0.37) % 1.0;
+    final g = 1 / voices;
+    for (var i = 0; i < n; i++) {
+      double x;
+      switch (p.osc) {
+        case 1:
+          // (A triangle's first harmonics.)
+          x =
+              math.sin(tau * ph) -
+              math.sin(tau * 3 * ph) / 9 +
+              math.sin(tau * 5 * ph) / 25;
+        case 2:
+          x = _saw(ph, dp);
+        case 3:
+          final q = ph + 0.5 >= 1 ? ph - 0.5 : ph + 0.5;
+          x = 0.5 * (_saw(ph, dp) - _saw(q, dp));
+        case 4:
+          final q = ph + 0.25 >= 1 ? ph - 0.75 : ph + 0.25;
+          x = 0.5 * (_saw(ph, dp) - _saw(q, dp));
+        case 5:
+          final bend = p.fmDecay > 0 ? math.exp(-i / (p.fmDecay * sr)) : 1.0;
+          x = math.sin(
+            tau * ph + p.fmIndex * bend * math.sin(tau * p.fmRatio * ph),
+          );
+        default:
+          x = math.sin(tau * ph);
+      }
+      out[i] += g * x;
+      ph += dp;
+      if (ph >= 1) ph -= 1;
+    }
+  }
+  // The sines along with it.
+  for (final (mult, lvl) in [
+    (0.5, p.sub),
+    (2.0, p.oct),
+    (3.0, p.h3),
+    (4.0, p.h4),
+  ]) {
+    if (lvl <= 0 || hz * mult > 0.45 * sr) continue;
+    final w = tau * hz * mult / sr;
+    for (var i = 0; i < n; i++) {
+      out[i] += lvl * math.sin(w * i);
+    }
+  }
+  // The low-pass, its cutoff moving from one end to the other.
+  if (p.cutA > 0) {
+    var low = 0.0, band = 0.0;
+    final damp = 1 / p.q.clamp(0.5, 8.0);
+    final top = 0.15 * sr;
+    for (var i = 0; i < n; i++) {
+      final fc = (p.cutB + (p.cutA - p.cutB) * math.exp(-i / (p.cutDecay * sr)))
+          .clamp(80.0, top);
+      final k = 2 * math.sin(math.pi * fc / sr);
+      low += k * band;
+      final high = out[i] - low - damp * band;
+      band += k * high;
+      out[i] = low;
+    }
+  }
+  if (p.drive > 0) {
+    for (var i = 0; i < n; i++) {
+      final v = p.drive * out[i];
+      out[i] = v / (1 + v.abs());
+    }
+  }
+  if (p.hp > 0) _filter(out, [_Bq.highpass(p.hp, sr)]);
+  // Its level over time.
+  final att = math.max(1, (p.att * sr).round());
+  final fade = math.max(1, (0.005 * sr).round());
+  for (var i = 0; i < n; i++) {
+    var e = i < att ? i / att : 1.0;
+    if (p.dec > 0) e *= p.sus + (1 - p.sus) * math.exp(-i / (p.dec * sr));
+    if (!rings && i >= hold) e *= 1 - (i - hold) / (n - hold);
+    if (n - 1 - i < fade) e *= (n - 1 - i) / fade;
+    out[i] *= e;
+  }
+  return out;
+}
+
+/// How much louder or quieter a [RemixSound] plays than its part's level,
+/// dB (the bright ones sound louder at the same level).
+double remixSoundDb(RemixSound s) =>
+    s.patch?.db ??
+    switch (s) {
+      RemixSound.screech => -3,
+      RemixSound.square => -2,
+      RemixSound.brass || RemixSound.organ => -1,
+      RemixSound.soft => 1,
+      _ => 0,
+    };
+
 /// How loud each part plays against the song's level in the drops, dB.
 double remixPartDb(RemixKind k) => switch (k) {
   RemixKind.chop || RemixKind.echo => -2,
@@ -1335,13 +1683,21 @@ double remixPartDb(RemixKind k) => switch (k) {
 
 /// How much of a part goes to the reverb (0..1), and how much of it stays
 /// dry.
-(double, double) _send(RemixKind k) => switch (k) {
-  RemixKind.swell => (1.0, 0.0),
-  RemixKind.pad => (0.6, 0.7),
-  RemixKind.lead => (0.25, 1.0),
-  RemixKind.melody => (0.15, 1.0),
-  _ => (0.0, 1.0),
-};
+(double, double) _send(RemixKind k, [RemixSound s = RemixSound.auto]) =>
+    s.patch != null
+    ? (s.patch!.send, 1.0)
+    : switch (s) {
+        RemixSound.supersaw => (0.25, 1.0),
+        RemixSound.bell || RemixSound.soft => (0.15, 1.0),
+        RemixSound.auto => switch (k) {
+          RemixKind.swell => (1.0, 0.0),
+          RemixKind.pad => (0.6, 0.7),
+          RemixKind.lead => (0.25, 1.0),
+          RemixKind.melody => (0.15, 1.0),
+          _ => (0.0, 1.0),
+        },
+        _ => (0.0, 1.0),
+      };
 
 /// A plain room: eight damped combs and four all-passes on [x] (mono, in
 /// place from [from] on), ringing about [seconds]; [shift] frames longer
@@ -1386,25 +1742,43 @@ void _reverb(Float32List x, int from, int sr, double seconds, int shift) {
 /// The remix track of [parts] (interleaved stereo, [frames] long): every
 /// hit at its part's level against the song's ([remixPartDb]), the chops
 /// with a 2 ms fade in and 8 ms out, the reverb's share on top, all of it
-/// high-passed at 150 Hz (24 dB per octave).
-Float32List buildRemixTrack(RemixParts parts, int frames, int sr) {
+/// high-passed at 150 Hz (24 dB per octave). [tune]: only the melody notes
+/// ([RemixKind.tune]) or only the other parts (null: all of them). [from]:
+/// the track starts this many seconds into the edit (for a stretch of it).
+Float32List buildRemixTrack(
+  RemixParts parts,
+  int frames,
+  int sr, {
+  bool? tune,
+  double from = 0,
+}) {
   final track = Float32List(2 * frames);
   if (parts.hits.isEmpty || parts.songRms <= 0) return track;
   final bus = Float32List(frames);
   var busFrom = frames;
-  // A synth's own level, measured once per kind on a middle note.
-  final own = <RemixKind, double>{};
-  double ownRms(RemixKind k) => own[k] ??= () {
-    final x = remixSynth(k, 330, 0.25, sr);
-    return math.max(1e-6, _rms(x, 0, math.min(x.length, (0.25 * sr).round())));
-  }();
+  // A synth's own level, measured once per kind and sound on a middle note.
+  final own = <int, double>{};
+  double ownRms(RemixKind k, RemixSound s) =>
+      own[k.index * 100 + s.index] ??= () {
+        final x = remixSynth(k, 330, 0.25, sr, sound: s);
+        return math.max(
+          1e-6,
+          _rms(x, 0, math.min(x.length, (0.25 * sr).round())),
+        );
+      }();
   final sliceRms = [for (final s in parts.slices) math.max(1e-6, _rms(s.pcm))];
   final fin = (0.002 * sr).round(), fout = (0.008 * sr).round();
   for (final h in parts.hits) {
-    final s0 = (h.t * sr).round();
-    if (s0 >= frames || s0 < 0) continue;
+    if (tune != null && h.kind.tune != tune) continue;
+    final s0 = ((h.t - from) * sr).round();
+    if (s0 >= frames) continue;
+    // (A note from before [from] may still ring into the track.)
+    if (s0 < 0 && (from <= 0 || h.t + h.len + 1.2 < from)) continue;
+    final sound = h.kind.tune ? h.sound : RemixSound.auto;
     final level =
-        parts.songRms * math.pow(10, remixPartDb(h.kind) / 20) * h.gain;
+        parts.songRms *
+        math.pow(10, (remixPartDb(h.kind) + remixSoundDb(sound)) / 20) *
+        h.gain;
     final Float32List x;
     final double g;
     if (h.kind.synth) {
@@ -1414,8 +1788,9 @@ Float32List buildRemixTrack(RemixParts parts, int frames, int sr) {
         h.len,
         sr,
         tone: h.tone,
+        sound: sound,
       );
-      g = level / ownRms(h.kind);
+      g = level / ownRms(h.kind, sound);
     } else {
       final slice = parts.slices[h.slice];
       final want = (h.len * sr).round();
@@ -1475,8 +1850,8 @@ Float32List buildRemixTrack(RemixParts parts, int frames, int sr) {
       x = y;
       g = level / sliceRms[h.slice];
     }
-    final (wet, dry) = _send(h.kind);
-    for (var i = 0; i < x.length; i++) {
+    final (wet, dry) = _send(h.kind, sound);
+    for (var i = math.max(0, -s0); i < x.length; i++) {
       final j = s0 + i;
       if (j >= frames) break;
       final v = x[i] * g;
@@ -1486,7 +1861,7 @@ Float32List buildRemixTrack(RemixParts parts, int frames, int sr) {
       }
       if (wet > 0) bus[j] += v * wet;
     }
-    if (wet > 0 && s0 < busFrom) busFrom = s0;
+    if (wet > 0 && s0 < busFrom) busFrom = math.max(0, s0);
   }
   if (busFrom < frames) {
     final right = Float32List.fromList(bus);

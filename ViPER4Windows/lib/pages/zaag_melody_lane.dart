@@ -1,0 +1,595 @@
+// The melody of the remix parts in the Zaagify editor: a row under the
+// timeline that shows its notes (click: select and hear, drag up or down:
+// another note, double-click an empty spot: a new note), and the bar of
+// buttons that change them (see zaag_remix_notes.dart).
+
+import 'dart:math' as math;
+
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'package:flutter/services.dart';
+import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
+import 'package:viper4windows/services/zaag/zaag_melody.dart';
+import 'package:viper4windows/services/zaag/zaag_remix_notes.dart';
+import 'package:viper4windows/theme/app_colors.dart';
+
+/// A colour per melody sound.
+const _soundColors = [
+  Color(0xFFB0BEC5), // the style's own
+  Color(0xFFFFB74D),
+  Color(0xFF4DD0E1),
+  Color(0xFFAED581),
+  Color(0xFFFFF176),
+  Color(0xFFF06292),
+  Color(0xFF9575CD),
+  Color(0xFFE57373),
+  Color(0xFF64B5F6),
+  Color(0xFFA1887F),
+  Color(0xFFFF8A65),
+  Color(0xFF80CBC4),
+];
+
+Color melodySoundColor(RemixSound s) =>
+    _soundColors[s.index % _soundColors.length];
+
+const _noteNames = [
+  'C',
+  'C#',
+  'D',
+  'D#',
+  'E',
+  'F',
+  'F#',
+  'G',
+  'G#',
+  'A',
+  'A#',
+  'B',
+];
+
+/// "A4" for MIDI note 69.
+String melodyNoteName(int midi) => '${_noteNames[midi % 12]}${midi ~/ 12 - 1}';
+
+/// Where the notes sit in the row: [lo]..[hi] (MIDI notes) over [height].
+class MelodyRange {
+  final int lo, hi;
+  final double height;
+  const MelodyRange(this.lo, this.hi, this.height);
+
+  /// The range that shows every note of [notes] with room around them.
+  factory MelodyRange.of(List<MelodyNote> notes, double height) {
+    if (notes.isEmpty) return MelodyRange(55, 79, height);
+    var lo = 200, hi = 0;
+    for (final n in notes) {
+      lo = math.min(lo, n.hit.midi);
+      hi = math.max(hi, n.hit.midi);
+    }
+    lo -= 3;
+    hi += 3;
+    while (hi - lo < 16) {
+      lo--;
+      hi++;
+    }
+    return MelodyRange(lo, hi, height);
+  }
+
+  double get row => (height - 4) / (hi - lo + 1);
+
+  /// The top of the row of [midi].
+  double y(int midi) =>
+      (height - 2 - (midi - lo + 1) * row).clamp(0.0, height - 3);
+
+  /// The note of the row at [y].
+  int midiAt(double y) =>
+      (lo + ((height - 2 - y) / row).floor()).clamp(lo, hi).clamp(24, 108);
+}
+
+/// The row of notes.
+class MelodyLane extends StatefulWidget {
+  const MelodyLane({
+    super.key,
+    required this.c,
+    required this.pxPerSec,
+    required this.playhead,
+    required this.onHear,
+    this.enabled = true,
+  });
+  final ZaagEditorController c;
+  final double pxPerSec;
+  final ValueNotifier<double> playhead;
+
+  /// Plays a note on its own.
+  final void Function(MelodyNote) onHear;
+  final bool enabled;
+
+  static const height = 84.0;
+
+  @override
+  State<MelodyLane> createState() => _MelodyLaneState();
+}
+
+class _MelodyLaneState extends State<MelodyLane> {
+  ZaagEditorController get c => widget.c;
+
+  // A drag keeps the range it started with (the rows stay put under the
+  // pointer while the notes move).
+  MelodyRange? _held;
+  double _dragY = 0;
+  int _dragDone = 0;
+  bool _dragging = false;
+
+  // The last click on an empty spot (a second one there adds a note).
+  DateTime _emptyAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Offset _emptyPos = Offset.zero;
+
+  MelodyRange get _range =>
+      _held ?? MelodyRange.of(c.melody, MelodyLane.height);
+
+  Rect _rect(MelodyNote n, MelodyRange r) {
+    final x = n.hit.t * widget.pxPerSec;
+    final w = math.max(5.0, n.hit.len * widget.pxPerSec);
+    final h = math.max(4.0, r.row);
+    return Rect.fromLTWH(x, r.y(n.hit.midi) + (r.row - h) / 2, w, h);
+  }
+
+  MelodyNote? _at(Offset p) {
+    final r = _range;
+    MelodyNote? best;
+    for (final n in c.melody) {
+      if (_rect(n, r).inflate(2).contains(p)) {
+        // (A selected one first, then the one that plays.)
+        if (best == null || c.noteSel.contains(n.key) || (best.off && !n.off)) {
+          best = n;
+        }
+      }
+    }
+    return best;
+  }
+
+  void _tap(Offset p) {
+    if (!widget.enabled) return;
+    final n = _at(p);
+    if (n != null) {
+      c.selectNote(n.key, add: HardwareKeyboard.instance.isControlPressed);
+      if (!n.off) widget.onHear(n);
+      return;
+    }
+    final now = DateTime.now();
+    if (now.difference(_emptyAt).inMilliseconds < 450 &&
+        (p - _emptyPos).distance < 8) {
+      _emptyAt = DateTime.fromMillisecondsSinceEpoch(0);
+      final key = c.addNote(p.dx / widget.pxPerSec, _range.midiAt(p.dy));
+      final added = key == null ? null : c.noteOf(key);
+      if (added != null) widget.onHear(added);
+      return;
+    }
+    _emptyAt = now;
+    _emptyPos = p;
+    c.clearNotes();
+  }
+
+  void _dragStart(Offset p) {
+    if (!widget.enabled) return;
+    final n = _at(p);
+    if (n == null) return;
+    if (!c.noteSel.contains(n.key)) c.selectNote(n.key);
+    _held = MelodyRange.of(c.melody, MelodyLane.height);
+    _dragY = p.dy;
+    _dragDone = 0;
+    _dragging = true;
+  }
+
+  void _dragUpdate(Offset p) {
+    final r = _held;
+    if (!_dragging || r == null) return;
+    final want = ((_dragY - p.dy) / r.row).round();
+    if (want == _dragDone) return;
+    c.nudgeNotes(want - _dragDone);
+    _dragDone = want;
+    final first = c.selectedNotes.where((n) => !n.off).firstOrNull;
+    if (first != null) widget.onHear(first);
+  }
+
+  void _dragEnd() {
+    _dragging = false;
+    if (_held != null) setState(() => _held = null);
+  }
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: widget.enabled ? SystemMouseCursors.click : MouseCursor.defer,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      // The drag starts where the button went down: on the note.
+      dragStartBehavior: DragStartBehavior.down,
+      onTapUp: (d) => _tap(d.localPosition),
+      onVerticalDragStart: (d) => _dragStart(d.localPosition),
+      onVerticalDragUpdate: (d) => _dragUpdate(d.localPosition),
+      onVerticalDragEnd: (_) => _dragEnd(),
+      onVerticalDragCancel: _dragEnd,
+      child: RepaintBoundary(
+        child: CustomPaint(
+          key: const ValueKey('zaag-melody-lane'),
+          painter: MelodyPainter(c, widget.pxPerSec, _range),
+          foregroundPainter: _HeadPainter(widget.playhead, widget.pxPerSec),
+        ),
+      ),
+    ),
+  );
+}
+
+class MelodyPainter extends CustomPainter {
+  MelodyPainter(this.c, this.pxPerSec, this.range)
+    : revision = c.revision,
+      sel = c.noteSel;
+  final ZaagEditorController c;
+  final double pxPerSec;
+  final MelodyRange range;
+  final int revision;
+  final Set<String> sel;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(4)),
+      Paint()..color = const Color(0x12FFFFFF),
+    );
+    // Every C, and the block starts.
+    final line = Paint()..strokeWidth = 1;
+    for (var m = range.lo; m <= range.hi; m++) {
+      if (m % 12 != 0) continue;
+      final y = range.y(m) + range.row;
+      line.color = const Color(0x14FFFFFF);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), line);
+    }
+    for (var i = 0; i < c.starts.length; i++) {
+      final x = c.starts[i] * pxPerSec;
+      line.color = Color(i % 4 == 0 ? 0x33FFFFFF : 0x18FFFFFF);
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), line);
+    }
+    final fill = Paint();
+    final edge = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final picked = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..color = const Color(0xFFFFFFFF);
+    for (final n in c.melody) {
+      final x = n.hit.t * pxPerSec;
+      final w = math.max(5.0, n.hit.len * pxPerSec);
+      final h = math.max(4.0, range.row);
+      final r = RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, range.y(n.hit.midi) + (range.row - h) / 2, w, h),
+        const Radius.circular(2),
+      );
+      final col = melodySoundColor(n.hit.sound);
+      if (n.off) {
+        // Taken out: an outline only.
+        edge.color = col.withValues(alpha: 0.45);
+        canvas.drawRRect(r, edge);
+      } else {
+        fill.color = col.withValues(alpha: n.added ? 1.0 : 0.85);
+        canvas.drawRRect(r, fill);
+      }
+      if (sel.contains(n.key)) canvas.drawRRect(r.inflate(1), picked);
+    }
+    if (c.melody.isEmpty) {
+      final tp = TextPainter(
+        text: const TextSpan(
+          text: 'No melody notes yet: double-click here to add one.',
+          style: TextStyle(fontSize: 11, color: Color(0x99FFFFFF)),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(8, (size.height - tp.height) / 2));
+    }
+  }
+
+  @override
+  bool shouldRepaint(MelodyPainter old) =>
+      old.revision != revision ||
+      old.pxPerSec != pxPerSec ||
+      old.range.lo != range.lo ||
+      old.range.hi != range.hi ||
+      !identical(old.sel, sel) ||
+      !identical(old.c, c);
+}
+
+class _HeadPainter extends CustomPainter {
+  _HeadPainter(this.playhead, this.pxPerSec) : super(repaint: playhead);
+  final ValueNotifier<double> playhead;
+  final double pxPerSec;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final x = playhead.value * pxPerSec;
+    canvas.drawLine(
+      Offset(x, 0),
+      Offset(x, size.height),
+      Paint()
+        ..color = const Color(0xCCFFFFFF)
+        ..strokeWidth = 1,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_HeadPainter old) => old.pxPerSec != pxPerSec;
+}
+
+/// The buttons that change the melody.
+class MelodyBar extends StatelessWidget {
+  const MelodyBar({
+    super.key,
+    required this.c,
+    required this.onHear,
+    this.busy = false,
+  });
+  final ZaagEditorController c;
+  final void Function(MelodyNote) onHear;
+  final bool busy;
+
+  void _hearFirst() {
+    final n = c.selectedNotes.where((n) => !n.off).firstOrNull;
+    if (n != null) onHear(n);
+  }
+
+  Widget _btn(
+    String key,
+    IconData icon,
+    String label,
+    String tip,
+    VoidCallback? onPressed,
+  ) => Tooltip(
+    message: tip,
+    child: Button(
+      key: ValueKey(key),
+      onPressed: busy ? null : onPressed,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [Icon(icon, size: 12), const SizedBox(width: 6), Text(label)],
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final notes = c.selectedNotes;
+    final has = notes.isNotEmpty;
+    final part = c.selection != null;
+    final shown = c.shownMelodySound;
+    final db = c.edits.melody.db;
+    const clear = Color(0x00000000);
+
+    MenuFlyoutItem item(
+      RemixSound? s,
+      String label,
+      void Function(RemixSound?) pick, {
+      bool on = false,
+    }) => MenuFlyoutItem(
+      leading: Icon(FluentIcons.check_mark, size: 12, color: on ? null : clear),
+      trailing: s == null
+          ? null
+          : Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: melodySoundColor(s),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+      text: Text(label),
+      onPressed: () {
+        pick(s);
+        _hearFirst();
+      },
+    );
+    List<MenuFlyoutItemBase> sounds(
+      void Function(RemixSound?) pick,
+      String ownLabel, {
+      RemixSound? now,
+    }) => [
+      item(null, ownLabel, pick),
+      const MenuFlyoutSeparator(),
+      // (A hundred sounds: a menu per kind.)
+      for (final g in RemixSound.groups)
+        MenuFlyoutSubItem(
+          leading: Icon(
+            FluentIcons.check_mark,
+            size: 12,
+            color: now != null && now.group == g ? null : clear,
+          ),
+          text: Text(g),
+          items: (context) => [
+            for (final s in RemixSound.inGroup(g))
+              item(s, s.label, pick, on: now == s),
+          ],
+        ),
+    ];
+
+    final String target = has
+        ? (notes.length == 1
+              ? 'note ${melodyNoteName(notes.first.hit.midi)}'
+              : '${notes.length} notes')
+        : part
+        ? 'picked part'
+        : 'whole song';
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Tooltip(
+          message:
+              'The melody the remix parts added. Click a note to hear it '
+              '(Ctrl+click picks several), drag it up or down for another '
+              'note, double-click an empty spot to add one. '
+              '${c.melodyGain == null ? 'Changes are heard after a Remake.' : 'Changes are heard live; Remake makes them final.'}',
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                FluentIcons.music_note,
+                size: 12,
+                color: AppColors.subtitleText,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Melody ($target)',
+                style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+              ),
+            ],
+          ),
+        ),
+        Tooltip(
+          message:
+              'Which synth plays the melody: for the picked notes, the '
+              'picked part, or the whole song.',
+          child: DropDownButton(
+            key: const ValueKey('zaag-melody-sound'),
+            disabled: busy,
+            title: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(FluentIcons.equalizer, size: 12),
+                const SizedBox(width: 6),
+                Text(shown == null ? 'Sound: mixed' : 'Sound: ${shown.label}'),
+              ],
+            ),
+            items: [
+              if (has)
+                ...sounds(c.setNoteSound, 'As its part', now: shown)
+              else if (part) ...[
+                ...sounds(c.setMelodySound, 'As the whole song', now: shown),
+                const MenuFlyoutSeparator(),
+                MenuFlyoutSubItem(
+                  text: const Text('Whole song'),
+                  items: (context) => sounds(
+                    (s) => c.setMelodySound(s, song: true),
+                    'As in the settings',
+                    now: c.edits.melody.sound,
+                  ),
+                ),
+              ] else
+                ...sounds(
+                  (s) => c.setMelodySound(s, song: true),
+                  'As in the settings',
+                  now: c.edits.melody.sound,
+                ),
+            ],
+          ),
+        ),
+        _btn(
+          'zaag-melody-up',
+          FluentIcons.chevron_up,
+          'Note up',
+          'The picked notes a semitone up.',
+          has
+              ? () {
+                  c.nudgeNotes(1);
+                  _hearFirst();
+                }
+              : null,
+        ),
+        _btn(
+          'zaag-melody-down',
+          FluentIcons.chevron_down,
+          'Note down',
+          'The picked notes a semitone down.',
+          has
+              ? () {
+                  c.nudgeNotes(-1);
+                  _hearFirst();
+                }
+              : null,
+        ),
+        _btn(
+          'zaag-melody-octave-up',
+          FluentIcons.double_chevron_up,
+          'Octave up',
+          'The picked notes an octave up.',
+          has
+              ? () {
+                  c.nudgeNotes(12);
+                  _hearFirst();
+                }
+              : null,
+        ),
+        _btn(
+          'zaag-melody-octave-down',
+          FluentIcons.double_chevron_down,
+          'Octave down',
+          'The picked notes an octave down.',
+          has
+              ? () {
+                  c.nudgeNotes(-12);
+                  _hearFirst();
+                }
+              : null,
+        ),
+        _btn(
+          'zaag-melody-shorter',
+          FluentIcons.remove,
+          'Shorter',
+          'The picked notes a quarter shorter.',
+          has
+              ? () {
+                  c.scaleNotes(0.75);
+                  _hearFirst();
+                }
+              : null,
+        ),
+        _btn(
+          'zaag-melody-longer',
+          FluentIcons.add,
+          'Longer',
+          'The picked notes a third longer.',
+          has
+              ? () {
+                  c.scaleNotes(4 / 3);
+                  _hearFirst();
+                }
+              : null,
+        ),
+        if (c.selectedNotesOff)
+          _btn(
+            'zaag-melody-restore',
+            FluentIcons.undo,
+            'Put back',
+            'The picked notes play again.',
+            c.restoreNotes,
+          )
+        else
+          _btn(
+            'zaag-melody-delete',
+            FluentIcons.delete,
+            'Take out',
+            'The picked notes do not play (a note the remix made can be '
+                'put back).',
+            has ? c.deleteNotes : null,
+          ),
+        _btn(
+          'zaag-melody-quieter',
+          FluentIcons.volume1,
+          'Quieter',
+          'The whole melody 1 dB quieter.',
+          db > MelodyEdits.minDb ? () => c.nudgeMelodyDb(-1) : null,
+        ),
+        _btn(
+          'zaag-melody-louder',
+          FluentIcons.volume3,
+          db == 0 ? 'Louder' : 'Louder (${db > 0 ? '+' : ''}$db dB)',
+          'The whole melody 1 dB louder.',
+          db < MelodyEdits.maxDb ? () => c.nudgeMelodyDb(1) : null,
+        ),
+        _btn(
+          'zaag-melody-reset',
+          FluentIcons.reset,
+          'Reset melody',
+          'The melody as the remix made it (Undo brings your changes back).',
+          c.edits.melody.isEmpty ? null : c.resetMelody,
+        ),
+      ],
+    );
+  }
+}
