@@ -852,8 +852,9 @@ class ZaagOptions {
   /// without them.
   bool remixParts;
 
-  /// Trial: the song's low end in mono (under 120 Hz) and a cleaner reverb
-  /// on the remix parts (see [monoLowEnd]). Off: the edit as before.
+  /// The tidy mix (on by default): the song's low end in mono (under
+  /// 120 Hz) and a cleaner reverb on the remix parts (see [monoLowEnd]).
+  /// Off: the edit as it sounded before.
   bool tidyMix;
 
   /// DJ mode: the edit mixed the way a DJ would (parts on the song's 8-bar
@@ -1030,7 +1031,7 @@ class ZaagOptions {
     this.dropStops = true,
     this.followChords = true,
     this.remixParts = false,
-    this.tidyMix = false,
+    this.tidyMix = true,
     this.djMode = false,
     this.djIntro = true,
     this.remixFlavor = RemixFlavor.style,
@@ -1095,7 +1096,7 @@ class ZaagOptions {
     'dropStops': dropStops,
     'followChords': followChords,
     if (remixParts) 'remixParts': true,
-    if (tidyMix) 'tidyMix': true,
+    if (!tidyMix) 'tidyMix': false,
     if (djMode) 'djMode': true,
     if (!djIntro) 'djIntro': false,
     if (remixFlavor != RemixFlavor.style) 'remixFlavor': remixFlavor.name,
@@ -1155,7 +1156,7 @@ class ZaagOptions {
     dropStops: j['dropStops'] as bool? ?? true,
     followChords: j['followChords'] as bool? ?? true,
     remixParts: j['remixParts'] as bool? ?? false,
-    tidyMix: j['tidyMix'] as bool? ?? false,
+    tidyMix: j['tidyMix'] as bool? ?? true,
     djMode: j['djMode'] as bool? ?? false,
     djIntro: j['djIntro'] as bool? ?? true,
     remixFlavor: RemixFlavor.values.firstWhere(

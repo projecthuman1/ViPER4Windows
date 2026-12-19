@@ -143,12 +143,14 @@ void main() {
       expect(before, lessThanOrEqualTo(_rms(off, f(1.9), f(2.1)) * 1.05));
     });
 
-    test('a tidy mix is saved with the settings only when on', () {
+    test('the tidy mix is on by default, saved only when off', () {
       final o = ZaagOptions();
-      expect(o.tidyMix, isFalse);
+      // On by default, for settings saved before it too; saved when off.
+      expect(o.tidyMix, isTrue);
       expect(o.toJson().containsKey('tidyMix'), isFalse);
-      o.tidyMix = true;
-      expect(ZaagOptions.fromJson(o.toJson()).tidyMix, isTrue);
+      expect(ZaagOptions.fromJson(const {}).tidyMix, isTrue);
+      o.tidyMix = false;
+      expect(ZaagOptions.fromJson(o.toJson()).tidyMix, isFalse);
     });
   });
 }
