@@ -767,6 +767,20 @@ class _ZaagPageState extends State<ZaagPage> {
       o.melody.index,
       busy ? null : (i) => _z.update((o) => o.melody = KickMelody.values[i]),
     ),
+    const SizedBox(height: 8),
+    _check(
+      o.remixParts,
+      busy ? null : (v) => _z.update((o) => o.remixParts = v),
+      'Remix parts',
+    ),
+    Padding(
+      padding: const EdgeInsets.only(left: 28, top: 2),
+      child: Text(
+        'Adds chops of the song\'s own voice or melody and new synth parts '
+        'in its key, like a real remix.',
+        style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+      ),
+    ),
   ];
 
   /// Answers side by side, the picked one filled, its meaning under them.

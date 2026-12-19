@@ -19,6 +19,7 @@ import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_own_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
+import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 // --- Sound FX (zaag_sfx) ---
@@ -1600,6 +1601,20 @@ Future<ZaagResult> runZaagify({
   // A song with kicks of its own: levelled under the edit's (see
   // zaag_own_kick.dart), so two kicks don't sound on every beat.
   tameOwnKicks(music, zaagSampleRate, plan.kickSections, a.beatSec);
+  // The remix parts go into the song itself, so the mix treats them as
+  // part of it (ducked, filtered and silenced with it).
+  if (o.remixParts) {
+    step('Adding the remix parts', 0.68);
+    addRemixParts(
+      music,
+      zaagSampleRate,
+      a,
+      plan,
+      arrangeStyle(o.style),
+      seed: takeSeed(a, take),
+      cents: a.tuningCents + a.shiftCents,
+    );
+  }
   final bedMusic = bed == null ? null : Float32List.fromList(music);
   final percOf = plan.perc.isEmpty
       ? null
@@ -3911,6 +3926,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'melody': (o) => 'Kick melody: ${o.melody.label}',
   'power': (o) => 'Kick power: ${o.power.label}',
   'followChords': (o) => 'Kick follows the chords: ${_onOff(o.followChords)}',
+  'remixParts': (o) => 'Remix parts: ${_onOff(o.remixParts)}',
   'vocalDb': (o) =>
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
   'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',

@@ -846,6 +846,11 @@ class ZaagOptions {
 
   /// The kick plays the bassline: re-pitched to each bar's chord root.
   bool followChords;
+
+  /// Chops of the song's own voice or melody and synth parts in its key
+  /// around the kicks (see zaag_remix.dart). Off: the edit exactly as
+  /// without them.
+  bool remixParts;
   KickVariety variety;
   Fills fills;
   KickPattern pattern;
@@ -1006,6 +1011,7 @@ class ZaagOptions {
     this.builds = true,
     this.dropStops = true,
     this.followChords = true,
+    this.remixParts = false,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
     this.pattern = KickPattern.straight,
@@ -1065,6 +1071,7 @@ class ZaagOptions {
     'builds': builds,
     'dropStops': dropStops,
     'followChords': followChords,
+    if (remixParts) 'remixParts': true,
     'variety': variety.name,
     'fills': fills.name,
     'pattern': pattern.name,
@@ -1119,6 +1126,7 @@ class ZaagOptions {
     builds: j['builds'] as bool? ?? true,
     dropStops: j['dropStops'] as bool? ?? true,
     followChords: j['followChords'] as bool? ?? true,
+    remixParts: j['remixParts'] as bool? ?? false,
     variety: KickVariety.values.firstWhere(
       (v) => v.name == j['variety'],
       orElse: () => KickVariety.perDrop,
