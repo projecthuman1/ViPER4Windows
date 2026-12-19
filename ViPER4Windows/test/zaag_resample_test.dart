@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
 void main() {
+  chokeTests();
   const sr = 44100;
   Float32List tone(List<(double, double)> parts) {
     const n = 22050;
@@ -67,5 +68,24 @@ void main() {
     // Pitched a hair, it is all but the same sound.
     final c = prepareKick(x, 0.001);
     expect((topDb(c, 200) - topDb(a, 200)).abs(), lessThan(0.5));
+  });
+}
+
+// (The fade of a kick the next one cuts.)
+void chokeTests() {
+  test('a cut kick fades over a period of its note, a third of it at most, '
+      'and never shorter than before', () {
+    const sr = 44100;
+    final was = (kChokeFade * sr).round();
+    // F1 (43.65 Hz) with room: a whole period, 23 ms.
+    expect(chokeFadeFrames(43.65, sr, sr), (sr / 43.65).round());
+    // A higher note: a shorter fade, its period.
+    expect(chokeFadeFrames(69.3, sr, sr), (sr / 69.3).round());
+    // A 16th at a fast tempo: a third of what is heard.
+    expect(chokeFadeFrames(43.65, 2400, sr), 800);
+    // Almost nothing heard: the old 4 ms.
+    expect(chokeFadeFrames(43.65, 300, sr), was);
+    // No note known: as for the lowest kick note.
+    expect(chokeFadeFrames(null, sr, sr), (sr / 37).round());
   });
 }

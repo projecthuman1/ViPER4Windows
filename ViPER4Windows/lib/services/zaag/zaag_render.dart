@@ -2020,6 +2020,15 @@ double kickTuningWithRise(int kickPc, double base, int rise) {
   return math.max(s, math.min(2.0, kickPc + base) - kickPc);
 }
 
+/// How many frames a kick on [hz] (null: unknown, taken as the lowest kick
+/// note) fades over when the next kick cuts it after [len] frames: a period
+/// of its note, never under [kChokeFade] nor over a third of [len].
+int chokeFadeFrames(double? hz, int len, int sr) {
+  final period = sr / (hz != null && hz > 20 ? hz : 37.0);
+  final least = (kChokeFade * sr).round();
+  return math.max(1, math.max(least, math.min(period.round(), len ~/ 3)));
+}
+
 /// Re-pitches by resampling (zaag kicks are meant to be pitched this way;
 /// the tail note follows) and trims leading silence. Peak-normalised.
 Float32List prepareKick(Float32List stereo, double semitones) {
@@ -10005,7 +10014,7 @@ RenderStats renderZaag(
   final tailMask = KickTailMask(sr);
   final holds = HoldCache();
   for (final h in hits) {
-    final fade = math.max(1, (h.gateFade * sr).round());
+    var fade = math.max(1, (h.gateFade * sr).round());
     final kick = h.hold == null
         ? playedKick(h)
         : holds.of(
@@ -10019,6 +10028,14 @@ RenderStats renderZaag(
     final kFrames = kick.length ~/ 2 - skip;
     final s0 = (h.t * sr).round();
     final len = math.min(kFrames, (h.maxLen * sr).round());
+    // A kick cut by the next one fades over a whole period of its note (a
+    // third of what is heard of it at most): cut mid-cycle in 4 ms, a low
+    // tail ends in a thump.
+    final choked =
+        h.hold == null && h.gateFade == kChokeFade && len < kFrames - 1;
+    if (choked) {
+      fade = chokeFadeFrames(noteHz?.call(h), len, sr);
+    }
     final cuts = [
       // (A long kick plays as it was recorded.)
       if (skip == 0 && h.hp == 0 && h.hold == null)
@@ -10040,7 +10057,10 @@ RenderStats renderZaag(
       final i = s0 + n;
       if (i >= frames) break;
       var g = h.gain;
-      if (n > len - fade) g *= (len - n) / fade;
+      if (n > len - fade) {
+        final u = (len - n) / fade;
+        g *= choked ? u * u * (3 - 2 * u) : u;
+      }
       if (n < fadeIn) g *= n / fadeIn;
       for (var c = 0; c < 2; c++) {
         var v = kick[2 * (n + skip) + c].toDouble();
