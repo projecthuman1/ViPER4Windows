@@ -1613,9 +1613,9 @@ Future<ZaagResult> runZaagify({
   tameOwnKicks(music, zaagSampleRate, plan.kickSections, a.beatSec);
   // The remix parts go into the song itself, so the mix treats them as
   // part of it (ducked, filtered and silenced with it).
-  // Their melody notes (the ones the editor shows and changes) go in after
-  // the copy for the editor's live sound is taken: the editor plays them
-  // over that itself, as they are changed.
+  // They go in after the copy for the editor's live sound is taken: the
+  // editor shows them and plays them over that itself, as they are
+  // changed.
   RemixParts? remixPlan;
   Float32List? melodyTrack;
   if (o.remixParts) {
@@ -1630,17 +1630,7 @@ Future<ZaagResult> runZaagify({
       cents: a.tuningCents + a.shiftCents,
     );
     if (remixPlan != null) {
-      final frames = music.length ~/ 2;
-      final rest = buildRemixTrack(
-        remixPlan,
-        frames,
-        zaagSampleRate,
-        tune: false,
-      );
-      for (var i = 0; i < music.length; i++) {
-        music[i] += rest[i];
-      }
-      final tune = melodyHits(
+      final play = melodyHits(
         melodyNotes(
           remixPlan.hits,
           ed?.melody ?? MelodyEdits.none,
@@ -1648,15 +1638,15 @@ Future<ZaagResult> runZaagify({
           blockStarts(a),
         ),
       );
-      if (tune.isNotEmpty) {
+      if (play.isNotEmpty) {
         melodyTrack = buildRemixTrack(
           RemixParts(
-            tune,
+            play,
             remixPlan.slices,
             remixPlan.songRms,
             remixPlan.cents,
           ),
-          frames,
+          music.length ~/ 2,
           zaagSampleRate,
         );
       }
@@ -1885,18 +1875,11 @@ Future<ZaagResult> runZaagify({
     remix: remixPlan == null
         ? null
         : {
-            'notes': [
-              for (final h in remixPlan.hits)
-                if (h.kind.tune) h.toJson(),
-            ],
+            'notes': [for (final h in remixPlan.hits) h.toJson()],
             'rms': remixPlan.songRms,
             'cents': remixPlan.cents,
-            // (The held vowel its melody plays, for the editor.)
-            for (final h
-                in remixPlan.hits
-                    .where((h) => h.kind == RemixKind.melody)
-                    .take(1))
-              'vowel': sliceToJson(remixPlan.slices[h.slice]),
+            // (The chops they play, for the editor.)
+            'slices': [for (final x in remixPlan.slices) sliceToJson(x)],
             // (Only with a live file that leaves the melody out.)
             if (bedMade != null && melodyGain != null) 'gain': melodyGain,
           },

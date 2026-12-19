@@ -196,7 +196,7 @@ void main() {
       expect(sliceFromJson(null), isNull);
       expect(sliceFromJson({'pcm': '!'}), isNull);
       final hit = RemixHit.fromJson(
-        const RemixHit(1.0, 0.2, RemixKind.melody, slice: 2, midi: 69).toJson(),
+        const RemixHit(1.0, 0.2, RemixKind.melody, slice: 0, midi: 69).toJson(),
       )!;
       expect(hit.slice, 0);
       // With its chop it plays; without, it is left out; as a sound it
@@ -440,6 +440,38 @@ void main() {
       tmp.deleteSync(recursive: true);
     });
 
+    test('the chops show too: taken out one by one or a whole kind', () {
+      const chop = RemixHit(2.0, 0.2, RemixKind.chop, slice: 0);
+      const roll = RemixHit(3.0, 0.1, RemixKind.roll, slice: 0);
+      final planned = [..._planned(), chop, roll];
+      List<MelodyNote> of(MelodyEdits m) =>
+          melodyNotes(planned, m, RemixSound.bell, const [0]);
+      final all = of(MelodyEdits.none);
+      expect(all, hasLength(planned.length));
+      // A chop has no sound of its own and no note to move.
+      final c = all.firstWhere((n) => n.key == chop.key);
+      expect(c.hit.sound, RemixSound.auto);
+      final moved = of(
+        MelodyEdits(notes: {chop.key: const NoteEdit(shift: 5, len: 2)}),
+      ).firstWhere((n) => n.key == chop.key);
+      expect(moved.hit.midi, chop.midi);
+      expect(moved.hit.len, closeTo(0.4, 1e-9));
+      // One kind off: all of it, and nothing else.
+      final m = MelodyEdits(kindsOff: {RemixKind.chop});
+      expect(m.isEmpty, isFalse);
+      final back = MelodyEdits.fromJson(jsonDecode(jsonEncode(m.toJson())));
+      expect(back.kindsOff, {RemixKind.chop});
+      final off = of(back);
+      expect(off.where((n) => n.off).map((n) => n.key), [chop.key]);
+      expect(melodyHits(off), hasLength(planned.length - 1));
+      // Where it is drawn: the chops in the strip under the notes.
+      final r = MelodyRange.of(all, MelodyLane.rollHeight);
+      for (final n in all) {
+        final y = melodyNoteRect(n, r, 100).center.dy;
+        expect(y > MelodyLane.rollHeight, !n.hit.kind.tune);
+      }
+    });
+
     test('an edit without remix parts has no melody', () {
       z.result = result(remix: false);
       final c = ZaagEditorController(z);
@@ -461,8 +493,19 @@ void main() {
         jsonDecode(jsonEncode(_planned().first.toJson())),
       )!;
       expect(hit.key, _planned().first.key);
+      // A chop is kept too, with the piece of the song it plays.
       expect(
-        RemixHit.fromJson({'k': 'chop', 't': 1, 'len': 1, 'midi': 0}),
+        RemixHit.fromJson({
+          'k': 'chop',
+          't': 1,
+          'len': 1,
+          'midi': 0,
+          'slice': 3,
+        })!.slice,
+        3,
+      );
+      expect(
+        RemixHit.fromJson({'k': 'nothing', 't': 1, 'len': 1, 'midi': 0}),
         isNull,
       );
       c.dispose();
@@ -629,12 +672,12 @@ void main() {
         RemixSound.auto,
         const [0],
       );
-      final r = MelodyRange.of(notes, MelodyLane.height);
+      final r = MelodyRange.of(notes, MelodyLane.rollHeight);
       expect(r.lo, lessThan(57));
       expect(r.hi, greaterThan(67));
       for (final n in notes) {
         final y = r.y(n.hit.midi);
-        expect(y, inInclusiveRange(0, MelodyLane.height));
+        expect(y, inInclusiveRange(0, MelodyLane.rollHeight));
         expect(r.midiAt(y + r.row / 2), n.hit.midi);
       }
       // Higher notes sit higher.

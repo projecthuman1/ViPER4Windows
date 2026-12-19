@@ -59,6 +59,23 @@ enum RemixKind {
 
   bool get synth => index >= lead.index;
 
+  /// What the editor calls it.
+  String get label => switch (this) {
+    chop => 'Vocal chop',
+    roll => 'Roll',
+    deep => 'Deep chop',
+    high => 'High chop',
+    melody => 'Vowel melody',
+    swell => 'Reverse swell',
+    echo => 'Echo',
+    lead => 'Lead',
+    arp => 'Arp',
+    stab => 'Stabs',
+    dembow => 'Plucks',
+    pad => 'Pad',
+    bass => 'Bass',
+  };
+
   /// The synth melody: the parts that play the edit's melody sound.
   bool get voiced =>
       this == lead || this == arp || this == stab || this == dembow;
@@ -122,6 +139,7 @@ class RemixHit {
     't': t,
     'len': len,
     'midi': midi,
+    if (slice >= 0) 'slice': slice,
     if (gain != 1) 'gain': gain,
     if (tone != 1) 'tone': tone,
     'bar': bar,
@@ -132,15 +150,14 @@ class RemixHit {
     if (j is! Map) return null;
     final kind = RemixKind.values.where((k) => k.name == j['k']).firstOrNull;
     final t = j['t'], len = j['len'], midi = j['midi'];
-    if (kind == null || !kind.tune) return null;
+    if (kind == null) return null;
     if (t is! num || len is! num || midi is! num) return null;
     if (!t.isFinite || !len.isFinite || len <= 0) return null;
     return RemixHit(
       t.toDouble(),
       len.toDouble(),
       kind,
-      // (The vowel is the one chop the editor is given.)
-      slice: kind.synth ? -1 : 0,
+      slice: kind.synth ? -1 : (j['slice'] as num?)?.toInt() ?? 0,
       midi: midi.toInt(),
       gain: (j['gain'] as num?)?.toDouble() ?? 1,
       tone: (j['tone'] as num?)?.toDouble() ?? 1,

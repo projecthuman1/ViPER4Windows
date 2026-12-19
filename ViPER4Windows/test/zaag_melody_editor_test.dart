@@ -145,7 +145,7 @@ void main() {
         RemixSound.auto,
         const [0],
       ),
-      MelodyLane.height,
+      MelodyLane.rollHeight,
     );
     return Offset(
       r.left + h.t / a.duration * r.width + dx,
@@ -206,7 +206,7 @@ void main() {
     final from = spot(t, _notes[1]);
     final row = MelodyRange.of(
       melodyNotes(_notes, MelodyEdits.none, RemixSound.auto, const [0]),
-      MelodyLane.height,
+      MelodyLane.rollHeight,
     ).row;
     final g = await t.startGesture(from);
     await g.moveBy(Offset(0, -12));

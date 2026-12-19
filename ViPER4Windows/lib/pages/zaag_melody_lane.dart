@@ -10,6 +10,7 @@ import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
+import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_remix_notes.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 
@@ -31,6 +32,29 @@ const _soundColors = [
 
 Color melodySoundColor(RemixSound s) =>
     _soundColors[s.index % _soundColors.length];
+
+/// A colour per kind of chop (the parts cut from the song itself).
+Color melodyChopColor(RemixKind k) => switch (k) {
+  RemixKind.chop => const Color(0xFFFFD54F),
+  RemixKind.roll => const Color(0xFFFF8A65),
+  RemixKind.deep => const Color(0xFF7986CB),
+  RemixKind.high => const Color(0xFF4FC3F7),
+  RemixKind.swell => const Color(0xFFBA68C8),
+  RemixKind.echo => const Color(0xFF81C784),
+  _ => const Color(0xFFB0BEC5),
+};
+
+/// Where [n] is drawn in the row: a note on its pitch, a chop in the strip
+/// along the bottom.
+Rect melodyNoteRect(MelodyNote n, MelodyRange r, double pxPerSec) {
+  final x = n.hit.t * pxPerSec;
+  final w = math.max(5.0, n.hit.len * pxPerSec);
+  if (!n.hit.kind.tune) {
+    return Rect.fromLTWH(x, MelodyLane.height - 12, w, 9);
+  }
+  final h = math.max(4.0, r.row);
+  return Rect.fromLTWH(x, r.y(n.hit.midi) + (r.row - h) / 2, w, h);
+}
 
 const _noteNames = [
   'C',
@@ -58,6 +82,10 @@ class MelodyRange {
 
   /// The range that shows every note of [notes] with room around them.
   factory MelodyRange.of(List<MelodyNote> notes, double height) {
+    notes = [
+      for (final n in notes)
+        if (n.hit.kind.tune) n,
+    ];
     if (notes.isEmpty) return MelodyRange(55, 79, height);
     var lo = 200, hi = 0;
     for (final n in notes) {
@@ -102,7 +130,10 @@ class MelodyLane extends StatefulWidget {
   final void Function(MelodyNote) onHear;
   final bool enabled;
 
-  static const height = 84.0;
+  static const height = 96.0;
+
+  /// The part of it the notes sit in (the chops' strip is under it).
+  static const rollHeight = 80.0;
 
   @override
   State<MelodyLane> createState() => _MelodyLaneState();
@@ -123,14 +154,10 @@ class _MelodyLaneState extends State<MelodyLane> {
   Offset _emptyPos = Offset.zero;
 
   MelodyRange get _range =>
-      _held ?? MelodyRange.of(c.melody, MelodyLane.height);
+      _held ?? MelodyRange.of(c.melody, MelodyLane.rollHeight);
 
-  Rect _rect(MelodyNote n, MelodyRange r) {
-    final x = n.hit.t * widget.pxPerSec;
-    final w = math.max(5.0, n.hit.len * widget.pxPerSec);
-    final h = math.max(4.0, r.row);
-    return Rect.fromLTWH(x, r.y(n.hit.midi) + (r.row - h) / 2, w, h);
-  }
+  Rect _rect(MelodyNote n, MelodyRange r) =>
+      melodyNoteRect(n, r, widget.pxPerSec);
 
   MelodyNote? _at(Offset p) {
     final r = _range;
@@ -156,7 +183,8 @@ class _MelodyLaneState extends State<MelodyLane> {
     }
     final now = DateTime.now();
     if (now.difference(_emptyAt).inMilliseconds < 450 &&
-        (p - _emptyPos).distance < 8) {
+        (p - _emptyPos).distance < 8 &&
+        p.dy < MelodyLane.rollHeight) {
       _emptyAt = DateTime.fromMillisecondsSinceEpoch(0);
       final key = c.addNote(p.dx / widget.pxPerSec, _range.midiAt(p.dy));
       final added = key == null ? null : c.noteOf(key);
@@ -211,7 +239,7 @@ class _MelodyLaneState extends State<MelodyLane> {
       if ((p - _downAt).distance < 3) return;
       // The drag starts where the button went down: on the note.
       if (!c.noteSel.contains(key)) c.selectNote(key);
-      _held = MelodyRange.of(c.melody, MelodyLane.height);
+      _held = MelodyRange.of(c.melody, MelodyLane.rollHeight);
       _dragY = _downAt.dy;
       _dragDone = 0;
       _dragging = true;
@@ -314,15 +342,19 @@ class MelodyPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2
       ..color = const Color(0xFFFFFFFF);
+    // The chops' strip.
+    canvas.drawRect(
+      Rect.fromLTWH(0, MelodyLane.rollHeight, size.width, 1),
+      Paint()..color = const Color(0x22FFFFFF),
+    );
     for (final n in c.melody) {
-      final x = n.hit.t * pxPerSec;
-      final w = math.max(5.0, n.hit.len * pxPerSec);
-      final h = math.max(4.0, range.row);
       final r = RRect.fromRectAndRadius(
-        Rect.fromLTWH(x, range.y(n.hit.midi) + (range.row - h) / 2, w, h),
+        melodyNoteRect(n, range, pxPerSec),
         const Radius.circular(2),
       );
-      final col = melodySoundColor(n.hit.sound);
+      final col = n.hit.kind.tune
+          ? melodySoundColor(n.hit.sound)
+          : melodyChopColor(n.hit.kind);
       if (n.off) {
         // Taken out: an outline only.
         edge.color = col.withValues(alpha: 0.45);
@@ -348,9 +380,9 @@ class MelodyPainter extends CustomPainter {
       final tp = TextPainter(
         text: const TextSpan(
           text:
-              'No synth notes in this edit: its remix parts are chops of '
-              'the song, and the tune you hear is the kicks\' (the row '
-              'above). Double-click here to add notes of your own.',
+              'The remix added nothing here: the tune you hear is the '
+              'kicks\' (the row above). Double-click to add notes of your '
+              'own.',
           style: TextStyle(fontSize: 11, color: Color(0x99FFFFFF)),
         ),
         textDirection: TextDirection.ltr,
@@ -481,9 +513,13 @@ class MelodyBar extends StatelessWidget {
         ),
     ];
 
+    final kinds = c.melodyKinds;
+    final off = c.edits.melody.kindsOff;
     final String target = has
         ? (notes.length == 1
-              ? 'note ${melodyNoteName(notes.first.hit.midi)}'
+              ? (notes.first.hit.kind.tune
+                    ? 'note ${melodyNoteName(notes.first.hit.midi)}'
+                    : notes.first.hit.kind.label.toLowerCase())
               : '${notes.length} notes')
         : part
         ? 'picked part'
@@ -495,9 +531,10 @@ class MelodyBar extends StatelessWidget {
       children: [
         Tooltip(
           message:
-              'The notes the remix parts added: the synth melody, the '
-              'bass, the pad and the song\'s own vowel played as a '
-              'melody. Click a note to hear it '
+              'Everything the remix parts added: the synth melody, the '
+              'bass, the pad, and along the bottom the chops cut from '
+              'the song (vocal chops, rolls, echoes, swells). Click one '
+              'to hear it '
               '(Ctrl+click picks several), drag it up or down for another '
               'note, double-click an empty spot to add one. Hold the '
               'button on an empty spot and drag a box to pick every note '
@@ -555,6 +592,47 @@ class MelodyBar extends StatelessWidget {
                   (s) => c.setMelodySound(s, song: true),
                   'As in the settings',
                   now: c.edits.melody.sound,
+                ),
+            ],
+          ),
+        ),
+        Tooltip(
+          message:
+              'Everything the remix added, by kind. Untick a kind to '
+              'switch all of it off (tick it to bring it back). The notes '
+              'sit on their pitch; the chops cut from the song are the '
+              'strip along the bottom.',
+          child: DropDownButton(
+            key: const ValueKey('zaag-melody-kinds'),
+            disabled: busy || kinds.isEmpty,
+            title: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(FluentIcons.view_list, size: 12),
+                const SizedBox(width: 6),
+                Text(off.isEmpty ? 'Parts' : 'Parts (${off.length} off)'),
+              ],
+            ),
+            items: [
+              for (final e in kinds.entries)
+                MenuFlyoutItem(
+                  leading: Icon(
+                    FluentIcons.check_mark,
+                    size: 12,
+                    color: off.contains(e.key) ? clear : null,
+                  ),
+                  trailing: Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: e.key.tune
+                          ? const Color(0xFFB0BEC5)
+                          : melodyChopColor(e.key),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  text: Text('${e.key.label} (${e.value})'),
+                  onPressed: () => c.toggleKind(e.key),
                 ),
             ],
           ),

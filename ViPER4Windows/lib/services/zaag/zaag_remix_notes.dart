@@ -123,12 +123,16 @@ class MelodyEdits {
 
   /// The melody's level, dB on top of the parts' own.
   final int db;
+
+  /// Kinds of parts switched off altogether.
+  final Set<RemixKind> kindsOff;
   const MelodyEdits({
     this.sound,
     this.blocks = const {},
     this.notes = const {},
     this.added = const [],
     this.db = 0,
+    this.kindsOff = const {},
   });
 
   static const none = MelodyEdits();
@@ -139,6 +143,7 @@ class MelodyEdits {
       blocks.isEmpty &&
       notes.isEmpty &&
       added.isEmpty &&
+      kindsOff.isEmpty &&
       db == 0;
 
   MelodyEdits copyWith({
@@ -148,12 +153,14 @@ class MelodyEdits {
     Map<String, NoteEdit>? notes,
     List<AddedNote>? added,
     int? db,
+    Set<RemixKind>? kindsOff,
   }) => MelodyEdits(
     sound: clearSound ? null : sound ?? this.sound,
     blocks: blocks ?? this.blocks,
     notes: notes ?? this.notes,
     added: added ?? this.added,
     db: (db ?? this.db).clamp(minDb, maxDb),
+    kindsOff: kindsOff ?? this.kindsOff,
   );
 
   /// The note [key] changed by [f] (an added note: see [withAdded]).
@@ -187,6 +194,11 @@ class MelodyEdits {
       'notes': {for (final e in notes.entries) e.key: e.value.toJson()},
     if (added.isNotEmpty) 'added': [for (final n in added) n.toJson()],
     if (db != 0) 'db': db,
+    if (kindsOff.isNotEmpty)
+      'kindsOff': [
+        for (final k in RemixKind.values)
+          if (kindsOff.contains(k)) k.name,
+      ],
   };
 
   /// Changes that can't be read are left out.
@@ -219,6 +231,11 @@ class MelodyEdits {
             ?AddedNote.fromJson(x),
         ],
         db: ((j['db'] as num?)?.toInt() ?? 0).clamp(minDb, maxDb),
+        kindsOff: {
+          for (final x
+              in j['kindsOff'] is List ? j['kindsOff'] as List : const [])
+            ...RemixKind.values.where((k) => k.name == x),
+        },
       );
     } catch (_) {
       return none;
@@ -226,7 +243,7 @@ class MelodyEdits {
   }
 }
 
-/// One melody note as the editor shows it: [hit] as it plays (its sound
+/// One part of the remix as the editor shows it (a melody note or a chop): [hit] as it plays (its sound
 /// worked out), under its [key]; [planned]: the note before the user's
 /// changes (null for an added one); [off]: taken out (it does not play).
 class MelodyNote {
@@ -271,19 +288,23 @@ List<MelodyNote> melodyNotes(
       (voiced ? m.blocks[blockOf(t)] ?? m.sound ?? base : RemixSound.auto);
   final out = <MelodyNote>[];
   for (final h in planned) {
-    if (!h.kind.tune) continue;
     final e = m.notes[h.key];
     out.add(
       MelodyNote(
         h.key,
         h.copyWith(
-          midi: (h.midi + (e?.shift ?? 0)).clamp(24, 108),
+          // (A chop has no note to move and no sound to change.)
+          midi: h.kind.tune
+              ? (h.midi + (e?.shift ?? 0)).clamp(24, 108)
+              : h.midi,
           len: h.len * (e?.len ?? 1),
           gain: h.gain * up,
-          sound: soundAt(h.t, e?.sound, h.kind.voiced),
+          sound: h.kind.tune
+              ? soundAt(h.t, e?.sound, h.kind.voiced)
+              : RemixSound.auto,
         ),
         planned: h,
-        off: e?.off ?? false,
+        off: (e?.off ?? false) || m.kindsOff.contains(h.kind),
       ),
     );
   }
@@ -299,6 +320,7 @@ List<MelodyNote> melodyNotes(
           gain: up,
           sound: soundAt(n.t, n.sound),
         ),
+        off: m.kindsOff.contains(n.kind),
       ),
     );
   }

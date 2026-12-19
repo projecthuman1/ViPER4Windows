@@ -2369,7 +2369,11 @@ class ZaagEditorController extends ChangeNotifier {
       starts,
     );
     _renderedSig = _sigOf(renderedMelody);
-    melodySlices = [?sliceFromJson(r?.remix?['vowel'])];
+    final slices = r?.remix?['slices'];
+    melodySlices = [
+      for (final x in slices is List ? slices : const [])
+        sliceFromJson(x) ?? RemixSlice(Float32List(0)),
+    ];
     noteSel = {};
   }
 
@@ -2464,6 +2468,7 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// The selected notes [d] semitones up (down under 0).
   void nudgeNotes(int d) => _onNotes((n, e) {
+    if (!n.planned!.kind.tune) return e; // (a chop has no note)
     final to = (n.planned!.midi + e.shift + d).clamp(24, 108);
     return e.copyWith(shift: to - n.planned!.midi);
   }, (x) => x.copyWith(midi: x.midi + d));
@@ -2492,7 +2497,8 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// The selected notes play [s] (null: their part's sound again).
   void setNoteSound(RemixSound? s) => _onNotes(
-    (_, e) => e.copyWith(sound: s, clearSound: s == null),
+    (n, e) =>
+        n.planned!.kind.tune ? e.copyWith(sound: s, clearSound: s == null) : e,
     (x) => x.copyWith(sound: s, clearSound: s == null),
   );
 
@@ -2513,6 +2519,7 @@ class ZaagEditorController extends ChangeNotifier {
           },
           added: [for (final x in m.added) x.copyWith(clearSound: true)],
           db: m.db,
+          kindsOff: m.kindsOff,
         ),
       );
       return;
@@ -2544,6 +2551,24 @@ class ZaagEditorController extends ChangeNotifier {
       if ((m.blocks[i] ?? song) != s) return null;
     }
     return s;
+  }
+
+  /// How many parts of each kind the edit has (the kinds it has, in
+  /// their order).
+  Map<RemixKind, int> get melodyKinds {
+    final out = <RemixKind, int>{};
+    for (final k in RemixKind.values) {
+      final n = melody.where((x) => x.hit.kind == k).length;
+      if (n > 0) out[k] = n;
+    }
+    return out;
+  }
+
+  /// Switches every part of [kind] off, or on again.
+  void toggleKind(RemixKind kind) {
+    final off = {...edits.melody.kindsOff};
+    if (!off.remove(kind)) off.add(kind);
+    _commitMelody(edits.melody.copyWith(kindsOff: off));
   }
 
   /// The whole melody [d] dB louder (quieter under 0).
