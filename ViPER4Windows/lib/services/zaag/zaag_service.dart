@@ -1673,6 +1673,26 @@ Future<ZaagResult> runZaagify({
       }
     }
   }
+  // DJ mode's transitions on the song: echo-outs into breaks, filter-ins,
+  // width rides and loop rolls into drops (see [djTransitions]).
+  if (o.djMode) {
+    djTransitions(
+      music,
+      zaagSampleRate,
+      parts: plan.kickSections,
+      beat: a.beatSec,
+      rolls: [
+        for (var i = 0; i < plan.buildKinds.length; i++)
+          if (const {
+            BuildStyle.short,
+            BuildStyle.roll,
+            BuildStyle.long,
+          }.contains(plan.buildKinds[i]))
+            plan.buildDrops[i],
+      ],
+      outroFrom: djFrame == null ? null : a.barStart(djFrame.edges.outroFrom),
+    );
+  }
   final bedMusic = bed == null ? null : Float32List.fromList(music);
   if (melodyTrack != null) {
     for (var i = 0; i < music.length; i++) {

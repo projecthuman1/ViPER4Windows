@@ -1827,6 +1827,22 @@ SongKitParts songKitPartsOf(List<double> g) {
   );
 }
 
+/// The ears' gains of a synthesised [voice] in DJ mode's kit (constant
+/// power, 1 and 1 in the middle): the closed hats 15 % right, the open hat
+/// and the ride 15 % left, the shaker 25 % right, the conga 25 % left; the
+/// rest in the middle.
+(double, double) percPan(PercVoice voice) {
+  final p = switch (voice) {
+    PercVoice.closedHat => 0.15,
+    PercVoice.openHat || PercVoice.ride => -0.15,
+    PercVoice.shaker => 0.25,
+    PercVoice.conga => -0.25,
+    _ => 0.0,
+  };
+  final th = (p + 1) * math.pi / 4;
+  return (math.cos(th) * math.sqrt2, math.sin(th) * math.sqrt2);
+}
+
 /// The percussion track for [hits] (interleaved stereo, [frames] long):
 /// each sound at its gain (the snare at [snareDb] more, and [hitDb] more
 /// where given), choked at its [PercHit.maxLen] with a 4 ms fade (a
@@ -1839,6 +1855,7 @@ Float32List buildPercTrack(
   int sr, {
   double snareDb = 0,
   double Function(PercHit h)? hitDb,
+  bool pan = false,
 }) {
   final track = Float32List(2 * frames);
   final fade = (0.004 * sr).round();
@@ -1854,14 +1871,15 @@ Float32List buildPercTrack(
         h.gain *
         (h.voice == PercVoice.snare ? snareGain : 1) *
         (extra == 0 ? 1 : math.pow(10, extra / 20).toDouble());
+    final (gl, gr) = pan && h.recording == null ? percPan(h.voice) : (1.0, 1.0);
     for (var n = 0; n < len; n++) {
       final i = s0 + n;
       if (i >= frames) break;
       if (i < 0) continue;
       var g = g0;
       if (n > len - f) g *= (len - n) / f;
-      track[2 * i] += s[2 * n] * g;
-      track[2 * i + 1] += s[2 * n + 1] * g;
+      track[2 * i] += s[2 * n] * g * gl;
+      track[2 * i + 1] += s[2 * n + 1] * g * gr;
     }
   }
   final hl = _Bq.highpass(150, 0.707, sr), hr = _Bq.highpass(150, 0.707, sr);

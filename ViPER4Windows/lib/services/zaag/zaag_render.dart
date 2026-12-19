@@ -9523,6 +9523,9 @@ RenderStats renderZaag(
       ? [Section(0, frames / sr)]
       : plan.kickSections;
   final ref = adaptiveMix ? mixRefFor(o) : null;
+  // The breaks' level under the drops (DJ mode: 3 LU under at least).
+  double restGapOf(MixRef r) =>
+      o.djMode ? math.min(r.restGapLu, -3.0) : r.restGapLu;
 
   // 1. Music level: about -15 dBFS RMS where the kicks play.
   final musicDb = _rmsDb(music, sections, sr);
@@ -10886,6 +10889,7 @@ RenderStats renderZaag(
       sr,
       snareDb: songDembow ? kSongDembowCutDb : 0,
       hitDb: songKit == null ? null : kitCut,
+      pan: o.djMode,
     );
     final kickPerc = percEnvKick == null
         ? null
@@ -10898,6 +10902,7 @@ RenderStats renderZaag(
             frames,
             sr,
             hitDb: kitCut,
+            pan: o.djMode,
           );
     final lowPassed = [
       for (final f in lpRamps)
@@ -11201,7 +11206,7 @@ RenderStats renderZaag(
       }
       if (round == 0) rawGap = gap;
       final c = on
-          ? (ref.restGapLu - gap).clamp(-3.0 - restCorr, 4.0 - restCorr)
+          ? (restGapOf(ref) - gap).clamp(-3.0 - restCorr, 4.0 - restCorr)
           : 0.0;
       if (round > 0 && c.abs() < 0.2) break;
       restCorr += c;
@@ -11253,7 +11258,7 @@ RenderStats renderZaag(
                 nearLu;
             // Left alone within 0.5 LU of that: it already leaves room
             // (2.75 to 4.75 LU under the drops).
-            final want = (ref.restGapLu - 1.5).clamp(-4.25, -3.25);
+            final want = (restGapOf(ref) - 1.5).clamp(-4.25, -3.25);
             t = own > want + 0.5
                 ? want + 0.5 - own
                 : own < want - 0.5
@@ -11275,7 +11280,7 @@ RenderStats renderZaag(
             // With 4 s, to the reference's gap on its own; shorter, the
             // global correction.
             t = n >= 4 * sr
-                ? (ref.restGapLu - (ownAbs - kicksLu)).clamp(-6.0, restCorr)
+                ? (restGapOf(ref) - (ownAbs - kicksLu)).clamp(-6.0, restCorr)
                 : c;
             // The drop after it stays 1.5 LU over it: its first 8 bars, and
             // all of it.

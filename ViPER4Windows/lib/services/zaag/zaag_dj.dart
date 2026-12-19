@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
+import 'zaag_render.dart' show Section;
 
 /// How long a mixable intro or outro is, in bars: 32 at a kick tempo of
 /// 130 BPM or more, else 16.
@@ -195,6 +196,135 @@ void _band(Float32List x, int sr, double lo, double hi) {
       y2 = y1;
       y1 = y;
       x[i] = y;
+    }
+  }
+}
+
+/// DJ mode's transitions on the song ([music], interleaved stereo at
+/// [sr], in place), at the kick parts' edges ([drops]: each kick part's
+/// start and end, seconds; [beat]: seconds a beat; [rolls]: the drops a
+/// roll builds into):
+/// - an echo-out where a kick part ends into a break: the part's last beat
+///   repeats a beat apart, half as loud each time, three times, 300 Hz to
+///   6.6 kHz;
+/// - a filter-in at the break's start: the song's low end comes back over
+///   two bars (a high-pass from 300 Hz falling to 20 Hz);
+/// - a width ride into each drop: the song's sides narrow to 60 % over the
+///   last four bars, and are back in full on the drop;
+/// - a loop roll into the drops a roll builds into: the last two beats
+///   play the beat before them in halves, then in quarters.
+/// Nothing slides in pitch, and the top end is never cut.
+void djTransitions(
+  Float32List music,
+  int sr, {
+  required List<Section> parts,
+  required double beat,
+  List<double> rolls = const [],
+  double? outroFrom,
+}) {
+  final frames = music.length ~/ 2;
+  final bar = 4 * beat;
+  int f(double t) => (t * sr).round().clamp(0, frames);
+  for (var k = 0; k < parts.length; k++) {
+    final e = parts[k].end;
+    final next = k + 1 < parts.length ? parts[k + 1].start : double.infinity;
+    // Only a real break: a bar or more before the next kick part, and the
+    // song still playing.
+    if (next - e < bar || e > frames / sr - 2 * bar) continue;
+    // The echo-out.
+    final from = f(e - beat), to = f(e);
+    for (var c = 0; c < 2; c++) {
+      final x = Float32List(to - from);
+      for (var i = 0; i < x.length; i++) {
+        x[i] = music[2 * (from + i) + c];
+      }
+      _band(x, sr, 300, math.min(6600, 0.45 * sr));
+      final fade = math.min((0.01 * sr).round(), x.length ~/ 2);
+      for (var i = 0; i < fade; i++) {
+        x[i] *= i / fade;
+        x[x.length - 1 - i] *= i / fade;
+      }
+      var g = 0.5;
+      for (var r = 0; r < 3; r++, g *= 0.5) {
+        final at = to + r * (to - from);
+        for (var i = 0; i < x.length && at + i < frames; i++) {
+          music[2 * (at + i) + c] += g * x[i];
+        }
+      }
+    }
+    // The filter-in: the song's low end back over two bars.
+    final a = f(e), b = f(math.min(next, e + 2 * bar));
+    for (var c = 0; c < 2; c++) {
+      var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+      for (var i = a; i < b; i++) {
+        final u = (i - a) / math.max(1, b - a);
+        final hz = 300 * math.pow(20 / 300, u);
+        final w = 2 * math.pi * hz / sr;
+        final cs = math.cos(w), al = math.sin(w) / (2 * 0.707);
+        final a0 = 1 + al;
+        final v = music[2 * i + c].toDouble();
+        final y =
+            ((1 + cs) / 2 * v -
+                (1 + cs) * x1 +
+                (1 + cs) / 2 * x2 +
+                2 * cs * y1 -
+                (1 - al) * y2) /
+            a0;
+        x2 = x1;
+        x1 = v;
+        y2 = y1;
+        y1 = y;
+        // (Crossfades back to the song over the last eighth.)
+        final dry = ((u - 0.875) / 0.125).clamp(0.0, 1.0);
+        music[2 * i + c] = (y * (1 - dry) + v * dry).toDouble();
+      }
+    }
+  }
+  for (final p in parts) {
+    final d = p.start;
+    if (d < 4 * bar || (outroFrom != null && (d - outroFrom).abs() < 0.01)) {
+      continue;
+    }
+    // Only a drop after a break (a kick part ending right before is the
+    // same drop going on).
+    if (parts.any((q) => (q.end - d).abs() < bar && q.end <= d + 0.01)) {
+      continue;
+    }
+    // The width ride.
+    final a = f(d - 4 * bar), b = f(d);
+    for (var i = a; i < b; i++) {
+      final u = (i - a) / math.max(1, b - a);
+      final w = 1 - 0.4 * u;
+      final m = 0.5 * (music[2 * i] + music[2 * i + 1]);
+      final s = 0.5 * (music[2 * i] - music[2 * i + 1]) * w;
+      music[2 * i] = m + s;
+      music[2 * i + 1] = m - s;
+    }
+    // The loop roll.
+    if (!rolls.any((r) => (r - d).abs() < 0.05)) continue;
+    final src = f(d - 3 * beat), start = f(d - 2 * beat);
+    final half = f(d - 2.5 * beat) - src, quarter = half ~/ 2;
+    if (half < 8) continue;
+    final copy = Float32List.sublistView(music, 2 * src, 2 * start).sublist(0);
+    final fade = math.min((0.004 * sr).round(), quarter ~/ 2);
+    void place(int at, int len) {
+      for (var i = 0; i < len && at + i < frames; i++) {
+        final g = i < fade
+            ? i / fade
+            : i >= len - fade
+            ? (len - i) / fade
+            : 1.0;
+        music[2 * (at + i)] = copy[2 * i] * g;
+        music[2 * (at + i) + 1] = copy[2 * i + 1] * g;
+      }
+    }
+
+    var at = start;
+    for (var r = 0; r < 2; r++, at += half) {
+      place(at, half);
+    }
+    for (var r = 0; r < 4; r++, at += quarter) {
+      place(at, r == 3 ? f(d) - at : quarter);
     }
   }
 }

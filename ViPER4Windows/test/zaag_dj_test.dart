@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
@@ -385,6 +386,115 @@ void main() {
         dj: DjEdges.fromJson(f.edges.toJson()),
       );
       expect(again.hits.length, plan.hits.length);
+    });
+  });
+  group('DJ transitions', () {
+    const sr = 8000;
+    const beat = 0.4, bar = 1.6;
+    // 40 s of a stereo tone: [l] on the left, [r] on the right.
+    Float32List tone(double hz, {double l = 0.2, double r = 0.2}) {
+      final n = 40 * sr;
+      final x = Float32List(2 * n);
+      for (var i = 0; i < n; i++) {
+        final v = math.sin(2 * math.pi * hz * i / sr);
+        x[2 * i] = l * v;
+        x[2 * i + 1] = r * v;
+      }
+      return x;
+    }
+
+    double rms(Float32List x, double from, double to, [int c = 0]) {
+      var s = 0.0;
+      final a = (from * sr).round(), b = (to * sr).round();
+      for (var i = a; i < b; i++) {
+        s += x[2 * i + c] * x[2 * i + c];
+      }
+      return math.sqrt(s / (b - a));
+    }
+
+    // A drop from 0 to 12.8 s, a break, a drop from 25.6 s.
+    final parts = [Section(0, 8 * bar), Section(16 * bar, 40)];
+
+    test('the drop\'s last beat echoes into the break, halving', () {
+      final x = tone(1000);
+      // Silent from the drop's end on: only the echoes play there.
+      for (var i = (8 * bar * sr).round(); i < x.length ~/ 2; i++) {
+        x[2 * i] = x[2 * i + 1] = 0;
+      }
+      djTransitions(x, sr, parts: parts, beat: beat);
+      final e1 = rms(x, 8 * bar + 0.02, 8 * bar + beat - 0.02);
+      final e2 = rms(x, 8 * bar + beat + 0.02, 8 * bar + 2 * beat - 0.02);
+      final e3 = rms(x, 8 * bar + 2 * beat + 0.02, 8 * bar + 3 * beat - 0.02);
+      expect(e1, closeTo(0.5 * 0.2 / math.sqrt2, 0.02));
+      expect(e2, closeTo(e1 / 2, e1 * 0.1));
+      expect(e3, closeTo(e1 / 4, e1 * 0.1));
+      expect(rms(x, 8 * bar + 3 * beat + 0.02, 8 * bar + 4 * beat), lessThan(1e-6));
+    });
+
+    test('the low end comes back over the break\'s first two bars', () {
+      final x = tone(50);
+      final before = rms(x, 4, 5);
+      djTransitions(x, sr, parts: parts, beat: beat);
+      expect(rms(x, 8 * bar + 0.05, 8 * bar + 0.4), lessThan(before * 0.1));
+      expect(rms(x, 8 * bar + 2 * bar + 0.1, 15 * bar), closeTo(before, 1e-6));
+      // The drop before it is left alone.
+      expect(rms(x, 4, 5), closeTo(before, 1e-9));
+    });
+
+    test('the sides narrow into the drop and are back on it', () {
+      final x = tone(500, l: 0.2, r: 0);
+      djTransitions(x, sr, parts: parts, beat: beat);
+      final d = 16 * bar;
+      // Side = Mid at first; the side at 60 % at the end: left 0.8 of it.
+      expect(
+        rms(x, d - 4 * bar, d - 4 * bar + 0.2),
+        closeTo(0.2 / math.sqrt2, 0.01),
+      );
+      expect(rms(x, d - 0.2, d), closeTo(0.8 * 0.2 / math.sqrt2, 0.01));
+      expect(rms(x, d - 0.2, d, 1), closeTo(0.2 * 0.2 / math.sqrt2, 0.01));
+      expect(rms(x, d + 0.2, d + 1, 1), 0);
+    });
+
+    test('a roll build gets the song\'s loop roll', () {
+      final x = Float32List(2 * 40 * sr);
+      final r = math.Random(1);
+      for (var i = 0; i < x.length; i++) {
+        x[i] = r.nextDouble() - 0.5;
+      }
+      final src = Float32List.fromList(x); // (the song before)
+      final d = 16 * bar;
+      djTransitions(x, sr, parts: parts, beat: beat, rolls: [d]);
+      int f(double t) => (t * sr).round();
+      final from = f(d - 3 * beat), half = f(d - 2.5 * beat) - from;
+      // The halves, then the quarters, of the beat before.
+      for (final (at, off) in [
+        (f(d - 2 * beat) + 100, 100),
+        (f(d - 2 * beat) + half + 100, 100),
+        (f(d - beat) + 100, 100),
+        (f(d - beat) + half ~/ 2 + 50, 50),
+      ]) {
+        expect(x[2 * at], closeTo(x[2 * (from + off)], 1e-6));
+      }
+      // Without a roll build, nothing.
+      final y = Float32List.fromList(src);
+      djTransitions(y, sr, parts: parts, beat: beat);
+      expect(
+        y[2 * (f(d - beat) + 100)],
+        isNot(closeTo(y[2 * (from + 100)], 1e-6)),
+      );
+    });
+
+    test('the kit\'s hats and shakers sit a little to the sides', () {
+      for (final v in PercVoice.values) {
+        final (l, r) = percPan(v);
+        expect(l * l + r * r, closeTo(2, 1e-9));
+      }
+      final (sl, sr2) = percPan(PercVoice.snare);
+      expect(sl, closeTo(sr2, 1e-9));
+      final (hl, hr) = percPan(PercVoice.closedHat);
+      expect(hr, greaterThan(hl));
+      final (cl, cr) = percPan(PercVoice.conga);
+      expect(cl, greaterThan(cr));
     });
   });
 }
