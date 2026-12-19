@@ -152,6 +152,7 @@ List<int> kickMelodyNotes(
   KickMelody mode, {
   required List<(int, int)> parts,
   required int seed,
+  bool dj = false,
 }) {
   final n = a.bars;
   final out = List<int>.filled(n, a.key.root);
@@ -161,7 +162,9 @@ List<int> kickMelodyNotes(
     final b0 = parts[p].$1.clamp(0, n), b1 = parts[p].$2.clamp(0, n);
     if (b1 <= b0) continue;
     final line = mode == KickMelody.low
-        ? _lowMotion(a, b0, b1, seed + 31 * p)
+        ? (dj
+              ? _lowMotionDj(a, b0, b1, seed + 31 * p)
+              : _lowMotion(a, b0, b1, seed + 31 * p))
         : _ownMelody(a, b0, b1, seed);
     for (var b = from; b < b0; b++) {
       out[b] = line.first;
@@ -473,6 +476,62 @@ const _moves = [
   (at: 6, len: 1, sister: false),
   (at: 6, len: 2, sister: true),
 ];
+
+/// [KickMelody.low] in DJ mode: the home note of the part (the key's own
+/// note, as [_lowMotion] picks it), and at most one move per 16 bars, on a
+/// phrase line, for 8 bars, to the home note's fourth, fifth or the
+/// sister key's home, where that fits the song there at least as well as
+/// staying home (within 0.1). The last 8 bars of the part are always home.
+List<int> _lowMotionDj(Analysis a, int b0, int b1, int seed) {
+  double over(int from, int to, int pc) {
+    var sum = 0.0;
+    for (var b = from; b < to; b++) {
+      final f = kickFit(a, b, pc);
+      sum += f < 0 ? 1.5 * f : f;
+    }
+    return to > from ? sum / (to - from) : 0;
+  }
+
+  final key = a.keyAt(b0);
+  final sister = _mod12(key.root + (key.minor ? 3 : -3));
+  var home = key.root;
+  var top = over(b0, b1, home) + 0.35;
+  for (final pc in [_mod12(key.root + 7), _mod12(key.root + 5), sister]) {
+    final v = over(b0, b1, pc);
+    if (v > top) {
+      home = pc;
+      top = v;
+    }
+  }
+  final line = List<int>.filled(b1 - b0, home);
+  for (var q = 0; b0 + 16 * q + 16 <= b1 - 8; q++) {
+    // (Half the windows move: it stays hypnotic.)
+    if (_unit(seed, 90 + q) < 0.5) continue;
+    final from = b0 + 16 * q + 8, to = from + 8;
+    final stay = over(from, to, home);
+    final scale = _scale(a, from);
+    var best = -1;
+    var score = double.negativeInfinity;
+    for (final pc in [
+      _mod12(home + 5),
+      _mod12(home + 7),
+      sister == home ? key.root : sister,
+    ]) {
+      if (!scale.contains(pc)) continue;
+      final v = over(from, to, pc);
+      if (v >= stay - 0.1 && v > score) {
+        score = v;
+        best = pc;
+      }
+    }
+    if (best >= 0) {
+      for (var b = from; b < to; b++) {
+        line[b - b0] = best;
+      }
+    }
+  }
+  return line;
+}
 
 List<int> _lowMotion(Analysis a, int b0, int b1, int seed) {
   final start = (_unit(seed, 0) * _moves.length).floor();

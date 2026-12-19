@@ -5176,7 +5176,13 @@ ZaagPlan planKicks(
       ? null
       : remix != null
       ? [for (var b = 0; b < a.bars; b++) remix[2 * b]]
-      : kickMelodyNotes(a, melody, parts: partBars(), seed: takeSeed(a, take));
+      : kickMelodyNotes(
+          a,
+          melody,
+          parts: partBars(),
+          seed: takeSeed(a, take),
+          dj: o.djMode,
+        );
 
   int chordStep(int bar) {
     if (tune case final t?) {
@@ -5448,6 +5454,10 @@ ZaagPlan planKicks(
             ..fills = r.fills ?? so.fills
             ..groove = r.groove ?? so.groove
             ..perc = r.perc ?? so.perc;
+        }
+        // (DJ mode is the edit's, so every part's.)
+        if (o.djMode && !so.djMode) {
+          so = ZaagOptions.fromJson(so.toJson())..djMode = true;
         }
         return (
           o: so,
@@ -7262,7 +7272,11 @@ ZaagPlan planKicks(
       final drawn = rolling ? null : riffFor(bar);
       // (The Latin chops program is the part's variation: no riffs.)
       // (Neither with a tune of their own: the line is the tune.)
-      final riff = halfBar || latin || tune != null ? null : drawn;
+      // (DJ mode: riffs only in a phrase's last bar.)
+      final riff =
+          halfBar || latin || tune != null || (o.djMode && bar % 8 != 7)
+          ? null
+          : drawn;
       // (Low motion still draws, so the fills after it stay the same.)
       final ownPair = rolling ? pairFor(bar) : pairs[0];
       final rollPair = rolling && melody == KickMelody.low ? pairs[1] : ownPair;
@@ -7387,6 +7401,15 @@ ZaagPlan planKicks(
         final light = o.variation == Variation.subtle;
         if (phrase && tune != null && !rolling) {
           rise = 0;
+        } else if (phrase && o.followChords && !rolling && o.djMode) {
+          // DJ mode: the kicks answer only at the end of a phrase's halves,
+          // one kick on the fourth beat of its fourth bar, up to two on
+          // that of its eighth; the rest of the phrase stays on the chord.
+          final at = bar % 8;
+          final reply =
+              (pickup || touch == null) &&
+              ((at == 3 && (p - .75).abs() < 1e-6) || (at == 7 && p >= .75));
+          rise = reply ? answer : anchor;
         } else if (phrase && o.followChords && !rolling) {
           final reply =
               pickup ||

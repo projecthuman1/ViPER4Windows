@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
 /// A song of [bars] bars at 150 BPM, its phrases starting on [phraseBar],
@@ -18,7 +19,15 @@ Analysis _song(int bars, {int phraseBar = 0, Set<int> hook = const {}}) {
     downbeat: 0,
     key: const SongKey(9, true, 0.9),
     barDb: [for (var b = 0; b < bars; b++) -12.0 - (b % 7)],
-    barRoots: [for (var b = 0; b < bars; b++) b % 12],
+    barRoots: [
+      for (var b = 0; b < bars; b++) const [9, 5, 0, 7][b % 4],
+    ],
+    barTopPcs: [
+      for (var b = 0; b < bars; b++)
+        [
+          for (final d in const [0, 4, 7]) (const [9, 5, 0, 7][b % 4] + d) % 12,
+        ],
+    ],
     halfNotes: [for (var b = 0; b < 2 * bars; b++) -1],
     duration: 0.5 + (4 * bars + 8) * beat,
     phraseBar: phraseBar,
@@ -170,6 +179,99 @@ void main() {
         expect(a.isPhraseLine(4 * b), isTrue, reason: 'drop at ${s.start}');
       }
       expect(plan.kickSections, isNotEmpty);
+    });
+  });
+  group('the kick tunes', () {
+    test('Low motion moves only on phrase lines, once per 16 bars at most, '
+        'and comes home for the last 8 bars', () {
+      final a = _song(96);
+      for (var seed = 0; seed < 40; seed++) {
+        final notes = kickMelodyNotes(
+          a,
+          KickMelody.low,
+          parts: const [(8, 40), (48, 80)],
+          seed: seed,
+          dj: true,
+        );
+        for (final (b0, b1) in const [(8, 40), (48, 80)]) {
+          final home = notes[b0];
+          for (var b = b0 + 1; b < b1; b++) {
+            if (notes[b] != notes[b - 1]) {
+              expect((b - b0) % 8, 0, reason: 'seed $seed: move at bar $b');
+            }
+          }
+          for (var b = b1 - 8; b < b1; b++) {
+            expect(notes[b], home, reason: 'seed $seed: bar $b not home');
+          }
+          for (var w = b0; w + 16 <= b1; w += 16) {
+            final moves = {
+              for (var b = w; b < w + 16; b++)
+                if (notes[b] != home) b ~/ 8,
+            };
+            expect(moves.length, lessThanOrEqualTo(1));
+          }
+          final sister = (a.key.root + 3) % 12;
+          for (var b = b0; b < b1; b++) {
+            final d = (notes[b] - home + 12) % 12;
+            expect(
+              d == 0 ||
+                  d == 5 ||
+                  d == 7 ||
+                  notes[b] == sister ||
+                  notes[b] == a.key.root,
+              isTrue,
+              reason: 'seed $seed bar $b: $d',
+            );
+          }
+        }
+      }
+    });
+
+    test('Follow the song answers only at the end of a phrase\'s halves '
+        '(riffs only in its last bar)', () {
+      final a = _song(96);
+      final o = ZaagOptions()
+        ..structure = Structure.built
+        ..melody = KickMelody.song
+        ..djMode = true;
+      final plan = planKicks(a, 1, o);
+      expect(plan.hits, isNotEmpty);
+      for (final s in plan.kickSections) {
+        final first = a.bars;
+        var b0 = 0;
+        for (var b = 0; b < first; b++) {
+          if (a.barStart(b) <= s.start + 1e-3) b0 = b;
+        }
+        // Per bar of the part, the kicks off the bar's main note.
+        for (var b = b0; b < first - 1 && a.barStart(b) < s.end - 1e-3; b++) {
+          final t0 = a.barStart(b), t1 = a.barStart(b + 1);
+          final inBar = [
+            for (final h in plan.hits)
+              if (h.t >= t0 - 1e-3 && h.t < t1 - 1e-3 && h.hp == 0) h,
+          ];
+          if (inBar.isEmpty) continue;
+          // A note may change on beat 1 or 3 (the bar's halves); beside
+          // that only the answers on the fourth beat of bars 4 and 8.
+          double beatOf(KickHit h) => (h.t - t0) / a.beatSec;
+          int note(KickHit h) => h.step + h.rise;
+          final firstHalf = inBar.first;
+          final second = inBar.where((h) => beatOf(h) >= 1.99).firstOrNull;
+          final at = (b - b0) % 8;
+          for (final h in inBar) {
+            final beat = beatOf(h);
+            final main = beat < 1.99 || second == null
+                ? note(firstHalf)
+                : note(second);
+            if (note(h) == main) continue;
+            expect(
+              at == 7 || (at == 3 && beat >= 2.99),
+              isTrue,
+              reason:
+                  'bar $at of the phrase, beat $beat rise ${h.rise} step ${h.step} main $main gain ${h.gain} len ${h.maxLen} n ${inBar.length} ${[for (final x in inBar) '${beatOf(x).toStringAsFixed(2)}:${x.step}+${x.rise}']}',
+            );
+          }
+        }
+      }
     });
   });
 }
