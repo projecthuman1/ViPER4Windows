@@ -300,6 +300,26 @@ you want to clear your presets and profiles.
 If you chose "Add v4w-cli to PATH" during installation, it is left in the system `Path` after uninstall,
 remove it manually from System Properties > Environment Variables if you want to clear it.
 
+## Using these tools in your own work
+
+The tools made for this edition are **Zaagify, Cleanify, Voice, Mixer, Soundboard,
+Text to speech, the Windows 11 fix and the new look**. They were created by, and remain
+owned by, [projecthuman1](https://github.com/projecthuman1).
+
+You are free to use them however you like:
+
+- Use them, change them, and build your own software or products on top of them.
+- Use them commercially. You may sell what you make, with no fee and no need to ask.
+- There are no other restrictions.
+
+The one thing that does not change is ownership: the original code of these tools stays
+the work and property of projecthuman1, and may not be presented as someone else's
+original work. A credit is appreciated, but not required.
+
+This applies only to the parts written for this edition. ViPER4Windows itself, ViPERDSP
+and the bundled third-party components (such as FFmpeg and ONNX Runtime) belong to their
+own authors and keep their own terms.
+
 ## Credits
 
 - **Projecthuman1 Edition** by [projecthuman1](https://github.com/projecthuman1): Zaagify, Cleanify, Voice, Mixer, Soundboard, Text to speech, the Windows 11 fix and the new look
