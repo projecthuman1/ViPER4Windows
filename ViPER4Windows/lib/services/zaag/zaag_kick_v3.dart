@@ -50,6 +50,15 @@ enum KickEngine {
     'The raw and slow kicks built the way they are in a synth: the sub and '
         'a saw together through EQ and distortion three times, the first '
         'one a square; the punch from the EQ, with hardly any pitch drop.',
+  ),
+
+  /// [strikeV3] with the second set of values for the one chain
+  /// ([kick3Styles34]).
+  v34(
+    'Version 3.4 (trial)',
+    'Version 3.3 less like a square wave: the even harmonics are back, '
+        'more saw in it, the bass held back a little in the tail, a '
+        'slightly narrower top.',
   );
 
   /// Whether [strikeV3] makes its kicks.
@@ -61,6 +70,7 @@ enum KickEngine {
     v31 => 1,
     v32 => 2,
     v33 => 3,
+    v34 => 4,
     _ => 0,
   };
 
@@ -156,6 +166,9 @@ const _base = <String, double>{
   'shelfHz': 130, 'shelfDb': 0, 'shelfOpen': 0, 'openAt': 0.3, 'openEnd': 0.5,
   'noteDb': 0, 'noteOpen': 0,
   'shelf3Db': 0, 'shelf3Open': 0, 's3Db': 0,
+  // A fixed offset into the square: its two halves get unequal, which
+  // brings the even harmonics in.
+  'sqBias': 0,
 };
 
 final _uptempo = <String, double>{
@@ -505,6 +518,29 @@ final kick3Styles33 = <String, Map<String, double>>{
   'Downtempo': _slow33,
 };
 
+// The one chain, second set: less of a square wave (an offset into the
+// square, more saw), the bass opening less in the tail, narrower.
+final _raw34 = <String, double>{
+  ..._raw33,
+  'sqBias': 0.05,
+  'tailLvl': 0.4,
+  'shelfOpen': 6,
+  // (Less than it was: with the offset the two sides differ more for the
+  // same lean.)
+  'spread': 0.05,
+};
+final _slow34 = <String, double>{..._raw34, 'hold': 0.7, 'relMs': 30};
+
+/// What [KickEngine.v34] plays in place of [kick3Styles].
+final kick3Styles34 = <String, Map<String, double>>{
+  'Rawstyle': _raw34,
+  'Switch-up': {..._raw34, 'b1Db': 20},
+  'Slowtempo': _slow34,
+  'Zaagahton': _slow34,
+  'Zaag bounce': {..._slow34, 'pocket': 0.38},
+  'Downtempo': _slow34,
+};
+
 /// What [KickEngine.v32] plays in place of [kick3Styles], as
 /// [kick3Styles31] for [KickEngine.v31].
 final kick3Styles32 = <String, Map<String, double>>{
@@ -632,7 +668,9 @@ Map<String, double> kick3Settings(
   int rev = 0,
 }) {
   final own = sound == KickSound3.style
-      ? (rev > 2
+      ? (rev > 3
+                ? kick3Styles34[style]
+                : rev > 2
                 ? kick3Styles33[style]
                 : rev > 1
                 ? kick3Styles32[style]
@@ -903,6 +941,7 @@ Float64List _oneChain(
   final shelfDb = p['shelfDb']!, shelfOpen = p['shelfOpen']!;
   final openAt = p['openAt']!, openEnd = p['openEnd']!;
   final open = Float64List(m);
+  final sqBias = p['sqBias']!;
   var lo = 0.0;
   // ---- The source, and the first EQ: the bass held back at the hit, a
   // narrow peak that is at its highest there.
@@ -917,11 +956,12 @@ Float64List _oneChain(
       final c = f * r / (2 * pi), s = 2 * (c - (c + 0.5).floor());
       saw += w * (s - 0.6366 * sin(f * r)) / 2;
     }
-    var v = lowCut.run(sin(f) + lvl * saw) * _smooth(t / 0.0003);
+    final fade = _smooth(t / 0.0003);
+    var v = lowCut.run(sin(f) + lvl * saw) * fade;
     lo += shelfK * (v - lo);
     v += (_db(shelfDb + shelfOpen * open[i]) - 1) * lo;
     v += (_db(b1Db + b1Punch * exp(-t / punchSec)) - 1) * b1.run(v);
-    x[i] = v;
+    x[i] = sqBias == 0 ? v : v + sqBias * fade;
   }
   // ---- The square: only where the sound crosses zero is left of it. (Each
   // crossing is put where it falls between two samples, so the edges fold

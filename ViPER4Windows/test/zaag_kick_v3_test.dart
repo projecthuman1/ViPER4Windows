@@ -492,4 +492,136 @@ void main() {
       expect(KickEngine.named('v33'), KickEngine.v33);
     });
   });
+  group('the one chain, second set', () {
+    double levelAt(Float64List x, double hz) {
+      var re = 0.0, im = 0.0, sum = 0.0;
+      final a = (0.08 * sr).round(), n = (0.2 * sr).round();
+      for (var i = 0; i < n && a + i < x.length; i++) {
+        final w = 0.5 - 0.5 * math.cos(2 * math.pi * i / n);
+        final ph = 2 * math.pi * hz * (a + i) / sr;
+        re += w * x[a + i] * math.cos(ph);
+        im += w * x[a + i] * math.sin(ph);
+        sum += w;
+      }
+      return 10 * math.log(4 * (re * re + im * im) / (sum * sum)) / math.ln10;
+    }
+
+    // A band of [x], as in the second set's tests.
+    Float64List band(Float64List x, double lo, double hi) {
+      final y = Float64List.fromList(x);
+      for (var pass = 0; pass < 2; pass++) {
+        for (final (hz, high) in [(lo, true), (hi, false)]) {
+          final w = 2 * math.pi * hz / sr;
+          final al = math.sin(w) / (2 * 0.707), c = math.cos(w), a0 = 1 + al;
+          final b0 = (high ? (1 + c) : (1 - c)) / 2 / a0;
+          final b1 = (high ? -(1 + c) : (1 - c)) / a0;
+          final a1 = -2 * c / a0, a2 = (1 - al) / a0;
+          var z1 = 0.0, z2 = 0.0;
+          for (var i = 0; i < y.length; i++) {
+            final v = b0 * y[i] + z1;
+            z1 = b1 * y[i] - a1 * v + z2;
+            z2 = b0 * y[i] - a2 * v;
+            y[i] = v;
+          }
+        }
+      }
+      return y;
+    }
+
+    double db(Float64List x, double from, double to) =>
+        10 *
+        math.log(
+          energy(
+                Float64List.sublistView(
+                  x,
+                  (from * sr).round(),
+                  math.min(x.length, (to * sr).round()),
+                ),
+              ) +
+              1e-30,
+        ) /
+        math.ln10;
+
+    (Float64List, Float64List) sides(Float32List k) {
+      final m = Float64List(k.length ~/ 2), s = Float64List(k.length ~/ 2);
+      for (var i = 0; i < m.length; i++) {
+        m[i] = 0.5 * (k[2 * i] + k[2 * i + 1]);
+        s[i] = 0.5 * (k[2 * i] - k[2 * i + 1]);
+      }
+      return (m, s);
+    }
+
+    for (final (note, hz) in const [('F1', 43.65), ('E1', 41.2)]) {
+      test('Slowtempo on $note: less of a square wave, more in the '
+          'middle, no wider', () {
+        const beat = 60 / 110;
+        final k = strikeV3('Slowtempo', hz: hz, beat: beat, rev: 4);
+        expect(k, strikeV3('Slowtempo', hz: hz, beat: beat, rev: 4));
+        final (m, s) = sides(k);
+        final (m3, s3) = sides(
+          strikeV3('Slowtempo', hz: hz, beat: beat, rev: 3),
+        );
+        // 80 to 280 ms after the hit: the second harmonic within 12 dB of
+        // the note, the third 10 dB or more under it.
+        final h1 = levelAt(m, hz);
+        expect(h1 - levelAt(m, 2 * hz), lessThan(12));
+        expect(h1 - levelAt(m, 3 * hz), greaterThan(10));
+        // The middle against the sub. (It comes out a little over the -7
+        // it was aimed at, by this measure: left for the ear.)
+        final mids =
+            db(band(m, 300, 3000), 0.12, 0.2) - db(band(m, 25, 70), 0.12, 0.2);
+        expect(mids, inInclusiveRange(-12, -5), reason: 'mids $mids');
+        final was =
+            db(band(m3, 300, 3000), 0.12, 0.2) -
+            db(band(m3, 25, 70), 0.12, 0.2);
+        expect(mids, greaterThan(was));
+        // No wider than the first set.
+        expect(
+          db(s, 0.05, 0.25) - db(m, 0.05, 0.25),
+          lessThan(db(s3, 0.05, 0.25) - db(m3, 0.05, 0.25)),
+        );
+        expect(drift(m, hz, 0.1, 0.2).abs(), lessThan(10));
+        var peak = 0.0;
+        for (final v in k) {
+          peak = math.max(peak, v.abs());
+        }
+        expect(peak, closeTo(0.89, 0.005));
+      });
+    }
+
+    test('without the offset and its three other values, it is the first '
+        'set to the sample', () {
+      const beat = 60 / 110;
+      expect(
+        strikeV3(
+          'Slowtempo',
+          hz: 43.65,
+          beat: beat,
+          rev: 4,
+          edits: const {
+            'sqBias': 0,
+            'tailLvl': 0.25,
+            'shelfOpen': 12,
+            'spread': 0.4,
+          },
+        ),
+        strikeV3('Slowtempo', hz: 43.65, beat: beat, rev: 3),
+      );
+      expect(kick3Styles34.keys.toSet(), kick3Styles33.keys.toSet());
+      const changed = {'sqBias', 'tailLvl', 'shelfOpen', 'spread'};
+      for (final name in kick3Styles34.keys) {
+        final a = kick3Settings(name, rev: 3), b = kick3Settings(name, rev: 4);
+        for (final key in a.keys) {
+          expect(
+            b[key] == a[key],
+            !changed.contains(key),
+            reason: '$name $key',
+          );
+        }
+      }
+      expect(KickEngine.v34.rev, 4);
+      expect(KickEngine.named('v34'), KickEngine.v34);
+      expect(kick3Settings('Uptempo')['sqBias'], 0);
+    });
+  });
 }
