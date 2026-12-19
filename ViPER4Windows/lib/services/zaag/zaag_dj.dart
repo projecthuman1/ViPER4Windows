@@ -21,18 +21,44 @@ class DjEdges {
 
   /// The bar after the song's last (its echo rings out from here).
   final int songEnd;
-  const DjEdges(this.intro, this.outroFrom, this.outroTo, this.songEnd);
+
+  /// A two-song remix: the kick parts, fixed (4-bar blocks), and the bar
+  /// song B starts on (its lead-in under the bridge); null for one song.
+  final List<bool>? blocks;
+  final int? songB;
+  const DjEdges(
+    this.intro,
+    this.outroFrom,
+    this.outroTo,
+    this.songEnd, {
+    this.blocks,
+    this.songB,
+  });
 
   /// Bar [b] is in the intro or the outro.
   bool edge(int b) => b < intro || (b >= outroFrom && b < outroTo);
 
   /// For the saved analysis (the editor plans with it again).
-  List<int> toJson() => [intro, outroFrom, outroTo, songEnd];
+  List<Object> toJson() => [
+    intro,
+    outroFrom,
+    outroTo,
+    songEnd,
+    if (blocks != null) [for (final o in blocks!) o ? 1 : 0],
+    if (blocks != null) songB ?? 0,
+  ];
 
   static DjEdges? fromJson(Object? j) {
-    if (j is! List || j.length != 4) return null;
-    final v = [for (final x in j) (x as num).toInt()];
-    return DjEdges(v[0], v[1], v[2], v[3]);
+    if (j is! List || (j.length != 4 && j.length != 6)) return null;
+    final v = [for (final x in j.take(4)) (x as num).toInt()];
+    return DjEdges(
+      v[0],
+      v[1],
+      v[2],
+      v[3],
+      blocks: j.length == 6 ? [for (final x in j[4] as List) x == 1] : null,
+      songB: j.length == 6 ? (j[5] as num).toInt() : null,
+    );
   }
 }
 
@@ -326,5 +352,372 @@ void djTransitions(
     for (var r = 0; r < 4; r++, at += quarter) {
       place(at, r == 3 ? f(d) - at : quarter);
     }
+  }
+}
+
+// ------------------------------------------------------------ two songs
+
+/// Bars of the joined song: song [src]'s bars [from]..[to], or (src null)
+/// [to] - [from] bars that read as silent in [key].
+class JoinBars {
+  final Analysis? src;
+  final int from, to;
+  final SongKey key;
+  const JoinBars(this.src, this.from, this.to, this.key);
+  const JoinBars.fill(int bars, this.key) : src = null, from = 0, to = bars;
+  int get bars => to - from;
+}
+
+/// The joined song's per-bar analysis: [pieces] one after the other, on
+/// [beats] (the joined grid, its first downbeat at 0), the rest
+/// ([Analysis.bpm], key, tuning ...) [lead]'s.
+Analysis joinAnalysis(
+  List<JoinBars> pieces, {
+  required Analysis lead,
+  required List<double> beats,
+  required double duration,
+}) {
+  List<T> col<T>(
+    List<T> Function(Analysis) get,
+    T Function(SongKey) fill, [
+    int per = 1,
+  ]) {
+    if (get(lead).isEmpty) return const [];
+    return [
+      for (final p in pieces)
+        if (p.src != null && get(p.src!).length >= per * p.to)
+          ...get(p.src!).sublist(per * p.from, per * p.to)
+        else
+          for (var i = 0; i < per * p.bars; i++) fill(p.key),
+    ];
+  }
+
+  return Analysis(
+    bpm: lead.bpm,
+    beats: beats,
+    downbeat: 0,
+    key: lead.key,
+    barDb: col((a) => a.barDb, (_) => -90.0),
+    barLowDb: col((a) => a.barLowDb, (_) => -90.0),
+    barMidDb: col((a) => a.barMidDb, (_) => -90.0),
+    barDensity: col((a) => a.barDensity, (_) => 0.0),
+    barRoots: col((a) => a.barRoots, (k) => k.root),
+    duration: duration,
+    steady: lead.steady,
+    tempoDrift: lead.tempoDrift,
+    beatLock: lead.beatLock,
+    lockOnHalf: lead.lockOnHalf,
+    bassHz: lead.bassHz,
+    bassHzQ75: lead.bassHzQ75,
+    bassClarity: lead.bassClarity,
+    barBassClarity: col((a) => a.barBassClarity, (_) => 0.0),
+    barBassPc: col((a) => a.barBassPc, (k) => k.root),
+    tuningCents: lead.tuningCents,
+    shiftCents: lead.shiftCents,
+    barBassHz: col((a) => a.barBassHz, (_) => 0.0),
+    barBassStable: col((a) => a.barBassStable, (_) => 0.0),
+    barKey: col((a) => a.barKey, (k) => keyCode(k.root, k.minor)),
+    barKeyConf: col((a) => a.barKeyConf, (_) => 1.0),
+    barRootConf: col((a) => a.barRootConf, (_) => 1.0),
+    barTopPcs: col((a) => a.barTopPcs, (_) => const <int>[]),
+    halfNotes: col((a) => a.halfNotes, (_) => -1, 2),
+    keySure: lead.keySure,
+    keyRunnerUp: lead.keyRunnerUp,
+    keyMargin: lead.keyMargin,
+    barNovelty: col((a) => a.barNovelty, (_) => 0.0),
+    phraseBar: 0,
+    phraseSure: lead.phraseSure,
+    barHook: col((a) => a.barHook, (_) => 0.0),
+  );
+}
+
+/// Where song [a] (bars counted from its phrases) is cut in a two-song
+/// remix: its kick parts by [blockOn] (4-bar blocks, from planning it
+/// alone). [drops] (1 or 2): how many drops it plays. Returns the bar range
+/// it plays, [from] on a phrase line before the break into its first hook
+/// drop ([lead]: from bar 0) and [to] on the phrase line after its last
+/// drop (or its end).
+({int from, int to}) twoSongCut(
+  Analysis a,
+  List<bool> blockOn, {
+  required bool lead,
+  int drops = 1,
+}) {
+  final n = math.min(blockOn.length, a.bars ~/ 4);
+  // The kick parts, as block runs.
+  final runs = <(int, int)>[];
+  for (var i = 0; i < n;) {
+    if (!blockOn[i]) {
+      i++;
+      continue;
+    }
+    var j = i;
+    while (j < n && blockOn[j]) {
+      j++;
+    }
+    runs.add((i, j));
+    i = j;
+  }
+  int snapUp(int bar) => math.min(a.bars, (bar + 7) ~/ 8 * 8);
+  if (runs.isEmpty) return (from: 0, to: snapUp(math.min(a.bars, 64)));
+  double hook((int, int) r) {
+    if (a.barHook.length < 4 * r.$2) return 0;
+    var s = 0.0;
+    for (var b = 4 * r.$1; b < 4 * r.$2; b++) {
+      s += a.barHook[b];
+    }
+    return s / (4 * (r.$2 - r.$1));
+  }
+
+  // The first hook drop: the first kick part of 16 bars or more that is
+  // the hook, else the first of 16 bars or more, else the first.
+  var k = runs.indexWhere((r) => r.$2 - r.$1 >= 4 && hook(r) >= 0.5);
+  if (k < 0) k = runs.indexWhere((r) => r.$2 - r.$1 >= 4);
+  if (k < 0) k = 0;
+  final last = math.min(runs.length - 1, k + drops - 1);
+  final to = snapUp(4 * runs[last].$2);
+  if (lead) return (from: 0, to: to);
+  // The break before it: from the kick part before (or 16 bars back at
+  // most), down to a phrase line.
+  final d = 4 * runs[k].$1;
+  final before = k > 0 ? 4 * runs[k - 1].$2 : 0;
+  final from = math.max(math.max(before, d - 16), 0) ~/ 8 * 8;
+  return (from: from, to: math.max(to, from + 8).clamp(0, a.bars));
+}
+
+/// Two songs back to back (the two-song remix): [p] bars of kicks (0 for
+/// none), song A's bars [aCut], an 8-bar kick bridge, song B's bars
+/// [bCut], then (with [p]) an outro like [djExtend]'s. Both songs are
+/// already at the joint tempo and key (interleaved stereo at [sr]).
+///
+/// The bridge: A's last beat echoes out (a beat apart, half as loud each
+/// time, four times, 300 Hz to 6.6 kHz); in its last 4 bars B's 4 bars
+/// before its cut come in under a high-pass falling from 1 kHz to 150 Hz,
+/// so B's low end arrives on the first bar of its part. Each cut has a
+/// 10 ms fade. [aBlocks] and [bBlocks]: each song's kick parts (4-bar
+/// blocks, from planning it alone); the joined song keeps them, with kicks
+/// all through the intro, the bridge and the outro.
+DjFrame backToBack({
+  required Float32List aMusic,
+  required Analysis a,
+  required ({int from, int to}) aCut,
+  required List<bool> aBlocks,
+  required Float32List bMusic,
+  required Analysis b,
+  required ({int from, int to}) bCut,
+  required List<bool> bBlocks,
+  required int sr,
+  int p = 0,
+}) {
+  final beat = a.beatSec;
+  final barSec = 4 * beat;
+  const bridge = 8;
+  double at(Analysis s, int bar) {
+    if (s.downbeatIndex(bar) < s.beats.length) return s.barStart(bar);
+    final last = (s.beats.length - 1 - s.downbeat) ~/ 4;
+    return s.barStart(last) + (bar - last) * 4 * s.beatSec;
+  }
+
+  final fade = (0.01 * sr).round();
+  final aF0 = (at(a, aCut.from) * sr).round();
+  final aF1 = math.min(aMusic.length ~/ 2, (at(a, aCut.to) * sr).round());
+  final bLead = math.min(4, bCut.from);
+  final bF0 = (at(b, bCut.from) * sr).round();
+  final bFLead = (at(b, bCut.from - bLead) * sr).round();
+  final bF1 = math.min(bMusic.length ~/ 2, (at(b, bCut.to) * sr).round());
+  final introF = (p * barSec * sr).round();
+  final bridgeF = (bridge * barSec * sr).round();
+  final bStartF = introF + (aF1 - aF0) + bridgeF;
+  // The outro: from the last phrase line 8 bars or more before B's end.
+  final bBars = bCut.to - bCut.from;
+  var s = bBars - 8;
+  while (s > 0 && s % 8 != 0) {
+    s--;
+  }
+  s = math.max(0, s);
+  final extra = p == 0 ? 0 : math.max(0, s + p - bBars);
+  final tailF = p == 0 ? 0 : ((extra + 1) * barSec * sr).round();
+  final total = bStartF + (bF1 - bF0) + tailF;
+  final out = Float32List(2 * total);
+  void copy(Float32List src, int f0, int f1, int to, {bool fadeIn = true}) {
+    for (var i = f0; i < f1; i++) {
+      final g = fadeIn && i < f0 + fade
+          ? (i - f0) / fade
+          : i > f1 - fade
+          ? (f1 - i) / fade
+          : 1.0;
+      final j = to + (i - f0);
+      if (j >= total) break;
+      out[2 * j] += src[2 * i] * g;
+      out[2 * j + 1] += src[2 * i + 1] * g;
+    }
+  }
+
+  copy(aMusic, aF0, aF1, introF);
+  // A's last beat echoes into the bridge.
+  void echo(Float32List src, int f1, int to, int repeats) {
+    final beatF = (beat * sr).round();
+    final from = math.max(0, f1 - beatF);
+    for (var c = 0; c < 2; c++) {
+      final x = Float32List(f1 - from);
+      for (var i = 0; i < x.length; i++) {
+        x[i] = src[2 * (from + i) + c];
+      }
+      _band(x, sr, 300, math.min(6600, 0.45 * sr));
+      for (var i = 0; i < math.min(fade, x.length ~/ 2); i++) {
+        x[i] *= i / fade;
+        x[x.length - 1 - i] *= i / fade;
+      }
+      var g = 0.5;
+      for (var k = 1; k <= repeats; k++, g *= 0.5) {
+        final o = to + (k - 1) * beatF;
+        for (var i = 0; i < x.length && o + i < total; i++) {
+          out[2 * (o + i) + c] += g * x[i];
+        }
+      }
+    }
+  }
+
+  echo(aMusic, aF1, introF + (aF1 - aF0), 4);
+  // B: its lead-in under the bridge's last bars (filtered in), then its
+  // part, one piece of audio.
+  final leadAt = bStartF - (bF0 - bFLead);
+  copy(bMusic, bFLead, bF1, leadAt);
+  if (bF0 > bFLead) {
+    for (var c = 0; c < 2; c++) {
+      var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+      final n = bF0 - bFLead;
+      final xf = math.min(n, (0.05 * sr).round());
+      for (var i = 0; i < n; i++) {
+        final j = leadAt + i;
+        final u = i / n;
+        final hz = 1000 * math.pow(150 / 1000, u);
+        final w = 2 * math.pi * hz / sr;
+        final cs = math.cos(w), al = math.sin(w) / (2 * 0.707);
+        final v = out[2 * j + c].toDouble();
+        final y =
+            ((1 + cs) / 2 * v -
+                (1 + cs) * x1 +
+                (1 + cs) / 2 * x2 +
+                2 * cs * y1 -
+                (1 - al) * y2) /
+            (1 + al);
+        x2 = x1;
+        x1 = v;
+        y2 = y1;
+        y1 = y;
+        // (Back to the full song over the last 50 ms.)
+        final dry = i >= n - xf ? (i - (n - xf)) / xf : 0.0;
+        out[2 * j + c] = y * (1 - dry) + v * dry;
+      }
+    }
+  }
+  if (p > 0) echo(bMusic, bF1, bStartF + (bF1 - bF0), 4);
+  // The beat grid.
+  final beats = <double>[for (var i = 0; i < 4 * p; i++) i * beat];
+  final intro = p * barSec;
+  final aT0 = at(a, aCut.from);
+  for (var i = a.downbeatIndex(aCut.from); i < a.downbeatIndex(aCut.to); i++) {
+    beats.add(intro + (i < a.beats.length ? a.beats[i] : _past(a, i)) - aT0);
+  }
+  final aEnd = intro + (aF1 - aF0) / sr;
+  for (var i = 0; i < 4 * bridge; i++) {
+    beats.add(aEnd + i * beat);
+  }
+  final bT0 = at(b, bCut.from), bAt = bStartF / sr;
+  for (var i = b.downbeatIndex(bCut.from); i <= b.downbeatIndex(bCut.to); i++) {
+    beats.add(bAt + (i < b.beats.length ? b.beats[i] : _past(b, i)) - bT0);
+  }
+  for (var i = 1; i <= 4 * extra + 4; i++) {
+    beats.add(beats.last + beat);
+  }
+  SongKey keyAt(Analysis s, int bar) =>
+      s.keyAt(bar.clamp(0, math.max(0, s.bars - 1)));
+  final pieces = [
+    JoinBars.fill(p, keyAt(a, aCut.from)),
+    JoinBars(a, aCut.from, aCut.to, a.key),
+    JoinBars.fill(bridge ~/ 2, keyAt(a, aCut.to - 1)),
+    JoinBars.fill(bridge ~/ 2, keyAt(b, bCut.from)),
+    JoinBars(b, bCut.from, bCut.to, b.key),
+    JoinBars.fill(extra, keyAt(b, bCut.to - 1)),
+  ];
+  final aOut = joinAnalysis(
+    pieces,
+    lead: a,
+    beats: beats,
+    duration: total / sr,
+  );
+  // The kick parts: each song's own, kicks all through the bridge.
+  List<bool> part(List<bool> on, ({int from, int to}) cut) => [
+    for (var k = cut.from ~/ 4; k < (cut.to + 3) ~/ 4; k++)
+      k < on.length && on[k],
+  ];
+  final aPart = part(aBlocks, aCut);
+  final blocks = [
+    for (var i = 0; i < p ~/ 4; i++) true,
+    ...aPart.take((aCut.to - aCut.from) ~/ 4),
+    for (var i = 0; i < bridge ~/ 4; i++) true,
+    ...part(bBlocks, bCut),
+    for (var i = 0; i < (extra + 3) ~/ 4; i++) true,
+  ];
+  final bBar0 = p + (aCut.to - aCut.from) + bridge;
+  return DjFrame(
+    out,
+    aOut,
+    DjEdges(
+      p,
+      p == 0 ? aOut.bars + 1 : bBar0 + s,
+      p == 0 ? aOut.bars + 1 : bBar0 + s + p,
+      bBar0 + bBars,
+      blocks: blocks,
+      songB: bBar0 - bridge ~/ 2,
+    ),
+  );
+}
+
+/// Beat [i] of [a] past its last measured beat, on at its tempo.
+double _past(Analysis a, int i) =>
+    a.beats.last + (i - a.beats.length + 1) * a.beatSec;
+
+/// How the two songs of a two-song remix join.
+enum TwoSongJoin {
+  backToBack('Back to back'),
+  mashup('Mashup'),
+  doubleDrop('Double drop finale');
+
+  final String label;
+  const TwoSongJoin(this.label);
+}
+
+/// The second song of a two-song remix (song B; the song picked first is
+/// song A, which leads).
+class SecondSong {
+  final String path;
+  final TwoSongJoin join;
+
+  /// Two drops of each song (else one).
+  final bool full;
+  const SecondSong(
+    this.path, {
+    this.join = TwoSongJoin.backToBack,
+    this.full = false,
+  });
+
+  Map<String, Object> toJson() => {
+    'path': path,
+    'join': join.name,
+    if (full) 'full': true,
+  };
+
+  static SecondSong? fromJson(Object? j) {
+    if (j is! Map || j['path'] is! String) return null;
+    return SecondSong(
+      j['path'] as String,
+      join: TwoSongJoin.values.firstWhere(
+        (v) => v.name == j['join'],
+        orElse: () => TwoSongJoin.backToBack,
+      ),
+      full: j['full'] == true,
+    );
   }
 }

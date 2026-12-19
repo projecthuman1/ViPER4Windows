@@ -1535,6 +1535,136 @@ TempoPlan chooseTempo(
   return p;
 }
 
+// ------------------------------------------------------------ two songs
+
+/// Two songs on one kick tempo (the two-song remix): every kick tempo in
+/// the style's range ([ZaagOptions.minBpm]..[ZaagOptions.maxBpm], 0.05 BPM
+/// steps) is tried; each song gets the plan [chooseTempo] makes for exactly
+/// that tempo (one kick a beat or two, or 3:2 when the style's ratio allows
+/// it), and the tempo where the two plans together cost least (stretch
+/// damage, slowing down, semitones, 3:2, and the kick tempo's distance from
+/// the style's) wins. Both plans keep their time-stretch within
+/// [minAtempo]..[maxAtempo] (sped-up styles: at most [maxPitchUp]
+/// semitones), and both play as many kick beats a song bar, so the bars
+/// line up. Null when no tempo works for both.
+({double bpm, TempoPlan a, TempoPlan b})? twoSongTempo(
+  double aBpm,
+  double bBpm,
+  ZaagOptions o,
+) {
+  if (!(aBpm > 0 && bBpm > 0)) return null;
+  final target = o.targetBpm;
+  var lo = o.minBpm, hi = o.maxBpm;
+  if (!(lo <= target && target <= hi)) {
+    lo = target * 0.94;
+    hi = target * 1.06;
+  }
+  final feels = o.feel == TempoFeel.auto
+      ? const [TempoFeel.full, TempoFeel.half]
+      : [o.feel];
+  final ratios = o.pitchWithSpeed
+      ? const [TempoRatio.classic]
+      : {o.ratio, if (o.ratio != TempoRatio.classic) TempoRatio.triplet};
+  // The plans for one song at kick tempo [kick] and what each costs.
+  List<(TempoPlan, double)> plans(double bpm, double kick) {
+    final out = <(TempoPlan, double)>[];
+    for (final f in feels) {
+      for (final r in ratios) {
+        final p = chooseTempo(
+          bpm,
+          kick,
+          feel: f,
+          minBpm: kick,
+          maxBpm: kick,
+          pitchWithSpeed: o.pitchWithSpeed,
+          ratio: r,
+        );
+        if ((p.kickBpm(bpm) - kick).abs() > 0.02) continue;
+        if (o.pitchWithSpeed) {
+          if (p.semitones.abs() > maxPitchUp + 1e-9) continue;
+        } else if (p.atempo < minAtempo - 1e-9 || p.atempo > maxAtempo + 1e-9) {
+          continue;
+        }
+        final s = p.speed;
+        final cost =
+            stretchDamageDb(p.atempo) +
+            semitoneCost * p.semitones.abs() * (o.pitchWithSpeed ? 0.25 : 1) +
+            (s < 1 ? slowDownCost * math.log(s).abs() : 0) +
+            (p.perBar == 6 ? ratioCost : 0);
+        out.add((p, cost));
+      }
+    }
+    return out;
+  }
+
+  ({double bpm, TempoPlan a, TempoPlan b})? best;
+  var bestCost = double.infinity;
+  final steps = ((hi - lo) / 0.05).floor();
+  for (var i = 0; i <= steps; i++) {
+    final kick = i == steps ? hi : lo + i * 0.05;
+    final flex = kickFlexCost * math.log(kick / target).abs();
+    final pa = plans(aBpm, kick), pb = plans(bBpm, kick);
+    for (final (a, ca) in pa) {
+      for (final (b, cb) in pb) {
+        if (a.perBar != b.perBar) continue;
+        final c = ca + cb + flex;
+        if (c < bestCost - 1e-9) {
+          bestCost = c;
+          best = (bpm: kick, a: a, b: b);
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/// How two keys sit together after a shift (the two-song remix).
+enum KeyMatch { same, relative, neighbour, none }
+
+/// The shift (whole semitones, -2..+2) that puts [follow] (sounding
+/// [followSemis] semitones from its own key already) with [lead] (sounding
+/// [leadSemis] from its own): the same or relative key first, the smallest
+/// shift; then, unless [strict], a Camelot neighbour (the fourth or fifth,
+/// same mode). The song's whole shift stays within [maxTotal] semitones.
+/// No match: 0 and [KeyMatch.none].
+(int, KeyMatch) twoSongShift(
+  SongKey lead,
+  SongKey follow, {
+  double leadSemis = 0,
+  double followSemis = 0,
+  bool strict = false,
+  double maxTotal = 2,
+}) {
+  final l = (lead.root + leadSemis.round()) % 12;
+  KeyMatch? match(int s) {
+    final f = ((follow.root + followSemis.round() + s) % 12 + 12) % 12;
+    if (follow.minor == lead.minor) {
+      if (f == l) return KeyMatch.same;
+      if (!strict && ((f - l) % 12 == 7 || (f - l) % 12 == 5)) {
+        return KeyMatch.neighbour;
+      }
+      return null;
+    }
+    // Relative: the minor key's root three semitones under the major's.
+    final major = lead.minor ? f : l, minor = lead.minor ? l : f;
+    return (major - minor) % 12 == 3 || (major - minor) % 12 == -9
+        ? KeyMatch.relative
+        : null;
+  }
+
+  for (final tier in [
+    {KeyMatch.same, KeyMatch.relative},
+    {KeyMatch.neighbour},
+  ]) {
+    for (final s in const [0, 1, -1, 2, -2]) {
+      if ((followSemis + s).abs() > maxTotal + 1e-9) continue;
+      final m = match(s);
+      if (m != null && tier.contains(m)) return (s, m);
+    }
+  }
+  return (0, KeyMatch.none);
+}
+
 /// Searches kick tempos in [lo]..[hi] (0.5 BPM steps, plus the ends, the
 /// target and the song's own tempo) for each kick ratio in [ks] (kick
 /// beats per song beat: 1, 2 or 1.5) and each semitone split. First only
@@ -5060,11 +5190,17 @@ ZaagPlan planKicks(
     }
   }
   // DJ mode's mixable intro and outro: kicks all through them.
+  // (A two-song remix: the kick parts as each song planned them alone.)
+  final fixed = dj?.blocks;
   final edgeOn = dj == null
       ? arr.on
       : [
           for (var b = 0; b < n; b++)
-            dj.edge(4 * b) || dj.edge(4 * b + 3) ? true : arr.on[b],
+            dj.edge(4 * b) || dj.edge(4 * b + 3)
+                ? true
+                : fixed != null
+                ? b < fixed.length && fixed[b]
+                : arr.on[b],
         ];
   final on = edgeOn;
   final starts = blockStarts(a);

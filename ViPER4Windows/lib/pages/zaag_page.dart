@@ -6,6 +6,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
@@ -303,6 +304,73 @@ class _ZaagPageState extends State<ZaagPage> {
     );
     final path = files.isNotEmpty ? files.first.path : null;
     if (path != null) _z.pickSong(path);
+  }
+
+  Future<void> _chooseSecond() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Choose the second song',
+      type: FileType.custom,
+      allowedExtensions: _songExtensions,
+    );
+    final path = files.isNotEmpty ? files.first.path : null;
+    if (path != null) _z.pickSecond(path);
+  }
+
+  /// A two-song remix's row: song B, Swap, and how much of each plays.
+  Widget _secondRow() {
+    final b = _z.secondPicked;
+    final busy = _z.busy;
+    String name(String? p) => p?.split(RegExp(r'[\\/]')).last ?? '';
+    if (b == null) {
+      return Tooltip(
+        message:
+            'Remix two songs into one edit (${TwoSongJoin.backToBack.label}), '
+            'on one kick tempo and key',
+        child: Button(
+          key: const ValueKey('zaag-second-add'),
+          onPressed: busy ? null : _chooseSecond,
+          child: const Text('Add a second song'),
+        ),
+      );
+    }
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: Text(
+            'Song A: ${name(_z.picked)}\nSong B: ${name(b)}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12, color: AppColors.enabledText),
+          ),
+        ),
+        Tooltip(
+          message: 'Song A leads: its key and first drop come first',
+          child: Button(
+            key: const ValueKey('zaag-second-swap'),
+            onPressed: busy ? null : _z.swapSongs,
+            child: const Text('Swap'),
+          ),
+        ),
+        ComboBox<bool>(
+          key: const ValueKey('zaag-second-length'),
+          value: _z.twoFull,
+          items: const [
+            ComboBoxItem(value: false, child: Text('Short: one drop each')),
+            ComboBoxItem(value: true, child: Text('Full: two drops each')),
+          ],
+          onChanged: busy ? null : (v) => _z.setTwoFull(v ?? false),
+        ),
+        Button(
+          key: const ValueKey('zaag-second-remove'),
+          onPressed: busy ? null : _z.clearSecond,
+          child: const Text('Remove song B'),
+        ),
+      ],
+    );
   }
 
   /// The editor's place while there is nothing to edit yet.
@@ -1793,6 +1861,7 @@ class _ZaagPageState extends State<ZaagPage> {
                   colors: AppColors.goGradient,
                   onPressed: song == null || noKicks ? null : _z.zaagifyPicked,
                 ),
+                if (song != null) _secondRow(),
               ],
             ),
         ],

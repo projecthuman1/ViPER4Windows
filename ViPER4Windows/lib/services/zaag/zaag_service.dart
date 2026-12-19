@@ -974,6 +974,8 @@ Future<ZaagResult> runZaagify({
   // --- Sound FX (zaag_sfx) ---
   SfxJob? sfx,
   // --- end Sound FX ---
+  // A two-song remix: song B ([input] is song A).
+  SecondSong? second,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -995,7 +997,30 @@ Future<ZaagResult> runZaagify({
   }
   step('Finding the beat, key and drops', 0.12);
   final a0 = analyze(mono, 22050, bpmHint: bpmHint);
-  final tp = tempoPlanFor(a0.bpm, o);
+  // A two-song remix: song B analysed too, and both on one kick tempo.
+  Analysis? b0;
+  if (second != null) {
+    if (!File(second.path).existsSync()) {
+      throw StateError('The second song can\'t be found.');
+    }
+    step('Reading the second song', 0.14);
+    final monoB = await decodeFile(
+      ffmpeg,
+      second.path,
+      sr: 22050,
+      channels: 1,
+      onPid: onPid,
+    );
+    if (monoB.length < 22050 * 10) {
+      throw StateError('The second song is too short.');
+    }
+    b0 = analyze(monoB, 22050);
+  }
+  final joint = b0 == null ? null : twoSongTempo(a0.bpm, b0.bpm, o);
+  if (b0 != null && joint == null) {
+    throw StateError(twoSongTempoRefusal(a0.bpm, b0.bpm, styleLabel));
+  }
+  final tp = joint?.a ?? tempoPlanFor(a0.bpm, o);
   // The song's pitch shift: whole semitones when a pitch-kept style takes
   // part of a speed-up as resampling, fractional in "sped up" mode. The
   // kicks are tuned to the shifted key.
@@ -1011,7 +1036,8 @@ Future<ZaagResult> runZaagify({
     cents: 100 * (pitchShift - pitchShift.round()),
   );
   // DJ mode: the bars counted from the song's phrases.
-  final aSong = o.djMode ? a1.phraseAligned() : a1;
+  // (A two-song remix cuts each song on its phrase lines.)
+  final aSong = o.djMode || b0 != null ? a1.phraseAligned() : a1;
 
   step(tp.speed == 1 ? 'Preparing the song' : 'Changing the speed', 0.3);
   final song = await decodeSong(
@@ -1025,14 +1051,63 @@ Future<ZaagResult> runZaagify({
   if (o.tidyMix) monoLowEnd(song, zaagSampleRate);
   // DJ mode's mixable intro and outro: bars of kicks before and after the
   // song (see [djExtend]).
-  final djFrame = o.djMode && o.djIntro && aSong.bars >= 24
-      ? djExtend(
-          song,
-          zaagSampleRate,
-          aSong,
-          p: djEdgeBars(60 * tp.kickRatio / aSong.beatSec),
+  final djP = o.djMode && o.djIntro
+      ? djEdgeBars(60 * tp.kickRatio / aSong.beatSec)
+      : 0;
+  final DjFrame? djFrame;
+  if (b0 != null) {
+    // Song B: to the joint tempo, and shifted (at most 2 semitones in all)
+    // into song A's key, or a key next to it; tuned to A's tuning.
+    step('Preparing the second song', 0.33);
+    final tpB = joint!.b;
+    final (shift, _) = twoSongShift(
+      a0.key,
+      b0.key,
+      leadSemis: pitchShift,
+      followSemis: tpB.semitones,
+      maxTotal: o.pitchWithSpeed ? maxPitchUp : maxSplitSemitones.toDouble(),
+    );
+    final tune = ((a0.tuningCents - b0.tuningCents) / 100).clamp(-0.5, 0.5);
+    final bShift = tpB.semitones + shift;
+    final bSong = b0
+        .scaled(
+          tpB.speed,
+          semitones: bShift.round(),
+          pitchRatio: o.pitchWithSpeed ? tpB.speed : null,
+          cents: 100 * (bShift - bShift.round()),
         )
-      : null;
+        .phraseAligned();
+    final songB = await decodeSong(
+      ffmpeg,
+      second!.path,
+      speed: tpB.speed,
+      semitones: bShift + tune,
+      onPid: onPid,
+    );
+    if (o.tidyMix) monoLowEnd(songB, zaagSampleRate);
+    // Each song's kick parts, planned alone; the cuts follow them.
+    final planA = planKicks(aSong, tp.kickRatio, o, take: take);
+    final planB = planKicks(bSong, tpB.kickRatio, o, take: take);
+    final drops = second.full ? 2 : 1;
+    final aCut = twoSongCut(aSong, planA.blockOn, lead: true, drops: drops);
+    final bCut = twoSongCut(bSong, planB.blockOn, lead: false, drops: drops);
+    djFrame = backToBack(
+      aMusic: song,
+      a: aSong,
+      aCut: aCut,
+      aBlocks: planA.blockOn,
+      bMusic: songB,
+      b: bSong,
+      bCut: bCut,
+      bBlocks: planB.blockOn,
+      sr: zaagSampleRate,
+      p: djP,
+    );
+  } else {
+    djFrame = djP > 0 && aSong.bars >= 24
+        ? djExtend(song, zaagSampleRate, aSong, p: djP)
+        : null;
+  }
   final a = djFrame?.a ?? aSong;
   final music = djFrame?.music ?? song;
 
@@ -1045,7 +1120,9 @@ Future<ZaagResult> runZaagify({
   // The editor's changes, if they were made for this song as analysed.
   // Read before the kick pools: a part switched to another style needs a
   // pool of that style's kicks.
-  final ed = edits != null && edits.fits(input, a.bars ~/ 4) ? edits : null;
+  final ed = second == null && edits != null && edits.fits(input, a.bars ~/ 4)
+      ? edits
+      : null;
   final styleLib = presetLibrary();
 
   step('Tuning the kicks', 0.6);
@@ -2011,6 +2088,7 @@ Future<ZaagResult> runZaagifyInBackground({
   String styleLabel = '',
   String tag = '',
   String? bed,
+  SecondSong? second,
   void Function(Isolate job)? onStart,
   void Function(SendPort control)? onControl,
   PidReport? onPid,
@@ -2036,6 +2114,7 @@ Future<ZaagResult> runZaagifyInBackground({
     // --- Sound FX (zaag_sfx) ---
     'sfx': sfx?.toJson(),
     // --- end Sound FX ---
+    'second': second?.toJson(),
   };
   final port = ReceivePort();
   final done = Completer<ZaagResult>();
@@ -2135,6 +2214,7 @@ Future<void> _zaagJob(List<Object?> message) async {
       bpmHint: a['bpmHint'] as double?,
       styleLabel: a['styleLabel'] as String,
       tag: a['tag'] as String,
+      second: SecondSong.fromJson(a['second']),
       onPid: (pid, running) {
         if (running) {
           live.add(pid);
@@ -2479,14 +2559,53 @@ class ZaagService extends ChangeNotifier {
   void pickSong(String path) {
     if (busy) return;
     picked = path;
+    if (secondPicked == path) secondPicked = null;
     error = null;
     if (step == 'Cancelled') step = '';
     notifyListeners();
   }
 
+  /// A two-song remix: song B, chosen on the page (song A is [picked]),
+  /// and how many drops each plays.
+  String? secondPicked;
+  bool twoFull = false;
+  String? _madeSecond;
+
+  void pickSecond(String path) {
+    if (busy || path == picked) return;
+    secondPicked = path;
+    error = null;
+    notifyListeners();
+  }
+
+  void clearSecond() {
+    if (busy) return;
+    secondPicked = null;
+    notifyListeners();
+  }
+
+  /// Song B leads instead (its key and first drop come first).
+  void swapSongs() {
+    final b = secondPicked;
+    if (busy || b == null || picked == null) return;
+    secondPicked = picked;
+    picked = b;
+    notifyListeners();
+  }
+
+  void setTwoFull(bool v) {
+    if (busy) return;
+    twoFull = v;
+    notifyListeners();
+  }
+
   /// Whether the last edit was made from the chosen song (the next one is
   /// then a new take of it).
-  bool get pickedIsMade => picked != null && picked == input && result != null;
+  bool get pickedIsMade =>
+      picked != null &&
+      picked == input &&
+      secondPicked == _madeSecond &&
+      result != null;
 
   /// Makes the edit of the chosen song; again for the same song: a new
   /// take that keeps the editor's changes.
@@ -3220,6 +3339,9 @@ class ZaagService extends ChangeNotifier {
     if (!keepEdits || edits?.input != song) edits = null;
     this.input = song;
     picked = song;
+    // (Song B, when one is chosen: a two-song remix.)
+    final second = secondPicked == song ? null : secondPicked;
+    _madeSecond = second;
     final kicks = _kicksForJob;
     if (kicks.isEmpty && options.kickSourceUsed != KickSource.synth) {
       error = 'Add kicks first (Add sounds…) or turn on the built-in kicks.';
@@ -3289,6 +3411,7 @@ class ZaagService extends ChangeNotifier {
         styleLabel: styleDisplay(style),
         tag: tag,
         bpmHint: bpmHints[input],
+        second: second == null ? null : SecondSong(second, full: twoFull),
         // --- Sound FX (zaag_sfx) ---
         sfx: sfx.on ? resolveSfxJob(sfx, sfxDir) : null,
         // --- end Sound FX ---
@@ -4171,4 +4294,23 @@ List<String> styleChanges(ZaagOptions o, StyleState s, {UserStyle? user}) {
   if (s.user && user != null) return _diff(o, user.zaagOptions);
   final p = presetNamed(s.base);
   return p == null ? const [] : presetDiff(o, p);
+}
+
+/// Why two songs at [aBpm] and [bBpm] can't share a kick tempo in style
+/// [style], and the built-in styles where they can.
+String twoSongTempoRefusal(double aBpm, double bBpm, String style) {
+  final fit = <String>[];
+  for (final p in zaagPresets) {
+    final o = ZaagOptions();
+    p.apply(o);
+    if (twoSongTempo(aBpm, bBpm, o) != null) fit.add(p.name);
+  }
+  final name = style.isEmpty ? 'this style' : style;
+  final list = fit.length <= 1
+      ? fit.join()
+      : '${fit.take(fit.length - 1).join(', ')} and ${fit.last}';
+  return fit.isEmpty
+      ? 'These two songs are too far apart in tempo to share one kick tempo.'
+      : 'These two songs are too far apart in tempo for $name; '
+            '$list ${fit.length == 1 ? 'fits' : 'fit'} both.';
 }
