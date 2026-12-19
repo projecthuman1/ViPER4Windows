@@ -986,6 +986,9 @@ class ZaagOptions {
   /// The third engine's screech layer over its kicks.
   bool screech;
 
+  /// How much of a drop the long kicks take under [KickMelody.remix].
+  RemixFlavor remixFlavor;
+
   /// The tune the kicks play (see [kickMelodyNotes]). Follows the song in
   /// everything saved before there was a choice.
   KickMelody melody;
@@ -1012,6 +1015,7 @@ class ZaagOptions {
     this.dropStops = true,
     this.followChords = true,
     this.remixParts = false,
+    this.remixFlavor = RemixFlavor.style,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
     this.pattern = KickPattern.straight,
@@ -1072,6 +1076,7 @@ class ZaagOptions {
     'dropStops': dropStops,
     'followChords': followChords,
     if (remixParts) 'remixParts': true,
+    if (remixFlavor != RemixFlavor.style) 'remixFlavor': remixFlavor.name,
     'variety': variety.name,
     'fills': fills.name,
     'pattern': pattern.name,
@@ -1127,6 +1132,10 @@ class ZaagOptions {
     dropStops: j['dropStops'] as bool? ?? true,
     followChords: j['followChords'] as bool? ?? true,
     remixParts: j['remixParts'] as bool? ?? false,
+    remixFlavor: RemixFlavor.values.firstWhere(
+      (v) => v.name == j['remixFlavor'],
+      orElse: () => RemixFlavor.style,
+    ),
     variety: KickVariety.values.firstWhere(
       (v) => v.name == j['variety'],
       orElse: () => KickVariety.perDrop,
@@ -7667,6 +7676,9 @@ ZaagPlan planKicks(
   }
   // Long kicks, in place of some parts' own (the stops, fills and endings
   // above stay as they are).
+  final flavorBars = o.melody == KickMelody.remix
+      ? o.remixFlavor.longBars
+      : null;
   final longKicks = planLongKicks(
     hits,
     [
@@ -7691,6 +7703,9 @@ ZaagPlan planKicks(
               whole: po.kickKind == KickKind.long,
             ),
             mode:
+                // (A remix flavour is made of long kicks: the Long kicks
+                // choice doesn't switch it off.)
+                (flavorBars != null ? LongKicks.always : null) ??
                 run.edit.longKicks ??
                 // ("Always" of a style made of long kicks is its own: the
                 // styles mixed into it keep theirs.)
@@ -7736,7 +7751,8 @@ ZaagPlan planKicks(
     beatTime: beatTime,
     barOfBeat: barOfBeat,
     chordAt: chordStep,
-    low: o.melody == KickMelody.low,
+    low: o.melody == KickMelody.low || flavorBars != null,
+    lowBars: flavorBars,
   );
   // The user's changes to single kicks (deleted, added, moved, kept and
   // regenerated ones): last, so they land exactly where the user put them.

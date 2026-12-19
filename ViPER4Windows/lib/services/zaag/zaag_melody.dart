@@ -46,6 +46,50 @@ enum KickMelody {
   const KickMelody(this.label, this.help);
 }
 
+/// How much of a drop the long kicks take in [KickMelody.remix].
+enum RemixFlavor {
+  /// As the style and the Long kicks choice have it.
+  style(
+    'Style\'s own mix',
+    'Long and short kicks as the style and the Long kicks choice have '
+        'them.',
+  ),
+
+  /// Long kicks for six bars of every eight.
+  long(
+    'Long kicks main',
+    'The drops are mostly long kicks holding the bass line; the short '
+        'kicks drive the last two bars of every eight.',
+  ),
+
+  /// Four bars of long kicks, four of short ones.
+  balanced(
+    'Balanced mix',
+    'Half and half: four bars of long kicks, then four bars of short '
+        'kicks.',
+  ),
+
+  /// Short kicks, a long one for two bars of every eight.
+  short(
+    'Short kicks main',
+    'Mostly short kicks, with a long kick for two bars in the middle of '
+        'every eight.',
+  );
+
+  final String label;
+  final String help;
+  const RemixFlavor(this.label, this.help);
+
+  /// The bars of every eight that long kicks hold (first, one past the
+  /// last); null: the style's own.
+  (int, int)? get longBars => switch (this) {
+    style => null,
+    long => (0, 6),
+    balanced => (0, 4),
+    short => (4, 6),
+  };
+}
+
 int _mod12(int x) => (x % 12 + 12) % 12;
 
 /// How well a kick on [pc] carries bar [bar] of [a], about -1 (rubs) to 1

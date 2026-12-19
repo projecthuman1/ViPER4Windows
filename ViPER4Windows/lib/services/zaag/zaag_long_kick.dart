@@ -797,7 +797,8 @@ const kLowHoldSec = 3.5;
 /// [low]: the kicks play the low motion melody. Long kicks are then what
 /// the drops are mostly made of, in every part that may have them and on
 /// every take: holds of about [kLowHoldSec] seconds, with the style's own
-/// kicks in the last two bars of every eight (see [_lowPart]).
+/// kicks in the last two bars of every eight (see [_lowPart]), or with
+/// [lowBars] in those bars of every eight (first, one past the last).
 List<Section> planLongKicks(
   List<KickHit> hits,
   List<LongPart> parts, {
@@ -808,6 +809,7 @@ List<Section> planLongKicks(
   required int Function(double pos) barOfBeat,
   required int Function(int bar) chordAt,
   bool low = false,
+  (int, int)? lowBars,
 }) {
   final spans = <Section>[];
   bool may(LongPart p) =>
@@ -848,6 +850,7 @@ List<Section> planLongKicks(
           beatTime: beatTime,
           barOfBeat: barOfBeat,
           chordAt: chordAt,
+          span: lowBars,
         ),
       );
       continue;
@@ -1109,6 +1112,7 @@ List<Section> _lowPart(
   required double Function(double pos) beatTime,
   required int Function(double pos) barOfBeat,
   required int Function(int bar) chordAt,
+  (int, int)? span,
 }) {
   final perBar = (4 * p.k).round();
   if (perBar <= 0) return const [];
@@ -1133,8 +1137,16 @@ List<Section> _lowPart(
   var turn = 0;
   for (var phrase = 0; phrase < n; phrase += 8) {
     final bars = math.min(8, n - phrase);
-    final until = phrase + (p.o.whole || bars < 6 ? bars : bars - 2);
-    var bar = phrase;
+    // ([span]: the bars of every eight the holds take, in place of the
+    // first six.)
+    final until =
+        phrase +
+        (span != null
+            ? math.min(span.$2, bars)
+            : p.o.whole || bars < 6
+            ? bars
+            : bars - 2);
+    var bar = phrase + (span?.$1 ?? 0);
     while (bar < until) {
       if (p.keep.contains(bar)) {
         bar++;

@@ -767,6 +767,21 @@ class _ZaagPageState extends State<ZaagPage> {
       o.melody.index,
       busy ? null : (i) => _z.update((o) => o.melody = KickMelody.values[i]),
     ),
+    if (o.melody == KickMelody.remix) ...[
+      const SizedBox(height: 10),
+      Text(
+        'Remix flavour',
+        style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      ),
+      const SizedBox(height: 4),
+      _choices(
+        [for (final f in RemixFlavor.values) (f.label, f.help)],
+        o.remixFlavor.index,
+        busy
+            ? null
+            : (i) => _z.update((o) => o.remixFlavor = RemixFlavor.values[i]),
+      ),
+    ],
     const SizedBox(height: 8),
     _check(
       o.remixParts,

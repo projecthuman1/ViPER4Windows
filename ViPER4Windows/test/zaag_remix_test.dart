@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -256,6 +257,92 @@ void main() {
             reason: '$style $m',
           );
         }
+      }
+    });
+  });
+
+  group('remix flavours', () {
+    // Seconds of the drops that long kicks hold.
+    double held(ZaagPlan p) {
+      var sum = 0.0;
+      for (final h in p.hits) {
+        if (h.hold != null) sum += h.maxLen;
+      }
+      return sum;
+    }
+
+    double drops(ZaagPlan p) =>
+        p.kickSections.fold(0.0, (x, s) => x + s.end - s.start);
+
+    test('saved only when picked, and read back', () {
+      final o = _opts('Uptempo');
+      expect(o.remixFlavor, RemixFlavor.style);
+      expect(o.toJson().containsKey('remixFlavor'), isFalse);
+      o.remixFlavor = RemixFlavor.balanced;
+      expect(
+        ZaagOptions.fromJson(o.toJson()).remixFlavor,
+        RemixFlavor.balanced,
+      );
+    });
+
+    test('long kicks take most, half, or a little of the drops', () {
+      final a = _song();
+      for (final style in ['Uptempo', 'Rawstyle', 'Hardstyle', 'Zaagahton']) {
+        for (final take in [0, 2]) {
+          double share(RemixFlavor f) {
+            final p = _plan(a, _opts(style)..remixFlavor = f, take);
+            return held(p) / drops(p);
+          }
+
+          final long = share(RemixFlavor.long);
+          final balanced = share(RemixFlavor.balanced);
+          final short = share(RemixFlavor.short);
+          final reason = '$style $take: $long $balanced $short';
+          expect(long, greaterThan(0.5), reason: reason);
+          expect(balanced, inInclusiveRange(0.25, 0.6), reason: reason);
+          expect(short, inInclusiveRange(0.05, 0.3), reason: reason);
+          expect(long, greaterThan(balanced + 0.05), reason: reason);
+          expect(balanced, greaterThan(short + 0.05), reason: reason);
+        }
+      }
+    });
+
+    test('Long kicks: Off does not switch a flavour off', () {
+      final a = _song();
+      final o = _opts('Uptempo')
+        ..remixFlavor = RemixFlavor.long
+        ..longKicks = LongKicks.off;
+      expect(held(_plan(a, o)), greaterThan(0));
+    });
+
+    test('the long kicks hold the notes of the remix line', () {
+      final a = _song();
+      final p = _plan(a, _opts('Uptempo')..remixFlavor = RemixFlavor.long);
+      const beat = 60 / 150;
+      var n = 0;
+      for (final h in p.hits) {
+        if (h.hold == null) continue;
+        final bar = (h.t / (4 * beat) + 1e-3).floor();
+        expect(_pc(a, h), p.barNotes[bar], reason: '${h.t}');
+        n++;
+      }
+      expect(n, greaterThan(8));
+    });
+
+    test('the other tunes ignore the flavour', () {
+      final a = _song();
+      for (final m in [KickMelody.song, KickMelody.own, KickMelody.low]) {
+        final x = _plan(a, _opts('Uptempo', m), 1);
+        final y = _plan(
+          a,
+          _opts('Uptempo', m)..remixFlavor = RemixFlavor.long,
+          1,
+        );
+        expect(
+          [for (final h in y.hits) (h.t, h.step, h.hold == null)],
+          [for (final h in x.hits) (h.t, h.step, h.hold == null)],
+          reason: '$m',
+        );
       }
     });
   });

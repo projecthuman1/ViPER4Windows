@@ -3927,6 +3927,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'power': (o) => 'Kick power: ${o.power.label}',
   'followChords': (o) => 'Kick follows the chords: ${_onOff(o.followChords)}',
   'remixParts': (o) => 'Remix parts: ${_onOff(o.remixParts)}',
+  'remixFlavor': (o) => 'Remix flavour: ${o.remixFlavor.label}',
   'vocalDb': (o) =>
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
   'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',
