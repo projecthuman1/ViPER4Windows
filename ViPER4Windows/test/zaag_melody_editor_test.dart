@@ -219,6 +219,36 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('a box dragged from an empty spot picks the notes in it', (
+    t,
+  ) async {
+    await pump(t);
+    final r = t.getRect(find.byKey(lane));
+    // Around both notes.
+    final g = await t.startGesture(
+      Offset(spot(t, _notes[0]).dx - 20, r.top + 2),
+    );
+    await g.moveTo(Offset(spot(t, _notes[1]).dx + 20, r.bottom - 2));
+    await t.pump();
+    await g.up();
+    await t.pump();
+    expect(find.text('Melody (2 notes)'), findsOneWidget);
+    // Both move together.
+    await t.tap(find.byKey(const ValueKey('zaag-melody-up')));
+    await t.pump();
+    expect(z.edits!.melody.notes, hasLength(2));
+    // A box around the first only.
+    final a0 = spot(t, _notes[0]);
+    final g2 = await t.startGesture(Offset(a0.dx - 20, r.top + 2));
+    await g2.moveTo(Offset(a0.dx + 20, r.bottom - 2));
+    await g2.up();
+    await t.pump();
+    expect(find.textContaining('Melody (note '), findsOneWidget);
+    expect(z.edits!.melody.added, isEmpty);
+    expect(t.takeException(), isNull);
+    await t.pump(const Duration(seconds: 6));
+  });
+
   testWidgets('a double-click on an empty spot adds a note there', (t) async {
     await pump(t);
     final r = t.getRect(find.byKey(lane));

@@ -6,7 +6,7 @@
 import 'dart:math' as math;
 
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
@@ -168,15 +168,71 @@ class _MelodyLaneState extends State<MelodyLane> {
     c.clearNotes();
   }
 
-  void _dragStart(Offset p) {
-    if (!widget.enabled) return;
+  // The button went down on a note ([_downKey]) or on an empty spot (a
+  // box to select with, from [_boxFrom] to [_boxTo]).
+  String? _downKey;
+  Offset _downAt = Offset.zero;
+  Offset? _boxFrom, _boxTo;
+  bool _boxAdd = false;
+
+  Rect? get _box {
+    final a = _boxFrom, b = _boxTo;
+    return a == null || b == null ? null : Rect.fromPoints(a, b);
+  }
+
+  void _down(PointerDownEvent e) {
+    _downKey = null;
+    _boxFrom = _boxTo = null;
+    _dragging = false;
+    if (!widget.enabled || e.buttons != kPrimaryButton) return;
+    final p = e.localPosition;
+    _downAt = p;
     final n = _at(p);
-    if (n == null) return;
-    if (!c.noteSel.contains(n.key)) c.selectNote(n.key);
-    _held = MelodyRange.of(c.melody, MelodyLane.height);
-    _dragY = p.dy;
-    _dragDone = 0;
-    _dragging = true;
+    if (n != null) {
+      _downKey = n.key;
+    } else {
+      _boxFrom = p;
+      final kb = HardwareKeyboard.instance;
+      _boxAdd = kb.isControlPressed || kb.isShiftPressed;
+    }
+  }
+
+  void _move(PointerMoveEvent e) {
+    final p = e.localPosition;
+    if (_boxFrom != null) {
+      // (A few pixels are still a click.)
+      if (_boxTo == null && (p - _boxFrom!).distance < 4) return;
+      setState(() => _boxTo = p);
+      return;
+    }
+    final key = _downKey;
+    if (key == null) return;
+    if (!_dragging) {
+      if ((p - _downAt).distance < 3) return;
+      // The drag starts where the button went down: on the note.
+      if (!c.noteSel.contains(key)) c.selectNote(key);
+      _held = MelodyRange.of(c.melody, MelodyLane.height);
+      _dragY = _downAt.dy;
+      _dragDone = 0;
+      _dragging = true;
+    }
+    _dragUpdate(p);
+  }
+
+  void _up() {
+    final box = _box;
+    if (box != null) {
+      final r = _range;
+      c.selectNotes([
+        for (final n in c.melody)
+          if (_rect(n, r).overlaps(box)) n.key,
+      ], add: _boxAdd);
+    }
+    _downKey = null;
+    final had = _boxTo != null;
+    _boxFrom = _boxTo = null;
+    if (had) setState(() {});
+    _dragEnd();
   }
 
   void _dragUpdate(Offset p) {
@@ -198,20 +254,20 @@ class _MelodyLaneState extends State<MelodyLane> {
   @override
   Widget build(BuildContext context) => MouseRegion(
     cursor: widget.enabled ? SystemMouseCursors.click : MouseCursor.defer,
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      // The drag starts where the button went down: on the note.
-      dragStartBehavior: DragStartBehavior.down,
-      onTapUp: (d) => _tap(d.localPosition),
-      onVerticalDragStart: (d) => _dragStart(d.localPosition),
-      onVerticalDragUpdate: (d) => _dragUpdate(d.localPosition),
-      onVerticalDragEnd: (_) => _dragEnd(),
-      onVerticalDragCancel: _dragEnd,
-      child: RepaintBoundary(
-        child: CustomPaint(
-          key: const ValueKey('zaag-melody-lane'),
-          painter: MelodyPainter(c, widget.pxPerSec, _range),
-          foregroundPainter: _HeadPainter(widget.playhead, widget.pxPerSec),
+    child: Listener(
+      onPointerDown: _down,
+      onPointerMove: _move,
+      onPointerUp: (_) => _up(),
+      onPointerCancel: (_) => _up(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) => _tap(d.localPosition),
+        child: RepaintBoundary(
+          child: CustomPaint(
+            key: const ValueKey('zaag-melody-lane'),
+            painter: MelodyPainter(c, widget.pxPerSec, _range, box: _box),
+            foregroundPainter: _HeadPainter(widget.playhead, widget.pxPerSec),
+          ),
         ),
       ),
     ),
@@ -219,7 +275,7 @@ class _MelodyLaneState extends State<MelodyLane> {
 }
 
 class MelodyPainter extends CustomPainter {
-  MelodyPainter(this.c, this.pxPerSec, this.range)
+  MelodyPainter(this.c, this.pxPerSec, this.range, {this.box})
     : revision = c.revision,
       sel = c.noteSel;
   final ZaagEditorController c;
@@ -227,6 +283,9 @@ class MelodyPainter extends CustomPainter {
   final MelodyRange range;
   final int revision;
   final Set<String> sel;
+
+  /// The box being dragged to select notes with.
+  final Rect? box;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -274,6 +333,17 @@ class MelodyPainter extends CustomPainter {
       }
       if (sel.contains(n.key)) canvas.drawRRect(r.inflate(1), picked);
     }
+    final b = box;
+    if (b != null) {
+      canvas.drawRect(b, Paint()..color = const Color(0x22FFFFFF));
+      canvas.drawRect(
+        b,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1
+          ..color = const Color(0xAAFFFFFF),
+      );
+    }
     if (c.melody.isEmpty) {
       final tp = TextPainter(
         text: const TextSpan(
@@ -292,6 +362,7 @@ class MelodyPainter extends CustomPainter {
       old.pxPerSec != pxPerSec ||
       old.range.lo != range.lo ||
       old.range.hi != range.hi ||
+      old.box != box ||
       !identical(old.sel, sel) ||
       !identical(old.c, c);
 }
@@ -423,7 +494,9 @@ class MelodyBar extends StatelessWidget {
           message:
               'The melody the remix parts added. Click a note to hear it '
               '(Ctrl+click picks several), drag it up or down for another '
-              'note, double-click an empty spot to add one. '
+              'note, double-click an empty spot to add one. Hold the '
+              'button on an empty spot and drag a box to pick every note '
+              'in it (with Ctrl or Shift: on top of the picked ones). '
               '${c.melodyGain == null ? 'Changes are heard after a Remake.' : 'Changes are heard live; Remake makes them final.'}',
           child: Row(
             mainAxisSize: MainAxisSize.min,

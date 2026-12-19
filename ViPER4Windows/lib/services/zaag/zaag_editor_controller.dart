@@ -2422,6 +2422,13 @@ class ZaagEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Selects the notes [keys] (with [add]: on top of the selected ones).
+  void selectNotes(Iterable<String> keys, {bool add = false}) {
+    noteSel = {if (add) ...noteSel, ...keys};
+    revision++;
+    notifyListeners();
+  }
+
   void clearNotes() {
     if (noteSel.isEmpty) return;
     noteSel = {};
