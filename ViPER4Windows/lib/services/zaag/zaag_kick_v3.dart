@@ -55,7 +55,7 @@ enum KickEngine {
   /// [strikeV3] with the second set of values for the one chain
   /// ([kick3Styles34]).
   v34(
-    'Version 3.4 (trial)',
+    'Version 3.4',
     'Version 3.3 less like a square wave: the even harmonics are back, '
         'more saw in it, the bass held back a little in the tail, a '
         'slightly narrower top.',
@@ -82,8 +82,9 @@ enum KickEngine {
       values.firstWhere((v) => v.name == name, orElse: () => v2);
 }
 
-/// The engine unless another is picked.
-const kMainKickEngine = KickEngine.v2;
+/// The engine unless another is picked (settings and styles saved before
+/// there was a choice get it too).
+const kMainKickEngine = KickEngine.v34;
 
 /// The kick the third engine plays: the style's own, or one of the kinds
 /// only this engine has.

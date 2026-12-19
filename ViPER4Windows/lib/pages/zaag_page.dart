@@ -1024,12 +1024,22 @@ class _ZaagPageState extends State<ZaagPage> {
           ),
           Padding(
             padding: const EdgeInsets.only(left: 112, bottom: 8),
-            child: ToggleSwitch(
-              checked: o.screech,
-              onChanged: busy ? null : (v) => _z.update((o) => o.screech = v),
-              content: const Text(
-                'Screech layer (the note four octaves up, over every kick)',
-              ),
+            // (The words beside the switch, so they wrap in a narrow window.)
+            child: Row(
+              children: [
+                ToggleSwitch(
+                  checked: o.screech,
+                  onChanged: busy
+                      ? null
+                      : (v) => _z.update((o) => o.screech = v),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Screech layer (the note four octaves up, over every kick)',
+                  ),
+                ),
+              ],
             ),
           ),
         ],

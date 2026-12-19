@@ -1217,7 +1217,11 @@ class ZaagOptions {
     latinVoice: LatinVoice.named(j['latinVoice']),
     growlEngine: GrowlEngine.named(j['growlEngine']),
     growlBass: GrowlBass.named(j['growlBass']),
-    kickEngine: KickEngine.named(j['kickEngine']),
+    // (Saved before there was a choice: the main one, as a style of the
+    // app has it.)
+    kickEngine: j['kickEngine'] == null
+        ? kMainKickEngine
+        : KickEngine.named(j['kickEngine']),
     kickSound: KickSound3.named(j['kickSound']),
     screech: j['screech'] == true,
     melody: KickMelody.values.firstWhere(

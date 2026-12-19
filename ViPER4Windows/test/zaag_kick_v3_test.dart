@@ -167,11 +167,11 @@ void main() {
     expect(strikeV3('Rawstyle', hz: 43.65, beat: 0.4, bank: 3), a);
   });
 
-  test('the engine is a choice that is saved; the second one stays the '
-      'default', () {
+  test('the engine is a choice that is saved; the one chain, second set, '
+      'is the default', () {
     final o = ZaagOptions();
-    expect(o.kickEngine, KickEngine.v2);
-    expect(kMainKickEngine, KickEngine.v2);
+    expect(o.kickEngine, KickEngine.v34);
+    expect(kMainKickEngine, KickEngine.v34);
     expect(o.kickSound, KickSound3.style);
     expect(o.screech, isFalse);
     o
@@ -182,13 +182,17 @@ void main() {
     expect(back.kickEngine, KickEngine.v3);
     expect(back.kickSound, KickSound3.piep);
     expect(back.screech, isTrue);
-    // Saved before there was a choice: the second engine.
+    // Saved before there was a choice: the main engine.
     final old = o.toJson()
       ..remove('kickEngine')
       ..remove('kickSound')
       ..remove('screech');
     final was = ZaagOptions.fromJson(old);
-    expect(was.kickEngine, KickEngine.v2);
+    expect(was.kickEngine, kMainKickEngine);
+    expect(
+      ZaagOptions.fromJson({...old, 'kickEngine': 'v2'}).kickEngine,
+      KickEngine.v2,
+    );
     expect(was.kickSound, KickSound3.style);
     expect(was.screech, isFalse);
   });
