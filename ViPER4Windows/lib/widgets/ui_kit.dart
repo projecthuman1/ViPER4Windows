@@ -404,26 +404,39 @@ class _AuroraPainter extends CustomPainter {
   bool shouldRepaint(_AuroraPainter old) => old.from != from || old.to != to;
 }
 
-/// "Projecthuman1 Edition", written by hand: Windows' own pen script in the
-/// app's colours, with a soft glow. [size]: the letters' size.
+/// "Projecthuman1 Edition" (or [text]), written by hand: Windows' own pen
+/// script in the app's colours, with a soft glow ([glow]: brighter).
+/// [size]: the letters' size.
 class EditionName extends StatelessWidget {
   final double size;
-  const EditionName({super.key, this.size = 16});
+  final String text;
+  final bool glow;
+  const EditionName({
+    super.key,
+    this.size = 16,
+    this.text = 'Projecthuman1 Edition',
+    this.glow = false,
+  });
 
   @override
   Widget build(BuildContext context) => Stack(
     children: [
       Text(
-        'Projecthuman1 Edition',
+        text,
         style: _style.copyWith(
           fontSize: size,
           color: const Color(0x00000000),
-          shadows: const [Shadow(color: Color(0xCCFF4FC3), blurRadius: 10)],
+          shadows: [
+            Shadow(
+              color: Color(glow ? 0xFFFF4FC3 : 0xCCFF4FC3),
+              blurRadius: glow ? 16 : 10,
+            ),
+          ],
         ),
       ),
       ExcludeSemantics(
         child: GradientText(
-          'Projecthuman1 Edition',
+          text,
           style: _style.copyWith(fontSize: size),
           colors: const [
             Color(0xFFFFB3EC),
@@ -444,12 +457,13 @@ class EditionName extends StatelessWidget {
   );
 }
 
-/// The Ko-fi button: Ko-fi's cup with a heart, in its colours, drawn here
-/// (no image file). [onPressed] opens the donation page.
+/// The support link: "Click here to support", handwritten like the
+/// edition name beside it; it glows and lifts a little under the mouse.
+/// [onPressed] opens the donation page.
 class KofiButton extends StatefulWidget {
   final VoidCallback onPressed;
   final double size;
-  const KofiButton({super.key, required this.onPressed, this.size = 26});
+  const KofiButton({super.key, required this.onPressed, this.size = 14});
 
   @override
   State<KofiButton> createState() => _KofiButtonState();
@@ -472,79 +486,35 @@ class _KofiButtonState extends State<KofiButton> {
           key: const ValueKey('kofi-button'),
           onTap: widget.onPressed,
           child: AnimatedScale(
-            scale: _hover ? 1.12 : 1,
-            duration: const Duration(milliseconds: 120),
-            child: CustomPaint(
-              size: Size.square(widget.size),
-              painter: _KofiPainter(glow: _hover),
+            scale: _hover ? 1.08 : 1,
+            duration: const Duration(milliseconds: 140),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '\u2665',
+                  style: TextStyle(
+                    fontSize: widget.size,
+                    color: const Color(0xFFFF7AD0),
+                    shadows: [
+                      Shadow(
+                        color: const Color(0xCCFF4FC3),
+                        blurRadius: _hover ? 12 : 6,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 5),
+                EditionName(
+                  size: widget.size,
+                  text: 'Click here to support',
+                  glow: _hover,
+                ),
+              ],
             ),
           ),
         ),
       ),
     ),
   );
-}
-
-class _KofiPainter extends CustomPainter {
-  final bool glow;
-  const _KofiPainter({this.glow = false});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = size.width;
-    final c = Offset(s / 2, s / 2);
-    if (glow) {
-      canvas.drawCircle(
-        c,
-        s / 2,
-        Paint()
-          ..color = const Color(0x8829ABE0)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-      );
-    }
-    canvas.drawCircle(c, s / 2, Paint()..color = const Color(0xFF29ABE0));
-    final white = Paint()..color = const Color(0xFFFFFFFF);
-    // The cup and its handle, the two together centred in the circle.
-    final cup = RRect.fromRectAndCorners(
-      Rect.fromLTWH(s * 0.24, s * 0.31, s * 0.38, s * 0.38),
-      bottomLeft: Radius.circular(s * 0.11),
-      bottomRight: Radius.circular(s * 0.11),
-      topLeft: Radius.circular(s * 0.03),
-      topRight: Radius.circular(s * 0.03),
-    );
-    canvas.drawRRect(cup, white);
-    canvas.drawCircle(
-      Offset(s * 0.65, s * 0.45),
-      s * 0.085,
-      Paint()
-        ..color = const Color(0xFFFFFFFF)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = s * 0.055,
-    );
-    // The heart, in the middle of the cup.
-    final h = s * 0.15, hx = s * 0.43, hy = s * 0.49;
-    final heart = Path()
-      ..moveTo(hx, hy + h * 0.55)
-      ..cubicTo(
-        hx - h * 1.1,
-        hy - h * 0.1,
-        hx - h * 0.45,
-        hy - h * 0.85,
-        hx,
-        hy - h * 0.3,
-      )
-      ..cubicTo(
-        hx + h * 0.45,
-        hy - h * 0.85,
-        hx + h * 1.1,
-        hy - h * 0.1,
-        hx,
-        hy + h * 0.55,
-      )
-      ..close();
-    canvas.drawPath(heart, Paint()..color = const Color(0xFFFF5E5B));
-  }
-
-  @override
-  bool shouldRepaint(_KofiPainter old) => old.glow != glow;
 }

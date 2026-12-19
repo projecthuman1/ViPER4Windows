@@ -637,8 +637,11 @@ class _ShellState extends State<_Shell> with WindowListener {
                       padding: EdgeInsets.only(top: 4),
                       child: EditionName(),
                     ),
-                    const SizedBox(width: 10),
-                    KofiButton(onPressed: () => openUrl(kKofiUrl)),
+                    const SizedBox(width: 14),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: KofiButton(onPressed: () => openUrl(kKofiUrl)),
+                    ),
                   ],
                 ),
                 endHeader: Row(
