@@ -1259,6 +1259,7 @@ class ZaagEditorController extends ChangeNotifier {
   /// selection ([toggle]), or every kick from the last one picked to it
   /// ([range]).
   void selectKick(int tick, {bool toggle = false, bool range = false}) {
+    noteSel = {};
     final anchor = _hitAnchor;
     if (range && anchor != null) {
       final lo = math.min(anchor, tick), hi = math.max(anchor, tick);
@@ -1281,6 +1282,7 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// Selects [ticks] (a box drawn over them), or adds them ([add]).
   void selectKicks(Iterable<int> ticks, {bool add = false}) {
+    noteSel = {};
     hitSel = {if (add) ...hitSel, ...ticks};
     if (ticks.isNotEmpty) _hitAnchor = ticks.first;
     revision++;
@@ -2334,6 +2336,9 @@ class ZaagEditorController extends ChangeNotifier {
   /// the melody in it (or there is none), so only a Remake plays a change.
   double? get melodyGain => (result?.remix?['gain'] as num?)?.toDouble();
 
+  /// The song's held vowel (what its vowel melody plays), when it has one.
+  List<RemixSlice> melodySlices = const [];
+
   /// The melody sound in the settings now.
   RemixSound get melodyBase => service.options.remixSound;
 
@@ -2364,6 +2369,7 @@ class ZaagEditorController extends ChangeNotifier {
       starts,
     );
     _renderedSig = _sigOf(renderedMelody);
+    melodySlices = [?sliceFromJson(r?.remix?['vowel'])];
     noteSel = {};
   }
 
@@ -2418,6 +2424,8 @@ class ZaagEditorController extends ChangeNotifier {
     } else {
       noteSel = {key};
     }
+    // (Notes or kicks: the keys go to what was picked last.)
+    hitSel = {};
     revision++;
     notifyListeners();
   }
@@ -2425,6 +2433,7 @@ class ZaagEditorController extends ChangeNotifier {
   /// Selects the notes [keys] (with [add]: on top of the selected ones).
   void selectNotes(Iterable<String> keys, {bool add = false}) {
     noteSel = {if (add) ...noteSel, ...keys};
+    if (noteSel.isNotEmpty) hitSel = {};
     revision++;
     notifyListeners();
   }
@@ -2557,7 +2566,7 @@ class ZaagEditorController extends ChangeNotifier {
     RemixKind kind = RemixKind.lead;
     var near = double.infinity;
     for (final h in _plannedNotes) {
-      if ((h.t - best).abs() < near) {
+      if (h.kind.voiced && (h.t - best).abs() < near) {
         near = (h.t - best).abs();
         kind = h.kind;
       }

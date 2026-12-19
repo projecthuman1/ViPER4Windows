@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/pages/zaag_melody_lane.dart';
@@ -237,6 +238,17 @@ void main() {
     await t.tap(find.byKey(const ValueKey('zaag-melody-up')));
     await t.pump();
     expect(z.edits!.melody.notes, hasLength(2));
+    // Delete takes the picked notes out, and puts them back; an arrow
+    // moves them.
+    await t.sendKeyEvent(LogicalKeyboardKey.delete);
+    await t.pump();
+    expect(z.edits!.melody.notes.values.every((e) => e.off), isTrue);
+    await t.sendKeyEvent(LogicalKeyboardKey.delete);
+    await t.pump();
+    expect(z.edits!.melody.notes.values.any((e) => e.off), isFalse);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await t.pump();
+    expect(z.edits!.melody.isEmpty, isTrue);
     // A box around the first only.
     final a0 = spot(t, _notes[0]);
     final g2 = await t.startGesture(Offset(a0.dx - 20, r.top + 2));

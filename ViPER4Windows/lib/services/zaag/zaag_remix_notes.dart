@@ -4,7 +4,9 @@
 // notes taken out and notes added. Plain values, saved with the edit's
 // other changes.
 
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'zaag_melody.dart' show RemixSound;
 import 'zaag_remix.dart';
@@ -101,7 +103,7 @@ class AddedNote {
       t.toDouble(),
       len.toDouble().clamp(0.03, 8.0),
       midi.toInt().clamp(24, 108),
-      kind: kind != null && kind.tune ? kind : RemixKind.lead,
+      kind: kind != null && kind.voiced ? kind : RemixKind.lead,
       sound: j['sound'] is String ? RemixSound.named(j['sound']) : null,
     );
   }
@@ -262,8 +264,11 @@ List<MelodyNote> melodyNotes(
   }
 
   final up = math.pow(10, m.db / 20).toDouble();
-  RemixSound soundAt(double t, RemixSound? own) =>
-      own ?? m.blocks[blockOf(t)] ?? m.sound ?? base;
+  // (The bass, the pad and the vowel keep their own sound unless a note
+  // is given one: the melody sound is the synth melody's.)
+  RemixSound soundAt(double t, RemixSound? own, [bool voiced = true]) =>
+      own ??
+      (voiced ? m.blocks[blockOf(t)] ?? m.sound ?? base : RemixSound.auto);
   final out = <MelodyNote>[];
   for (final h in planned) {
     if (!h.kind.tune) continue;
@@ -275,7 +280,7 @@ List<MelodyNote> melodyNotes(
           midi: (h.midi + (e?.shift ?? 0)).clamp(24, 108),
           len: h.len * (e?.len ?? 1),
           gain: h.gain * up,
-          sound: soundAt(h.t, e?.sound),
+          sound: soundAt(h.t, e?.sound, h.kind.voiced),
         ),
         planned: h,
         off: e?.off ?? false,
@@ -299,6 +304,31 @@ List<MelodyNote> melodyNotes(
   }
   out.sort((x, y) => x.hit.t.compareTo(y.hit.t));
   return out;
+}
+
+/// A chop as text for the edit's record (16 bits), and back (null: none).
+Map<String, dynamic> sliceToJson(RemixSlice s) {
+  final d = Int16List(s.pcm.length);
+  for (var i = 0; i < d.length; i++) {
+    d[i] = (s.pcm[i] * 32767).round().clamp(-32768, 32767);
+  }
+  return {'hz': s.hz, 'pcm': base64Encode(d.buffer.asUint8List())};
+}
+
+RemixSlice? sliceFromJson(Object? j) {
+  if (j is! Map || j['pcm'] is! String) return null;
+  try {
+    final bytes = base64Decode(j['pcm'] as String);
+    final d = Uint8List.fromList(
+      bytes,
+    ).buffer.asInt16List(0, bytes.length ~/ 2);
+    return RemixSlice(
+      Float32List.fromList([for (final v in d) v / 32767]),
+      (j['hz'] as num?)?.toDouble() ?? 0,
+    );
+  } catch (_) {
+    return null;
+  }
 }
 
 /// The notes of [notes] that play.

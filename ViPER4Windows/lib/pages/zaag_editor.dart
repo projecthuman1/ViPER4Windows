@@ -541,7 +541,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     ];
     if (hits.isEmpty) return null;
     final track = buildRemixTrack(
-      RemixParts(hits, const [], c.melodyRms, c.melodyCents),
+      RemixParts(hits, c.melodySlices, c.melodyRms, c.melodyCents),
       ((to - from) * ZaagPlayer.sr).round(),
       ZaagPlayer.sr,
       from: from,
@@ -554,20 +554,24 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
 
   /// Plays one melody note on its own.
   Future<void> _hearNote(MelodyNote n) async {
-    final x = remixSynth(
-      n.hit.kind,
-      remixHz(n.hit.midi, c.melodyCents),
-      n.hit.len,
+    // (At most two seconds of it, with room to ring out.)
+    final len = math.min(2.0, n.hit.len);
+    final pcm = buildRemixTrack(
+      RemixParts(
+        [n.hit.copyWith(t: 0, len: len, gain: 1)],
+        c.melodySlices,
+        0.1,
+        c.melodyCents,
+      ),
+      ((len + 1.0) * ZaagPlayer.sr).round(),
       ZaagPlayer.sr,
-      sound: n.hit.sound,
     );
     var peak = 1e-6;
-    for (final v in x) {
+    for (final v in pcm) {
       peak = math.max(peak, v.abs());
     }
-    final pcm = Float32List(2 * x.length);
-    for (var i = 0; i < x.length; i++) {
-      pcm[2 * i] = pcm[2 * i + 1] = 0.5 * x[i] / peak;
+    for (var i = 0; i < pcm.length; i++) {
+      pcm[i] *= 0.5 / peak;
     }
     await player.playHit(pcm);
   }
@@ -1127,6 +1131,24 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final longer =
         k == LogicalKeyboardKey.bracketRight ||
         (kb.isShiftPressed && k == LogicalKeyboardKey.arrowRight);
+    // Picked melody notes: Delete takes them out (or puts them back), the
+    // arrows move them a semitone (with Shift: an octave).
+    if (c.noteSel.isNotEmpty && !ctrl && !z.busy) {
+      if (k == LogicalKeyboardKey.delete || k == LogicalKeyboardKey.backspace) {
+        c.selectedNotesOff ? c.restoreNotes() : c.deleteNotes();
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.arrowUp ||
+          k == LogicalKeyboardKey.arrowDown) {
+        c.nudgeNotes(
+          (k == LogicalKeyboardKey.arrowUp ? 1 : -1) *
+              (kb.isShiftPressed ? 12 : 1),
+        );
+        final n = c.selectedNotes.where((n) => !n.off).firstOrNull;
+        if (n != null) _hearNote(n);
+        return KeyEventResult.handled;
+      }
+    }
     if (c.hasKickSelection && (shorter || longer)) {
       _stretch(
         (shorter ? -1 : 1) * (ctrl ? 1 : ZaagEditorController.sixteenth),
@@ -2228,12 +2250,16 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                         top: TimelineLanes.height + 6,
                         width: contentW,
                         height: MelodyLane.height,
-                        child: MelodyLane(
-                          c: c,
-                          pxPerSec: _pxPerSec,
-                          playhead: playhead,
-                          onHear: _hearNote,
-                          enabled: !z.busy,
+                        // (A click in it gives the editor the keys.)
+                        child: Listener(
+                          onPointerDown: (_) => _focus.requestFocus(),
+                          child: MelodyLane(
+                            c: c,
+                            pxPerSec: _pxPerSec,
+                            playhead: playhead,
+                            onHear: _hearNote,
+                            enabled: !z.busy,
+                          ),
                         ),
                       ),
                     Align(
@@ -2451,6 +2477,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   }
 
   void _hover(TimelineGeometry g, Offset p) {
+    // The pointer moves with no button down: no kick is held any more (a
+    // release that was missed must not leave the wheel changing it).
+    if (_pressTick != null || _fxHint.value != null) _kickReset();
     final on = _edgeAt(g, p) != null;
     if (on != _edgeHover) setState(() => _edgeHover = on);
     final i = TimelineGeometry.laneAt(p.dy) == TimelineLane.kicks

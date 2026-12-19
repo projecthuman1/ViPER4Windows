@@ -347,7 +347,10 @@ class MelodyPainter extends CustomPainter {
     if (c.melody.isEmpty) {
       final tp = TextPainter(
         text: const TextSpan(
-          text: 'No melody notes yet: double-click here to add one.',
+          text:
+              'No synth notes in this edit: its remix parts are chops of '
+              'the song, and the tune you hear is the kicks\' (the row '
+              'above). Double-click here to add notes of your own.',
           style: TextStyle(fontSize: 11, color: Color(0x99FFFFFF)),
         ),
         textDirection: TextDirection.ltr,
@@ -492,11 +495,15 @@ class MelodyBar extends StatelessWidget {
       children: [
         Tooltip(
           message:
-              'The melody the remix parts added. Click a note to hear it '
+              'The notes the remix parts added: the synth melody, the '
+              'bass, the pad and the song\'s own vowel played as a '
+              'melody. Click a note to hear it '
               '(Ctrl+click picks several), drag it up or down for another '
               'note, double-click an empty spot to add one. Hold the '
               'button on an empty spot and drag a box to pick every note '
               'in it (with Ctrl or Shift: on top of the picked ones). '
+              'Delete takes the picked notes out, the up and down arrows '
+              'move them (with Shift: an octave). '
               '${c.melodyGain == null ? 'Changes are heard after a Remake.' : 'Changes are heard live; Remake makes them final.'}',
           child: Row(
             mainAxisSize: MainAxisSize.min,

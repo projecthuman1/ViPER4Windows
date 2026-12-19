@@ -170,11 +170,63 @@ void main() {
         remixSynth(RemixKind.dembow, 330, 0.2, _sr, sound: RemixSound.supersaw),
         remixSynth(RemixKind.lead, 330, 0.2, _sr),
       );
-      // A part that is no melody keeps its sound.
+      // Every part on a note can be given a sound; the chops can't.
       expect(
         remixSynth(RemixKind.bass, 110, 0.2, _sr, sound: RemixSound.bell),
-        remixSynth(RemixKind.bass, 110, 0.2, _sr),
+        remixSynth(RemixKind.lead, 110, 0.2, _sr, sound: RemixSound.bell),
       );
+      expect(RemixKind.melody.tune && RemixKind.pad.tune, isTrue);
+      expect(RemixKind.bass.voiced || RemixKind.melody.voiced, isFalse);
+      expect(RemixKind.chop.tune || RemixKind.swell.tune, isFalse);
+    });
+
+    test('the song\'s vowel played as a melody: kept for the editor, and '
+        'given a sound it is a synth note', () {
+      final vowel = RemixSlice(
+        Float32List.fromList([
+          for (var i = 0; i < 9600; i++)
+            0.5 * math.sin(2 * math.pi * 220 * i / _sr),
+        ]),
+        220,
+      );
+      final back = sliceFromJson(jsonDecode(jsonEncode(sliceToJson(vowel))))!;
+      expect(back.hz, 220);
+      expect(back.pcm.length, vowel.pcm.length);
+      expect(back.pcm[100], closeTo(vowel.pcm[100], 1e-4));
+      expect(sliceFromJson(null), isNull);
+      expect(sliceFromJson({'pcm': '!'}), isNull);
+      final hit = RemixHit.fromJson(
+        const RemixHit(1.0, 0.2, RemixKind.melody, slice: 2, midi: 69).toJson(),
+      )!;
+      expect(hit.slice, 0);
+      // With its chop it plays; without, it is left out; as a sound it
+      // needs none.
+      final own = buildRemixTrack(
+        RemixParts([hit], [back], 0.1, 0),
+        2 * _sr,
+        _sr,
+      );
+      expect(_rms(own), greaterThan(1e-4));
+      // (The left channel: the vowel an octave up, on the note asked for.)
+      final left = Float32List.fromList([
+        for (var i = 0; i < own.length; i += 2) own[i],
+      ]);
+      expect(
+        _level(left, 440, 1.02, 1.18),
+        greaterThan(_level(left, 220, 1.02, 1.18) + 6),
+      );
+      final none = buildRemixTrack(
+        RemixParts([hit], const [], 0.1, 0),
+        2 * _sr,
+        _sr,
+      );
+      expect(_rms(none), 0);
+      final bell = buildRemixTrack(
+        RemixParts([hit.copyWith(sound: RemixSound.bell)], const [], 0.1, 0),
+        2 * _sr,
+        _sr,
+      );
+      expect(_rms(bell), greaterThan(1e-4));
     });
 
     test('the melody and the other parts apart add up to the whole', () {
@@ -184,7 +236,6 @@ void main() {
       final tune = buildRemixTrack(parts, frames, _sr, tune: true);
       final rest = buildRemixTrack(parts, frames, _sr, tune: false);
       expect(_rms(tune), greaterThan(0));
-      expect(_rms(rest), greaterThan(0));
       for (var i = 0; i < all.length; i += 97) {
         expect(tune[i] + rest[i], closeTo(all[i], 1e-5));
       }
@@ -217,7 +268,7 @@ void main() {
         RemixSound.auto,
         starts,
       );
-      expect(notes, hasLength(11)); // (not the bass)
+      expect(notes, hasLength(12));
       expect(notes.every((n) => !n.off && !n.added), isTrue);
       expect(notes.every((n) => n.hit.sound == RemixSound.auto), isTrue);
       final bell = melodyNotes(
@@ -226,7 +277,25 @@ void main() {
         RemixSound.bell,
         starts,
       );
-      expect(bell.every((n) => n.hit.sound == RemixSound.bell), isTrue);
+      // The melody sound is the synth melody's: the bass keeps its own
+      // until that note is given one.
+      for (final n in bell) {
+        expect(
+          n.hit.sound,
+          n.hit.kind == RemixKind.bass ? RemixSound.auto : RemixSound.bell,
+        );
+      }
+      final bass = _planned().last;
+      final own = melodyNotes(
+        _planned(),
+        MelodyEdits(notes: {bass.key: const NoteEdit(sound: RemixSound.organ)}),
+        RemixSound.bell,
+        starts,
+      );
+      expect(
+        own.firstWhere((n) => n.key == bass.key).hit.sound,
+        RemixSound.organ,
+      );
     });
 
     test('a note\'s own sound beats its part\'s, that the song\'s, that the '
@@ -384,7 +453,7 @@ void main() {
     test('the notes of the render show; a result read back keeps them', () {
       final c = ZaagEditorController(z);
       expect(c.hasMelody, isTrue);
-      expect(c.melody, hasLength(11));
+      expect(c.melody, hasLength(12));
       expect(c.melodyGain, 0.5);
       expect(c.melodyUnheard, isFalse);
       expect(c.unheard, 0);
@@ -437,7 +506,12 @@ void main() {
       final c = ZaagEditorController(z);
       expect(c.shownMelodySound, RemixSound.auto);
       c.setMelodySound(RemixSound.bell, song: true);
-      expect(c.melody.every((n) => n.hit.sound == RemixSound.bell), isTrue);
+      expect(
+        c.melody
+            .where((n) => n.hit.kind.voiced)
+            .every((n) => n.hit.sound == RemixSound.bell),
+        isTrue,
+      );
       expect(c.shownMelodySound, RemixSound.bell);
       // The part at 32 s (block 5).
       c.selectRange(5, 5);
@@ -457,12 +531,22 @@ void main() {
       // The whole song again: every note follows.
       c.setNoteSound(RemixSound.screech);
       c.setMelodySound(RemixSound.organ, song: true);
-      expect(c.melody.every((n) => n.hit.sound == RemixSound.organ), isTrue);
+      expect(
+        c.melody
+            .where((n) => n.hit.kind.voiced)
+            .every((n) => n.hit.sound == RemixSound.organ),
+        isTrue,
+      );
       // The settings' sound shows through when the song has none.
       c.setMelodySound(null, song: true);
       z.options.remixSound = RemixSound.pluck;
       c.replan();
-      expect(c.melody.every((n) => n.hit.sound == RemixSound.pluck), isTrue);
+      expect(
+        c.melody
+            .where((n) => n.hit.kind.voiced)
+            .every((n) => n.hit.sound == RemixSound.pluck),
+        isTrue,
+      );
       c.dispose();
     });
 

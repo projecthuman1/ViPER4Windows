@@ -59,10 +59,14 @@ enum RemixKind {
 
   bool get synth => index >= lead.index;
 
-  /// The melody notes: the synth parts the editor shows and changes, and
-  /// that take a [RemixSound].
-  bool get tune =>
+  /// The synth melody: the parts that play the edit's melody sound.
+  bool get voiced =>
       this == lead || this == arp || this == stab || this == dembow;
+
+  /// The notes the editor shows and changes: every part on a note of its
+  /// own (the synth melody, the bass, the pad, and the song's held vowel
+  /// played as a melody). Each can be given a [RemixSound].
+  bool get tune => voiced || this == bass || this == pad || this == melody;
 }
 
 /// One part hit: at [t] seconds for [len], playing [kind]. [slice]: which
@@ -128,13 +132,15 @@ class RemixHit {
     if (j is! Map) return null;
     final kind = RemixKind.values.where((k) => k.name == j['k']).firstOrNull;
     final t = j['t'], len = j['len'], midi = j['midi'];
-    if (kind == null || !kind.synth) return null;
+    if (kind == null || !kind.tune) return null;
     if (t is! num || len is! num || midi is! num) return null;
     if (!t.isFinite || !len.isFinite || len <= 0) return null;
     return RemixHit(
       t.toDouble(),
       len.toDouble(),
       kind,
+      // (The vowel is the one chop the editor is given.)
+      slice: kind.synth ? -1 : 0,
       midi: midi.toInt(),
       gain: (j['gain'] as num?)?.toDouble() ?? 1,
       tone: (j['tone'] as num?)?.toDouble() ?? 1,
@@ -1781,7 +1787,12 @@ Float32List buildRemixTrack(
         h.gain;
     final Float32List x;
     final double g;
-    if (h.kind.synth) {
+    if (!h.kind.synth &&
+        sound == RemixSound.auto &&
+        (h.slice < 0 || h.slice >= parts.slices.length)) {
+      continue; // (its chop is not here)
+    }
+    if (h.kind.synth || sound != RemixSound.auto) {
       x = remixSynth(
         h.kind,
         remixHz(h.midi, parts.cents),

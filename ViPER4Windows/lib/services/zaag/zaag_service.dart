@@ -1891,6 +1891,12 @@ Future<ZaagResult> runZaagify({
             ],
             'rms': remixPlan.songRms,
             'cents': remixPlan.cents,
+            // (The held vowel its melody plays, for the editor.)
+            for (final h
+                in remixPlan.hits
+                    .where((h) => h.kind == RemixKind.melody)
+                    .take(1))
+              'vowel': sliceToJson(remixPlan.slices[h.slice]),
             // (Only with a live file that leaves the melody out.)
             if (bedMade != null && melodyGain != null) 'gain': melodyGain,
           },
