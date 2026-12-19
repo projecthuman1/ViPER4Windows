@@ -324,8 +324,8 @@ class _ZaagPageState extends State<ZaagPage> {
     if (b == null) {
       return Tooltip(
         message:
-            'Remix two songs into one edit (${TwoSongJoin.backToBack.label}), '
-            'on one kick tempo and key',
+            'Remix two songs into one edit (back to back, mashup or a double '
+            'drop), on one kick tempo and key',
         child: Button(
           key: const ValueKey('zaag-second-add'),
           onPressed: busy ? null : _chooseSecond,
@@ -353,6 +353,22 @@ class _ZaagPageState extends State<ZaagPage> {
             key: const ValueKey('zaag-second-swap'),
             onPressed: busy ? null : _z.swapSongs,
             child: const Text('Swap'),
+          ),
+        ),
+        Tooltip(
+          message:
+              'Back to back: A\'s drop, a kick bridge, then B\'s drop. '
+              'Mashup: A\'s voice over B\'s music (keys within 2 semitones). '
+              'Double drop finale: back to back, and the last drop plays '
+              'both hooks at once (matching keys and hooks)',
+          child: ComboBox<TwoSongJoin>(
+            key: const ValueKey('zaag-second-join'),
+            value: _z.twoJoin,
+            items: [
+              for (final j in TwoSongJoin.values)
+                ComboBoxItem(value: j, child: Text(j.label)),
+            ],
+            onChanged: busy ? null : (v) => _z.setTwoJoin(v ?? _z.twoJoin),
           ),
         ),
         ComboBox<bool>(

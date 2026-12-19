@@ -226,4 +226,158 @@ void main() {
       expect(plan.blockOn.take(f.edges.blocks!.length), f.edges.blocks);
     });
   });
+  group('double drop and mashup', () {
+    const sr = 8000, beat = 0.4, bar = 4 * beat;
+    (Float32List, Analysis) song(int bars, double hz, {double side = 0}) {
+      final a = Analysis(
+        bpm: 150,
+        beats: [for (var i = 0; i < 4 * bars + 4; i++) 0.5 + i * beat],
+        downbeat: 0,
+        key: const SongKey(9, true, 1),
+        barDb: [for (var b = 0; b < bars; b++) -12.0],
+        barRoots: [
+          for (var b = 0; b < bars; b++) const [9, 5, 0, 7][b % 4],
+        ],
+        barTopPcs: [
+          for (var b = 0; b < bars; b++)
+            [
+              for (final d in const [0, 3, 7])
+                (const [9, 5, 0, 7][b % 4] + d) % 12,
+            ],
+        ],
+        duration: 0.5 + (4 * bars + 4) * beat,
+        phraseBar: 0,
+        phraseSure: 0.5,
+        barHook: [for (var b = 0; b < bars; b++) b >= 16 && b < 24 ? 1.0 : 0.0],
+      );
+      final n = (a.duration * sr).round();
+      final x = Float32List(2 * n);
+      for (var i = 0; i < n; i++) {
+        final v = 0.3 * math.sin(2 * math.pi * hz * i / sr);
+        x[2 * i] = v * (1 + side);
+        x[2 * i + 1] = v * (1 - side);
+      }
+      return (x, a);
+    }
+
+    double rms(Float32List x, double from, double to) {
+      var s = 0.0;
+      final a = (from * sr).round(), b = (to * sr).round();
+      for (var i = a; i < b; i++) {
+        s += x[2 * i] * x[2 * i];
+      }
+      return math.sqrt(s / (b - a));
+    }
+
+    List<bool> blocks(int n, Set<int> on) => [
+      for (var k = 0; k < n; k++) on.contains(k),
+    ];
+
+    test('hooks with the same notes fit; others don\'t', () {
+      final (_, a) = song(64, 60);
+      expect(hooksFit(a, 16, a, 16, 8), isTrue);
+      expect(hooksFit(a, 16, a, 17, 8), isFalse); // a bar off: other chords
+      expect(hookDrop(a, blocks(16, {2, 4, 5})), (from: 16, to: 24));
+    });
+
+    test('the finale lays A\'s hook on B\'s last drop, one bass', () {
+      final (am, a) = song(64, 60);
+      final (bm, b) = song(64, 400);
+      final plain = backToBack(
+        aMusic: am,
+        a: a,
+        aCut: (from: 0, to: 32),
+        aBlocks: blocks(16, {4, 5}),
+        bMusic: bm,
+        b: b,
+        bCut: (from: 16, to: 48),
+        bBlocks: blocks(16, {6, 7, 8, 9}),
+        sr: sr,
+      );
+      final f = backToBack(
+        aMusic: am,
+        a: a,
+        aCut: (from: 0, to: 32),
+        aBlocks: blocks(16, {4, 5}),
+        bMusic: bm,
+        b: b,
+        bCut: (from: 16, to: 48),
+        bBlocks: blocks(16, {6, 7, 8, 9}),
+        sr: sr,
+        finale: (from: 16, to: 24),
+      );
+      // B's drop (its bars 24-40) starts 8 bars into its part.
+      final bAt = (32 + 8) * bar + 8 * bar;
+      // Before the drop: the same.
+      expect(
+        rms(f.music, bAt - bar, bAt - 0.05),
+        closeTo(rms(plain.music, bAt - bar, bAt - 0.05), 1e-6),
+      );
+      // In it: B 3 dB down, A's 60 Hz bass high-passed away.
+      final both = rms(f.music, bAt + bar, bAt + 4 * bar);
+      final bAlone = rms(plain.music, bAt + bar, bAt + 4 * bar);
+      expect(both, lessThan(bAlone * 0.75));
+      expect(both, greaterThan(bAlone * 0.69));
+    });
+
+    test('a mashup lays A\'s voice on B\'s phrases without a voice', () {
+      final (am, a) = song(64, 300);
+      final (bm, b) = song(64, 120, side: 0.8);
+      // B sings in bars 8-16 and 32-48.
+      final bVoice = [
+        for (var k = 0; k < 64; k++)
+          (k >= 8 && k < 16) || (k >= 32 && k < 48) ? 0.8 : 0.1,
+      ];
+      final aVoice = [for (var k = 0; k < 64; k++) k >= 8 ? 0.7 : 0.0];
+      final f = mashup(
+        aMusic: am,
+        a: a,
+        aVoice: aVoice,
+        bMusic: bm,
+        b: b,
+        bVoice: bVoice,
+        bBlocks: blocks(16, {4, 5, 12, 13}),
+        sr: sr,
+        p: 16,
+      );
+      // The bed: B's phrases 0, 16, 24, 48, 56 (40 bars).
+      expect(f.edges.songEnd, 16 + 40);
+      // (Each phrase keeps B's own kick part: bars 16 and 48 are drops.)
+      expect(f.edges.blocks!.sublist(4, 14), [
+        false,
+        false,
+        true,
+        true,
+        false,
+        false,
+        true,
+        true,
+        false,
+        false,
+      ]);
+      expect(f.a.key.root, b.key.root);
+      expect(f.a.barRoots[16 + 8], b.barRoots[16]);
+      for (var i = 1; i < f.a.beats.length; i++) {
+        expect(f.a.beats[i] - f.a.beats[i - 1], closeTo(beat, 1e-6));
+      }
+    });
+
+    test('a song B that sings all the time is refused', () {
+      final (am, a) = song(64, 300);
+      final (bm, b) = song(64, 120);
+      expect(
+        () => mashup(
+          aMusic: am,
+          a: a,
+          aVoice: [for (var k = 0; k < 64; k++) 0.7],
+          bMusic: bm,
+          b: b,
+          bVoice: [for (var k = 0; k < 64; k++) k < 8 ? 0.1 : 0.9],
+          bBlocks: blocks(16, {4}),
+          sr: sr,
+        ),
+        throwsStateError,
+      );
+    });
+  });
 }

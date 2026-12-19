@@ -1023,8 +1023,31 @@ Future<ZaagResult> runZaagify({
   final tp = joint?.a ?? tempoPlanFor(a0.bpm, o);
   // The song's pitch shift: whole semitones when a pitch-kept style takes
   // part of a speed-up as resampling, fractional in "sped up" mode. The
-  // kicks are tuned to the shifted key.
-  final pitchShift = tp.semitones;
+  // kicks are tuned to the shifted key. (A Mashup: song A also shifts, at
+  // most 2 semitones in all, into song B's key, and to B's tuning.)
+  final mash = second?.join == TwoSongJoin.mashup && b0 != null;
+  var shiftA = 0, tuneA = 0.0;
+  final twoNotes = <String>[];
+  final maxShift = o.pitchWithSpeed ? maxPitchUp : maxSplitSemitones.toDouble();
+  if (mash) {
+    final (s, m) = twoSongShift(
+      b0.key,
+      a0.key,
+      leadSemis: joint!.b.semitones,
+      followSemis: tp.semitones,
+      strict: true,
+      maxTotal: maxShift,
+    );
+    if (m == KeyMatch.none) {
+      throw StateError(
+        'The keys are too far apart for a mashup (song A would need more '
+        'than ${maxShift.round()} semitones). Try Back to back.',
+      );
+    }
+    shiftA = s;
+    tuneA = ((b0.tuningCents - a0.tuningCents) / 100).clamp(-0.5, 0.5);
+  }
+  final pitchShift = tp.semitones + shiftA;
   // Speed changes keep timing exact: scale the beats instead of analysing
   // the changed audio again (that would add drift). The bass frequency
   // moves by the exact speed when the pitch follows it.
@@ -1044,7 +1067,7 @@ Future<ZaagResult> runZaagify({
     ffmpeg,
     input,
     speed: tp.speed,
-    semitones: tp.semitones,
+    semitones: pitchShift + tuneA,
     onPid: onPid,
   );
   // (The tidy mix: the song's low end in mono, before anything else.)
@@ -1060,14 +1083,20 @@ Future<ZaagResult> runZaagify({
     // into song A's key, or a key next to it; tuned to A's tuning.
     step('Preparing the second song', 0.33);
     final tpB = joint!.b;
-    final (shift, _) = twoSongShift(
-      a0.key,
-      b0.key,
-      leadSemis: pitchShift,
-      followSemis: tpB.semitones,
-      maxTotal: o.pitchWithSpeed ? maxPitchUp : maxSplitSemitones.toDouble(),
-    );
-    final tune = ((a0.tuningCents - b0.tuningCents) / 100).clamp(-0.5, 0.5);
+    final join = second!.join;
+    final (shift, match) = mash
+        ? (0, KeyMatch.same)
+        : twoSongShift(
+            a0.key,
+            b0.key,
+            leadSemis: pitchShift,
+            followSemis: tpB.semitones,
+            strict: join == TwoSongJoin.doubleDrop,
+            maxTotal: maxShift,
+          );
+    final tune = mash
+        ? 0.0
+        : ((a0.tuningCents - b0.tuningCents) / 100).clamp(-0.5, 0.5);
     final bShift = tpB.semitones + shift;
     final bSong = b0
         .scaled(
@@ -1079,7 +1108,7 @@ Future<ZaagResult> runZaagify({
         .phraseAligned();
     final songB = await decodeSong(
       ffmpeg,
-      second!.path,
+      second.path,
       speed: tpB.speed,
       semitones: bShift + tune,
       onPid: onPid,
@@ -1091,18 +1120,65 @@ Future<ZaagResult> runZaagify({
     final drops = second.full ? 2 : 1;
     final aCut = twoSongCut(aSong, planA.blockOn, lead: true, drops: drops);
     final bCut = twoSongCut(bSong, planB.blockOn, lead: false, drops: drops);
-    djFrame = backToBack(
-      aMusic: song,
-      a: aSong,
-      aCut: aCut,
-      aBlocks: planA.blockOn,
-      bMusic: songB,
-      b: bSong,
-      bCut: bCut,
-      bBlocks: planB.blockOn,
-      sr: zaagSampleRate,
-      p: djP,
-    );
+    // The Double drop finale: both hooks at once, when the keys match
+    // strictly and the hooks hold the same notes.
+    ({int from, int to})? finale;
+    if (join == TwoSongJoin.doubleDrop) {
+      final ha = hookDrop(aSong, planA.blockOn);
+      final hb = hookDrop(bSong, planB.blockOn);
+      final strict = match == KeyMatch.same || match == KeyMatch.relative;
+      if (ha != null &&
+          hb != null &&
+          strict &&
+          hooksFit(
+            aSong,
+            ha.from,
+            bSong,
+            hb.from,
+            math.min(ha.to - ha.from, hb.to - hb.from),
+          )) {
+        finale = ha;
+      } else {
+        twoNotes.add(
+          strict
+              ? 'Double drop: the two hooks hold different notes, so the '
+                    'songs played back to back'
+              : 'Double drop: the keys don\'t match closely enough, so the '
+                    'songs played back to back',
+        );
+      }
+    }
+    djFrame = mash
+        ? mashup(
+            aMusic: song,
+            a: aSong,
+            aVoice: barVoiceShare(song, zaagSampleRate, aSong),
+            bMusic: songB,
+            b: bSong,
+            bVoice: barVoiceShare(songB, zaagSampleRate, bSong),
+            bBlocks: planB.blockOn,
+            sr: zaagSampleRate,
+            p: djP,
+          )
+        : backToBack(
+            aMusic: song,
+            a: aSong,
+            aCut: aCut,
+            aBlocks: planA.blockOn,
+            bMusic: songB,
+            b: bSong,
+            bCut: bCut,
+            bBlocks: planB.blockOn,
+            sr: zaagSampleRate,
+            p: djP,
+            finale: finale,
+          );
+    if (!mash && match == KeyMatch.none) {
+      twoNotes.add(
+        'Back to back: the keys are far apart, so the songs never play '
+        'together',
+      );
+    }
   } else {
     djFrame = djP > 0 && aSong.bars >= 24
         ? djExtend(song, zaagSampleRate, aSong, p: djP)
@@ -1978,6 +2054,7 @@ Future<ZaagResult> runZaagify({
     bpmHint: bpmHint,
     notes: [
       ...planNotes(plan, a, o),
+      ...twoNotes,
       if (stats.songDembow)
         'Percussion: the song has its own dembow snare, so the added snare '
             'plays ${(-kSongDembowCutDb).round()} dB lower',
@@ -2569,6 +2646,14 @@ class ZaagService extends ChangeNotifier {
   /// and how many drops each plays.
   String? secondPicked;
   bool twoFull = false;
+  TwoSongJoin twoJoin = TwoSongJoin.backToBack;
+
+  void setTwoJoin(TwoSongJoin v) {
+    if (busy) return;
+    twoJoin = v;
+    notifyListeners();
+  }
+
   String? _madeSecond;
 
   void pickSecond(String path) {
@@ -3411,7 +3496,9 @@ class ZaagService extends ChangeNotifier {
         styleLabel: styleDisplay(style),
         tag: tag,
         bpmHint: bpmHints[input],
-        second: second == null ? null : SecondSong(second, full: twoFull),
+        second: second == null
+            ? null
+            : SecondSong(second, join: twoJoin, full: twoFull),
         // --- Sound FX (zaag_sfx) ---
         sfx: sfx.on ? resolveSfxJob(sfx, sfxDir) : null,
         // --- end Sound FX ---

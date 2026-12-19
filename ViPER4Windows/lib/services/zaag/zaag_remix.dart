@@ -309,7 +309,8 @@ double _rms(Float32List x, [int from = 0, int? to]) {
   }
   final lr = Float64List(n), li = Float64List(n);
   final rr = Float64List(n), ri = Float64List(n);
-  final lo = (150 * n / sr).ceil(), hi = (8000 * n / sr).floor();
+  final lo = (150 * n / sr).ceil();
+  final hi = math.min(n ~/ 2, (8000 * n / sr).floor());
   for (var f = 0; f < count; f++) {
     final o = f * n;
     for (var i = 0; i < n; i++) {
@@ -354,7 +355,8 @@ Float32List voiceEstimate(Float32List stereo, int sr, int from, int to) {
   for (var i = 0; i < n; i++) {
     hann[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / n);
   }
-  final lo = (150 * n / sr).ceil(), hi = (8000 * n / sr).floor();
+  final lo = (150 * n / sr).ceil();
+  final hi = math.min(n ~/ 2, (8000 * n / sr).floor());
   final bins = hi - lo + 1;
   final mRe = [for (var f = 0; f < count; f++) Float32List(bins)];
   final mIm = [for (var f = 0; f < count; f++) Float32List(bins)];

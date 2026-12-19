@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
+import 'zaag_remix.dart' show centreShare, voiceEstimate;
 import 'zaag_render.dart' show Section;
 
 /// How long a mixable intro or outro is, in bars: 32 at a kick tempo of
@@ -205,9 +206,9 @@ DjFrame djExtend(Float32List music, int sr, Analysis a, {required int p}) {
 }
 
 /// [x] band-passed from [lo] to [hi] Hz in place (2nd-order high-pass and
-/// low-pass).
-void _band(Float32List x, int sr, double lo, double hi) {
-  for (final (f, high) in [(lo, true), (hi, false)]) {
+/// low-pass; no low-pass when [hi] is null).
+void _band(Float32List x, int sr, double lo, double? hi) {
+  for (final (f, high) in [(lo, true), if (hi != null) (hi, false)]) {
     final w = 2 * math.pi * f / sr;
     final c = math.cos(w), al = math.sin(w) / (2 * 0.707);
     final b0 = high ? (1 + c) / 2 : (1 - c) / 2;
@@ -470,8 +471,10 @@ Analysis joinAnalysis(
   }
 
   // The first hook drop: the first kick part of 16 bars or more that is
-  // the hook, else the first of 16 bars or more, else the first.
+  // the hook, else the first that is the hook, else the first of 16 bars
+  // or more, else the first.
   var k = runs.indexWhere((r) => r.$2 - r.$1 >= 4 && hook(r) >= 0.5);
+  if (k < 0) k = runs.indexWhere((r) => hook(r) >= 0.5);
   if (k < 0) k = runs.indexWhere((r) => r.$2 - r.$1 >= 4);
   if (k < 0) k = 0;
   final last = math.min(runs.length - 1, k + drops - 1);
@@ -483,6 +486,71 @@ Analysis joinAnalysis(
   final before = k > 0 ? 4 * runs[k - 1].$2 : 0;
   final from = math.max(math.max(before, d - 16), 0) ~/ 8 * 8;
   return (from: from, to: math.max(to, from + 8).clamp(0, a.bars));
+}
+
+/// The bars of [a]'s first hook drop by [blockOn] (as [twoSongCut] picks
+/// it), or null when it has no kick parts.
+({int from, int to})? hookDrop(Analysis a, List<bool> blockOn) {
+  final n = math.min(blockOn.length, a.bars ~/ 4);
+  final runs = <(int, int)>[];
+  for (var i = 0; i < n;) {
+    if (!blockOn[i]) {
+      i++;
+      continue;
+    }
+    var j = i;
+    while (j < n && blockOn[j]) {
+      j++;
+    }
+    runs.add((i, j));
+    i = j;
+  }
+  if (runs.isEmpty) return null;
+  double hook((int, int) r) {
+    if (a.barHook.length < 4 * r.$2) return 0;
+    var s = 0.0;
+    for (var b = 4 * r.$1; b < 4 * r.$2; b++) {
+      s += a.barHook[b];
+    }
+    return s / (4 * (r.$2 - r.$1));
+  }
+
+  var k = runs.indexWhere((r) => r.$2 - r.$1 >= 4 && hook(r) >= 0.5);
+  if (k < 0) k = runs.indexWhere((r) => hook(r) >= 0.5);
+  if (k < 0) k = runs.indexWhere((r) => r.$2 - r.$1 >= 4);
+  if (k < 0) k = 0;
+  return (from: 4 * runs[k].$1, to: 4 * runs[k].$2);
+}
+
+/// Whether two hooks can play at once (the Double drop finale): bar by
+/// bar, [a]'s bars from [aFrom] and [b]'s from [bFrom] ([bars] of each)
+/// hold the same notes (their root and top notes, 0.6 or more alike) on 75 %
+/// of the bars or more. The keys must already match (same or relative).
+bool hooksFit(Analysis a, int aFrom, Analysis b, int bFrom, int bars) {
+  if (bars <= 0) return false;
+  List<double> notes(Analysis s, int bar) {
+    final v = List<double>.filled(12, 0);
+    if (bar < s.barRoots.length) v[(s.barRoots[bar] % 12 + 12) % 12] += 1;
+    if (bar < s.barTopPcs.length) {
+      for (final pc in s.barTopPcs[bar]) {
+        v[(pc % 12 + 12) % 12] += 1;
+      }
+    }
+    return v;
+  }
+
+  var fit = 0;
+  for (var i = 0; i < bars; i++) {
+    final x = notes(a, aFrom + i), y = notes(b, bFrom + i);
+    var xy = 0.0, xx = 0.0, yy = 0.0;
+    for (var k = 0; k < 12; k++) {
+      xy += x[k] * y[k];
+      xx += x[k] * x[k];
+      yy += y[k] * y[k];
+    }
+    if (xx > 0 && yy > 0 && xy / math.sqrt(xx * yy) >= 0.6) fit++;
+  }
+  return fit >= 0.75 * bars;
 }
 
 /// Two songs back to back (the two-song remix): [p] bars of kicks (0 for
@@ -497,6 +565,10 @@ Analysis joinAnalysis(
 /// 10 ms fade. [aBlocks] and [bBlocks]: each song's kick parts (4-bar
 /// blocks, from planning it alone); the joined song keeps them, with kicks
 /// all through the intro, the bridge and the outro.
+///
+/// [finale] (the Double drop finale): A's bars that play on top of B's
+/// last drop, from its first downbeat, high-passed at 300 Hz so there is
+/// one bass; both songs 3 dB lower there than alone.
 DjFrame backToBack({
   required Float32List aMusic,
   required Analysis a,
@@ -508,6 +580,7 @@ DjFrame backToBack({
   required List<bool> bBlocks,
   required int sr,
   int p = 0,
+  ({int from, int to})? finale,
 }) {
   final beat = a.beatSec;
   final barSec = 4 * beat;
@@ -613,6 +686,52 @@ DjFrame backToBack({
     }
   }
   if (p > 0) echo(bMusic, bF1, bStartF + (bF1 - bF0), 4);
+  // The Double drop finale: A's hook on B's last drop.
+  final bOn = [
+    for (var k = bCut.from ~/ 4; k < (bCut.to + 3) ~/ 4; k++)
+      k < bBlocks.length && bBlocks[k],
+  ];
+  final lastOn = bOn.lastIndexOf(true);
+  if (finale != null && lastOn >= 0) {
+    var first = lastOn;
+    while (first > 0 && bOn[first - 1]) {
+      first--;
+    }
+    final dropBar = bCut.from + 4 * first;
+    final bars = math.min(finale.to - finale.from, 4 * (lastOn + 1 - first));
+    final d0 = bStartF + ((at(b, dropBar) - at(b, bCut.from)) * sr).round();
+    final s0 = (at(a, finale.from) * sr).round();
+    final len = math.min(
+      ((at(a, finale.from + bars) - at(a, finale.from)) * sr).round(),
+      math.min(aMusic.length ~/ 2 - s0, total - d0),
+    );
+    if (len > 2 * fade) {
+      const down = 0.7079; // -3 dB
+      final xf = (0.02 * sr).round();
+      for (var c = 0; c < 2; c++) {
+        final x = Float32List(len);
+        for (var i = 0; i < len; i++) {
+          x[i] = aMusic[2 * (s0 + i) + c];
+        }
+        _band(x, sr, 300, null);
+        for (var i = 0; i < len; i++) {
+          // (B eases down to -3 dB over 20 ms at the drop and back after.)
+          final g = i < fade
+              ? i / fade
+              : i >= len - fade
+              ? (len - i) / fade
+              : 1.0;
+          final bg = i < xf
+              ? 1 - (1 - down) * i / xf
+              : i >= len - xf
+              ? down + (1 - down) * (i - (len - xf)) / xf
+              : down;
+          final j = d0 + i;
+          out[2 * j + c] = out[2 * j + c] * bg + down * g * x[i];
+        }
+      }
+    }
+  }
   // The beat grid.
   final beats = <double>[for (var i = 0; i < 4 * p; i++) i * beat];
   final intro = p * barSec;
@@ -719,5 +838,283 @@ class SecondSong {
       ),
       full: j['full'] == true,
     );
+  }
+}
+
+/// The share of each bar of [a] that the song's voice holds (0..1, from
+/// [centreShare] of [music]; a quiet stretch holds none, and a song that
+/// is nearly mono reads as no voice anywhere).
+List<double> barVoiceShare(Float32List music, int sr, Analysis a) {
+  final cs = centreShare(music, sr);
+  final sorted = [...cs.share]..sort();
+  double q(double p) =>
+      sorted.isEmpty ? 0 : sorted[((sorted.length - 1) * p).round()];
+  final knows = q(0.9) - q(0.1) > 0.1;
+  final power = [...cs.power]..sort();
+  final mid = power.isEmpty ? 0.0 : power[power.length ~/ 2];
+  return [
+    for (var b = 0; b < a.bars; b++)
+      () {
+        if (!knows || a.downbeatIndex(b + 1) >= a.beats.length) return 0.0;
+        final f0 = (a.barStart(b) * sr / cs.hop).floor().clamp(
+          0,
+          cs.share.length,
+        );
+        final f1 = (a.barStart(b + 1) * sr / cs.hop).ceil().clamp(
+          f0,
+          cs.share.length,
+        );
+        if (f1 <= f0) return 0.0;
+        var s = 0.0;
+        for (var f = f0; f < f1; f++) {
+          if (cs.power[f] >= 0.05 * mid) s += cs.share[f];
+        }
+        return s / (f1 - f0);
+      }(),
+  ];
+}
+
+/// A's voice over B's music (the two-song remix's Mashup), with [p] bars
+/// of kicks before and after (0 for none). Both songs are already at the
+/// joint tempo and in B's key ([b] leads).
+///
+/// The bed: B's 8-bar phrases where its voice holds under 0.3 of every
+/// bar ([bVoice], see [barVoiceShare]), in their order; fewer than 16 such
+/// bars: a [StateError]. The voice: A's main line ([voiceEstimate]),
+/// never stretched apart from A: its hook (8 bars that are the hook and
+/// sung, see [Analysis.barHook]) over the bed's kick parts (B's own,
+/// [bBlocks]), its sung verses in order over the rest, each starting on a
+/// phrase line. While the voice sings, the bed's middle dips (-4 dB at
+/// 800 Hz, -3 dB at 2.5 kHz, attack 10 ms, release 150 ms), so the voice
+/// sits in it.
+DjFrame mashup({
+  required Float32List aMusic,
+  required Analysis a,
+  required List<double> aVoice,
+  required Float32List bMusic,
+  required Analysis b,
+  required List<double> bVoice,
+  required List<bool> bBlocks,
+  required int sr,
+  int p = 0,
+}) {
+  final beat = b.beatSec;
+  final barSec = 4 * beat;
+  final whole = (b.beats.length - 1 - b.downbeat) ~/ 4;
+  // The bed's phrases.
+  final bed = <int>[
+    for (var s = 0; s + 8 <= math.min(b.bars, whole); s += 8)
+      if ([
+        for (var k = s; k < s + 8; k++) k < bVoice.length ? bVoice[k] : 1.0,
+      ].every((v) => v < 0.3))
+        s,
+  ];
+  if (bed.length < 2) {
+    throw StateError(
+      'Song B sings almost all the time, so its music can\'t carry another '
+      'voice. Try Back to back.',
+    );
+  }
+  // A's sung phrases: its hook, and its verses.
+  final aWhole = (a.beats.length - 1 - a.downbeat) ~/ 4;
+  double mean(List<double> v, int s) {
+    var t = 0.0;
+    for (var k = s; k < s + 8; k++) {
+      t += k < v.length ? v[k] : 0;
+    }
+    return t / 8;
+  }
+
+  final sung = [
+    for (var s = 0; s + 8 <= math.min(a.bars, aWhole); s += 8)
+      if (mean(aVoice, s) >= 0.5) s,
+  ];
+  if (sung.isEmpty) {
+    throw StateError(
+      'Song A has no clear voice to lay over song B. Try Back to back.',
+    );
+  }
+  var hook = sung.first;
+  var best = -1.0;
+  for (final s in sung) {
+    final h = mean(a.barHook, s);
+    if (h > best) {
+      best = h;
+      hook = s;
+    }
+  }
+  final verses = [
+    for (final s in sung)
+      if (s != hook) s,
+  ];
+  // The joined bars: the bed's phrases, back to back.
+  final onOf = [
+    for (final s in bed) s ~/ 4 < bBlocks.length && bBlocks[s ~/ 4],
+  ];
+  final fade = (0.01 * sr).round();
+  final introF = (p * barSec * sr).round();
+  double at(Analysis s, int bar) => s.downbeatIndex(bar) < s.beats.length
+      ? s.barStart(bar)
+      : s.barStart(0) + bar * 4 * s.beatSec;
+  final segF = [for (final s in bed) ((at(b, s + 8) - at(b, s)) * sr).round()];
+  final bedF = segF.fold(0, (x, y) => x + y);
+  final bedBars = 8 * bed.length;
+  var o = bedBars - 8;
+  while (o > 0 && o % 8 != 0) {
+    o--;
+  }
+  final extra = p == 0 ? 0 : math.max(0, o + p - bedBars);
+  final tailF = p == 0 ? 0 : ((extra + 1) * barSec * sr).round();
+  final total = introF + bedF + tailF;
+  final out = Float32List(2 * total);
+  final voice = Float32List(total);
+  final beats = <double>[for (var i = 0; i < 4 * p; i++) i * beat];
+  var pos = introF;
+  var verse = 0;
+  for (var k = 0; k < bed.length; k++) {
+    final s = bed[k];
+    final f0 = (at(b, s) * sr).round();
+    final joinsOn = k > 0 && bed[k - 1] + 8 == s;
+    final joinsNext = k + 1 < bed.length && bed[k + 1] == s + 8;
+    for (var i = 0; i < segF[k]; i++) {
+      final src = f0 + i;
+      if (src >= bMusic.length ~/ 2) break;
+      final g = !joinsOn && i < fade
+          ? i / fade
+          : !joinsNext && i >= segF[k] - fade
+          ? (segF[k] - i) / fade
+          : 1.0;
+      out[2 * (pos + i)] = bMusic[2 * src] * g;
+      out[2 * (pos + i) + 1] = bMusic[2 * src + 1] * g;
+    }
+    final t0 = at(b, s), at0 = pos / sr;
+    for (var i = b.downbeatIndex(s); i < b.downbeatIndex(s + 8); i++) {
+      beats.add(at0 + (i < b.beats.length ? b.beats[i] : _past(b, i)) - t0);
+    }
+    // A's voice: the hook over kick parts, a verse over the rest.
+    final from = onOf[k] || verses.isEmpty
+        ? hook
+        : verses[verse++ % verses.length];
+    final v0 = (at(a, from) * sr).round();
+    final v1 = (at(a, from + 8) * sr).round();
+    final v = voiceEstimate(aMusic, sr, v0, v1);
+    for (var i = 0; i < v.length && pos + i < total; i++) {
+      final g = i < fade
+          ? i / fade
+          : i >= v.length - fade
+          ? (v.length - i) / fade
+          : 1.0;
+      voice[pos + i] += v[i] * g;
+    }
+    pos += segF[k];
+  }
+  for (var i = 1; i <= 4 * extra + 4; i++) {
+    beats.add(beats.last + beat);
+  }
+  if (p > 0) {
+    // The bed's last beat echoes out under the outro.
+    final beatF = (beat * sr).round();
+    final from = math.max(introF, introF + bedF - beatF);
+    for (var c = 0; c < 2; c++) {
+      final x = Float32List(introF + bedF - from);
+      for (var i = 0; i < x.length; i++) {
+        x[i] = out[2 * (from + i) + c];
+      }
+      _band(x, sr, 300, math.min(6600, 0.45 * sr));
+      var g = 0.5;
+      for (var r = 0; r < 4; r++, g *= 0.5) {
+        final o0 = introF + bedF + r * beatF;
+        for (var i = 0; i < x.length && o0 + i < total; i++) {
+          out[2 * (o0 + i) + c] += g * x[i];
+        }
+      }
+    }
+  }
+  _voiceDip(out, voice, sr);
+  for (var i = 0; i < total; i++) {
+    out[2 * i] += voice[i];
+    out[2 * i + 1] += voice[i];
+  }
+  final pieces = [
+    JoinBars.fill(p, b.keyAt(0)),
+    for (final s in bed) JoinBars(b, s, s + 8, b.key),
+    JoinBars.fill(extra, b.keyAt(math.max(0, b.bars - 1))),
+  ];
+  final aOut = joinAnalysis(
+    pieces,
+    lead: b,
+    beats: beats,
+    duration: total / sr,
+  );
+  final blocks = [
+    for (var i = 0; i < p ~/ 4; i++) true,
+    for (final on in onOf) ...[on, on],
+    for (var i = 0; i < (extra + 3) ~/ 4; i++) true,
+  ];
+  return DjFrame(
+    out,
+    aOut,
+    DjEdges(
+      p,
+      p == 0 ? aOut.bars + 1 : p + o,
+      p == 0 ? aOut.bars + 1 : p + o + p,
+      p + bedBars,
+      blocks: blocks,
+      songB: 0,
+    ),
+  );
+}
+
+/// Dips the middle of [music]'s Mid (interleaved stereo, in place) while
+/// [voice] sings: -4 dB at 800 Hz and -3 dB at 2.5 kHz (Q 1) at the
+/// voice's full level, less as it gets quieter (attack 10 ms, release
+/// 150 ms).
+void _voiceDip(Float32List music, Float32List voice, int sr) {
+  final n = math.min(music.length ~/ 2, voice.length);
+  final env = Float32List(n);
+  final att = math.exp(-1 / (0.01 * sr)), rel = math.exp(-1 / (0.15 * sr));
+  var e = 0.0;
+  for (var i = 0; i < n; i++) {
+    final x = voice[i].abs();
+    e = x > e ? att * e + (1 - att) * x : rel * e + (1 - rel) * x;
+    env[i] = e;
+  }
+  final sorted = [for (var i = 0; i < n; i += 64) env[i]]..sort();
+  final full = sorted.isEmpty ? 0.0 : sorted[(sorted.length * 9) ~/ 10];
+  if (full <= 1e-6) return;
+  final mid = Float32List(n);
+  for (var i = 0; i < n; i++) {
+    mid[i] = 0.5 * (music[2 * i] + music[2 * i + 1]);
+  }
+  final y = Float32List.fromList(mid);
+  for (final (hz, db) in const [(800.0, -4.0), (2500.0, -3.0)]) {
+    var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+    var b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+    final w = 2 * math.pi * hz / sr;
+    final cs = math.cos(w), al = math.sin(w) / 2; // Q 1
+    for (var i = 0; i < n; i++) {
+      if (i % 32 == 0) {
+        final g = db * (env[i] / full).clamp(0.0, 1.0);
+        final amp = math.pow(10, g / 40).toDouble();
+        final a0 = 1 + al / amp;
+        b0 = (1 + al * amp) / a0;
+        b1 = -2 * cs / a0;
+        b2 = (1 - al * amp) / a0;
+        a1 = -2 * cs / a0;
+        a2 = (1 - al / amp) / a0;
+      }
+      final v = y[i];
+      final r = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1;
+      x1 = v;
+      y2 = y1;
+      y1 = r;
+      y[i] = r;
+    }
+  }
+  for (var i = 0; i < n; i++) {
+    final d = y[i] - mid[i];
+    music[2 * i] += d;
+    music[2 * i + 1] += d;
   }
 }
