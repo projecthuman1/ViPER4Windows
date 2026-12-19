@@ -15,6 +15,13 @@ import 'zaag_style_voice.dart';
 
 /// Which engine makes the synthesized kicks.
 enum KickEngine {
+  /// The engine approved by ear ([forStyle]).
+  auto(
+    'Recommended',
+    'Every style plays the kick approved for it: Version 3.5, the one '
+        'chain with each style\'s own character.',
+  ),
+
   /// [synthStyleStrike]: the vowel voice shaped into a struck kick.
   v2('Version 2', 'The synthesized kicks as they have been.'),
 
@@ -59,10 +66,24 @@ enum KickEngine {
     'Version 3.3 less like a square wave: the even harmonics are back, '
         'more saw in it, the bass held back a little in the tail, a '
         'slightly narrower top.',
+  ),
+
+  /// [strikeV3] with the one chain for every style ([kick3Styles35]).
+  v35(
+    'Version 3.5',
+    'The 3.4 kick\'s build for every style: the sub is part of the '
+        'distorted sound, the harmonics sit on the note, the low end is '
+        'mono. Each style keeps its own character.',
   );
 
-  /// Whether [strikeV3] makes its kicks.
+  /// Whether [strikeV3] may make its kicks (for [auto]: in some styles,
+  /// see [forStyle]).
   bool get third => this != v2;
+
+  /// The engine that makes the kick of [style] (or of the kind [sound]):
+  /// this one, or for [auto] the one approved by ear, 3.5 in every style.
+  KickEngine forStyle(String style, [KickSound3 sound = KickSound3.style]) =>
+      this != auto ? this : v35;
 
   /// Which set of values [strikeV3] takes for the raw and slow kicks
   /// (0: the first).
@@ -71,6 +92,7 @@ enum KickEngine {
     v32 => 2,
     v33 => 3,
     v34 => 4,
+    v35 => 5,
     _ => 0,
   };
 
@@ -84,7 +106,7 @@ enum KickEngine {
 
 /// The engine unless another is picked (settings and styles saved before
 /// there was a choice get it too).
-const kMainKickEngine = KickEngine.v34;
+const kMainKickEngine = KickEngine.auto;
 
 /// The kick the third engine plays: the style's own, or one of the kinds
 /// only this engine has.
@@ -170,6 +192,15 @@ const _base = <String, double>{
   // A fixed offset into the square: its two halves get unequal, which
   // brings the even harmonics in.
   'sqBias': 0,
+  // The one chain for every style (ext 1): it then also reads src (what
+  // goes in beside the sine on the note: 0 the saw, or _sine, _voice,
+  // _rumble), s1 and s1Db (the first stage: _square, _tanh or _hard), the
+  // hollow bell, the resonance, resLp, owaa, piep and chops before it,
+  // Bell 2 and Bell 3 before the second stage, s2 (_tanh or _fold), the
+  // bit crush after the third, and swell.
+  'ext': 0, 'src': 0,
+  // After the chain: a low shelf at 90 Hz.
+  'subTrimDb': 0,
 };
 
 final _uptempo = <String, double>{
@@ -542,6 +573,291 @@ final kick3Styles34 = <String, Map<String, double>>{
   'Downtempo': _slow34,
 };
 
+// The one chain for every style. First the 3.4 kick with the chain's
+// further stages switched on and left neutral: it is the same kick.
+final _raw35 = <String, double>{
+  ..._raw34,
+  'ext': 1,
+  'src': 0,
+  's1': _square,
+  's2': _tanh,
+  'hollowDb': 0,
+  'b2Db': 0,
+  'b3Db': 0,
+};
+// The uptempo family: a harder, shorter zaag.
+final _up35 = <String, double>{
+  ..._raw35,
+  'hold': 0.95,
+  'relMs': 12,
+  'p1': 55,
+  't2': 20,
+  'b1Hz': 600,
+  'b1Q': 5,
+  'b1Db': 22,
+  'b1PunchMs': 15,
+  's2Db': 15,
+  's3Db': 9,
+  'tailLvl': 0.5,
+  'shelfDb': -16,
+  'clickDb': -28,
+  'clipDb': 3,
+};
+final _tekk35 = <String, double>{
+  ..._raw35,
+  'hold': 0.5,
+  'relMs': 14,
+  'b1Hz': 500,
+  'swell': 0.3,
+};
+// The tonal kicks: the sine on the note is the whole source, no square
+// wave unless the style names it, the bass not held back.
+final _ton35 = <String, double>{
+  ..._raw35,
+  'src': _sine,
+  'tailLvl': 0,
+  'shelfDb': -6,
+  'shelfOpen': 0,
+  'noteDb': 0,
+  'noteOpen': 0,
+  'shelf3Db': 0,
+  'shelf3Open': 0,
+  's3Db': 3,
+  'b1Punch': 0,
+  'sqBias': 0.03,
+  'spread': 0,
+  'width': 0.1,
+  'scoopDb': 0,
+  'clipDb': 0,
+};
+final _hard35 = <String, double>{
+  ..._ton35,
+  'p0': 2000,
+  'p1': 240,
+  'p2': 115,
+  't1': 5,
+  't2': 35,
+  't3': 90,
+  'clickMs': 8,
+  'clickLo': 2000,
+  'clickHi': 6000,
+  'clickDb': -14,
+  'lowCut': 35,
+  'hollowHz': 170,
+  'hollowDb': -8,
+  'b1Hz': 500,
+  'b1Q': 1.5,
+  'b1Db': 14,
+  's1': _hard,
+  's1Db': 20,
+  'b2Hz': 1100,
+  'b2Q': 1.5,
+  'b2Db': 8,
+  's2Db': 6,
+  'lp': 14000,
+  'sideHz': 250,
+  'hold': 0.85,
+  'relMs': 25,
+};
+final _eu35 = <String, double>{
+  ..._hard35,
+  'p1': 230,
+  'p2': 110,
+  't1': 6,
+  't2': 40,
+  't3': 150,
+  'hollowDb': -11.5,
+  'b1Hz': 383,
+  'b1Q': 1.2,
+  'b1Db': 11.8,
+  's1': _tanh,
+  's1Db': 14,
+  'b2Hz': 1860,
+  'b2Q': 0.7,
+  'b2Db': 10.5,
+  'b3Hz': 979,
+  'b3Q': 0.3,
+  'b3Db': 5.8,
+  's2Db': 8,
+  'crushBits': 6,
+  'crushHz': 9900,
+  'crushMix': 0.66,
+  'scoopHz': 861,
+  'scoopDb': -8,
+  'hold': 0.75,
+  'relMs': 170,
+  'decayDb': -4,
+  'subTrimDb': -4,
+};
+// The vowel voice (and the Latin kicks) as the source: its own movement
+// stays, so no square.
+final _voice35 = <String, double>{
+  ..._ton35,
+  'src': _voice,
+  'tailLvl': 0.8,
+  'b1Hz': 520,
+  'b1Q': 1.5,
+  'b1Db': 10,
+  's1': _tanh,
+  's1Db': 12,
+  'shelfDb': -6,
+  's2Db': 3,
+  's3Db': 3,
+  'sqBias': 0.02,
+  'sideHz': 350,
+  'hold': 1,
+  'relMs': 20,
+};
+
+/// What [KickEngine.v35] plays: every style of the app, and the kinds only
+/// this engine has, each through the one chain.
+final kick3Styles35 = <String, Map<String, double>>{
+  ...kick3Styles34,
+  'Uptempo': _up35,
+  'Drops only': _up35,
+  'Zaagphoric': {..._up35, 'b1Db': 16, 's2Db': 12, 'decayDb': -3},
+  'Hard': {..._up35, 'b1Hz': 900, 's2Db': 18},
+  'Raw uptempo': {..._up35, 'b1Hz': 750, 's2Db': 18},
+  'Sped up': {..._up35, 'b1Hz': 800},
+  'Terror': {
+    ..._up35,
+    't2': 10,
+    's2Db': 21,
+    's3Db': 12,
+    'lp': 7000,
+    'relMs': 10,
+    'crushBits': 8,
+    'crushHz': 11000,
+    'crushMix': 0.4,
+  },
+  'Hardtekk': _tekk35,
+  'Tekk bounce': {..._tekk35, 'hold': 0.6, 'pocket': 0.34},
+  'Hardstyle': _hard35,
+  'Happy hardcore': {..._hard35, 'b1Hz': 800, 'hold': 0.6},
+  'Euphoric hardstyle': _eu35,
+  'Oldschool hardcore': {
+    ..._ton35,
+    'p0': 300,
+    'p1': 300,
+    'p2': 0,
+    't1': 1,
+    't2': 90,
+    't3': 0,
+    'clickDb': -20,
+    'b1Db': 0,
+    's1': _square,
+    'shelfDb': 0,
+    's2Db': 6,
+    'shelf3Db': 4,
+    'scoopHz': 700,
+    'scoopDb': -8,
+    'lp': 9000,
+    'width': 0,
+    'hold': 0.8,
+    'relMs': 30,
+  },
+  'Frenchcore': {
+    ..._raw35,
+    'tailLvl': 0.9,
+    'resLp': 900,
+    'resLpQ': 2.2,
+    'p0': 2000,
+    'p1': 250,
+    'p2': 0,
+    't1': 5,
+    't2': 40,
+    't3': 0,
+    'b1Hz': 1200,
+    'b1Q': 2,
+    'b1Db': 8,
+    'b1Punch': 0,
+    'owaa': 6,
+    'hollowHz': 250,
+    'hollowDb': -4,
+    'swell': 0.4,
+    'hold': 0.7,
+    'relMs': 25,
+  },
+  'Long zaag': _voice35,
+  'Latin zaag': _voice35,
+  // Only in this engine.
+  'piep': {..._up35, 'piepDb': 18, 'piepMs': 60},
+  'helicopter': {..._up35, 'chops': 3, 'chopDb': 10},
+  'reverse': {..._eu35, 'reverse': 1, 'decayDb': 0, 'relMs': 12},
+  'kloenk': {
+    ..._ton35,
+    'p0': 1500,
+    'p1': 300,
+    'p2': 0,
+    't1': 4,
+    't2': 25,
+    't3': 0,
+    'resMul': 4,
+    'resQ': 8,
+    'resDb': 16,
+    'b1Db': 0,
+    'hollowHz': 300,
+    'hollowDb': -10,
+    's1': _tanh,
+    's1Db': 8,
+    'shelfDb': 0,
+    's2Db': 0,
+    's3Db': 0,
+    'hold': 0.6,
+    'relMs': 30,
+  },
+  'hardTechno': {
+    ..._ton35,
+    'clickMs': 10,
+    'clickLo': 2000,
+    'clickHi': 8000,
+    'clickDb': -12,
+    'p0': 247,
+    'p1': 247,
+    'p2': 0,
+    't1': 1,
+    't2': 30,
+    't3': 0,
+    'b1Hz': 500,
+    'b1Q': 1.5,
+    'b1Db': 9,
+    'b1Punch': 6,
+    's1': _square,
+    'sqBias': 0.05,
+    's2': _fold,
+    'foldK': 3,
+    'foldMix': 0.3,
+    's2Db': 0,
+    'room': 0.25,
+    'roomHz': 641,
+    'hold': 0.85,
+    'relMs': 18,
+  },
+  'gated': {
+    ..._ton35,
+    'src': _rumble,
+    'tailLvl': 0.7,
+    'p0': 2000,
+    'p1': 220,
+    'p2': 0,
+    't1': 5,
+    't2': 25,
+    't3': 0,
+    'b1Hz': 900,
+    'b1Q': 1.2,
+    'b1Db': 6,
+    'hollowHz': 300,
+    'hollowDb': -12,
+    's1': _tanh,
+    's1Db': 18,
+    's2Db': 9,
+    'lp': 3000,
+    'sideHz': 290,
+    'hold': 0.85,
+    'relMs': 10,
+  },
+};
+
 /// What [KickEngine.v32] plays in place of [kick3Styles], as
 /// [kick3Styles31] for [KickEngine.v31].
 final kick3Styles32 = <String, Map<String, double>>{
@@ -668,8 +984,12 @@ Map<String, double> kick3Settings(
   bool screech = false,
   int rev = 0,
 }) {
-  final own = sound == KickSound3.style
-      ? (rev > 3
+  final own = rev > 4 && kick3Styles35.containsKey(sound.name)
+      ? kick3Styles35[sound.name]!
+      : sound == KickSound3.style
+      ? (rev > 4
+                ? kick3Styles35[style]
+                : rev > 3
                 ? kick3Styles34[style]
                 : rev > 2
                 ? kick3Styles33[style]
@@ -928,8 +1248,11 @@ Float64List _oneChain(
   double hz,
   double os,
   double holdSec,
-  double spread,
-) {
+  double spread, {
+  double beat = 1,
+  double sec = 1,
+  Float64List? extra,
+}) {
   final m = phase.length;
   final x = Float64List(m);
   final cents = p['detune']!, lvl = p['tailLvl']!;
@@ -943,6 +1266,26 @@ Float64List _oneChain(
   final openAt = p['openAt']!, openEnd = p['openEnd']!;
   final open = Float64List(m);
   final sqBias = p['sqBias']!;
+  // (The further stages of [KickEngine.v35]; off, the chain is 3.4's.)
+  final ext = p['ext']! > 0;
+  final src = ext ? p['src']! : 0.0;
+  final swell = ext ? p['swell']! : 0.0;
+  final rlp = ext && p['resLp']! > 0
+      ? _Bq.lowPass(p['resLp']!, p['resLpQ']!, os)
+      : null;
+  final hollow = ext && p['hollowDb'] != 0
+      ? _Bq.peak(p['hollowHz']!, 1.4, p['hollowDb']!, os)
+      : null;
+  final res = ext && p['resMul']! > 0
+      ? _Bq.band(p['resMul']! * hz, p['resQ']!, os)
+      : null;
+  final resG = _db(p['resDb']!) - 1;
+  final piep = ext && p['piepDb']! > 0
+      ? _Bq.band(max(1, (2000 / hz).round()) * hz, 12, os)
+      : null;
+  final piepG = _db(p['piepDb']!) - 1, piepSec = p['piepMs']! / 1000;
+  final chops = ext ? p['chops']!.round() : 0, chopDb = p['chopDb']!;
+  final owaa = ext ? p['owaa']! : 0.0;
   var lo = 0.0;
   // ---- The source, and the first EQ: the bass held back at the hit, a
   // narrow peak that is at its highest there.
@@ -952,16 +1295,40 @@ Float64List _oneChain(
         _smooth(u / openAt) *
         (1 - (1 - openEnd) * _smooth((u - openAt) / max(1e-6, 1 - openAt)));
     var saw = 0.0;
-    for (var v = 0; v < 2; v++) {
-      final r = det[v], w = v == 0 ? 1 + spread : 1 - spread;
-      final c = f * r / (2 * pi), s = 2 * (c - (c + 0.5).floor());
-      saw += w * (s - 0.6366 * sin(f * r)) / 2;
+    if (src == 0) {
+      for (var v = 0; v < 2; v++) {
+        final r = det[v], w = v == 0 ? 1 + spread : 1 - spread;
+        final c = f * r / (2 * pi), s = 2 * (c - (c + 0.5).floor());
+        saw += w * (s - 0.6366 * sin(f * r)) / 2;
+      }
     }
     final fade = _smooth(t / 0.0003);
-    var v = lowCut.run(sin(f) + lvl * saw) * fade;
+    // What goes in beside the sine on the note (the vowel voice brings
+    // its own).
+    var beside = lvl * saw;
+    if (ext) {
+      if (src == _voice || src == _rumble) {
+        beside = lvl * (extra != null && i < extra.length ? extra[i] : 0);
+      }
+      if (rlp != null) beside = rlp.run(beside);
+      if (swell > 0) beside *= 0.15 + 0.85 * _smooth(t / (swell * holdSec));
+    }
+    var v = lowCut.run((src == _voice ? 0.0 : sin(f)) + beside) * fade;
     lo += shelfK * (v - lo);
     v += (_db(shelfDb + shelfOpen * open[i]) - 1) * lo;
-    v += (_db(b1Db + b1Punch * exp(-t / punchSec)) - 1) * b1.run(v);
+    var db = b1Db + b1Punch * exp(-t / punchSec);
+    if (chops > 0) {
+      final c = t / (beat / chops);
+      db += chopDb * exp(-(c - c.floor()) * (beat / chops) / 0.03) - chopDb / 3;
+    }
+    if (owaa != 0) db += owaa * (open[i] - 0.5);
+    v += (_db(db) - 1) * b1.run(v);
+    if (hollow != null) v = hollow.run(v);
+    if (res != null) v += resG * res.run(v);
+    if (piep != null) {
+      final on = piepSec >= sec ? 1.0 : 1 - _smooth((t - piepSec) / 0.012);
+      v += piepG * on * piep.run(v);
+    }
     x[i] = sqBias == 0 ? v : v + sqBias * fade;
   }
   // ---- The square: only where the sound crosses zero is left of it. (Each
@@ -969,7 +1336,19 @@ Float64List _oneChain(
   // nothing back.)
   final sq = Float64List(m);
   var was = 0.0;
-  for (var i = 0; i < m; i++) {
+  final s1 = ext ? p['s1']! : _square;
+  if (s1 != _square) {
+    // (A style's own first stage: a soft curve or a hard clip.)
+    final g1 = _db(p['s1Db']!), dc1 = exp(-2 * pi * 7 / os);
+    var px = 0.0, py = 0.0;
+    for (var i = 0; i < m; i++) {
+      final y = _shape(s1, g1 * x[i], 1.5, 1);
+      py = y - px + dc1 * py;
+      px = y;
+      sq[i] = py;
+    }
+  }
+  for (var i = 0; s1 == _square && i < m; i++) {
     final now = x[i] > 0 ? 1.0 : (x[i] < 0 ? -1.0 : was);
     sq[i] += now;
     if (i > 0 && now != was && was != 0) {
@@ -990,10 +1369,25 @@ Float64List _oneChain(
   final lp = _Bq.lowPass(p['lp']!, 0.707, os);
   final dc = exp(-2 * pi * 7 / os);
   var d1x = 0.0, d1y = 0.0, d2x = 0.0, d2y = 0.0, lo3 = 0.0;
+  final b2 = ext && p['b2Db'] != 0
+      ? _Bq.peak(p['b2Hz']!, p['b2Q']!, p['b2Db']!, os)
+      : null;
+  final b3 = ext && p['b3Db'] != 0
+      ? _Bq.peak(p['b3Hz']!, p['b3Q']!, p['b3Db']!, os)
+      : null;
+  final fold = ext && p['s2'] == _fold;
+  final foldK = p['foldK']!, foldMix = p['foldMix']!;
+  final bits = ext ? p['crushBits']!.round() : 0;
+  final crushStep = bits > 0 ? max(1, (os / p['crushHz']!).round()) : 1;
+  final crushQ = bits > 0 ? pow(2, bits - 1).toDouble() : 1.0;
+  final crushMix = p['crushMix']!;
+  var held = 0.0;
   for (var i = 0; i < m; i++) {
     var v = sq[i];
     v += (_db(noteDb + noteOpen * open[i]) - 1) * note.run(v);
-    final y = _tanhOf(g2 * v);
+    if (b2 != null) v = b2.run(v);
+    if (b3 != null) v = b3.run(v);
+    final y = fold ? _shape(_fold, g2 * v, foldK, foldMix) : _tanhOf(g2 * v);
     d1y = y - d1x + dc * d1y;
     d1x = y;
     v = d1y;
@@ -1002,7 +1396,12 @@ Float64List _oneChain(
     final z = _tanhOf(g3 * v);
     d2y = z - d2x + dc * d2y;
     d2x = z;
-    x[i] = lp.run(d2y);
+    if (bits > 0) {
+      if (i % crushStep == 0) held = (d2y * crushQ).roundToDouble() / crushQ;
+      x[i] = lp.run(d2y + crushMix * (held - d2y));
+    } else {
+      x[i] = lp.run(d2y);
+    }
   }
   return x;
 }
@@ -1052,6 +1451,36 @@ Float32List strikeV3(
   // (The sources and the chain, once per side when the stack's voices
   // are spread: [spread] leans the two outer voices to one side.)
   final holdSec = sec * p['hold']!;
+  // What the one chain of [KickEngine.v35] takes in beside its sine: the
+  // style's vowel voice, or a comb on the note in a dense room.
+  Float64List? extra;
+  if (tail == _one && p['ext']! > 0 && p['src'] == _voice) {
+    final v = synthStyleStrike(voice, hz: hz, beat: beat, sr: sr, bank: bank);
+    final mono = Float64List(n);
+    for (var i = 0; i < n && 2 * i + 1 < v.length; i++) {
+      mono[i] = 0.5 * (v[2 * i] + v[2 * i + 1]) / 0.89;
+    }
+    extra = _up2(_up2(mono));
+  } else if (tail == _one && p['ext']! > 0 && p['src'] == _rumble) {
+    final dry = Float64List(m);
+    for (var i = 0; i < m; i++) {
+      final t = i / os;
+      dry[i] = sin(phase[i]) * exp(-t / 0.012) * _smooth(t / 0.0003);
+    }
+    final d = max(1, (os / (4 * hz)).round());
+    final comb = Float64List(m);
+    for (var i = 0; i < m; i++) {
+      comb[i] = dry[i] + (i >= d ? 0.5 * comb[i - d] : 0);
+    }
+    extra = _room(comb, os, 0.9);
+    var top = 1e-9;
+    for (final v in extra) {
+      top = max(top, v.abs());
+    }
+    for (var i = 0; i < m; i++) {
+      extra[i] = 0.8 * extra[i] / top;
+    }
+  }
   Float64List build(double spread) {
     final x = Float64List(m);
     final body = p['body']!, lvl = p['tailLvl']!, swell = p['swell']!;
@@ -1059,7 +1488,21 @@ Float32List strikeV3(
         ? 0.15 + 0.85 * _smooth(t / (swell * holdSec))
         : _smooth(t / 0.015);
     if (tail == _one) {
-      return _down2(_down2(_oneChain(p, phase, hz, os, holdSec, spread)));
+      return _down2(
+        _down2(
+          _oneChain(
+            p,
+            phase,
+            hz,
+            os,
+            holdSec,
+            spread,
+            beat: beat,
+            sec: sec,
+            extra: extra,
+          ),
+        ),
+      );
     }
     if (tail == _voice) {
       // The vowel voice's own strike, its two sides as one.
@@ -1273,6 +1716,14 @@ Float32List strikeV3(
   }
   if (p['scoopDb'] != 0) {
     _Bq.peak(p['scoopHz']!, 1.2, p['scoopDb']!, sr.toDouble()).filter(y);
+  }
+  if (p['subTrimDb'] != 0) {
+    final k = 1 - exp(-2 * pi * 90 / sr), g = _db(p['subTrimDb']!) - 1;
+    var lo = 0.0;
+    for (var i = 0; i < n; i++) {
+      lo += k * (y[i] - lo);
+      y[i] += g * lo;
+    }
   }
   tone(y);
   if (p['room']! > 0) {

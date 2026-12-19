@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 const sr = 44100;
@@ -167,11 +168,22 @@ void main() {
     expect(strikeV3('Rawstyle', hz: 43.65, beat: 0.4, bank: 3), a);
   });
 
-  test('the engine is a choice that is saved; the one chain, second set, '
-      'is the default', () {
+  test('the engine is a choice that is saved; the recommended one per '
+      'style is the default', () {
     final o = ZaagOptions();
-    expect(o.kickEngine, KickEngine.v34);
-    expect(kMainKickEngine, KickEngine.v34);
+    expect(o.kickEngine, KickEngine.auto);
+    expect(kMainKickEngine, KickEngine.auto);
+    // Recommended: 3.5, approved by ear, in every style and kind.
+    for (final p in zaagPresets) {
+      expect(KickEngine.auto.forStyle(p.name), KickEngine.v35, reason: p.name);
+    }
+    expect(
+      KickEngine.auto.forStyle('Uptempo', KickSound3.piep),
+      KickEngine.v35,
+    );
+    expect(KickEngine.v3.forStyle('Uptempo'), KickEngine.v3);
+    expect(KickEngine.v2.forStyle('Rawstyle'), KickEngine.v2);
+    expect(KickEngine.named('auto'), KickEngine.auto);
     expect(o.kickSound, KickSound3.style);
     expect(o.screech, isFalse);
     o
@@ -626,6 +638,147 @@ void main() {
       expect(KickEngine.v34.rev, 4);
       expect(KickEngine.named('v34'), KickEngine.v34);
       expect(kick3Settings('Uptempo')['sqBias'], 0);
+    });
+  });
+  group('the one chain for every style', () {
+    const hz = 43.65, beat = 0.4, sr = 44100;
+    // The level of [x] at [f] Hz, dB.
+    double level(List<double> x, double f) {
+      var re = 0.0, im = 0.0;
+      for (var i = 0; i < x.length; i++) {
+        final w = 0.5 - 0.5 * math.cos(2 * math.pi * i / x.length);
+        re += w * x[i] * math.cos(2 * math.pi * f * i / sr);
+        im += w * x[i] * math.sin(2 * math.pi * f * i / sr);
+      }
+      return 20 *
+          math.log(math.sqrt(re * re + im * im) / x.length + 1e-12) /
+          math.ln10;
+    }
+
+    List<double> part(Float32List x, {bool side = false}) => [
+      for (var i = (0.05 * sr).round(); i < (0.15 * sr).round(); i++)
+        side
+            ? 0.5 * (x[2 * i] - x[2 * i + 1])
+            : 0.5 * (x[2 * i] + x[2 * i + 1]),
+    ];
+    Float32List kick(String name, int rev) {
+      final kind = KickSound3.values.where((k) => k.name == name).firstOrNull;
+      return strikeV3(
+        kind == null ? name : 'Uptempo',
+        hz: hz,
+        beat: beat,
+        sound: kind ?? KickSound3.style,
+        rev: rev,
+      );
+    }
+
+    test('is a choice of its own', () {
+      expect(KickEngine.v35.third, isTrue);
+      expect(KickEngine.v35.rev, 5);
+      expect(KickEngine.named('v35'), KickEngine.v35);
+      expect(KickEngine.v35.forStyle('Uptempo'), KickEngine.v35);
+    });
+
+    test('the six styles of 3.4 play their 3.4 kick', () {
+      for (final s in kick3Styles34.keys) {
+        expect(kick(s, 5), kick(s, 4), reason: s);
+      }
+    });
+
+    test('its further stages left neutral change nothing in 3.4', () {
+      // (3: the square, 1: the soft curve.)
+      final ext = strikeV3(
+        'Rawstyle',
+        hz: hz,
+        beat: beat,
+        rev: 4,
+        edits: const {'ext': 1, 's1': 3, 's2': 1, 'hollowDb': 0},
+      );
+      expect(ext, kick('Rawstyle', 4));
+    });
+
+    test('covers every style of the app and every kind', () {
+      for (final p in zaagPresets) {
+        if (p.name == 'Latin Growl') continue; // (plays Latin zaag's)
+        expect(kick3Styles35.containsKey(p.name), isTrue, reason: p.name);
+      }
+      for (final k in KickSound3.values) {
+        if (k == KickSound3.style) continue;
+        expect(kick3Styles35.containsKey(k.name), isTrue, reason: k.name);
+      }
+    });
+
+    for (final name in kick3Styles35.keys) {
+      test('$name: clean, the same every time, mono in the low end', () {
+        final a = kick(name, 5);
+        expect(kick(name, 5), a);
+        var peak = 0.0;
+        for (final v in a) {
+          expect(v.isFinite, isTrue);
+          peak = math.max(peak, v.abs());
+        }
+        expect(peak, closeTo(0.89, 0.005));
+        // The sides under 150 Hz: far under the note.
+        final m = part(a), s = part(a, side: true);
+        final note = math.max(level(m, hz), level(m, 2 * hz));
+        expect(level(s, 60), lessThan(note - 30));
+        expect(level(s, 100), lessThan(note - 30));
+        // The pitch sits on the note no later than in the first set.
+        final kind = KickSound3.values.where((k) => k.name == name).firstOrNull;
+        Map<String, double> set(int rev) => kick3Settings(
+          kind == null ? name : 'Uptempo',
+          sound: kind ?? KickSound3.style,
+          rev: rev,
+        );
+        expect(
+          kick3PitchEnd(set(5)),
+          lessThanOrEqualTo(kick3PitchEnd(set(0)) + 1e-9),
+        );
+        // (The sub is in the chain: none is added after it.)
+        expect(set(5)['tail'], set(4)['tail'] == 5 ? 5 : set(5)['tail']);
+        expect(set(5)['tail'], 5);
+      });
+    }
+
+    test('the zaag tails keep their even harmonics', () {
+      for (final s in const [
+        'Uptempo',
+        'Zaagphoric',
+        'Hard',
+        'Raw uptempo',
+        'Sped up',
+        'Terror',
+        'Hardtekk',
+        'Tekk bounce',
+      ]) {
+        final m = part(kick(s, 5));
+        final h1 = level(m, hz);
+        expect(level(m, 2 * hz), greaterThan(h1 - 12), reason: s);
+        expect(level(m, 3 * hz), lessThan(h1 - 9), reason: s);
+      }
+    });
+
+    test('Oldschool hardcore is fully mono', () {
+      final a = kick('Oldschool hardcore', 5);
+      for (var i = 0; i < a.length; i += 2) {
+        expect(a[i], a[i + 1]);
+      }
+    });
+
+    test('the tonal kicks and the vowel voice are no square wave', () {
+      // (1: the soft curve, 2: the hard clip, 3: the square.)
+      for (final s in const [
+        'Hardstyle',
+        'Happy hardcore',
+        'Euphoric hardstyle',
+        'Long zaag',
+        'Latin zaag',
+      ]) {
+        expect(kick3Settings(s, rev: 5)['s1'], isNot(3), reason: s);
+      }
+      for (final s in const ['Uptempo', 'Terror', 'Hardtekk', 'Frenchcore']) {
+        expect(kick3Settings(s, rev: 5)['s1'], 3, reason: s);
+      }
     });
   });
 }

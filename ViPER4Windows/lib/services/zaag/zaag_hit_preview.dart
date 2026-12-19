@@ -131,8 +131,7 @@ class ZaagHitPreview {
           : -1;
       // (The third engine's kick, as the render makes it.)
       final v3 =
-          synth.growl == null &&
-              KickEngine.named(r.options?['kickEngine']).third
+          synth.growl == null && _engineOf(r.options, synth.voice.name).third
           ? '${r.options?['kickEngine']}:${r.options?['kickSound']}:'
                 '${r.options?['screech']}'
           : null;
@@ -148,7 +147,7 @@ class ZaagHitPreview {
                 bank: synth.local,
                 sound: KickSound3.named(r.options?['kickSound']),
                 screech: r.options?['screech'] == true,
-                rev: KickEngine.named(r.options?['kickEngine']).rev,
+                rev: _engineOf(r.options, synth.voice.name).rev,
               )
             : shape < 0
             ? synth.strike(semis, beat, sr)
@@ -433,3 +432,11 @@ Float32List resample(Float32List x, int from, int to) {
   }
   return out;
 }
+
+/// The engine that makes the kick of [style] in an edit saved with
+/// [options] (one saved before there was a choice: the main one).
+KickEngine _engineOf(Map? options, String style) =>
+    (options?['kickEngine'] == null
+            ? kMainKickEngine
+            : KickEngine.named(options?['kickEngine']))
+        .forStyle(style, KickSound3.named(options?['kickSound']));
