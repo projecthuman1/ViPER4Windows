@@ -400,4 +400,96 @@ void main() {
       expect(KickEngine.named('v32'), KickEngine.v32);
     });
   });
+  group('the raw and slow kicks as one chain', () {
+    Float64List midOf(Float32List k) {
+      final m = Float64List(k.length ~/ 2);
+      for (var i = 0; i < m.length; i++) {
+        m[i] = 0.5 * (k[2 * i] + k[2 * i + 1]);
+      }
+      return m;
+    }
+
+    double levelAt(Float64List x, double hz) {
+      var re = 0.0, im = 0.0, sum = 0.0;
+      final a = (0.08 * sr).round(), n = (0.2 * sr).round();
+      for (var i = 0; i < n && a + i < x.length; i++) {
+        final w = 0.5 - 0.5 * math.cos(2 * math.pi * i / n);
+        final ph = 2 * math.pi * hz * (a + i) / sr;
+        re += w * x[a + i] * math.cos(ph);
+        im += w * x[a + i] * math.sin(ph);
+        sum += w;
+      }
+      return 4 * (re * re + im * im) / (sum * sum);
+    }
+
+    for (final (note, hz) in const [('F1', 43.65), ('D1', 36.71)]) {
+      test('Slowtempo on $note: whole, on its note, clear notes in the '
+          'tail, the low end there from the hit and in the middle', () {
+        const beat = 60 / 110;
+        final k = strikeV3('Slowtempo', hz: hz, beat: beat, rev: 3);
+        expect(k, strikeV3('Slowtempo', hz: hz, beat: beat, rev: 3));
+        expect(k, isNot(strikeV3('Slowtempo', hz: hz, beat: beat, rev: 2)));
+        var peak = 0.0, sum = 0.0;
+        for (final v in k) {
+          expect(v.isFinite, isTrue);
+          peak = math.max(peak, v.abs());
+          sum += v;
+        }
+        expect(peak, closeTo(0.89, 0.005));
+        expect((sum / k.length).abs(), lessThan(0.02));
+        final m = midOf(k);
+        expect(drift(m, hz, 0.1, 0.2).abs(), lessThan(10));
+        // Harmonics 3 to 10 over what lies between them.
+        var notes = 0.0, between = 0.0;
+        for (var h = 3; h <= 10; h++) {
+          notes += levelAt(m, h * hz);
+          between +=
+              0.5 * (levelAt(m, (h - 0.5) * hz) + levelAt(m, (h + 0.5) * hz));
+        }
+        expect(10 * math.log(notes / between) / math.ln10, greaterThan(20));
+        // The low end: in the first 40 ms within 9 dB of the tail's.
+        final lows = low(m, 80);
+        double db(double from, double to) {
+          final a = (from * sr).round(), b = (to * sr).round();
+          return 10 *
+              math.log(energy(Float64List.sublistView(lows, a, b)) + 1e-30) /
+              math.ln10;
+        }
+
+        expect(db(0.12, 0.2) - db(0.01, 0.04), lessThan(9));
+        final side = Float64List(m.length);
+        for (var i = 0; i < m.length; i++) {
+          side[i] = 0.5 * (k[2 * i] - k[2 * i + 1]);
+        }
+        expect(
+          10 *
+              math.log((energy(low(side, 150)) + 1e-30) / energy(low(m, 150))) /
+              math.ln10,
+          lessThan(-30),
+        );
+      });
+    }
+
+    test('hardly any pitch drop: under four semitones, over by 30 ms', () {
+      final p = kick3Settings('Slowtempo', rev: 3);
+      expect(kick3PitchEnd(p), lessThanOrEqualTo(0.03));
+      expect(p['p0'], 0);
+      expect(p['p1']! / 43.65, lessThan(math.pow(2, 4 / 12)));
+      expect(p['p2'], 0);
+    });
+
+    test('the same six styles; the engine is saved by its name', () {
+      expect(kick3Styles33.keys.toSet(), kick3Styles31.keys.toSet());
+      for (final v in styleVoices) {
+        if (kick3Styles33.containsKey(v.name)) continue;
+        expect(
+          kick3Settings(v.name, rev: 3).toString(),
+          kick3Settings(v.name).toString(),
+        );
+      }
+      expect(KickEngine.v33.third, isTrue);
+      expect(KickEngine.v33.rev, 3);
+      expect(KickEngine.named('v33'), KickEngine.v33);
+    });
+  });
 }

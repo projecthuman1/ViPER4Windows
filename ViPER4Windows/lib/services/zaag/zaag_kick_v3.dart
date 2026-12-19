@@ -41,6 +41,15 @@ enum KickEngine {
     'Version 3.1 with the sub and the tail closer to one sound: a sub with '
         'harmonics of its own, a tighter tail with clearer notes in it, '
         'the top left open.',
+  ),
+
+  /// [strikeV3] with the raw and slow kicks made as one sound in one
+  /// chain ([kick3Styles33]).
+  v33(
+    'Version 3.3 (trial)',
+    'The raw and slow kicks built the way they are in a synth: the sub and '
+        'a saw together through EQ and distortion three times, the first '
+        'one a square; the punch from the EQ, with hardly any pitch drop.',
   );
 
   /// Whether [strikeV3] makes its kicks.
@@ -51,6 +60,7 @@ enum KickEngine {
   int get rev => switch (this) {
     v31 => 1,
     v32 => 2,
+    v33 => 3,
     _ => 0,
   };
 
@@ -85,6 +95,7 @@ enum KickSound3 {
 
 // Tail sources and shapers, as the numbers the tables below hold.
 const _stack = 0.0, _grain = 1.0, _voice = 2.0, _sine = 3.0, _rumble = 4.0;
+const _one = 5.0;
 const _off = 0.0, _tanh = 1.0, _hard = 2.0, _square = 3.0, _fold = 4.0;
 
 /// Every value of a kick, with what a style that names nothing gets.
@@ -138,6 +149,13 @@ const _base = <String, double>{
   'spread': 0, 'sideHz': 600,
   // How far the kick is driven into the last soft clip, dB.
   'clipDb': 0,
+  // The one chain (tail _one): a low shelf that holds the bass back at the
+  // hit and opens (by shelfOpen dB, fully at openAt of the kick, back to
+  // openEnd of that by its end), the note itself held back the same way
+  // before the second distortion, a last shelf before the third.
+  'shelfHz': 130, 'shelfDb': 0, 'shelfOpen': 0, 'openAt': 0.3, 'openEnd': 0.5,
+  'noteDb': 0, 'noteOpen': 0,
+  'shelf3Db': 0, 'shelf3Open': 0, 's3Db': 0,
 };
 
 final _uptempo = <String, double>{
@@ -429,6 +447,64 @@ final _raw32 = <String, double>{
 };
 final _slow32 = <String, double>{..._raw32, 'hold': 0.7, 'relMs': 30};
 
+// The raw and slow kicks as one sound: a sine on the note and a saw
+// without its fundamental go through one chain together. An EQ (the bass
+// held back, a narrow peak) into a square, an EQ into a soft curve, an EQ
+// into a soft clip. The punch is the peak's gain at the hit; the pitch
+// drops a few semitones in the first 30 ms and no further.
+final _raw33 = <String, double>{
+  ..._base,
+  'tail': _one,
+  'tailLvl': 0.25,
+  'detune': 3,
+  'p0': 0,
+  'p1': 53.4,
+  'p2': 0,
+  't1': 0,
+  't2': 30,
+  't3': 0,
+  'clickMs': 4,
+  'clickLo': 3000,
+  'clickHi': 8000,
+  'clickDb': -36,
+  'lowCut': 20,
+  'b1Hz': 600,
+  'b1Q': 4,
+  'b1Db': 17,
+  'b1Punch': 10,
+  'b1PunchMs': 20,
+  'shelfHz': 130,
+  'shelfDb': -19,
+  'shelfOpen': 12,
+  'noteDb': -21,
+  'noteOpen': 12,
+  's2Db': 12,
+  'shelf3Db': -6,
+  'shelf3Open': 4,
+  's3Db': 6,
+  'scoopHz': 315,
+  'scoopDb': -7.6,
+  'lp': 16000,
+  'ott': 0,
+  'width': 0,
+  'spread': 0.4,
+  'sideHz': 350,
+  'clipDb': 2,
+  'hold': 0.9,
+  'relMs': 20,
+};
+final _slow33 = <String, double>{..._raw33, 'hold': 0.7, 'relMs': 30};
+
+/// What [KickEngine.v33] plays in place of [kick3Styles].
+final kick3Styles33 = <String, Map<String, double>>{
+  'Rawstyle': _raw33,
+  'Switch-up': {..._raw33, 'b1Db': 20},
+  'Slowtempo': _slow33,
+  'Zaagahton': _slow33,
+  'Zaag bounce': {..._slow33, 'pocket': 0.38},
+  'Downtempo': _slow33,
+};
+
 /// What [KickEngine.v32] plays in place of [kick3Styles], as
 /// [kick3Styles31] for [KickEngine.v31].
 final kick3Styles32 = <String, Map<String, double>>{
@@ -556,7 +632,9 @@ Map<String, double> kick3Settings(
   int rev = 0,
 }) {
   final own = sound == KickSound3.style
-      ? (rev > 1
+      ? (rev > 2
+                ? kick3Styles33[style]
+                : rev > 1
                 ? kick3Styles32[style]
                 : rev > 0
                 ? kick3Styles31[style]
@@ -802,6 +880,92 @@ double _pitch(Map<String, double> p, double hz, double t) {
 double kick3PitchEnd(Map<String, double> p) =>
     (p['t1']! + p['t2']! + (p['p2'] == 0 ? 0 : p['t3']!)) / 1000;
 
+/// The one chain, at the high rate [os]: the sub and the saw of the note
+/// whose phase is [phase], through three rounds of EQ and distortion.
+/// [spread] leans the saw's two voices to one side.
+Float64List _oneChain(
+  Map<String, double> p,
+  Float64List phase,
+  double hz,
+  double os,
+  double holdSec,
+  double spread,
+) {
+  final m = phase.length;
+  final x = Float64List(m);
+  final cents = p['detune']!, lvl = p['tailLvl']!;
+  final det = [pow(2, cents / 1200), pow(2, -cents / 1200)];
+  final lowCut = _Bq.highPass(p['lowCut']!, 0.707, os);
+  final b1 = _Bq.band(p['b1Hz']!, p['b1Q']!, os);
+  final b1Db = p['b1Db']!, b1Punch = p['b1Punch']!;
+  final punchSec = p['b1PunchMs']! / 1000;
+  final shelfK = 1 - exp(-2 * pi * p['shelfHz']! / os);
+  final shelfDb = p['shelfDb']!, shelfOpen = p['shelfOpen']!;
+  final openAt = p['openAt']!, openEnd = p['openEnd']!;
+  final open = Float64List(m);
+  var lo = 0.0;
+  // ---- The source, and the first EQ: the bass held back at the hit, a
+  // narrow peak that is at its highest there.
+  for (var i = 0; i < m; i++) {
+    final t = i / os, f = phase[i], u = t / holdSec;
+    open[i] =
+        _smooth(u / openAt) *
+        (1 - (1 - openEnd) * _smooth((u - openAt) / max(1e-6, 1 - openAt)));
+    var saw = 0.0;
+    for (var v = 0; v < 2; v++) {
+      final r = det[v], w = v == 0 ? 1 + spread : 1 - spread;
+      final c = f * r / (2 * pi), s = 2 * (c - (c + 0.5).floor());
+      saw += w * (s - 0.6366 * sin(f * r)) / 2;
+    }
+    var v = lowCut.run(sin(f) + lvl * saw) * _smooth(t / 0.0003);
+    lo += shelfK * (v - lo);
+    v += (_db(shelfDb + shelfOpen * open[i]) - 1) * lo;
+    v += (_db(b1Db + b1Punch * exp(-t / punchSec)) - 1) * b1.run(v);
+    x[i] = v;
+  }
+  // ---- The square: only where the sound crosses zero is left of it. (Each
+  // crossing is put where it falls between two samples, so the edges fold
+  // nothing back.)
+  final sq = Float64List(m);
+  var was = 0.0;
+  for (var i = 0; i < m; i++) {
+    final now = x[i] > 0 ? 1.0 : (x[i] < 0 ? -1.0 : was);
+    sq[i] += now;
+    if (i > 0 && now != was && was != 0) {
+      final d = now - was;
+      final frac = (x[i - 1] / (x[i - 1] - x[i])).clamp(0.0, 1.0);
+      final u = 1 - frac; // from the crossing to this sample
+      sq[i] += d * (u - u * u / 2 - 0.5);
+      sq[i - 1] += d * (u * u / 2);
+    }
+    was = now;
+  }
+  // ---- The note held back the same way, into a soft curve; a last shelf,
+  // into a soft clip.
+  final note = _Bq.band(hz, 1.4, os);
+  final noteDb = p['noteDb']!, noteOpen = p['noteOpen']!;
+  final g2 = _db(p['s2Db']!), g3 = _db(p['s3Db']!);
+  final shelf3Db = p['shelf3Db']!, shelf3Open = p['shelf3Open']!;
+  final lp = _Bq.lowPass(p['lp']!, 0.707, os);
+  final dc = exp(-2 * pi * 7 / os);
+  var d1x = 0.0, d1y = 0.0, d2x = 0.0, d2y = 0.0, lo3 = 0.0;
+  for (var i = 0; i < m; i++) {
+    var v = sq[i];
+    v += (_db(noteDb + noteOpen * open[i]) - 1) * note.run(v);
+    final y = _tanhOf(g2 * v);
+    d1y = y - d1x + dc * d1y;
+    d1x = y;
+    v = d1y;
+    lo3 += shelfK * (v - lo3);
+    v += (_db(shelf3Db + shelf3Open * open[i]) - 1) * lo3;
+    final z = _tanhOf(g3 * v);
+    d2y = z - d2x + dc * d2y;
+    d2x = z;
+    x[i] = lp.run(d2y);
+  }
+  return x;
+}
+
 /// A kick of the third engine on [hz], on a kick grid of [beat] seconds:
 /// stereo interleaved, peak 0.89, as [synthStyleStrike] gives its own.
 /// [style] names the style ([kick3Styles]); [sound] another kind of kick.
@@ -853,6 +1017,9 @@ Float32List strikeV3(
     double tailIn(double t) => swell > 0
         ? 0.15 + 0.85 * _smooth(t / (swell * holdSec))
         : _smooth(t / 0.015);
+    if (tail == _one) {
+      return _down2(_down2(_oneChain(p, phase, hz, os, holdSec, spread)));
+    }
     if (tail == _voice) {
       // The vowel voice's own strike, its two sides as one.
       final v = synthStyleStrike(voice, hz: hz, beat: beat, sr: sr, bank: bank);
@@ -1029,7 +1196,7 @@ Float32List strikeV3(
     return _down2(_down2(x));
   }
 
-  final spread = tail == _stack ? p['spread']! : 0.0;
+  final spread = tail == _stack || tail == _one ? p['spread']! : 0.0;
   final wide = spread > 0;
   final left = build(spread);
   final right = wide ? build(-spread) : left;
@@ -1060,7 +1227,9 @@ Float32List strikeV3(
 
   // The chain leaves the note itself to the sub (the vowel voice keeps
   // its own low end).
-  if (tail != _voice) _Bq.highPass(1.5 * hz, 0.707, sr.toDouble()).filter(y);
+  if (tail != _voice && tail != _one) {
+    _Bq.highPass(1.5 * hz, 0.707, sr.toDouble()).filter(y);
+  }
   if (p['scoopDb'] != 0) {
     _Bq.peak(p['scoopHz']!, 1.2, p['scoopDb']!, sr.toDouble()).filter(y);
   }
@@ -1138,7 +1307,8 @@ Float32List strikeV3(
       sub[i] = out;
     }
   }
-  final subG = _db(p['subDb']! - p['subDuck']!);
+  // (In the one chain the sub is in the sound already.)
+  final subG = tail == _one ? 0.0 : _db(p['subDb']! - p['subDuck']!);
 
   // The click: a burst of noise in its band, kept clean.
   final click = Float64List(n);
