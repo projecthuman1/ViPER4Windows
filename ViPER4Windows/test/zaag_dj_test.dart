@@ -2,9 +2,11 @@
 
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -272,6 +274,117 @@ void main() {
           }
         }
       }
+    });
+  });
+  group('the mixable intro and outro', () {
+    const sr = 8000;
+    // A 64-bar song at 150 BPM: a 1 kHz tone, louder on its last beat;
+    // half a second of lead-in before its first downbeat.
+    (Float32List, Analysis) song() {
+      final a = _song(64).shifted(0.0);
+      final n = ((a.duration + 1) * sr).round();
+      final x = Float32List(2 * n);
+      final lastBeat = a.barStart(63) + 3 * a.beatSec;
+      for (var i = 0; i < n; i++) {
+        final t = i / sr;
+        final v =
+            (t >= lastBeat ? 0.5 : 0.1) * math.sin(2 * math.pi * 1000 * t);
+        x[2 * i] = v;
+        x[2 * i + 1] = v;
+      }
+      return (x, a);
+    }
+
+    double rms(Float32List x, double from, double to) {
+      var s = 0.0;
+      final a = (from * sr).round(),
+          b = math.min(x.length ~/ 2, (to * sr).round());
+      for (var i = a; i < b; i++) {
+        s += x[2 * i] * x[2 * i];
+      }
+      return math.sqrt(s / math.max(1, b - a));
+    }
+
+    test('32 bars at 130 BPM and over, 16 under', () {
+      expect(djEdgeBars(150), 32);
+      expect(djEdgeBars(130), 32);
+      expect(djEdgeBars(128), 16);
+    });
+
+    test('the song after the intro, the outro on a phrase line', () {
+      final (x, a) = song();
+      final f = djExtend(x, sr, a, p: 16);
+      final b = f.a;
+      final bar = 4 * a.beatSec;
+      // The intro: 16 silent bars on the song's tempo, then its first bar.
+      expect(f.edges.intro, 16);
+      expect(b.barStart(16), closeTo(16 * bar, 1e-9));
+      expect(b.barStart(1) - b.barStart(0), closeTo(bar, 1e-9));
+      expect(rms(f.music, 0, 16 * bar - 0.01), 0);
+      expect(rms(f.music, 16 * bar + 0.05, 17 * bar), greaterThan(0.05));
+      // The song's bars where they were, 16 on.
+      expect(b.barRoots[16 + 5], a.barRoots[5]);
+      expect(b.isPhraseLine(16), isTrue);
+      // The outro: from the last phrase line 8+ bars before the end.
+      expect(f.edges.outroFrom, 16 + 56);
+      expect(f.edges.outroTo, 16 + 72);
+      expect(f.edges.songEnd, 16 + 64);
+      expect(b.isPhraseLine(f.edges.outroFrom), isTrue);
+      expect(b.bars, 16 + 72);
+      // The song stops at its end; its last beat echoes, half as loud each
+      // time; then silence.
+      final end = b.barStart(80);
+      final e1 = rms(f.music, end + 0.02, end + a.beatSec - 0.02);
+      final e2 = rms(
+        f.music,
+        end + a.beatSec + 0.02,
+        end + 2 * a.beatSec - 0.02,
+      );
+      expect(e1, greaterThan(0.1));
+      expect(e2, closeTo(e1 / 2, e1 * 0.1));
+      expect(rms(f.music, end + 5 * a.beatSec, b.duration), lessThan(1e-3));
+      // The grid goes on to the outro's end.
+      expect(b.downbeatIndex(b.bars) < b.beats.length, isTrue);
+    });
+
+    test('the planner plays plain kicks all through both', () {
+      final (x, a) = song();
+      final f = djExtend(x, sr, a, p: 16);
+      final o = ZaagOptions()
+        ..structure = Structure.built
+        ..djMode = true;
+      final plan = planKicks(f.a, 1, o, dj: f.edges);
+      final b = f.a;
+      bool kickAt(double t) =>
+          plan.hits.any((h) => (h.t - t).abs() < 0.02 && h.hp == 0);
+      // (The last beat of the intro may be the stop before the song.)
+      for (var bar = 0; bar < 16; bar++) {
+        for (var q = 0; q < (bar == 15 ? 3 : 4); q++) {
+          final t = b.beats[4 * bar + q];
+          expect(kickAt(t), isTrue, reason: 'intro bar $bar beat $q');
+        }
+      }
+      for (var bar = f.edges.outroFrom; bar < f.edges.outroTo - 1; bar++) {
+        for (var q = 0; q < 4; q++) {
+          final t = b.beats[4 * bar + q];
+          expect(
+            kickAt(t),
+            isTrue,
+            reason:
+                'outro bar $bar beat $q at $t: sections ${[for (final s in plan.kickSections) '${s.start.toStringAsFixed(1)}-${s.end.toStringAsFixed(1)}']} near ${[for (final h in plan.hits)
+                  if ((h.t - t).abs() < 1) '${h.t.toStringAsFixed(2)}/${h.hp}']} pauses ${[for (final p in plan.pauses) '${p.start.toStringAsFixed(2)}-${p.end.toStringAsFixed(2)}']}',
+          );
+        }
+      }
+      // Off the edges: the edges are kick parts, the rest as DJ mode
+      // arranges it.
+      final again = planKicks(
+        f.a,
+        1,
+        o,
+        dj: DjEdges.fromJson(f.edges.toJson()),
+      );
+      expect(again.hits.length, plan.hits.length);
     });
   });
 }

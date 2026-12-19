@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import 'zaag_analysis.dart';
+import 'zaag_dj.dart';
 import 'zaag_edits.dart';
 import 'zaag_kick_regen.dart';
 import 'zaag_long_kick.dart';
@@ -83,6 +84,7 @@ class ZaagEditorController extends ChangeNotifier {
       edits: _renderedEdits,
       take: r.take,
       styleLib: presetLibrary(),
+      dj: DjEdges.fromJson(r.analysis!['djEdges']),
     );
     final sel = selection;
     if (sel != null && sel.$2 > n) selection = null;
@@ -177,6 +179,7 @@ class ZaagEditorController extends ChangeNotifier {
       edits: e,
       take: r.take,
       styleLib: presetLibrary(),
+      dj: DjEdges.fromJson(r.analysis?['djEdges']),
     );
   }
 

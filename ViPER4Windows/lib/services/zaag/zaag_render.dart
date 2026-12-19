@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
@@ -5019,6 +5020,7 @@ ZaagPlan planKicks(
   int take = 0,
   Map<String, ZaagOptions> styleLib = const {},
   TakeScript? script,
+  DjEdges? dj,
 }) {
   final kpb = math.max(1, (4 * kicksPerBeat).round()) / 4;
   final kb = a.beatSec / kpb;
@@ -5057,7 +5059,14 @@ ZaagPlan planKicks(
       arr = auto;
     }
   }
-  final on = arr.on;
+  // DJ mode's mixable intro and outro: kicks all through them.
+  final edgeOn = dj == null
+      ? arr.on
+      : [
+          for (var b = 0; b < n; b++)
+            dj.edge(4 * b) || dj.edge(4 * b + 3) ? true : arr.on[b],
+        ];
+  final on = edgeOn;
   final starts = blockStarts(a);
   final gapBlocks = <int>{}; // blocks ending in a drop's gap
   final builds = <Section>[];
@@ -5078,7 +5087,10 @@ ZaagPlan planKicks(
       continue;
     }
     var j = i;
-    while (j < on.length && on[j]) {
+    // (DJ mode's mixable outro is a kick part of its own; the intro runs
+    // on into a drop that starts the song.)
+    bool edgeLine(int k) => dj != null && 4 * k == dj.outroFrom;
+    while (j < on.length && on[j] && (j == i || !edgeLine(j))) {
       j++;
     }
     final s = blockStart(i);
@@ -5460,6 +5472,18 @@ ZaagPlan planKicks(
         if (o.djMode && !so.djMode) {
           so = ZaagOptions.fromJson(so.toJson())..djMode = true;
         }
+        // The mixable intro and outro: the style's plain kicks, no fills,
+        // no riffs, no stops.
+        final edge =
+            dj != null &&
+            dj.edge(4 * first) &&
+            dj.edge(4 * math.max<int>(first, last) + 3);
+        if (edge) {
+          so = ZaagOptions.fromJson(so.toJson())
+            ..pattern = KickPattern.straight
+            ..fills = Fills.off
+            ..variation = Variation.subtle;
+        }
         return (
           o: so,
           k: sameTempo ? kpb : (so.targetBpm / a.bpm >= 1.5 ? 2.0 : 1.0),
@@ -5471,6 +5495,7 @@ ZaagPlan planKicks(
           level: math.pow(10, (so.kickDb - o.kickDb) / 20).toDouble(),
           edit: r,
           first: first,
+          edge: edge,
         );
       }(),
   ];
@@ -6945,7 +6970,11 @@ ZaagPlan planKicks(
     // (A chop hole only covers beats 2-3: the bar still gets its fill, and
     // the fill's kicks inside the hole drop out, so it comes in after the
     // hole.)
+    // A bar of DJ mode's mixable intro or outro: no stops, fills or riffs.
+    bool edgeBar(int bar) =>
+        run.edge || (dj != null && dj.edge(4 * run.first + bar));
     bool isStop(int bar) =>
+        !edgeBar(bar) &&
         mainO.pauses != Pauses.off &&
         ((!latin &&
                 (scriptStops != null
@@ -6962,6 +6991,7 @@ ZaagPlan planKicks(
     // their kinds).
     bool fillBar(int bar) =>
         !latin &&
+        !edgeBar(bar) &&
         o.fills != Fills.off &&
         !isLastBar(bar) &&
         !isStop(bar) &&
@@ -7275,7 +7305,11 @@ ZaagPlan planKicks(
       // (Neither with a tune of their own: the line is the tune.)
       // (DJ mode: riffs only in a phrase's last bar.)
       final riff =
-          halfBar || latin || tune != null || (o.djMode && bar % 8 != 7)
+          halfBar ||
+              latin ||
+              tune != null ||
+              (o.djMode && bar % 8 != 7) ||
+              edgeBar(bar)
           ? null
           : drawn;
       // (Low motion still draws, so the fills after it stay the same.)

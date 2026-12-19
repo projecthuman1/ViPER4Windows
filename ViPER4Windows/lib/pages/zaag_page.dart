@@ -797,6 +797,25 @@ class _ZaagPageState extends State<ZaagPage> {
         style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
       ),
     ),
+    if (o.djMode) ...[
+      const SizedBox(height: 6),
+      Padding(
+        padding: const EdgeInsets.only(left: 28),
+        child: _check(
+          o.djIntro,
+          busy ? null : (v) => _z.update((o) => o.djIntro = v),
+          'Mixable intro and outro',
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 56, top: 2),
+        child: Text(
+          'Adds 16 or 32 bars of kicks at the start and end, so the edit '
+          'mixes into a DJ set.',
+          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+    ],
     const SizedBox(height: 8),
     _check(
       o.remixParts,

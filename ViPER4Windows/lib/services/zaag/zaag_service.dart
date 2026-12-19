@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
@@ -1010,10 +1011,10 @@ Future<ZaagResult> runZaagify({
     cents: 100 * (pitchShift - pitchShift.round()),
   );
   // DJ mode: the bars counted from the song's phrases.
-  final a = o.djMode ? a1.phraseAligned() : a1;
+  final aSong = o.djMode ? a1.phraseAligned() : a1;
 
   step(tp.speed == 1 ? 'Preparing the song' : 'Changing the speed', 0.3);
-  final music = await decodeSong(
+  final song = await decodeSong(
     ffmpeg,
     input,
     speed: tp.speed,
@@ -1021,7 +1022,19 @@ Future<ZaagResult> runZaagify({
     onPid: onPid,
   );
   // (The tidy mix: the song's low end in mono, before anything else.)
-  if (o.tidyMix) monoLowEnd(music, zaagSampleRate);
+  if (o.tidyMix) monoLowEnd(song, zaagSampleRate);
+  // DJ mode's mixable intro and outro: bars of kicks before and after the
+  // song (see [djExtend]).
+  final djFrame = o.djMode && o.djIntro && aSong.bars >= 24
+      ? djExtend(
+          song,
+          zaagSampleRate,
+          aSong,
+          p: djEdgeBars(60 * tp.kickRatio / aSong.beatSec),
+        )
+      : null;
+  final a = djFrame?.a ?? aSong;
+  final music = djFrame?.music ?? song;
 
   // The beats need no lining up afterwards: the stretch keeps the timeline
   // exact (a hit at t plays at t / the ratio, within a fraction of a
@@ -1595,6 +1608,7 @@ Future<ZaagResult> runZaagify({
     edits: ed,
     take: take,
     styleLib: styleLib,
+    dj: djFrame?.edges,
   );
   // --- Sound FX (zaag_sfx) ---
   SfxRun? sfxRun;
@@ -1844,7 +1858,11 @@ Future<ZaagResult> runZaagify({
     beatLock: a.beatLock,
     lockOnHalf: a.lockOnHalf,
     input: input,
-    analysis: a.toJson(),
+    analysis: {
+      ...a.toJson(),
+      // (Where the mixable intro and outro are, for the editor's plan.)
+      if (djFrame != null) 'djEdges': djFrame.edges.toJson(),
+    },
     options: o.toJson(),
     mix: [for (final m in mix) m.toJson()],
     banks: mainPool.length,
