@@ -213,6 +213,20 @@ class Analysis {
   final int keyRunnerUp;
   final double keyMargin;
 
+  /// Per bar: how much the music changes there (0..1; see [phraseGridOf]).
+  /// Empty when not measured.
+  final List<double> barNovelty;
+
+  /// The bar (0..7) the song's 8-bar phrases start on, counted from its
+  /// first bar, and how sure that is (0..1; under 0.15 the grid is taken
+  /// to start on bar 0). 0 and 0 when not measured.
+  final int phraseBar;
+  final double phraseSure;
+
+  /// Per bar: how much it belongs to the song's hook, its most repeated
+  /// part (0..1; see [barHookOf]). Empty when not measured.
+  final List<double> barHook;
+
   const Analysis({
     required this.bpm,
     required this.beats,
@@ -245,7 +259,17 @@ class Analysis {
     this.keySure = 0,
     this.keyRunnerUp = -1,
     this.keyMargin = 0,
+    this.barNovelty = const [],
+    this.phraseBar = 0,
+    this.phraseSure = 0,
+    this.barHook = const [],
   });
+
+  /// Bar [b] starts an 8-bar phrase (a phrase line).
+  bool isPhraseLine(int b) => b >= 0 && (b - phraseBar) % 8 == 0;
+
+  /// Bar [b] starts the second half of a phrase (a half line).
+  bool isHalfLine(int b) => b >= 0 && (b - phraseBar) % 8 == 4;
 
   double get beatSec => 60 / bpm;
 
@@ -360,6 +384,10 @@ class Analysis {
     keySure: keySure,
     keyRunnerUp: keyRunnerUp ?? this.keyRunnerUp,
     keyMargin: keyMargin,
+    barNovelty: barNovelty,
+    phraseBar: phraseBar,
+    phraseSure: phraseSure,
+    barHook: barHook,
   );
 
   /// The same song played [speed] times faster, moved by [semitones].
@@ -439,6 +467,10 @@ class Analysis {
     'keySure': keySure,
     'keyRunnerUp': keyRunnerUp,
     'keyMargin': keyMargin,
+    if (barNovelty.isNotEmpty) 'barNovelty': barNovelty,
+    if (phraseSure > 0) 'phraseBar': phraseBar,
+    if (phraseSure > 0) 'phraseSure': phraseSure,
+    if (barHook.isNotEmpty) 'barHook': barHook,
   };
 
   /// Reads [toJson]'s map. Fields an older version did not write read as
@@ -470,6 +502,10 @@ class Analysis {
       keySure: n('keySure'),
       keyRunnerUp: (j['keyRunnerUp'] as num?)?.toInt() ?? -1,
       keyMargin: n('keyMargin'),
+      barNovelty: d('barNovelty'),
+      phraseBar: (j['phraseBar'] as num?)?.toInt() ?? 0,
+      phraseSure: n('phraseSure'),
+      barHook: d('barHook'),
       bpm: (j['bpm'] as num).toDouble(),
       beats: d('beats'),
       downbeat: j['downbeat'] as int,
@@ -1945,6 +1981,14 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
   final barTopPcs = [
     for (final c in barChroma) barTopPcsOf(Float64List.sublistView(c, 24, 36)),
   ];
+  // The phrase grid and the hook (see [phraseGridOf], [barHookOf]).
+  final harm = [for (final c in barChroma) Float64List.sublistView(c, 24, 36)];
+  final phrases = phraseGridOf(
+    harm,
+    barLowDb.take(nBars).toList(),
+    barMidDb.take(nBars).toList(),
+    barDensity.take(nBars).toList(),
+  );
   // The bars that change chord halfway.
   final halfNotes = <int>[];
   for (var b = 0; b < nBars; b++) {
@@ -2024,7 +2068,148 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     keySure: keySure,
     keyRunnerUp: reading.runnerUp,
     keyMargin: reading.margin,
+    barNovelty: phrases.novelty,
+    phraseBar: phrases.phraseBar,
+    phraseSure: phrases.sure,
+    barHook: barHookOf(harm),
   );
+}
+
+/// The phrase grid: per bar how much the music changes there, and the bar
+/// the 8-bar phrases start on.
+class PhraseGrid {
+  final List<double> novelty;
+  final int phraseBar;
+  final double sure;
+  const PhraseGrid(this.novelty, this.phraseBar, this.sure);
+}
+
+double _cosine(List<double> a, List<double> b) {
+  var ab = 0.0, aa = 0.0, bb = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    ab += a[i] * b[i];
+    aa += a[i] * a[i];
+    bb += b[i] * b[i];
+  }
+  return aa <= 0 || bb <= 0 ? 1 : ab / math.sqrt(aa * bb);
+}
+
+/// The phrase grid of a song from its bars: [chroma] (12 values per bar,
+/// the harmonic part), [lowDb], [midDb] and [density].
+///
+/// Each bar gets a vector of 15 values: its chroma (the strongest note 1)
+/// and its low level, mid level and density, each scaled 0..1 over the
+/// song (over 6 dB at least for the levels, 0.2 for the density). A bar's novelty is 1 − the cosine similarity of the mean of the
+/// four bars before it and the mean of it and the three after (0 where
+/// either side is short of bars). The phrase start is the offset o in
+/// 0..7 with the most novelty on bars o + 8k plus half as much on bars
+/// o + 4 + 8k, counting only the bars where the novelty peaks; how sure is (best − second best) / best, and under 0.15
+/// the grid starts on bar 0.
+PhraseGrid phraseGridOf(
+  List<Float64List> chroma,
+  List<double> lowDb,
+  List<double> midDb,
+  List<double> density,
+) {
+  final n = chroma.length;
+  if (n < 16) return PhraseGrid(List.filled(n, 0.0), 0, 0);
+  // (Scaled over at least [floor]: a song that hardly changes in level
+  // is not made to look like it changes a lot.)
+  List<double> scaled(List<double> v, double floor) {
+    if (v.length < n) return List.filled(n, 0.0);
+    var lo = double.infinity, hi = -double.infinity;
+    for (var i = 0; i < n; i++) {
+      lo = math.min(lo, v[i]);
+      hi = math.max(hi, v[i]);
+    }
+    final span = math.max(floor, hi - lo);
+    return [for (var i = 0; i < n; i++) (v[i] - lo) / span];
+  }
+
+  final low = scaled(lowDb, 6), mid = scaled(midDb, 6);
+  final dens = scaled(density, 0.2);
+  final vec = <List<double>>[];
+  for (var b = 0; b < n; b++) {
+    var top = 0.0;
+    for (final v in chroma[b]) {
+      top = math.max(top, v);
+    }
+    vec.add([
+      for (final v in chroma[b]) top > 0 ? v / top : 0.0,
+      low[b],
+      mid[b],
+      dens[b],
+    ]);
+  }
+  List<double> mean(int from, int to) {
+    final m = List.filled(15, 0.0);
+    for (var b = from; b < to; b++) {
+      for (var k = 0; k < 15; k++) {
+        m[k] += vec[b][k] / (to - from);
+      }
+    }
+    return m;
+  }
+
+  final nov = List.filled(n, 0.0);
+  for (var b = 4; b + 4 <= n; b++) {
+    nov[b] = (1 - _cosine(mean(b - 4, b), mean(b, b + 4))).clamp(0.0, 1.0);
+  }
+  // (Only the peaks count: a change shows over the bars around it too, and
+  // those must not pull the grid a bar early or late.)
+  final peak = [
+    for (var b = 0; b < n; b++)
+      (b == 0 || nov[b] >= nov[b - 1]) && (b == n - 1 || nov[b] >= nov[b + 1])
+          ? nov[b]
+          : 0.0,
+  ];
+  final score = List.filled(8, 0.0);
+  for (var o = 0; o < 8; o++) {
+    for (var b = o; b < n; b += 8) {
+      score[o] += peak[b];
+    }
+    for (var b = o + 4; b < n; b += 8) {
+      score[o] += 0.5 * peak[b];
+    }
+  }
+  var best = 0;
+  for (var o = 1; o < 8; o++) {
+    if (score[o] > score[best]) best = o;
+  }
+  var second = 0.0;
+  for (var o = 0; o < 8; o++) {
+    if (o != best) second = math.max(second, score[o]);
+  }
+  final sure = score[best] > 0 ? (score[best] - second) / score[best] : 0.0;
+  return PhraseGrid(nov, sure < 0.15 ? 0 : best, sure);
+}
+
+/// Per bar, how much it belongs to the song's hook: each 4-bar block of
+/// [chroma] (the harmonic part, 12 values per bar) is scored by how alike
+/// it is (cosine) to the most alike block that starts 8 or more bars away
+/// (a loop played twice in one phrase is not a hook by itself);
+/// 0.85 or more is the hook (1), going down to 0 at 0.70. A bar takes the
+/// highest score of the blocks it is in.
+List<double> barHookOf(List<Float64List> chroma) {
+  final n = chroma.length;
+  if (n < 8) return List.filled(n, 0.0);
+  final blocks = [
+    for (var b = 0; b + 4 <= n; b++)
+      [for (var i = b; i < b + 4; i++) ...chroma[i]],
+  ];
+  final out = List.filled(n, 0.0);
+  for (var b = 0; b < blocks.length; b++) {
+    var best = 0.0;
+    for (var c = 0; c < blocks.length; c++) {
+      if ((c - b).abs() < 8) continue;
+      best = math.max(best, _cosine(blocks[b], blocks[c]));
+    }
+    final h = ((best - 0.70) / 0.15).clamp(0.0, 1.0);
+    for (var i = b; i < b + 4; i++) {
+      out[i] = math.max(out[i], h);
+    }
+  }
+  return out;
 }
 
 /// The share of a half bar's bass frames on one note from which that note

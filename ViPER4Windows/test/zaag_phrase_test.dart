@@ -1,168 +1,158 @@
-import 'dart:math' as math;
+// The phrase grid (where a song's 8-bar phrases start) and the hook map.
+
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
-import 'package:viper4windows/services/zaag/zaag_render.dart';
-import 'package:viper4windows/services/zaag/zaag_service.dart';
 
-import 'zaag_plan_checks.dart';
+import 'zaag_key_test.dart' show SynthBar, synthSong;
+
+const _sr = 22050;
+
+/// A loop of 4 chords on [roots] (major), twice: one 8-bar phrase.
+List<SynthBar> _phrase(List<int> roots) => [
+  for (var i = 0; i < 2; i++)
+    for (final r in roots) SynthBar(r),
+];
+
+const _a = [0, 5, 7, 0]; // C F G C
+const _b = [9, 4, 5, 7]; // A E F G
+
+/// Bars of chroma (12 values) with the strongest note on [pcs].
+List<Float64List> _chroma(List<int> pcs) => [
+  for (final p in pcs)
+    Float64List.fromList([
+      for (var k = 0; k < 12; k++)
+        k == p
+            ? 1.0
+            : k == (p + 4) % 12 || k == (p + 7) % 12
+            ? 0.6
+            : 0.05,
+    ]),
+];
 
 void main() {
-  test('a sustained seventh harmonic is softened only when unsupported', () {
-    const sr = 44100;
-    final mask = KickTailMask(sr);
-    Float32List signal(double hz, {bool bass = false}) => Float32List.fromList([
-      for (var i = 0; i < sr; i++)
-        .25 * math.sin(2 * math.pi * hz * (i ~/ 2) / sr) +
-            (bass ? .6 * math.sin(2 * math.pi * 50 * (i ~/ 2) / sr) : 0),
-    ]);
-    final kick = signal(350, bass: true);
-    // A backing note 31 cents above the seventh partial beats with it.
-    expect(
-      mask.clashes(signal(356.3), 0, kick, sr ~/ 2).single,
-      closeTo(350, 1),
-    );
-    expect(mask.clashes(signal(352), 0, kick, sr ~/ 2), isEmpty);
-    expect(mask.clashes(signal(400), 0, kick, sr ~/ 2).single, closeTo(350, 2));
-    expect(mask.clashes(signal(350), 0, kick, sr ~/ 2), isEmpty);
-    expect(mask.clashes(signal(400), 0, kick, sr ~/ 5), isEmpty);
-  });
-
-  test(
-    'tail masking spares the sub, matching notes, silence and quick chops',
-    () {
-      const sr = 44100;
-      final mask = KickTailMask(sr);
-      Float32List tone(double hz) => Float32List.fromList([
-        for (var i = 0; i < sr; i++)
-          math.sin(2 * math.pi * hz * (i ~/ 2) / sr) * .4,
-      ]);
-      final song = tone(440);
-      final conflict = tone(466.16);
-      expect(
-        mask.clashes(song, 0, conflict, sr ~/ 3).single,
-        closeTo(466.16, 2),
+  group('the phrase grid', () {
+    test('changes every 8 bars from bar 3: the grid starts on bar 3', () {
+      // Bars 0-2 end a phrase; then A B A B A, 8 bars each.
+      final pcs = [
+        ..._b.sublist(1),
+        for (var s = 0; s < 5; s++)
+          for (var i = 0; i < 2; i++) ...(s.isEven ? _a : _b),
+      ];
+      final n = pcs.length;
+      final g = phraseGridOf(
+        _chroma(pcs),
+        List.filled(n, -20.0),
+        List.filled(n, -18.0),
+        List.filled(n, 0.5),
       );
-      expect(mask.clashes(song, 0, tone(220), sr ~/ 3), isEmpty);
-      expect(mask.clashes(song, 0, tone(58.27), sr ~/ 3), isEmpty);
-      expect(mask.clashes(song, 0, conflict, sr ~/ 10), isEmpty);
-      expect(mask.clashes(Float32List(sr), 0, conflict, sr ~/ 3), isEmpty);
-      expect(mask.clashes(song, sr ~/ 2 - 100, conflict, sr ~/ 3), isEmpty);
-    },
-  );
+      expect(g.phraseBar, 3);
+      expect(g.sure, greaterThanOrEqualTo(0.15));
+      // The change shows on the phrase lines, not in between.
+      expect(g.novelty[11], greaterThan(g.novelty[7] + 0.05));
+    });
 
-  // E minor and C major share E. No sample, filename or tempo hint needed.
-  final original = steadySong(
-    150,
-    List.filled(64, -10.0),
-    barRoots: List.generate(64, (i) => i.isEven ? 4 : 0),
-  );
-  final a = Analysis.fromJson(
-    original.toJson()
-      ..['barTopPcs'] = List.generate(
-        64,
-        (i) => i.isEven ? [4, 11, 7] : [0, 4, 7],
-      ),
-  );
-  ZaagOptions plain() => ZaagOptions(
-    amount: KickAmount.whole,
-    structure: Structure.off,
-    builds: false,
-    pauses: Pauses.off,
-    dropStops: false,
-  );
-
-  test('a shared tone holds through chord changes and replies stay in key', () {
-    final plan = planKicks(a, 2, plain());
-    final bar = plan.hits
-        .where((h) => h.t >= a.barStart(1) && h.t < a.barStart(2))
-        .toList();
-    expect((bar.first.step + bar.first.rise) % 12, 0);
-    expect(
-      bar.map((h) => (h.step + h.rise) % 12).toSet().length,
-      greaterThan(1),
-    );
-    expectInKey(plan, a, 'shared notes');
-    expect(planKey(plan), planKey(planKicks(a, 2, plain())));
-    expect(planKey(planKicks(original, 2, plain())), isNot(planKey(plan)));
-  });
-
-  test('a bass that clearly holds the root keeps the kicks on it', () {
-    final rooted = Analysis.fromJson(
-      a.toJson()
-        ..['barBassHz'] = List.generate(64, (i) => i.isEven ? 41.2 : 32.7)
-        ..['barBassStable'] = List.filled(64, 1.0),
-    );
-    expect(rooted.stableBassPc(1, stable: .4), 0);
-    final plan = planKicks(rooted, 2, plain());
-    final bar = plan.hits
-        .where((h) => h.t >= a.barStart(1) && h.t < a.barStart(2))
-        .toList();
-    expect(bar.first.rise % 12, 0);
-    expect(bar.map((h) => h.rise % 12).toSet().length, greaterThan(1));
-  });
-
-  test('a phrase never cuts its own kicks before they reach their note', () {
-    final plan = planKicks(a, 2, plain());
-    final beat = a.beatSec / 2;
-    for (var i = 1; i < plan.hits.length; i++) {
-      final h = plan.hits[i - 1], gap = plan.hits[i].t - h.t;
-      final whole = math.min(gap, kNoteRing);
-      // Only a double, a chop or the kick before one may be shorter.
-      if (h.maxLen < whole - .01) expect(gap, lessThan(beat * 1.6));
-      if (gap > beat * .9 && h.maxLen < whole - .01) {
-        expect(h.maxLen, lessThan(beat * .4), reason: 'a touch');
-      }
-    }
-  });
-
-  test('doubles are spaced, limited and respect the fill setting', () {
-    final plan = planKicks(a, 2, plain());
-    final off = planKicks(a, 2, plain()..fills = Fills.off);
-    final beat = a.beatSec / 2;
-    int hits(ZaagPlan p, int bar) => p.hits
-        .where(
-          (h) =>
-              h.t >= a.barStart(bar) - 1e-6 && h.t < a.barStart(bar + 1) - 1e-6,
-        )
-        .length;
-    for (var b = 0; b < 7; b++) {
-      expect(hits(off, b), 8);
-      expect(hits(plan, b), b.isOdd ? 9 : 8);
-    }
-    final start = plan.hits.where((h) => h.t < a.barStart(7)).toList();
-    for (var i = 1; i < start.length; i++) {
-      final gap = start[i].t - start[i - 1].t;
-      expect(gap, greaterThanOrEqualTo(beat / 2 - 1e-6));
-      expect(start[i - 1].maxLen, lessThanOrEqualTo(gap + 1e-6));
-    }
-    expect(start.any((h) => h.maxLen < beat * .32), isTrue);
-  });
-
-  test('every preset plans measured bars with valid timing and pitch', () {
-    for (final p in zaagPresets) {
-      // (Its kicks hold for beats in every bar: no phrases.)
-      if (p.name == 'Long zaag') continue;
-      final o = preset(p.name);
-      final ratio = tempoPlanFor(a.bpm, o).kickRatio;
-      final mix = o.switchUp ? switchUpStyles(o, 0) : const <ZaagOptions>[];
-      final plan = planKicks(a, ratio, o, mix: mix);
-      expect(plan.hits, isNotEmpty, reason: p.name);
-      expectInKey(plan, a, p.name);
-      for (var i = 1; i < plan.hits.length; i++) {
-        final prev = plan.hits[i - 1];
-        expect(
-          prev.t + prev.maxLen,
-          lessThanOrEqualTo(plan.hits[i].t + 1e-6),
-          reason: p.name,
-        );
-      }
-      expect(
-        planKey(plan),
-        isNot(planKey(planKicks(original, ratio, o, mix: mix))),
-        reason: p.name,
+    test('a song that never changes: not sure, the grid starts on bar 0', () {
+      final pcs = [for (var i = 0; i < 12; i++) ..._a];
+      final n = pcs.length;
+      final g = phraseGridOf(
+        _chroma(pcs),
+        [for (var i = 0; i < n; i++) -20.0 + 0.01 * (i % 3)],
+        List.filled(n, -18.0),
+        List.filled(n, 0.5),
       );
-    }
+      expect(g.sure, lessThan(0.15));
+      expect(g.phraseBar, 0);
+    });
+
+    test('a level change counts too (the drums coming in)', () {
+      final pcs = [for (var i = 0; i < 12; i++) ..._a];
+      final n = pcs.length;
+      // Louder from bar 5 on, every 16 bars a drop: bars 5-20, 37-...
+      final low = [
+        for (var b = 0; b < n; b++)
+          ((b - 5) ~/ 16).isEven && b >= 5 ? -8.0 : -24.0,
+      ];
+      final g = phraseGridOf(
+        _chroma(pcs),
+        low,
+        List.filled(n, -18.0),
+        List.filled(n, 0.5),
+      );
+      expect(g.phraseBar, 5);
+    });
+
+    test('a synthesized song through the analyzer', () {
+      final bars = [
+        ..._phrase(_b).sublist(5),
+        for (var s = 0; s < 5; s++) ..._phrase(s.isEven ? _a : _b),
+      ];
+      final a = analyze(synthSong(bars), _sr);
+      expect(a.phraseBar, 3);
+      expect(a.phraseSure, greaterThanOrEqualTo(0.15));
+      expect(a.isPhraseLine(11), isTrue);
+      expect(a.isHalfLine(7), isTrue);
+      expect(a.barNovelty, hasLength(a.barDb.length));
+      // Saved and read back.
+      final back = Analysis.fromJson(
+        jsonDecode(jsonEncode(a.toJson())) as Map<String, dynamic>,
+      );
+      expect(back.phraseBar, 3);
+      expect(back.phraseSure, a.phraseSure);
+      expect(back.barHook, a.barHook);
+      // Played faster and higher: the same bars.
+      final s = a.scaled(1.2, semitones: 2);
+      expect(s.phraseBar, 3);
+      expect(s.barHook, a.barHook);
+    });
+
+    test('an analysis saved before the grid reads as not measured', () {
+      final j =
+          jsonDecode(
+                jsonEncode(
+                  const Analysis(
+                    bpm: 120,
+                    beats: [0, 0.5],
+                    downbeat: 0,
+                    key: SongKey(0, false, 1),
+                    barDb: [-10],
+                    duration: 2,
+                  ).toJson(),
+                ),
+              )
+              as Map<String, dynamic>;
+      expect(j.containsKey('phraseBar'), isFalse);
+      final a = Analysis.fromJson(j);
+      expect(a.phraseBar, 0);
+      expect(a.phraseSure, 0);
+      expect(a.barNovelty, isEmpty);
+      expect(a.barHook, isEmpty);
+    });
+  });
+
+  group('the hook', () {
+    test('the parts that come back are the hook, a part heard once is not', () {
+      // A B A C A: A comes back three times, B and C once.
+      const c = [2, 11, 1, 6];
+      final pcs = [
+        for (final p in [_a, _b, _a, c, _a])
+          for (var i = 0; i < 2; i++) ...p,
+      ];
+      final h = barHookOf(_chroma(pcs));
+      expect(h, hasLength(pcs.length));
+      for (final b in [0, 3, 16, 19, 32, 35]) {
+        expect(h[b], 1, reason: 'bar $b (A)');
+      }
+      // C (bars 24-31), heard once and unlike anything else.
+      for (var b = 26; b < 30; b++) {
+        expect(h[b], lessThan(0.5), reason: 'bar $b (C)');
+      }
+    });
+
+    test('too short a song has no hook', () {
+      expect(barHookOf(_chroma(_a)), [0, 0, 0, 0]);
+    });
   });
 }
