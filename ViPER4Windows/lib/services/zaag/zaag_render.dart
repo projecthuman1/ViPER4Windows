@@ -1001,6 +1001,12 @@ class ZaagOptions {
   /// or closer to finished records.
   KickFinish kickFinish;
 
+  /// The drop moves of v3.6 (see [applyDropMoves]).
+  DropMoves dropMoves;
+
+  /// The step-up of v3.6 (see [StepUp]).
+  StepUp stepUp;
+
   /// The third engine's screech layer over its kicks.
   bool screech;
 
@@ -1080,6 +1086,8 @@ class ZaagOptions {
     this.kickEngine = kMainKickEngine,
     this.kickSound = KickSound3.style,
     this.kickFinish = KickFinish.classic,
+    this.dropMoves = DropMoves.off,
+    this.stepUp = StepUp.off,
     this.screech = false,
     this.melody = KickMelody.song,
     this.power = KickPower.balanced,
@@ -1147,6 +1155,8 @@ class ZaagOptions {
     'kickEngine': kickEngine.name,
     'kickSound': kickSound.name,
     if (kickFinish != KickFinish.classic) 'kickFinish': kickFinish.name,
+    if (dropMoves != DropMoves.off) 'dropMoves': dropMoves.name,
+    if (stepUp != StepUp.off) 'stepUp': stepUp.name,
     'screech': screech,
     'melody': melody.name,
     'power': power.name,
@@ -1283,6 +1293,8 @@ class ZaagOptions {
         : KickEngine.named(j['kickEngine']),
     kickSound: KickSound3.named(j['kickSound']),
     kickFinish: KickFinish.named(j['kickFinish']),
+    dropMoves: DropMoves.named(j['dropMoves']),
+    stepUp: StepUp.named(j['stepUp']),
     screech: j['screech'] == true,
     melody: KickMelody.values.firstWhere(
       (v) => v.name == j['melody'],
@@ -2712,6 +2724,10 @@ class KickHit {
   /// A long kick (see [loopKick]): held on its note with its top growling
   /// in time, for as long as it says. null: the kick rings as it is.
   final KickHold? hold;
+
+  /// How far the kick has stepped up (see [StepUp]): 0 as made, 1 louder
+  /// in the mids, 2 also brighter. Same note.
+  final int stepUp;
   const KickHit(
     this.t,
     this.gain,
@@ -2728,6 +2744,7 @@ class KickHit {
     this.gateFade = kChokeFade,
     this.lift = false,
     this.hold,
+    this.stepUp = 0,
   });
 
   /// This hit, ringing [len] seconds (and fading out over [fade] seconds,
@@ -2748,6 +2765,7 @@ class KickHit {
     gateFade: fade ?? gateFade,
     lift: lift,
     hold: hold,
+    stepUp: stepUp,
   );
 
   /// This hit as a long kick (its length with it).
@@ -2767,6 +2785,7 @@ class KickHit {
     gateFade: gateFade,
     lift: lift,
     hold: h,
+    stepUp: stepUp,
   );
 
   KickHit withShift(int s) => KickHit(
@@ -2785,6 +2804,7 @@ class KickHit {
     gateFade: gateFade,
     lift: lift,
     hold: hold,
+    stepUp: stepUp,
   );
 
   /// This hit on another note ([step]) or with another [rise].
@@ -2804,6 +2824,7 @@ class KickHit {
     gateFade: gateFade,
     lift: lift,
     hold: hold,
+    stepUp: stepUp,
   );
 
   /// This hit with [lift] set.
@@ -2823,6 +2844,47 @@ class KickHit {
     gateFade: gateFade,
     lift: true,
     hold: hold,
+    stepUp: stepUp,
+  );
+
+  /// This hit at another time, [gain] times as loud (a re-strike of it).
+  KickHit copyAt(double at, {double gainMul = 1}) => KickHit(
+    at,
+    gain * gainMul,
+    maxLen,
+    duck,
+    bank: bank,
+    step: step,
+    rise: rise,
+    hp: hp,
+    shift: shift,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+    hold: hold,
+    stepUp: stepUp,
+  );
+
+  /// This hit stepped up to [level] (see [StepUp]).
+  KickHit steppedUp(int level) => KickHit(
+    t,
+    gain,
+    maxLen,
+    duck,
+    bank: bank,
+    step: step,
+    rise: rise,
+    hp: hp,
+    shift: shift,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+    hold: hold,
+    stepUp: level,
   );
 }
 
@@ -8059,6 +8121,24 @@ ZaagPlan planKicks(
     low: o.melody == KickMelody.low || flavorBars != null,
     lowBars: flavorBars,
   );
+  // The drop moves and the step-up of v3.6 (with both off, nothing).
+  if (structured &&
+      (mainO.dropMoves != DropMoves.off || mainO.stepUp != StepUp.off)) {
+    applyDropMoves(
+      moves: mainO.dropMoves,
+      stepUp: mainO.stepUp,
+      style: arrangeStyle(mainO.style),
+      hits: hits,
+      pauses: pauses,
+      filters: filters,
+      sections: sections,
+      drops: drops,
+      beatTime: beatTime,
+      beatIndex: beatIndex,
+      songEnd: endTime ?? a.duration,
+      seed: baseSeed,
+    );
+  }
   // The user's changes to single kicks (deleted, added, moved, kept and
   // regenerated ones): last, so they land exactly where the user put them.
   final ke = e?.kicks;
@@ -12089,6 +12169,305 @@ void gapTails(Float32List music, int sr, List<Pause> pauses, double beat) {
     final cap = top > peak ? peak / top : 1.0;
     for (var k = 0; k < 2 * n; k++) {
       music[2 * s0 + k] += tail[k] * cap;
+    }
+  }
+}
+
+/// The drop moves of v3.6 (see [applyDropMoves]): the arrangement as it
+/// has been, or with the moves each style's own form takes.
+enum DropMoves {
+  off('As they have been', 'The drops as Zaagify has always made them.'),
+  on(
+    'Like the records',
+    'Each style takes the moves that fit it: the low end cleared before a '
+        'drop, a change at the 4th and 8th bar, a busier last 4 bars, and '
+        'the kicks cut off clean at the end.',
+  );
+
+  final String label, help;
+  const DropMoves(this.label, this.help);
+
+  static DropMoves named(Object? name) =>
+      values.firstWhere((v) => v.name == name, orElse: () => off);
+}
+
+/// The step-up of v3.6: the kick louder in the mids and brighter from one
+/// drop to the next, on the same note (synthesized kicks of the third
+/// engine; see [KickHit.stepUp]).
+enum StepUp {
+  off('No step-up', 'Every drop plays the same kick.'),
+  auto(
+    'By the style',
+    'Zaag styles from the second drop on, Rawstyle and Raw uptempo in the '
+        'last drop\'s second half; other styles stay as they are.',
+  ),
+  second(
+    'From the second drop',
+    'The second drop steps up, the last drop\'s second half once more.',
+  ),
+  last('Last drop, second half', 'Only the end of the song steps up.');
+
+  final String label, help;
+  const StepUp(this.label, this.help);
+
+  static StepUp named(Object? name) =>
+      values.firstWhere((v) => v.name == name, orElse: () => off);
+}
+
+/// How a style takes the drop moves: long and Latin kicks, zaag tails,
+/// tonal kicks, or the fast ones.
+enum _MoveFamily { long, zaag, tonal, fast }
+
+_MoveFamily _moveFamily(String style) => switch (style) {
+  'Long zaag' ||
+  'Latin zaag' ||
+  'Latin growl' ||
+  'Latin Growl' ||
+  'Zaagahton' ||
+  'Zaag bounce' ||
+  'Slowtempo' ||
+  'Downtempo' => _MoveFamily.long,
+  'Hardstyle' ||
+  'Euphoric hardstyle' ||
+  'Happy hardcore' ||
+  'Oldschool hardcore' => _MoveFamily.tonal,
+  'Terror' || 'Frenchcore' => _MoveFamily.fast,
+  _ => _MoveFamily.zaag,
+};
+
+/// The drop moves of v3.6, made to the planned [hits], [pauses] and
+/// [filters] (in place; the stops they add clear the kicks under them
+/// later, as every stop does). [sections] are the kick parts, [drops] the
+/// starts of the drops that follow a part without kicks; [beatTime] and
+/// [beatIndex] the song's beat grid; [style] the arrangement's style. Every
+/// move keeps to the style's own form ([_MoveFamily]):
+///
+/// - A1, the low end cleared before each drop: the kicks out and the song's
+///   bass cut for the last 2 bars (long and Latin kicks), the last bar
+///   (zaag tails) or the last beat (tonal and fast styles), ending on the
+///   drop. Never into the part before.
+/// - A2, the entry: long and Latin kicks come in 2 beats early (two kicks
+///   before the drop); zaag tails rest on the drop's first beat and come in
+///   on its second.
+/// - A3, the phrase ends of a part: the 4th bar of each 8 plays its last
+///   3 beats 3 dB down, the 8th rests its last 1 to 3 beats (the song plays
+///   on); tonal styles play a short fill there instead (an extra kick on
+///   the last off-beat), as their four on the floor never rests.
+/// - A4, long kicks in zaag styles hold 7 beats of each 2 bars and rest on
+///   the 8th.
+/// - A5, the last 4 bars of a part of 8 or more get busier: long and Latin
+///   kicks re-strike on every off-beat, zaag tails play dotted chops (every
+///   3 sixteenths over the first 3 beats); held kicks stay held.
+/// - A8, every part ends with the kicks cut off clean at its end (no kick
+///   ringing on into the break).
+///
+/// [stepUp] marks the hits that step up ([KickHit.stepUp]). Nothing here
+/// slides a pitch; no move adds a full silence.
+void applyDropMoves({
+  required DropMoves moves,
+  required StepUp stepUp,
+  required String style,
+  required List<KickHit> hits,
+  required List<Pause> pauses,
+  required List<FilterRamp> filters,
+  required List<Section> sections,
+  required List<double> drops,
+  required double Function(double pos) beatTime,
+  required int Function(double t) beatIndex,
+  required double songEnd,
+  required int seed,
+}) {
+  final family = _moveFamily(style);
+  if (moves == DropMoves.on && sections.isNotEmpty) {
+    // A kick stop over [s, e) where no stop is yet (around the ones there).
+    void stopKicks(double s, double e) {
+      final over = pauses.where((p) => p.start < e && s < p.end).toList()
+        ..sort((x, y) => x.start.compareTo(y.start));
+      var from = s;
+      for (final p in over) {
+        if (p.start - from > 0.02) {
+          pauses.add(Pause(from, p.start, cutMusic: false));
+        }
+        from = math.max(from, p.end);
+      }
+      if (e - from > 0.02) pauses.add(Pause(from, e, cutMusic: false));
+    }
+
+    bool stopped(double s, double e) =>
+        pauses.any((p) => p.cutKicks && p.start < e && s < p.end);
+    KickHit? hitNear(double t, double within) {
+      for (final h in hits) {
+        if ((h.t - t).abs() <= within) return h;
+      }
+      return null;
+    }
+
+    final beat = beatTime(1) - beatTime(0);
+    for (var si = 0; si < sections.length; si++) {
+      final sec = sections[si];
+      final b0 = beatIndex(sec.start);
+      final prevEnd = si > 0 ? sections[si - 1].end : 0.0;
+      // ---- A1 and A2: into a drop.
+      if (drops.any((d) => (d - sec.start).abs() < 0.01)) {
+        final clear = switch (family) {
+          _MoveFamily.long => 8,
+          _MoveFamily.zaag => 4,
+          _ => 1,
+        };
+        final from = beatTime(b0 - clear.toDouble());
+        if (from >= prevEnd + 0.05) {
+          final first = hitNear(sec.start, 0.01);
+          final early = family == _MoveFamily.long && first != null;
+          final until = early ? beatTime(b0 - 2.0) : sec.start;
+          stopKicks(from, until);
+          filters.add(
+            FilterRamp(
+              from,
+              sec.start,
+              lowPass: false,
+              fromHz: kBassCutHz,
+              toHz: kBassCutHz,
+            ),
+          );
+          if (early) {
+            // (The gap before the drop ends where they come in.)
+            for (var i = pauses.length - 1; i >= 0; i--) {
+              final p = pauses[i];
+              if (p.end <= until + 1e-3 || p.start >= sec.start - 1e-3) {
+                continue;
+              }
+              pauses.removeAt(i);
+              if (p.start < until - 0.02) {
+                pauses.add(
+                  Pause(
+                    p.start,
+                    until,
+                    cutKicks: p.cutKicks,
+                    cutMusic: p.cutMusic,
+                  ),
+                );
+              }
+            }
+            // (Only the two of them in the last 2 beats.)
+            hits.removeWhere(
+              (h) => h.t >= until - 1e-3 && h.t < sec.start - 1e-3,
+            );
+            for (final p in const [2.0, 1.0]) {
+              hits.add(first.copyAt(beatTime(b0 - p), gainMul: 0.9));
+            }
+          }
+          if (family == _MoveFamily.zaag && first != null) {
+            stopKicks(sec.start, beatTime(b0 + 1.0));
+          }
+        }
+      }
+      final bars = ((beatIndex(sec.end) - b0) / 4).floor();
+      // ---- A3: the phrase ends.
+      for (var r = 0; r + 1 < bars; r++) {
+        final bar = b0 + 4 * r;
+        final end = beatTime(bar + 4.0);
+        if (r % 8 == 3) {
+          if (family == _MoveFamily.tonal) {
+            final at = beatTime(bar + 3.5);
+            final last = hitNear(beatTime(bar + 3.0), 0.02);
+            if (last != null && hitNear(at, 0.2 * beat) == null) {
+              hits.add(last.copyAt(at, gainMul: 0.8));
+            }
+          } else {
+            final from = beatTime(bar + 1.0);
+            for (var h = 0; h < hits.length; h++) {
+              if (hits[h].t >= from - 1e-3 && hits[h].t < end - 1e-3) {
+                hits[h] = hits[h].copyAt(hits[h].t, gainMul: 0.708);
+              }
+            }
+          }
+        } else if (r % 8 == 7) {
+          if (family == _MoveFamily.tonal) {
+            final at = beatTime(bar + 3.5);
+            final last = hitNear(beatTime(bar + 3.0), 0.02);
+            if (last != null && hitNear(at, 0.2 * beat) == null) {
+              hits.add(last.copyAt(at, gainMul: 0.8));
+            }
+          } else {
+            // 1 to 3 beats, the same on every render of the take.
+            final rest = 1 + ((seed ^ (si * 131 + r * 7919)) & 0x7fffffff) % 3;
+            final s = beatTime(bar + 4.0 - rest);
+            if (!stopped(s, end)) stopKicks(s, end);
+          }
+        }
+      }
+      // ---- A4: held kicks in zaag styles rest on every 8th beat.
+      if (family == _MoveFamily.zaag) {
+        final held = hits.any(
+          (h) => h.hold != null && h.t >= sec.start - 1e-3 && h.t < sec.end,
+        );
+        if (held) {
+          for (var g = 0; 8 * g + 8 < 4 * bars; g++) {
+            final s = beatTime(b0 + 8.0 * g + 7),
+                e = beatTime(b0 + 8.0 * g + 8);
+            if (!stopped(s, e)) stopKicks(s, e);
+          }
+        }
+      }
+      // ---- A5: a busier last 4 bars.
+      if (bars >= 8 &&
+          (family == _MoveFamily.long || family == _MoveFamily.zaag)) {
+        for (var r = bars - 4; r < bars; r++) {
+          final bar = b0 + 4 * r;
+          final adds = family == _MoveFamily.long
+              ? const [0.5, 1.5, 2.5, 3.5]
+              : const [0.75, 1.5, 2.25];
+          for (final off in adds) {
+            final at = beatTime(bar + off);
+            if (at >= sec.end - 0.25 * beat) continue;
+            final before = hitNear(beatTime(bar + off.floorToDouble()), 0.02);
+            if (before == null || before.hold != null) continue;
+            if (hitNear(at, 0.2 * beat) != null || stopped(at, at + 0.01)) {
+              continue;
+            }
+            hits.add(before.copyAt(at, gainMul: 0.9));
+          }
+        }
+      }
+      // ---- A8: the kicks cut off clean at the part's end.
+      if (sec.end < songEnd - 0.5 &&
+          !stopped(sec.end - 0.01, sec.end + 0.01) &&
+          hitNear(sec.end + 0.03, 0.035) == null) {
+        pauses.add(Pause(sec.end, sec.end + 0.05, cutMusic: false));
+      }
+    }
+    pauses.sort((x, y) => x.start.compareTo(y.start));
+  }
+  // ---- A6: the step-up.
+  final when = stepUp == StepUp.auto
+      ? switch (family) {
+          _MoveFamily.zaag when style == 'Rawstyle' || style == 'Raw uptempo' =>
+            StepUp.last,
+          _MoveFamily.zaag => StepUp.second,
+          _ => StepUp.off,
+        }
+      : stepUp;
+  if (when != StepUp.off && drops.isNotEmpty) {
+    final last = drops.last;
+    final lastSec = sections.firstWhere(
+      (s) => (s.start - last).abs() < 0.01,
+      orElse: () => Section(last, songEnd),
+    );
+    final half = beatTime(
+      (beatIndex(lastSec.start) +
+              ((beatIndex(lastSec.end) - beatIndex(lastSec.start)) / 8)
+                      .floor() *
+                  4)
+          .toDouble(),
+    );
+    for (var h = 0; h < hits.length; h++) {
+      final t = hits[h].t;
+      final level = drops.length >= 2 && t >= half - 1e-3
+          ? 2
+          : when == StepUp.second && drops.length >= 2 && t >= drops[1] - 1e-3
+          ? 1
+          : 0;
+      if (level > 0) hits[h] = hits[h].steppedUp(level);
     }
   }
 }

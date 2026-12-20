@@ -1454,6 +1454,35 @@ class _ZaagPageState extends State<ZaagPage> {
           style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ),
+      _comboRow<DropMoves>(
+        'Drop moves',
+        o.dropMoves,
+        DropMoves.values,
+        (m) => m.label,
+        busy ? null : (v) => _z.update((o) => o.dropMoves = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          o.dropMoves.help,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<StepUp>(
+        'Step-up',
+        o.stepUp,
+        StepUp.values,
+        (m) => m.label,
+        busy ? null : (v) => _z.update((o) => o.stepUp = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          '${o.stepUp.help} The kick gets louder in the mids and brighter, '
+          'on the same note (synthesized kicks).',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
       _comboRow<Pauses>(
         'Pauses',
         o.pauses,

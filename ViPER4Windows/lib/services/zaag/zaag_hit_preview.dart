@@ -136,7 +136,7 @@ class ZaagHitPreview {
       final v3 =
           synth.growl == null && _engineOf(r.options, synth.voice.name).third
           ? '${r.options?['kickEngine']}:${r.options?['kickSound']}:'
-                '${r.options?['screech']}:${finish.name}:$take'
+                '${r.options?['screech']}:${finish.name}:$take:${h.stepUp}'
           : null;
       var kick = _prepared.putIfAbsent(
         '${synth.name}:${semis.toStringAsFixed(3)}:'
@@ -153,6 +153,7 @@ class ZaagHitPreview {
                 rev: _engineOf(r.options, synth.voice.name).rev,
                 finish: finish,
                 take: take,
+                stepUp: shape < 0 ? h.stepUp : 0,
               )
             : shape < 0
             ? synth.strike(semis, beat, sr)

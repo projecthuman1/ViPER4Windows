@@ -1542,6 +1542,7 @@ Float32List strikeV3(
   Map<String, double> edits = const {},
   KickFinish finish = KickFinish.classic,
   int take = 0,
+  int stepUp = 0,
 }) {
   final p = kick3Settings(
     style,
@@ -1562,6 +1563,15 @@ Float32List strikeV3(
       ),
     )
     ..addAll(edits);
+  // The step-up (same note): the first bell 4 dB up and the second stage
+  // (or the first, where there is no second) driven 5 dB harder; at 2 the
+  // top 6 dB up as well.
+  if (stepUp > 0) {
+    p['b1Db'] = p['b1Db']! + 4;
+    final stage = p['s2Db']! > 0 ? 's2Db' : 's1Db';
+    p[stage] = p[stage]! + 5;
+    if (stepUp > 1) p['liftDb'] = p['liftDb']! + 6;
+  }
   if (!hz.isFinite || hz <= 0 || !beat.isFinite || beat <= 0 || sr < 22050) {
     throw ArgumentError('Invalid kick settings');
   }

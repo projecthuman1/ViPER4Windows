@@ -1530,6 +1530,7 @@ Future<ZaagResult> runZaagify({
     double semis,
     int shape, {
     int take = 0,
+    int stepUp = 0,
   }) => shape >= 0 && shaped && b.growl != null
       ? growlStrike(b, semis, kickBeat, zaagSampleRate, shape)
       : b.growl == null &&
@@ -1547,6 +1548,7 @@ Future<ZaagResult> runZaagify({
           rev: o.kickEngine.forStyle(b.voice.name, o.kickSound).rev,
           finish: o.kickFinish,
           take: take,
+          stepUp: stepUp,
         )
       : b.strike(semis, kickBeat, zaagSampleRate);
 
@@ -1690,12 +1692,13 @@ Future<ZaagResult> runZaagify({
       final take = o.kickFinish == KickFinish.studio && shape < 0
           ? kickTake(h.t)
           : 0;
+      final up = shape < 0 ? h.stepUp : 0;
       final id =
           '${k.$1.name}:${semis.toStringAsFixed(3)}:$shape'
-          '${take > 0 ? ':t$take' : ''}';
+          '${take > 0 ? ':t$take' : ''}${up > 0 ? ':u$up' : ''}';
       final dry = cache.putIfAbsent(
         id,
-        () => struckSynth(b, semis, shape, take: take),
+        () => struckSynth(b, semis, shape, take: take, stepUp: up),
       );
       if (shape < 0 || !bassed) return dry;
       // Its bass lasts as long as the hit is heard.
@@ -3086,7 +3089,7 @@ class ZaagService extends ChangeNotifier {
       final melody = o.melody, sound = o.longSound, source = o.kickSource;
       // (Nor is the engine that makes the synthesized kicks.)
       final engine = o.kickEngine, kick = o.kickSound, screech = o.screech;
-      final finish = o.kickFinish;
+      final finish = o.kickFinish, moves = o.dropMoves, up = o.stepUp;
       p.apply(o);
       o.melody = melody;
       o.longSound = sound;
@@ -3094,6 +3097,8 @@ class ZaagService extends ChangeNotifier {
       o.kickEngine = engine;
       o.kickSound = kick;
       o.kickFinish = finish;
+      o.dropMoves = moves;
+      o.stepUp = up;
       o.screech = screech;
     });
   }
@@ -4280,6 +4285,8 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'kickEngine': (o) => 'Kick engine: ${o.kickEngine.label}',
   'kickSound': (o) => 'Kick sound: ${o.kickSound.label}',
   'kickFinish': (o) => 'Kick finish: ${o.kickFinish.label}',
+  'dropMoves': (o) => 'Drop moves: ${o.dropMoves.label}',
+  'stepUp': (o) => 'Step-up: ${o.stepUp.label}',
   'screech': (o) => 'Screech layer: ${_onOff(o.screech)}',
   'groove': (o) => 'Groove: ${o.groove.label}',
   'perc': (o) => 'Percussion: ${o.perc.label}',
