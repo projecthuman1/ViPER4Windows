@@ -1837,3 +1837,24 @@ enum RemixSound {
       if (v != auto && v.group == group) v,
   ];
 }
+
+/// How the synth parts and melody sounds are built (see zaag_synth.dart):
+/// [classic] is the sound they always had; [richer] keeps it and makes each
+/// note alive (stacked voices that start on new phases and drift a little,
+/// curved envelopes, cleaner drive, a stereo room); [deep] adds width with a
+/// mono low end, layers, filters that move on every note and each part's
+/// own chorus, delay and reverb. No setting slides a note's pitch.
+enum SynthTone {
+  classic('Classic', 'The sound you know.'),
+  richer('Richer', 'Keeps it and makes each note alive.'),
+  deep(
+    'Deep',
+    'Adds width, layers, moving filters and each part\'s own space.',
+  );
+
+  const SynthTone(this.label, this.help);
+  final String label, help;
+
+  static SynthTone named(Object? name) =>
+      values.where((v) => v.name == name).firstOrNull ?? classic;
+}

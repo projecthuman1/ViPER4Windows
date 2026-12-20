@@ -1006,6 +1006,10 @@ class ZaagOptions {
   /// The sound of the melody notes among the remix parts.
   RemixSound remixSound;
 
+  /// How the remix parts' synths are built (Classic: as they always were,
+  /// in everything saved before there was a choice).
+  SynthTone synthTone;
+
   /// The tune the kicks play (see [kickMelodyNotes]). Follows the song in
   /// everything saved before there was a choice.
   KickMelody melody;
@@ -1037,6 +1041,7 @@ class ZaagOptions {
     this.djIntro = true,
     this.remixFlavor = RemixFlavor.style,
     this.remixSound = RemixSound.auto,
+    this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
     this.pattern = KickPattern.straight,
@@ -1102,6 +1107,7 @@ class ZaagOptions {
     if (!djIntro) 'djIntro': false,
     if (remixFlavor != RemixFlavor.style) 'remixFlavor': remixFlavor.name,
     if (remixSound != RemixSound.auto) 'remixSound': remixSound.name,
+    if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
     'variety': variety.name,
     'fills': fills.name,
     'pattern': pattern.name,
@@ -1165,6 +1171,7 @@ class ZaagOptions {
       orElse: () => RemixFlavor.style,
     ),
     remixSound: RemixSound.named(j['remixSound']),
+    synthTone: SynthTone.named(j['synthTone']),
     variety: KickVariety.values.firstWhere(
       (v) => v.name == j['variety'],
       orElse: () => KickVariety.perDrop,

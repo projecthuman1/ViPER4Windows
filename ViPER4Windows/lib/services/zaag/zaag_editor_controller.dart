@@ -12,7 +12,7 @@ import 'zaag_dj.dart';
 import 'zaag_edits.dart';
 import 'zaag_kick_regen.dart';
 import 'zaag_long_kick.dart';
-import 'zaag_melody.dart' show RemixSound;
+import 'zaag_melody.dart' show RemixSound, SynthTone;
 import 'zaag_remix.dart';
 import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
@@ -2347,6 +2347,12 @@ class ZaagEditorController extends ChangeNotifier {
       (x as num).toDouble(),
   ];
   double get melodyBeat => (result?.remix?['beat'] as num?)?.toDouble() ?? 0.5;
+
+  /// How the edit's synths are built, the style that picks their sounds and
+  /// the seed of their start phases (Classic in an edit made before).
+  SynthTone get melodySynth => SynthTone.named(result?.remix?['synth']);
+  String get melodyStyle => result?.remix?['style'] as String? ?? '';
+  int get melodySeed => (result?.remix?['seed'] as num?)?.toInt() ?? 0;
 
   /// The song's held vowel (what its vowel melody plays), when it has one.
   List<RemixSlice> melodySlices = const [];

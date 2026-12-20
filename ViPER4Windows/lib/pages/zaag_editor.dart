@@ -548,6 +548,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       clean: c.melodyClean,
       drops: c.melodyDrops,
       beat: c.melodyBeat,
+      synth: c.melodySynth,
+      style: c.melodyStyle,
+      seed: c.melodySeed,
     );
     for (var i = 0; i < track.length; i++) {
       track[i] *= g;
@@ -568,6 +571,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       ),
       ((len + 1.0) * ZaagPlayer.sr).round(),
       ZaagPlayer.sr,
+      beat: c.melodyBeat,
+      synth: c.melodySynth,
+      style: c.melodyStyle,
+      seed: c.melodySeed,
     );
     var peak = 1e-6;
     for (final v in pcm) {

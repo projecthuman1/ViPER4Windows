@@ -947,6 +947,22 @@ class _ZaagPageState extends State<ZaagPage> {
           style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ),
+      const SizedBox(height: 10),
+      Text(
+        'Synth sound',
+        style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      ),
+      const SizedBox(height: 4),
+      KeyedSubtree(
+        key: const ValueKey('zaag-synth-tone'),
+        child: _choices(
+          [for (final t in SynthTone.values) (t.label, t.help)],
+          o.synthTone.index,
+          busy
+              ? null
+              : (i) => _z.update((o) => o.synthTone = SynthTone.values[i]),
+        ),
+      ),
     ],
   ];
 

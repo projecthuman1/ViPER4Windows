@@ -23,8 +23,10 @@ import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
 import 'zaag_key.dart';
-import 'zaag_melody.dart' show RemixPatch, RemixSound;
+import 'zaag_melody.dart' show RemixPatch, RemixSound, SynthTone;
 import 'zaag_render.dart';
+
+part 'zaag_synth.dart';
 
 /// What a [RemixHit] plays.
 enum RemixKind {
@@ -1785,6 +1787,9 @@ void monoLowEnd(Float32List x, int sr, {double hz = 120}) {
 /// high-passed at 150 Hz (24 dB per octave). [tune]: only the melody notes
 /// ([RemixKind.tune]) or only the other parts (null: all of them). [from]:
 /// the track starts this many seconds into the edit (for a stretch of it).
+/// [synth]: how the synth notes are built (see zaag_synth.dart; Classic is
+/// the code here, as it always was); [style] picks a part's sound in Deep
+/// and [seed] the notes' start phases and drift.
 Float32List buildRemixTrack(
   RemixParts parts,
   int frames,
@@ -1794,6 +1799,9 @@ Float32List buildRemixTrack(
   bool clean = false,
   List<double> drops = const [],
   double beat = 0.5,
+  SynthTone synth = SynthTone.classic,
+  String style = '',
+  int seed = 0,
 }) {
   final track = Float32List(2 * frames);
   if (parts.hits.isEmpty || parts.songRms <= 0) return track;
@@ -1811,12 +1819,25 @@ Float32List buildRemixTrack(
       }();
   final sliceRms = [for (final s in parts.slices) math.max(1e-6, _rms(s.pcm))];
   final fin = (0.002 * sr).round(), fout = (0.008 * sr).round();
-  for (final h in parts.hits) {
+  final classic = synth == SynthTone.classic;
+  final hits = classic ? parts.hits : _voiced(parts.hits, synth);
+  // Richer and Deep: each part's bus, over the frames its notes and their
+  // tails take (see zaag_synth.dart).
+  final buses = <String, _SynthBus>{};
+  final spans = classic
+      ? const <String, (int, int)>{}
+      : _busSpans(hits, frames, sr, tune, from, synth, style, beat);
+  final ownSynth = <int, double>{};
+  final memo = <String, (Float32List, Float32List)>{};
+  for (final h in hits) {
     if (tune != null && h.kind.tune != tune) continue;
     final s0 = ((h.t - from) * sr).round();
     if (s0 >= frames) continue;
-    // (A note from before [from] may still ring into the track.)
-    if (s0 < 0 && (from <= 0 || h.t + h.len + 1.2 < from)) continue;
+    // (A note from before [from] may still ring into the track; Richer
+    // and Deep ring longer, in their echoes and rooms.)
+    if (s0 < 0 && (from <= 0 || h.t + h.len + (classic ? 1.2 : 3.0) < from)) {
+      continue;
+    }
     final sound = h.kind.tune ? h.sound : RemixSound.auto;
     final level =
         parts.songRms *
@@ -1828,6 +1849,82 @@ Float32List buildRemixTrack(
         sound == RemixSound.auto &&
         (h.slice < 0 || h.slice >= parts.slices.length)) {
       continue; // (its chop is not here)
+    }
+    if (!classic && (h.kind.synth || sound != RemixSound.auto)) {
+      final spec = _synthSpec(h.kind, sound, synth, style);
+      if (spec != null) {
+        final route = _synthRoute(h.kind, sound, synth, style);
+        final hz = remixHz(h.midi, parts.cents);
+        final pan = spec.alternate
+            ? ((h.t / (beat / 2)).round().isEven ? -0.2 : 0.2)
+            : 0.0;
+        // (Its start phases and drift: one of a few takes per pitch and
+        // length, picked by the note's place, so neighbours differ and a
+        // repeated note is built once.)
+        final takes = h.len > 1 ? 3 : 6;
+        final hs = _fnv(
+          '$seed|${h.kind.index}|${h.midi}|${(h.len * 1000).round()}|'
+          '${_fnv(h.key) % takes}',
+        );
+        final key =
+            '${synth.index}|$style|${h.kind.index}|${sound.index}|'
+            '${hz.toStringAsFixed(3)}|${(h.len * 1000).round()}|$hs|'
+            '${(h.tone * 20).round()}|$pan|$sr';
+        final (nl, nr) = memo[key] ??= _cachedNote(key, () {
+          final v = _synthNote(
+            spec,
+            hz,
+            h.len,
+            sr,
+            seed: hs,
+            tone: h.tone,
+            pan: pan,
+          );
+          // (A build's filter still opens over a picked sound.)
+          if (sound != RemixSound.auto && h.tone < 0.999) {
+            final f = 800 * math.pow(10, h.tone).toDouble();
+            _filter(v.$1, [_Bq.lowpass(f, sr)]);
+            _filter(v.$2, [_Bq.lowpass(f, sr)]);
+          }
+          return v;
+        });
+        // (Its level: as loud as Classic's, see [_synthOwn].)
+        final own = ownSynth[h.kind.index * 1000 + sound.index] ??= _synthOwn(
+          spec,
+          h.kind,
+          sound,
+          sr,
+          '${synth.index}|$style|${h.kind.index}|${sound.index}|$sr',
+        );
+        final g = level / own;
+        final span = spans[route.key];
+        if (span == null) {
+          // (No effects: straight into the track.)
+          for (var i = math.max(0, -s0); i < nl.length; i++) {
+            final j = s0 + i;
+            if (j >= frames) break;
+            track[2 * j] += route.dry * g * nl[i];
+            track[2 * j + 1] += route.dry * g * nr[i];
+          }
+          continue;
+        }
+        final b = buses[route.key] ??= _SynthBus(
+          route,
+          span.$1,
+          span.$2 - span.$1,
+        );
+        final o = s0 - b.start;
+        for (var i = math.max(0, -o); i < nl.length; i++) {
+          final j = o + i;
+          if (j >= b.l.length) break;
+          final vl = g * nl[i], vr = g * nr[i];
+          b.l[j] += vl;
+          b.r[j] += vr;
+          b.send[j] += 0.5 * (vl + vr);
+        }
+        b.spans.add((o, o + nl.length));
+        continue;
+      }
     }
     if (h.kind.synth || sound != RemixSound.auto) {
       x = remixSynth(
@@ -1945,6 +2042,20 @@ Float32List buildRemixTrack(
       track[2 * i] += bus[i];
       track[2 * i + 1] += right[i];
     }
+  }
+  if (!classic) {
+    _mixBuses(
+      buses.values,
+      track,
+      frames,
+      sr,
+      beat: beat,
+      from: from,
+      clean: clean,
+      drops: drops,
+    );
+    // (The low end mono: no Side under 200 Hz; see [_monoUnder].)
+    _monoUnder(track, sr);
   }
   for (var c = 0; c < 2; c++) {
     final h1 = _Bq.highpass(150, sr, 0.54), h2 = _Bq.highpass(150, sr, 1.31);

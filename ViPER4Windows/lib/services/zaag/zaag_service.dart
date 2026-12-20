@@ -1822,6 +1822,9 @@ Future<ZaagResult> runZaagify({
           clean: o.tidyMix,
           drops: [for (final s in plan.kickSections) s.start],
           beat: a.beatSec,
+          synth: o.synthTone,
+          style: arrangeStyle(o.style),
+          seed: takeSeed(a, take),
         );
       }
     }
@@ -2081,11 +2084,17 @@ Future<ZaagResult> runZaagify({
             'slices': [for (final x in remixPlan.slices) sliceToJson(x)],
             // (Only with a live file that leaves the melody out.)
             if (bedMade != null && melodyGain != null) 'gain': melodyGain,
+            'beat': a.beatSec,
             // (The tidy mix's cleaner reverb, for the editor's live sound.)
             if (o.tidyMix) ...{
               'clean': true,
               'drops': [for (final s in plan.kickSections) s.start],
-              'beat': a.beatSec,
+            },
+            // (How the synths are built, for the editor's live sound.)
+            if (o.synthTone != SynthTone.classic) ...{
+              'synth': o.synthTone.name,
+              'style': arrangeStyle(o.style),
+              'seed': takeSeed(a, take),
             },
           },
   );
@@ -4272,6 +4281,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'djIntro': (o) => 'Mixable intro and outro: ${_onOff(o.djIntro)}',
   'remixFlavor': (o) => 'Remix flavour: ${o.remixFlavor.label}',
   'remixSound': (o) => 'Melody sound: ${o.remixSound.label}',
+  'synthTone': (o) => 'Synth sound: ${o.synthTone.label}',
   'vocalDb': (o) =>
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
   'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',
