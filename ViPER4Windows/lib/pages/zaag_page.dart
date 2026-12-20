@@ -1219,6 +1219,23 @@ class _ZaagPageState extends State<ZaagPage> {
               ),
             ),
           ),
+          _comboRow<KickFinish>(
+            'Kick finish',
+            o.kickFinish,
+            KickFinish.values,
+            (s) => s.label,
+            busy ? null : (v) => _z.update((o) => o.kickFinish = v),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 112, bottom: 8),
+            child: Text(
+              o.kickFinish.help,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.subtitleText,
+              ),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.only(left: 112, bottom: 8),
             // (The words beside the switch, so they wrap in a narrow window.)

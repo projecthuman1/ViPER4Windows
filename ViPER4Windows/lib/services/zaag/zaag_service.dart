@@ -1525,8 +1525,12 @@ Future<ZaagResult> runZaagify({
   // voice make it).
   final shaped = o.growlEngine == GrowlEngine.v2;
   final bassed = shaped && o.growlBass == GrowlBass.higher;
-  Float32List struckSynth(SynthBank b, double semis, int shape) =>
-      shape >= 0 && shaped && b.growl != null
+  Float32List struckSynth(
+    SynthBank b,
+    double semis,
+    int shape, {
+    int take = 0,
+  }) => shape >= 0 && shaped && b.growl != null
       ? growlStrike(b, semis, kickBeat, zaagSampleRate, shape)
       : b.growl == null &&
             o.kickEngine.forStyle(b.voice.name, o.kickSound).third
@@ -1541,6 +1545,8 @@ Future<ZaagResult> runZaagify({
           sound: o.kickSound,
           screech: o.screech,
           rev: o.kickEngine.forStyle(b.voice.name, o.kickSound).rev,
+          finish: o.kickFinish,
+          take: take,
         )
       : b.strike(semis, kickBeat, zaagSampleRate);
 
@@ -1680,8 +1686,17 @@ Future<ZaagResult> runZaagify({
           : -1;
       // (By its name: a pool can hold one bank more than once. The grid
       // and the rate are the render's own.)
-      final id = '${k.$1.name}:${semis.toStringAsFixed(3)}:$shape';
-      final dry = cache.putIfAbsent(id, () => struckSynth(b, semis, shape));
+      // (Under the Studio finish each hit plays one of a few takes.)
+      final take = o.kickFinish == KickFinish.studio && shape < 0
+          ? kickTake(h.t)
+          : 0;
+      final id =
+          '${k.$1.name}:${semis.toStringAsFixed(3)}:$shape'
+          '${take > 0 ? ':t$take' : ''}';
+      final dry = cache.putIfAbsent(
+        id,
+        () => struckSynth(b, semis, shape, take: take),
+      );
       if (shape < 0 || !bassed) return dry;
       // Its bass lasts as long as the hit is heard.
       final frames = h.maxLen > 0
@@ -3071,12 +3086,14 @@ class ZaagService extends ChangeNotifier {
       final melody = o.melody, sound = o.longSound, source = o.kickSource;
       // (Nor is the engine that makes the synthesized kicks.)
       final engine = o.kickEngine, kick = o.kickSound, screech = o.screech;
+      final finish = o.kickFinish;
       p.apply(o);
       o.melody = melody;
       o.longSound = sound;
       o.kickSource = source;
       o.kickEngine = engine;
       o.kickSound = kick;
+      o.kickFinish = finish;
       o.screech = screech;
     });
   }
@@ -4262,6 +4279,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'growlBass': (o) => 'Growl bass: ${o.growlBass.label}',
   'kickEngine': (o) => 'Kick engine: ${o.kickEngine.label}',
   'kickSound': (o) => 'Kick sound: ${o.kickSound.label}',
+  'kickFinish': (o) => 'Kick finish: ${o.kickFinish.label}',
   'screech': (o) => 'Screech layer: ${_onOff(o.screech)}',
   'groove': (o) => 'Groove: ${o.groove.label}',
   'perc': (o) => 'Percussion: ${o.perc.label}',

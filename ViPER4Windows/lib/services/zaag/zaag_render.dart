@@ -997,6 +997,10 @@ class ZaagOptions {
   /// The kick the third engine plays: the style's own or another kind.
   KickSound3 kickSound;
 
+  /// How the third engine's kicks are finished (v3.6): as they have been,
+  /// or closer to finished records.
+  KickFinish kickFinish;
+
   /// The third engine's screech layer over its kicks.
   bool screech;
 
@@ -1075,6 +1079,7 @@ class ZaagOptions {
     this.growlBass = kMainGrowlBass,
     this.kickEngine = kMainKickEngine,
     this.kickSound = KickSound3.style,
+    this.kickFinish = KickFinish.classic,
     this.screech = false,
     this.melody = KickMelody.song,
     this.power = KickPower.balanced,
@@ -1141,6 +1146,7 @@ class ZaagOptions {
     'growlBass': growlBass.name,
     'kickEngine': kickEngine.name,
     'kickSound': kickSound.name,
+    if (kickFinish != KickFinish.classic) 'kickFinish': kickFinish.name,
     'screech': screech,
     'melody': melody.name,
     'power': power.name,
@@ -1276,6 +1282,7 @@ class ZaagOptions {
         ? kMainKickEngine
         : KickEngine.named(j['kickEngine']),
     kickSound: KickSound3.named(j['kickSound']),
+    kickFinish: KickFinish.named(j['kickFinish']),
     screech: j['screech'] == true,
     melody: KickMelody.values.firstWhere(
       (v) => v.name == j['melody'],

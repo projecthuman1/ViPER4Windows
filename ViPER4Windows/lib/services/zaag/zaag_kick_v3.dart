@@ -108,6 +108,119 @@ enum KickEngine {
 /// there was a choice get it too).
 const kMainKickEngine = KickEngine.auto;
 
+/// How the third engine's kick is finished (v3.6). [studio] brings it
+/// closer to kicks on finished records: a little grit between the
+/// harmonics, a brighter top and click, width in the mids (the low end
+/// stays mono), and no two hits quite alike. [classic] is the kick as it
+/// has been.
+enum KickFinish {
+  classic('Classic', 'The kick as it has been.'),
+  studio(
+    'Studio',
+    'Closer to finished records: a little grit, a brighter top, width in '
+        'the mids (the low end stays mono) and no two hits quite alike.',
+  );
+
+  final String label, help;
+  const KickFinish(this.label, this.help);
+
+  static KickFinish named(Object? name) =>
+      values.firstWhere((v) => v.name == name, orElse: () => classic);
+}
+
+/// How many takes of a kick [KickFinish.studio] makes ([kickTake]).
+const kKickTakes = 4;
+
+/// Which take of its kick the hit at [t] seconds plays under
+/// [KickFinish.studio]: the same on every render.
+int kickTake(double t) {
+  var h = 0x811c9dc5 ^ (t * 1000).round();
+  h = (h * 0x01000193) & 0x7fffffff;
+  h ^= h >> 13;
+  h = (h * 0x5bd1e995) & 0x7fffffff;
+  return (h ^ (h >> 15)) % kKickTakes;
+}
+
+/// The styles whose kick is a zaag tail, a long or Latin kick, or a
+/// tonal kick: the families [KickFinish.studio] treats alike.
+enum _Family { zaag, long, tonal }
+
+_Family _familyOf(String style, KickSound3 sound) => switch (sound) {
+  KickSound3.kloenk ||
+  KickSound3.hardTechno ||
+  KickSound3.gated ||
+  KickSound3.reverse => _Family.tonal,
+  KickSound3.piep || KickSound3.helicopter => _Family.zaag,
+  KickSound3.style => switch (style) {
+    'Long zaag' ||
+    'Latin zaag' ||
+    'Latin Growl' ||
+    'Latin growl' ||
+    'Zaagahton' ||
+    'Zaag bounce' ||
+    'Slowtempo' ||
+    'Downtempo' => _Family.long,
+    'Hardstyle' ||
+    'Euphoric hardstyle' ||
+    'Happy hardcore' ||
+    'Oldschool hardcore' ||
+    'Frenchcore' => _Family.tonal,
+    _ => _Family.zaag,
+  },
+};
+
+/// What [finish] changes in the values of [style]'s kick ([sound], bank
+/// [bank]) for its take [take] (see [kickTake]): nothing for
+/// [KickFinish.classic]. Under [KickFinish.studio]:
+/// - grit on the note's phase (zaag tails 0.02 rad, long and Latin kicks
+///   0.01; measured: the space between the harmonics 3 to 7 dB fuller,
+///   as in finished records; tonal kicks none, their tone is
+///   their own clip and punch);
+/// - +3 dB above 3 kHz after the chain, every kick;
+/// - width in the mids, 0.3 (a 0.6 ms delayed copy above the low end, on
+///   top of the kick's own), but for the tonal kicks;
+/// - each take a little different: the stack's detune within ±30 %, the
+///   first bell and the second stage within ±0.6 dB (take 0 as made);
+/// - Rawstyle, Raw uptempo and Switch-up's third bank odd-heavy (no
+///   offset into the square, so fewer even harmonics).
+Map<String, double> kickFinishEdits(
+  KickFinish finish,
+  String style, {
+  KickSound3 sound = KickSound3.style,
+  int bank = 0,
+  int take = 0,
+  Map<String, double> settings = const {},
+}) {
+  if (finish == KickFinish.classic) return const {};
+  take %= kKickTakes;
+  final family = _familyOf(style, sound);
+  final e = <String, double>{'liftDb': 3, 'liftHz': 3000};
+  if (family != _Family.tonal) {
+    e['grit'] = family == _Family.zaag ? 0.02 : 0.01;
+    e['midWidth'] = 0.3;
+  }
+  if (take != 0) {
+    // (Three numbers in -1..1 from the take.)
+    var r = 0x9e3779b9 ^ (take * 7919 + style.length * 131 + bank);
+    double u() {
+      r = (r * 1103515245 + 12345) & 0x7fffffff;
+      return r / 0x40000000 - 1;
+    }
+
+    final d = settings['detune'] ?? 0;
+    e['detune'] = d * (1 + 0.3 * u());
+    e['b1Db'] = (settings['b1Db'] ?? 0) + 0.6 * u();
+    e['s2Db'] =
+        (settings['s2Db'] ?? 0) + (settings['s2Db'] != 0 ? 0.6 : 0) * u();
+  }
+  if (bank % 3 == 2 &&
+      sound == KickSound3.style &&
+      (style == 'Rawstyle' || style == 'Raw uptempo' || style == 'Switch-up')) {
+    e['sqBias'] = 0;
+  }
+  return e;
+}
+
 /// The kick the third engine plays: the style's own, or one of the kinds
 /// only this engine has.
 enum KickSound3 {
@@ -201,6 +314,14 @@ const _base = <String, double>{
   'ext': 0, 'src': 0,
   // After the chain: a low shelf at 90 Hz.
   'subTrimDb': 0,
+  // The finish ([KickFinish]): a small random wobble (radians) on the
+  // note's phase before the chain, low-passed at gritLp, from 20 ms on;
+  // a high shelf after the chain.
+  'grit': 0, 'gritLp': 1000,
+  'liftHz': 3000, 'liftDb': 0,
+  // Width in the mids on top of the kick's own: a 0.6 ms delayed copy of
+  // the middle into the sides, above max(sideHz, monoHz).
+  'midWidth': 0,
 };
 
 final _uptempo = <String, double>{
@@ -1419,6 +1540,8 @@ Float32List strikeV3(
   bool screech = false,
   int rev = 0,
   Map<String, double> edits = const {},
+  KickFinish finish = KickFinish.classic,
+  int take = 0,
 }) {
   final p = kick3Settings(
     style,
@@ -1426,7 +1549,19 @@ Float32List strikeV3(
     sound: sound,
     screech: screech,
     rev: rev,
-  )..addAll(edits);
+  );
+  p
+    ..addAll(
+      kickFinishEdits(
+        finish,
+        style,
+        sound: sound,
+        bank: bank,
+        take: take,
+        settings: p,
+      ),
+    )
+    ..addAll(edits);
   if (!hz.isFinite || hz <= 0 || !beat.isFinite || beat <= 0 || sr < 22050) {
     throw ArgumentError('Invalid kick settings');
   }
@@ -1437,7 +1572,11 @@ Float32List strikeV3(
   final ring = sound == KickSound3.reverse ? 1.0 : voice.ring;
   final sec = beat * ring, n = (sec * sr).round();
   final os = 4.0 * sr, m = 4 * n;
-  final seed = style.codeUnits.fold(7, (a, c) => a * 31 + c) + 97 * (bank % 3);
+  final seed =
+      style.codeUnits.fold(7, (a, c) => a * 31 + c) +
+      97 * (bank % 3) +
+      // (A take of its own only under a finish that has takes.)
+      (finish == KickFinish.classic ? 0 : 1009 * (take % kKickTakes));
 
   // ---- The sources, at four times the rate.
   final phase = Float64List(m); // of the note
@@ -1447,6 +1586,20 @@ Float32List strikeV3(
     phase[i] = ph;
     final t = i / os;
     ph += 2 * pi * (t < end ? _pitch(p, hz, t) : hz) / os;
+  }
+  // Grit: a slow random wobble on the phase (the same in both sides),
+  // fading in after the punch, so the space between the harmonics fills a
+  // little, as in a kick through real gear. (Unit RMS before [grit].)
+  final grit = p['grit']!;
+  if (grit > 0) {
+    final wobble = _Noise(seed + 7);
+    final k = 1 - exp(-2 * pi * p['gritLp']! / os);
+    final unit = sqrt(3 * (2 - k) / k);
+    var lo = 0.0;
+    for (var i = 0; i < m; i++) {
+      lo += k * (wobble.next() - lo);
+      phase[i] += grit * unit * lo * _smooth((i / os - 0.02) / 0.03);
+    }
   }
   // (The sources and the chain, once per side when the stack's voices
   // are spread: [spread] leans the two outer voices to one side.)
@@ -1699,8 +1852,12 @@ Float32List strikeV3(
         sr.toDouble(),
       ).filter(v);
     }
-    if (p['tiltDb'] != 0) {
-      final k = 1 - exp(-2 * pi * p['tiltHz']! / sr), g = _db(p['tiltDb']!) - 1;
+    for (final (hzKey, dbKey) in const [
+      ('tiltHz', 'tiltDb'),
+      ('liftHz', 'liftDb'),
+    ]) {
+      if (p[dbKey] == 0) continue;
+      final k = 1 - exp(-2 * pi * p[hzKey]! / sr), g = _db(p[dbKey]!) - 1;
       var lo = 0.0;
       for (var i = 0; i < v.length; i++) {
         lo += k * (v[i] - lo);
@@ -1842,6 +1999,20 @@ Float32List strikeV3(
     final cut = max(p['sideHz']!, p['monoHz']!);
     _Bq.highPass(cut, 0.707, sr.toDouble()).filter(side);
     _Bq.highPass(cut, 0.707, sr.toDouble()).filter(side);
+  }
+  final midWidth = p['midWidth']!;
+  if (midWidth > 0) {
+    final d = max(1, (0.0006 * sr).round());
+    final more = Float64List(n);
+    for (var i = d; i < n; i++) {
+      more[i] = midWidth * (mid[i] - mid[i - d]);
+    }
+    final cut = max(p['sideHz']!, p['monoHz']!);
+    _Bq.highPass(cut, 0.707, sr.toDouble()).filter(more);
+    _Bq.highPass(cut, 0.707, sr.toDouble()).filter(more);
+    for (var i = 0; i < n; i++) {
+      side[i] += more[i];
+    }
   }
   if (p['clipDb']! > 0) {
     // At full level, then that much into the clip.

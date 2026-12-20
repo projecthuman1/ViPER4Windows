@@ -129,11 +129,14 @@ class ZaagHitPreview {
               beatSec: a.beatSec,
             )
           : -1;
-      // (The third engine's kick, as the render makes it.)
+      // (The third engine's kick, as the render makes it: under the
+      // Studio finish, the hit's own take.)
+      final finish = KickFinish.named(r.options?['kickFinish']);
+      final take = finish == KickFinish.studio && shape < 0 ? kickTake(h.t) : 0;
       final v3 =
           synth.growl == null && _engineOf(r.options, synth.voice.name).third
           ? '${r.options?['kickEngine']}:${r.options?['kickSound']}:'
-                '${r.options?['screech']}'
+                '${r.options?['screech']}:${finish.name}:$take'
           : null;
       var kick = _prepared.putIfAbsent(
         '${synth.name}:${semis.toStringAsFixed(3)}:'
@@ -148,6 +151,8 @@ class ZaagHitPreview {
                 sound: KickSound3.named(r.options?['kickSound']),
                 screech: r.options?['screech'] == true,
                 rev: _engineOf(r.options, synth.voice.name).rev,
+                finish: finish,
+                take: take,
               )
             : shape < 0
             ? synth.strike(semis, beat, sr)
