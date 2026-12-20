@@ -702,6 +702,9 @@ class RemixRecipe {
   });
 }
 
+/// The level of a lead note under the song's singing (-7 dB).
+const kLeadUnderVoice = 0.45;
+
 /// The recipe of [style] (a style without one of its own takes Uptempo's).
 RemixRecipe remixRecipe(String style) => switch (style) {
   'Zaagphoric' => const RemixRecipe(
@@ -1144,7 +1147,9 @@ RemixParts? planRemixParts(
       if (recipe.synths.contains(RemixKind.lead) && late) {
         for (var i = 0; i < 8; i++) {
           final x = i * 0.5;
-          if (voiceShare(at(b, x), at(b, x + 0.5)) >= 0.3) continue;
+          // Under the song's singing it plays on, 7 dB down, so the
+          // melody carries through without covering the voice.
+          final under = voiceShare(at(b, x), at(b, x + 0.5)) >= 0.3;
           final pick = (_unit(seed, 700 + (k % 2) * 8 + i) * 4).floor() % 4;
           hits.add(
             RemixHit(
@@ -1152,6 +1157,7 @@ RemixParts? planRemixParts(
               0.45 * beatSec,
               RemixKind.lead,
               midi: 60 + r + tn[pick],
+              gain: under ? kLeadUnderVoice : 1,
               bar: b,
               sound: recipe.leadSound,
             ),

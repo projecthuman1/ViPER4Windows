@@ -273,6 +273,16 @@ void main() {
         final notes = p.hits.where((h) => h.kind == kind).toList();
         expect(notes, isNotEmpty, reason: style);
         expect(notes.every((h) => h.sound == sound), isTrue, reason: style);
+        if (kind == RemixKind.lead) {
+          // Every 8th of a lead bar plays: under the singing 7 dB down,
+          // else in full.
+          final bars = <int, int>{};
+          for (final h in notes) {
+            bars[h.bar] = (bars[h.bar] ?? 0) + 1;
+            expect([1.0, kLeadUnderVoice], contains(h.gain), reason: style);
+          }
+          expect(bars.values.every((n) => n == 8), isTrue, reason: style);
+        }
       }
     });
 
