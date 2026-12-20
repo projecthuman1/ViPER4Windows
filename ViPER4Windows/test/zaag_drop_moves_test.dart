@@ -151,15 +151,20 @@ void main() {
         expect(first.shift, 0, reason: '$why: drop at $d');
       }
       // The runs fill the bars without kicks before each drop (the build
-      // rolls stay): up 3 then 5 before the first, from below before the
-      // middle one, up 8 then 10 before the last.
+      // rolls stay): none in the intro, from below before the middle one,
+      // up 8 then 10 before the last.
       Set<int> steps(double from, double to) => {
         for (final h in p.hits)
           if (h.t >= from && h.t < to - 0.01 && h.shift != 0) h.shift,
       };
       final s1 = steps(0, drops[0]), s2 = steps(drops[0] + 1, drops[1]);
-      expect(s1, isNotEmpty, reason: why);
-      expect({3, 5}.containsAll(s1), isTrue, reason: why);
+      expect(s1, isEmpty, reason: why);
+      // The intro as it was: not a kick more.
+      expect(
+        p.hits.where((h) => h.t < drops[0] - 0.01).length,
+        plain.hits.where((h) => h.t < drops[0] - 0.01).length,
+        reason: why,
+      );
       expect({-4, -2}.containsAll(s2), isTrue, reason: why);
       final into3 = p.hits.where(
         (h) =>

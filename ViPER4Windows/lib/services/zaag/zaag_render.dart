@@ -12208,8 +12208,8 @@ enum StepUp {
   beforeDrops(
     'Before drops',
     'Between the drops the kicks step to other notes of the key and land '
-        'home on the drop (up before the first, rising from below before '
-        'the middle ones, high before the last); in the last drop short '
+        'home on the drop (rising from below before the middle ones, high '
+        'before the last; the intro stays quiet); in the last drop short '
         'moves an octave up and a falling fill.',
   ),
   beforeLast(
@@ -12518,8 +12518,8 @@ int keyStep(int semis, bool minor) {
 ///
 /// Between the drops the kick plays once per beat (a long kick once per
 /// bar), 6 dB under the drop, on a run of notes that lands home on the
-/// drop: before the first drop 6 bars on +3 and 1 on +5; before a middle
-/// drop it rises from below, 1 bar on -4 and 1 on -2; before the last drop
+/// drop: none before the first drop (the intro stays quiet); before a
+/// middle drop it rises from below, 1 bar on -4 and 1 on -2; before the last drop
 /// 2 bars on +8, 2 on +10, then up to 12 home. Shorter breaks keep the
 /// end of the run. Inside the last drop, in each 8 bars: the 2nd bar's
 /// last 2 beats an octave up, the 4th bar's last 3 beats a falling fill
@@ -12558,10 +12558,11 @@ void applyStepUp({
     final template = hitAt(drop, 0.02);
     if (template == null) continue;
     // The run before the drop: (semitones, bars), up to the drop.
-    final List<(int, int)> run = last && drops.length > 1
+    // (None in the intro: it stays quiet until the first drop.)
+    final List<(int, int)> run = di == 0
+        ? const []
+        : last
         ? const [(8, 2), (10, 2), (0, 12)]
-        : di == 0
-        ? const [(3, 6), (5, 1)]
         : const [(-4, 1), (-2, 1)];
     final b0 = beatIndex(drop);
     final prevEnd = si > 0 ? sections[si - 1].end : 0.0;
@@ -12574,7 +12575,7 @@ void applyStepUp({
       }
     }
     final room = ((end - beatIndex(prevEnd + 0.05) - 1) / 4).floor();
-    if (room >= 1) {
+    if (room >= 1 && run.isNotEmpty) {
       // Keep the end of the run: the home bars give way first, then the
       // first notes.
       var parts = [for (final p in run) (p.$1, p.$2)];
