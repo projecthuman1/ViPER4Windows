@@ -417,24 +417,22 @@ void main() {
       expect(cuts, 0, reason: '$cuts of $checked loud breaks cut into');
     });
 
-    test('the drawn cut still plays where the break is quiet', () {
+    test('a drop into a quiet break stops its kicks, the song plays on', () {
       // Golden G: breaks at -20 dB against drops at -10 dB, none loud.
       final song = goldenSongs['G']!;
       var found = 0;
-      for (final style in ['Uptempo', 'Hardstyle']) {
+      for (final style in ['Uptempo', 'Hardstyle', 'Terror']) {
         for (final rnd in [Randomize.some, Randomize.lots]) {
           final o = preset(style, randomize: rnd);
-          expect(o.pauses, isNot(Pauses.chops));
           for (var take = 1; take <= 40; take++) {
             final p = planFor(song, o, take: take);
             expect(p.loudBreaks, isEmpty);
             final secs = p.kickSections;
             for (final s in secs.take(secs.length - 1)) {
-              if (p.pauses.any(
-                (q) => q.cutKicks && q.cutMusic && (q.end - s.end).abs() < 1e-6,
-              )) {
-                found++;
-              }
+              final end = p.pauses.where((q) => (q.end - s.end).abs() < 1e-6);
+              if (end.any((q) => q.cutKicks)) found++;
+              // (A silence there would lead nowhere.)
+              expect(end.any((q) => q.cutMusic), isFalse, reason: style);
             }
           }
         }

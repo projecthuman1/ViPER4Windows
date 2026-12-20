@@ -239,12 +239,13 @@ void main() {
         isFalse,
       );
     }
-    // A drop that ends before the song does ends in a hard cut.
+    // A drop that ends before the song does stops its kicks; the song
+    // stops with them only where it lifts right after (a silence into a
+    // quieter part leads nowhere).
     final s0 = plan.kickSections.first;
-    expect(
-      plan.pauses.any((p) => p.cutMusic && (p.end - s0.end).abs() < 1e-6),
-      isTrue,
-    );
+    final end = plan.pauses.where((p) => (p.end - s0.end).abs() < 1e-6);
+    expect(end, isNotEmpty);
+    expect(end.every((p) => p.cutKicks), isTrue);
   });
 
   test('chops: some takes dive into a drop by semitones', () {

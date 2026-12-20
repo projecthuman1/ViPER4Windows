@@ -7885,35 +7885,26 @@ ZaagPlan planKicks(
           );
         }
       } else if (sec.end < a.duration - 0.5 && ps.end != DropEnd.ring) {
-        // With chops the drop ends in a hard cut: everything stops. So
-        // does a stop right before the song lifts (the music would only
-        // get louder under a kicks-only stop). The script may ask for a
-        // stop, a cut, or no end pause at all (ring).
+        // The kicks stop at the drop's end and the song plays on. Only a
+        // stop right before the song lifts silences it too (the music
+        // would only get louder under a kicks-only stop): a gap that leads
+        // into something, with an echo of the drop ringing out in it (see
+        // [gapTails]). A drop that ends into a quieter part never stops
+        // the song: a silence there leads nowhere. (A Latin chops part
+        // never cuts its song: that is a dropout.) The script may ask for
+        // no end pause at all (ring); only the editor's Full silence cuts
+        // the song anywhere.
         final j = blockAt(starts, sec.end + 1e-3);
         final lifts =
             j >= 1 &&
             j < n &&
             (blockStart(j) - sec.end).abs() < 0.05 &&
             blockDb[j] - blockDb[j - 1] >= 3;
-        // A Latin chops part never cuts the song where the next drop
-        // follows right on or the song stays at drop level after it (that
-        // is a dropout); only a cut the editor or the script asks for,
-        // into a quieter song, does.
-        final nextDrop =
-            si + 1 < sections.length &&
-            sections[si + 1].start - sec.end < barSec + 0.05;
-        final staysUp = j >= 1 && j < n && blockDb[j] > blockDb[j - 1] - 3;
         addPause(
           Pause(
             beatTime(beatIndex(sec.end) - kickBeats(stopBeats.toDouble(), kS)),
             sec.end,
-            cutMusic: latin
-                ? ps.end == DropEnd.cut && !nextDrop && !staysUp
-                : switch (ps.end) {
-                    DropEnd.cut => true,
-                    DropEnd.stop => lifts,
-                    _ => chops || lifts,
-                  },
+            cutMusic: !latin && lifts,
           ),
         );
       }
@@ -10271,6 +10262,8 @@ RenderStats renderZaag(
     if (hpR != null) prevHp = hpR;
     lastLp = lpR;
   }
+  // The song's silences ring out with an echo of what led into them.
+  gapTails(music, sr, pz, plan.barSec / 4);
 
   // The kicks the balance is measured on: the ducking ones (on the beat)
   // whose first 60 ms lie inside a kick part, outside the kick stops and
@@ -11989,4 +11982,106 @@ double _limit(
     }
   }
   return 20 * math.log(maxRed) / math.ln10;
+}
+
+/// How loud the echo in a silence starts, against the music that led into
+/// it (see [gapTails]).
+const kGapTailDb = -6.0;
+
+/// The silences the plan cuts into the song ([Pause.cutMusic]: the gap
+/// before a drop, a breath, a stop before the song lifts) ring out instead
+/// of dropping dead: the last beat of the music before each one, in
+/// [music] (stereo, as it plays), echoes on through it. Dotted-eighth
+/// repeats, each one quieter, darker and thinner (no low end under
+/// 200 Hz, so the kick that comes back stays alone), lean left and right
+/// in turn; the first plays [kGapTailDb] under the music of the 2 bars
+/// before, never louder than its peak. The tail fades out before the silence ends,
+/// so the drop still comes in out of a moment of quiet. [beat] is the
+/// song's beat in seconds. Silences under 0.15 s stay silent.
+void gapTails(Float32List music, int sr, List<Pause> pauses, double beat) {
+  final frames = music.length ~/ 2;
+  final delay = math.max(1, (0.75 * beat * sr).round());
+  const feedback = 0.45;
+  // Damping in the loop: a one-pole low-pass (about 6 kHz) and a one-pole
+  // high-pass (about 200 Hz).
+  final lpA = 1 - math.exp(-2 * math.pi * 6000 / sr);
+  final hpA = 1 / (1 + 2 * math.pi * 200 / sr);
+  final wet = math.pow(10, kGapTailDb / 20).toDouble();
+  for (final p in pauses) {
+    if (!p.cutMusic) continue;
+    final s0 = (p.start * sr).round();
+    final s1 = math.min(frames, (p.end * sr).round());
+    if (s1 - s0 < (0.15 * sr).round() || s0 <= 0) continue;
+    // The beat that led into the silence (up to its 6 ms fade).
+    final from = math.max(0, s0 - (beat * sr).round());
+    final src0 = math.max(from, s0 - (0.006 * sr).round());
+    // Its level: the music over the 2 bars before (a build's last beat
+    // is often only a thin, high-passed riser: the echo still has to be
+    // heard), and its peak there.
+    final bars = math.max(0, s0 - (8 * beat * sr).round());
+    var peak = 0.0, srcE = 0.0;
+    for (var i = bars; i < src0; i++) {
+      final l = music[2 * i], r = music[2 * i + 1];
+      peak = math.max(peak, math.max(l.abs(), r.abs()));
+      srcE += 0.25 * (l + r) * (l + r);
+    }
+    if (peak <= 0 || src0 <= from) continue;
+    final srcRms = math.sqrt(srcE / (src0 - bars));
+    // One delay line (the middle of the music), its repeats damped.
+    final line = Float64List(delay);
+    var w = 0;
+    var lp = 0.0, hx = 0.0, hy = 0.0;
+    final n = s1 - s0;
+    final echo = Float64List(n);
+    for (var i = from; i < s1; i++) {
+      final x = i < src0 ? 0.5 * (music[2 * i] + music[2 * i + 1]) : 0.0;
+      final o = line[w];
+      lp += lpA * (o - lp);
+      final y = hpA * (hy + lp - hx);
+      hx = lp;
+      hy = y;
+      line[w] = x + feedback * y;
+      w = (w + 1) % delay;
+      if (i >= s0) echo[i - s0] = y;
+    }
+    // The first repeat's level against the music that led in (at most
+    // 18 dB up).
+    final first = math.min(n, delay);
+    var e = 0.0;
+    for (var k = 0; k < first; k++) {
+      e += echo[k] * echo[k];
+    }
+    final echoRms = math.sqrt(e / first);
+    if (echoRms <= 1e-9) continue;
+    final gain = math.min(8.0, wet * srcRms / echoRms);
+    // In over 5 ms, full for the first half of the silence, then out by
+    // 30 ms before its end (a raised cosine). Each repeat leans to one
+    // side (equal power), the next to the other.
+    final fadeIn = math.max(1, (0.005 * sr).round());
+    final fadeTo = math.max(2, n - (0.03 * sr).round());
+    final fadeFrom = math.min(fadeTo - 1, n ~/ 2);
+    final tail = Float32List(2 * n);
+    var top = 0.0;
+    for (var k = 0; k < n; k++) {
+      var g = gain * math.min(1.0, k / fadeIn);
+      if (k >= fadeTo) {
+        g = 0;
+      } else if (k > fadeFrom) {
+        g *=
+            0.5 +
+            0.5 * math.cos(math.pi * (k - fadeFrom) / (fadeTo - fadeFrom));
+      }
+      // (The repeat this sample belongs to: the music's last moments come
+      // back one delay later, so the first fills the first delay.)
+      final left = (k ~/ delay).isEven;
+      final v = echo[k] * g;
+      tail[2 * k] = v * (left ? 1.2 : 0.75);
+      tail[2 * k + 1] = v * (left ? 0.75 : 1.2);
+      top = math.max(top, math.max(tail[2 * k].abs(), tail[2 * k + 1].abs()));
+    }
+    final cap = top > peak ? peak / top : 1.0;
+    for (var k = 0; k < 2 * n; k++) {
+      music[2 * s0 + k] += tail[k] * cap;
+    }
+  }
 }

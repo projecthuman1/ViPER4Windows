@@ -250,8 +250,8 @@ void main() {
     expect(own.end, lessThan(p.kickSections[1].start - kb));
   });
 
-  test('a cut drop end stops only the kicks where the song stays up; into a '
-      'quiet break it still cuts', () {
+  test('a cut drop end stops only the kicks, into a loud or a quiet break '
+      '(a silence there leads nowhere)', () {
     // Part 0 ends inside the first loud stretch (the planner's own break
     // in it), part 1 at the song's break.
     const script = TakeScript(
@@ -260,15 +260,15 @@ void main() {
         PartScript(end: DropEnd.cut),
       ],
     );
-    for (final (breakDb, cuts) in [(-13.0, false), (-20.0, true)]) {
+    for (final breakDb in [-13.0, -20.0]) {
       final s = latinSong(breakDb: breakDb);
       final p = planKicks(s, 1, latinChopsStyle(), script: script);
-      for (final (part, want) in [(0, false), (1, cuts)]) {
+      for (final part in [0, 1]) {
         final end = p.kickSections[part].end;
         final stop = p.pauses.firstWhere((q) => (q.end - end).abs() < 1e-6);
         final why = 'break $breakDb dB, part $part';
         expect(stop.cutKicks, isTrue, reason: why);
-        expect(stop.cutMusic, want, reason: why);
+        expect(stop.cutMusic, isFalse, reason: why);
       }
     }
     // Two drops back to back: never a music cut between them.
@@ -298,7 +298,7 @@ void main() {
         }
       }
     }
-    // The other styles keep their full cut.
+    // Nor do the other styles' cut ends (the kicks still stop).
     final up = planKicks(
       latinSong(breakDb: -13),
       1,
@@ -307,7 +307,8 @@ void main() {
     );
     final end = up.kickSections[0].end;
     final stop = up.pauses.where((q) => (q.end - end).abs() < 1e-6);
-    expect(stop.every((q) => q.cutMusic), isTrue);
+    expect(stop, isNotEmpty);
+    expect(stop.every((q) => q.cutKicks && !q.cutMusic), isTrue);
   });
 
   test('a stop the user set at the drop\'s end replaces the bass-cut end', () {

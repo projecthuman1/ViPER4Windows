@@ -958,10 +958,10 @@ void main() {
         song[2 * i + 1] = v;
       }
       renderZaag(song, sr, plan, (_) => Float32List(2), o);
-      double peakIn(Pause p) {
+      double peakIn(Pause p, {double? from}) {
         var peak = 0.0;
         for (
-          var i = ((p.start + 0.008) * sr).round();
+          var i = ((from ?? p.start + 0.008) * sr).round();
           i < ((p.end - 0.003) * sr).round();
           i++
         ) {
@@ -972,7 +972,26 @@ void main() {
 
       for (final p in plan.pauses) {
         if (p.cutMusic) {
-          expect(peakIn(p), lessThan(1e-4), reason: 'gap at ${p.start}');
+          // The song is gone: only its echo rings on (see gapTails), never
+          // over the music before it, and gone before the gap ends.
+          var before = 0.0;
+          for (
+            var i = ((p.start - 1) * sr).round();
+            i < (p.start * sr).round();
+            i++
+          ) {
+            before = math.max(before, song[2 * i].abs());
+          }
+          expect(
+            peakIn(p),
+            lessThanOrEqualTo(before + 1e-6),
+            reason: 'gap at ${p.start}',
+          );
+          expect(
+            peakIn(p, from: p.end - 0.03),
+            lessThan(1e-4),
+            reason: 'gap at ${p.start}',
+          );
         } else {
           expect(peakIn(p), greaterThan(0.01), reason: 'stop at ${p.start}');
         }

@@ -361,7 +361,9 @@ void main() {
         o,
         script: partScript(1, const PartScript(end: DropEnd.cut)),
       );
-      expect(endOf(cut)!.cutMusic, isTrue);
+      // (A cut end into a part no louder: the song plays on; a silence
+      // there would lead nowhere.)
+      expect(endOf(cut)!.cutMusic, isFalse);
       final stop = planFor(
         song,
         o,
