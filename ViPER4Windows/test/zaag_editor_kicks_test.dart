@@ -656,8 +656,6 @@ void main() {
           k.hit.hold == null,
     );
     PlanKick now() => kicksNow().firstWhere((x) => x.tick == k.tick);
-    final g = await t.startGesture(at(tl, k), kind: PointerDeviceKind.mouse);
-    await t.pump();
     Future<void> scroll(double dy) async {
       await t.sendEventToBinding(
         PointerScrollEvent(
@@ -668,6 +666,32 @@ void main() {
       );
       await t.pump();
     }
+
+    // Not picked: held down, the wheel leaves it alone (and Alt+wheel too).
+    var g = await t.startGesture(at(tl, k), kind: PointerDeviceKind.mouse);
+    await t.pump();
+    await scroll(-100);
+    expect(now().hit.lp, 0);
+    expect(z.edits?.kicks.at(k.tick), isNull);
+    await g.up();
+    await t.pump(const Duration(milliseconds: 500));
+    // (The release picked it: let go of it with a click on an empty spot.)
+    final next = kicksNow().firstWhere((x) => x.hit.t > k.hit.t);
+    final empty = Offset((at(tl, k).dx + at(tl, next).dx) / 2, at(tl, k).dy);
+    await t.tapAt(empty);
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('bar ${k.bar + 1}, beat'), findsNothing);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await scroll(-100);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    expect(now().hit.maxLen, k.hit.maxLen);
+    expect(z.edits?.kicks.at(k.tick), isNull);
+
+    // Picked: held down, the wheel steps its effect.
+    await t.tapAt(at(tl, k));
+    await t.pump(const Duration(milliseconds: 500));
+    g = await t.startGesture(at(tl, k), kind: PointerDeviceKind.mouse);
+    await t.pump();
 
     // Up: the next effect. Down: back, and round to the last one.
     await scroll(-100);

@@ -193,7 +193,7 @@ class _MelodyLaneState extends State<MelodyLane> {
     }
     _emptyAt = now;
     _emptyPos = p;
-    c.clearNotes();
+    c.clearAllSelection();
   }
 
   // The button went down on a note ([_downKey]) or on an empty spot (a

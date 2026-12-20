@@ -2033,8 +2033,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (sel.isEmpty) {
       return const Text(
         'Click a green kick to pick it. Drag it to move it; drag the white '
-        'handles at its start and end to make it longer or shorter. Hold '
-        'it down and turn the mouse wheel to change its effect.',
+        'handles at its start and end to make it longer or shorter. Once '
+        'it is picked, hold it down and turn the mouse wheel to change its '
+        'effect.',
         style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
       );
     }
@@ -2193,7 +2194,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         onPointerDown: (_) => _focus.requestFocus(),
         onPointerSignal: (e) {
           if (e is! PointerScrollEvent) return;
+          // (The wheel changes kicks only when one is selected; else it
+          // scrolls.)
           if (_fxHint.value != null &&
+              c.hitSel.contains(_fxHint.value!.tick) &&
               !_kickDragging &&
               c.ready &&
               !z.busy &&
@@ -2206,17 +2210,12 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             return;
           }
           if (HardwareKeyboard.instance.isAltPressed &&
+              c.hasKickSelection &&
               c.ready &&
               !z.busy &&
               e.scrollDelta.dy != 0) {
-            // Alt+wheel: the kick under the pointer (or the selected
-            // ones) a 16th longer or shorter.
+            // Alt+wheel: the selected kicks a 16th longer or shorter.
             GestureBinding.instance.pointerSignalResolver.register(e, (_) {
-              final at = _kickUi.value.hover;
-              if (at >= 0 && at < c.kicks.length) {
-                final tick = c.kicks[at].tick;
-                if (!c.hitSel.contains(tick)) c.selectKick(tick);
-              }
               if (!c.hasKickSelection) return;
               _stretch(
                 (e.scrollDelta.dy < 0 ? 1 : -1) *
@@ -2428,6 +2427,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     } else if (lane == TimelineLane.kicks) {
       _tapKicks(g, p);
     } else if (lane != TimelineLane.none) {
+      // An empty spot: nothing selected any more.
+      c.clearAllSelection();
       _seek(g.xToTime(p.dx));
     }
   }
@@ -2476,7 +2477,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     }
     _lastEmptyTap = now;
     _lastEmptyAt = p;
-    c.clearKickSelection();
+    c.clearAllSelection();
     _seek(g.xToTime(p.dx));
   }
 
@@ -2536,7 +2537,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (i != null) {
       _pressTick = c.kicks[i].tick;
       _pressAt = p;
-      if (start == null && end == null && _endGrab == null) {
+      if (start == null &&
+          end == null &&
+          _endGrab == null &&
+          c.hitSel.contains(_pressTick)) {
         _fxHint.value = FxHint(_pressTick!);
         _blink.repeat(reverse: true);
       }

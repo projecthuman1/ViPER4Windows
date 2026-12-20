@@ -1292,6 +1292,16 @@ class ZaagEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Nothing selected: no part, kick or note (a click on an empty spot).
+  void clearAllSelection() {
+    if (selection == null && hitSel.isEmpty && noteSel.isEmpty) return;
+    selection = null;
+    hitSel = {};
+    noteSel = {};
+    revision++;
+    notifyListeners();
+  }
+
   void clearKickSelection() {
     if (hitSel.isEmpty) return;
     hitSel = {};
