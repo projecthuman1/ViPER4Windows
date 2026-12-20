@@ -1001,6 +1001,9 @@ class ZaagOptions {
   /// or closer to finished records.
   KickFinish kickFinish;
 
+  /// The vowel of a Studio kick (see [KickVowel]).
+  KickVowel kickVowel;
+
   /// The drop moves of v3.6 (see [applyDropMoves]).
   DropMoves dropMoves;
 
@@ -1086,6 +1089,7 @@ class ZaagOptions {
     this.kickEngine = kMainKickEngine,
     this.kickSound = KickSound3.style,
     this.kickFinish = KickFinish.classic,
+    this.kickVowel = KickVowel.byStyle,
     this.dropMoves = DropMoves.off,
     this.stepUp = StepUp.off,
     this.screech = false,
@@ -1155,6 +1159,7 @@ class ZaagOptions {
     'kickEngine': kickEngine.name,
     'kickSound': kickSound.name,
     if (kickFinish != KickFinish.classic) 'kickFinish': kickFinish.name,
+    if (kickVowel != KickVowel.byStyle) 'kickVowel': kickVowel.name,
     if (dropMoves != DropMoves.off) 'dropMoves': dropMoves.name,
     if (stepUp != StepUp.off) 'stepUp': stepUp.name,
     'screech': screech,
@@ -1293,6 +1298,7 @@ class ZaagOptions {
         : KickEngine.named(j['kickEngine']),
     kickSound: KickSound3.named(j['kickSound']),
     kickFinish: KickFinish.named(j['kickFinish']),
+    kickVowel: KickVowel.named(j['kickVowel']),
     dropMoves: DropMoves.named(j['dropMoves']),
     stepUp: StepUp.named(j['stepUp']),
     screech: j['screech'] == true,
@@ -2725,8 +2731,8 @@ class KickHit {
   /// in time, for as long as it says. null: the kick rings as it is.
   final KickHold? hold;
 
-  /// How far the kick has stepped up (see [StepUp]): 0 as made, 1 louder
-  /// in the mids, 2 also brighter. Same note.
+  /// How far the kick's sound has stepped up from drop to drop (see
+  /// [applyStepUp]): 0 as made, 1 louder in the mids, 2 also brighter.
   final int stepUp;
   const KickHit(
     this.t,
@@ -8137,6 +8143,7 @@ ZaagPlan planKicks(
       beatIndex: beatIndex,
       songEnd: endTime ?? a.duration,
       seed: baseSeed,
+      minor: a.key.minor,
     );
   }
   // The user's changes to single kicks (deleted, added, moved, kept and
@@ -12195,17 +12202,19 @@ enum DropMoves {
 /// drop to the next, on the same note (synthesized kicks of the third
 /// engine; see [KickHit.stepUp]).
 enum StepUp {
-  off('No step-up', 'Every drop plays the same kick.'),
-  auto(
-    'By the style',
-    'Zaag styles from the second drop on, Rawstyle and Raw uptempo in the '
-        'last drop\'s second half; other styles stay as they are.',
+  off('No step-up', 'The kicks keep their notes as planned.'),
+  beforeDrops(
+    'Before drops',
+    'Between the drops the kicks step to other notes of the key and land '
+        'home on the drop (up before the first, rising from below before '
+        'the middle ones, high before the last); in the last drop short '
+        'moves an octave up and a falling fill.',
   ),
-  second(
-    'From the second drop',
-    'The second drop steps up, the last drop\'s second half once more.',
-  ),
-  last('Last drop, second half', 'Only the end of the song steps up.');
+  beforeLast(
+    'Before the last drop',
+    'Only the run before the last drop (up 8, then up 10, then home) and '
+        'the short moves inside it.',
+  );
 
   final String label, help;
   const StepUp(this.label, this.help);
@@ -12276,6 +12285,7 @@ void applyDropMoves({
   required int Function(double t) beatIndex,
   required double songEnd,
   required int seed,
+  bool minor = true,
 }) {
   final family = _moveFamily(style);
   if (moves == DropMoves.on && sections.isNotEmpty) {
@@ -12439,35 +12449,171 @@ void applyDropMoves({
     pauses.sort((x, y) => x.start.compareTo(y.start));
   }
   // ---- A6: the step-up.
-  final when = stepUp == StepUp.auto
-      ? switch (family) {
-          _MoveFamily.zaag when style == 'Rawstyle' || style == 'Raw uptempo' =>
-            StepUp.last,
-          _MoveFamily.zaag => StepUp.second,
-          _ => StepUp.off,
-        }
-      : stepUp;
-  if (when != StepUp.off && drops.isNotEmpty) {
-    final last = drops.last;
-    final lastSec = sections.firstWhere(
-      (s) => (s.start - last).abs() < 0.01,
-      orElse: () => Section(last, songEnd),
+  if (stepUp != StepUp.off && drops.isNotEmpty) {
+    applyStepUp(
+      stepUp: stepUp,
+      hits: hits,
+      sections: sections,
+      drops: drops,
+      beatTime: beatTime,
+      beatIndex: beatIndex,
+      minor: minor,
     );
-    final half = beatTime(
-      (beatIndex(lastSec.start) +
-              ((beatIndex(lastSec.end) - beatIndex(lastSec.start)) / 8)
-                      .floor() *
-                  4)
-          .toDouble(),
-    );
-    for (var h = 0; h < hits.length; h++) {
-      final t = hits[h].t;
-      final level = drops.length >= 2 && t >= half - 1e-3
-          ? 2
-          : when == StepUp.second && drops.length >= 2 && t >= drops[1] - 1e-3
-          ? 1
-          : 0;
-      if (level > 0) hits[h] = hits[h].steppedUp(level);
+  }
+}
+
+/// [semis] above the song's root moved onto the nearest note of its key
+/// (up first): +3 in a major key is +4.
+int keyStep(int semis, bool minor) {
+  final scale = minor
+      ? const [0, 2, 3, 5, 7, 8, 10]
+      : const [0, 2, 4, 5, 7, 9, 11];
+  bool inKey(int s) => scale.contains((s % 12 + 12) % 12);
+  if (inKey(semis)) return semis;
+  if (inKey(semis + 1)) return semis + 1;
+  return semis - 1;
+}
+
+/// The step-up (A6 of v3.6): the kicks move to other notes of the key and
+/// come back, as on the records, in clean steps on a beat (a new strike on
+/// each new note, held until the next; nothing slides).
+///
+/// Between the drops the kick plays once per beat (a long kick once per
+/// bar), 6 dB under the drop, on a run of notes that lands home on the
+/// drop: before the first drop 6 bars on +3 and 1 on +5; before a middle
+/// drop it rises from below, 1 bar on -4 and 1 on -2; before the last drop
+/// 2 bars on +8, 2 on +10, then up to 12 home. Shorter breaks keep the
+/// end of the run. Inside the last drop, in each 8 bars: the 2nd bar's
+/// last 2 beats an octave up, the 4th bar's last 3 beats a falling fill
+/// (+15, +8, +3), the 6th bar's last 2 beats +5 then +3. Every note is
+/// snapped into the key ([keyStep]); the notes are [KickHit.shift]s over
+/// the song's root. The sound also steps up from drop to drop
+/// ([KickHit.stepUp]): the middle drops 1, the last drop 2.
+///
+/// [StepUp.beforeLast] makes only the last drop's run and moves.
+void applyStepUp({
+  required StepUp stepUp,
+  required List<KickHit> hits,
+  required List<Section> sections,
+  required List<double> drops,
+  required double Function(double pos) beatTime,
+  required int Function(double t) beatIndex,
+  required bool minor,
+}) {
+  KickHit? hitAt(double t, double within) {
+    for (final h in hits) {
+      if ((h.t - t).abs() <= within) return h;
     }
+    return null;
+  }
+
+  for (var di = 0; di < drops.length; di++) {
+    final drop = drops[di];
+    final last = di == drops.length - 1;
+    if (stepUp == StepUp.beforeLast && !last) continue;
+    final si = sections.indexWhere((s) => (s.start - drop).abs() < 0.01);
+    if (si < 0) continue;
+    final sec = sections[si];
+    final template = hitAt(drop, 0.02);
+    if (template == null) continue;
+    // The run before the drop: (semitones, bars), up to the drop.
+    final List<(int, int)> run = last && drops.length > 1
+        ? const [(8, 2), (10, 2), (0, 12)]
+        : di == 0
+        ? const [(3, 6), (5, 1)]
+        : const [(-4, 1), (-2, 1)];
+    final b0 = beatIndex(drop);
+    final prevEnd = si > 0 ? sections[si - 1].end : 0.0;
+    final room = ((b0 - beatIndex(prevEnd + 0.05) - 1) / 4).floor();
+    if (room >= 1) {
+      // Keep the end of the run: the home bars give way first, then the
+      // first notes.
+      var parts = [for (final p in run) (p.$1, p.$2)];
+      var total = parts.fold(0, (n, p) => n + p.$2);
+      while (total > room) {
+        final i = parts.lastIndexWhere((p) => p.$1 == 0 && p.$2 > 0);
+        final j = i >= 0 ? i : parts.indexWhere((p) => p.$2 > 0);
+        parts[j] = (parts[j].$1, parts[j].$2 - 1);
+        total--;
+      }
+      parts = parts.where((p) => p.$2 > 0).toList();
+      final start = b0 - 4 * total;
+      hits.removeWhere(
+        (h) => h.t >= beatTime(start.toDouble()) - 1e-3 && h.t < drop - 1e-3,
+      );
+      final held = template.hold != null;
+      final base = template.withNote(step: 0, rise: 0);
+      var bar = start;
+      for (final (semis, bars) in parts) {
+        final note = keyStep(semis, minor);
+        for (var b = 0; b < 4 * bars; b += held ? 4 : 1) {
+          hits.add(
+            base
+                .copyAt(beatTime((bar + b).toDouble()), gainMul: 0.5)
+                .withShift(note),
+          );
+        }
+        bar += 4 * bars;
+      }
+    }
+    if (!last) continue;
+    // ---- Inside the last drop: short moves, each a new strike.
+    void move(double from, double to, int semis) {
+      final s = beatTime(from), e = beatTime(to);
+      if (e > sec.end - 1e-3) return;
+      final note = keyStep(semis, minor);
+      // The hit sounding at [s]: restruck there when it would hold on.
+      final before = hits
+          .where((h) => h.t < s - 1e-3)
+          .fold<KickHit?>(null, (b, h) => b == null || h.t > b.t ? h : b);
+      final atS = hitAt(s, 0.02);
+      if (atS == null && before != null && before.hold != null) {
+        hits.add(before.copyAt(s).withShift(note));
+      }
+      for (var h = 0; h < hits.length; h++) {
+        if (hits[h].t >= s - 0.02 && hits[h].t < e - 0.02) {
+          hits[h] = hits[h].withShift(note);
+        }
+      }
+      // Home again at [e] if a long kick would carry the note on.
+      final ringing = hits
+          .where((h) => h.t < e - 0.02)
+          .fold<KickHit?>(null, (b, h) => b == null || h.t > b.t ? h : b);
+      if (ringing != null &&
+          ringing.hold != null &&
+          hitAt(e, 0.02) == null &&
+          ringing.t + ringing.hold!.len > e) {
+        hits.add(ringing.copyAt(e).withShift(0));
+      }
+    }
+
+    final bars = ((beatIndex(sec.end) - b0) / 4).floor();
+    for (var r = 0; r + 1 < bars; r++) {
+      final bar = (b0 + 4 * r).toDouble();
+      switch (r % 8) {
+        case 1:
+          move(bar + 2, bar + 4, 12);
+        case 3:
+          move(bar + 1, bar + 2, 15);
+          move(bar + 2, bar + 3, 8);
+          move(bar + 3, bar + 4, 3);
+        case 5:
+          move(bar + 2, bar + 3, 5);
+          move(bar + 3, bar + 4, 3);
+      }
+    }
+  }
+  hits.sort((x, y) => x.t.compareTo(y.t));
+  // The sound steps up from drop to drop.
+  for (var h = 0; h < hits.length; h++) {
+    final t = hits[h].t;
+    final level = drops.length >= 2 && t >= drops.last - 1e-3
+        ? 2
+        : stepUp == StepUp.beforeDrops &&
+              drops.length >= 3 &&
+              t >= drops[1] - 1e-3
+        ? 1
+        : 0;
+    if (level > 0) hits[h] = hits[h].steppedUp(level);
   }
 }

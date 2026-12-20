@@ -1236,6 +1236,25 @@ class _ZaagPageState extends State<ZaagPage> {
               ),
             ),
           ),
+          if (o.kickFinish == KickFinish.studio) ...[
+            _comboRow<KickVowel>(
+              'Kick vowel',
+              o.kickVowel,
+              KickVowel.values,
+              (s) => s.label,
+              busy ? null : (v) => _z.update((o) => o.kickVowel = v),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 112, bottom: 8),
+              child: Text(
+                o.kickVowel.help,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.subtitleText,
+                ),
+              ),
+            ),
+          ],
           Padding(
             padding: const EdgeInsets.only(left: 112, bottom: 8),
             // (The words beside the switch, so they wrap in a narrow window.)
@@ -1478,8 +1497,8 @@ class _ZaagPageState extends State<ZaagPage> {
       Padding(
         padding: const EdgeInsets.only(left: 112, bottom: 8),
         child: Text(
-          '${o.stepUp.help} The kick gets louder in the mids and brighter, '
-          'on the same note (synthesized kicks).',
+          '${o.stepUp.help} From drop to drop the synthesized kick also '
+          'gets louder in the mids and brighter.',
           style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ),

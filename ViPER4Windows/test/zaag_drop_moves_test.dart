@@ -127,31 +127,74 @@ void main() {
     }
   });
 
-  test('the step-up marks the drops it lifts, on the same notes', () {
+  test('the step-up: in-key steps between drops, home on each drop', () {
     final a = _song();
-    for (final (up, firstLifted) in [(StepUp.second, 1), (StepUp.last, 2)]) {
-      final o = preset('Uptempo')..stepUp = up;
-      final plain = planFor(a, preset('Uptempo'));
-      final p = planFor(a, o);
-      expect(p.hits.length, plain.hits.length);
+    for (final style in const ['Uptempo', 'Long zaag', 'Hardstyle']) {
+      final plain = planFor(a, preset(style));
+      final p = planFor(a, preset(style)..stepUp = StepUp.beforeDrops);
+      final s = scaled(a, preset(style));
+      final why = style;
+      expectInKey(p, s, why);
       final drops = p.dropTimes;
-      for (var h = 0; h < p.hits.length; h++) {
-        final hit = p.hits[h];
-        expect(hit.step, plain.hits[h].step);
-        expect(hit.t, plain.hits[h].t);
-        if (hit.t < drops[firstLifted] - 1e-3) expect(hit.stepUp, 0);
+      expect(drops.length, 3, reason: why);
+      final beat = s.beatSec;
+      // Every drop lands home: its first kick unshifted.
+      for (final d in drops) {
+        final first = p.hits.firstWhere((h) => (h.t - d).abs() < 0.02);
+        expect(first.shift, 0, reason: '$why: drop at $d');
       }
-      expect(p.hits.where((h) => h.stepUp == 2), isNotEmpty);
-      if (up == StepUp.second) {
-        expect(
-          p.hits.where((h) => h.stepUp == 1 && h.t >= drops[1]),
-          isNotEmpty,
-        );
+      // Before the first drop: +3 (6 bars, or what room there is), then
+      // +5 for the bar before the drop.
+      final into1 = p.hits.where(
+        (h) => h.t >= drops[0] - 4 * beat - 0.01 && h.t < drops[0] - 0.01,
+      );
+      expect(into1, isNotEmpty, reason: why);
+      expect(into1.every((h) => h.shift == 5), isTrue, reason: why);
+      // Before the middle drop: from below.
+      final into2 = p.hits.where(
+        (h) => h.t >= drops[1] - 8 * beat - 0.01 && h.t < drops[1] - 0.01,
+      );
+      expect(into2.map((h) => h.shift).toSet(), {-4, -2}, reason: why);
+      // Before the last: +8, +10, then home, under the drop's level.
+      final into3 = p.hits.where(
+        (h) => h.t > drops[1] + 0.5 && h.t < drops[2] - 0.01 && h.shift != 0,
+      );
+      expect(into3.map((h) => h.shift).toSet(), {8, 10}, reason: why);
+      final dropGain = p.hits.firstWhere((h) => (h.t - drops[2]).abs() < 0.02);
+      for (final h in into3) {
+        expect(h.gain, closeTo(dropGain.gain * 0.5, dropGain.gain * 0.3));
       }
+      // Inside the last drop: an octave up, the fill and +5/+3 - and only
+      // there.
+      final inLast = p.hits.where((h) => h.t >= drops[2] - 0.01);
+      expect(
+        inLast.map((h) => h.shift).toSet(),
+        containsAll([12, 15, 8, 5, 3]),
+      );
+      final inFirst = p.hits.where(
+        (h) => h.t >= drops[0] - 0.01 && h.t < p.kickSections[0].end,
+      );
+      expect(inFirst.every((h) => h.shift == 0), isTrue, reason: why);
+      // The sound steps up too.
+      expect(inLast.every((h) => h.stepUp == 2), isTrue, reason: why);
+      // Nothing changes before the drops it covers with "before the last".
+      final onlyLast = planFor(a, preset(style)..stepUp = StepUp.beforeLast);
+      for (final h in onlyLast.hits.where((h) => h.t < drops[1] + 1)) {
+        expect(h.shift, 0, reason: why);
+      }
+      expect(plain.hits.every((h) => h.shift == 0), isTrue, reason: why);
     }
-    // By the style: tonal styles stay as they are.
-    final hs = planFor(a, preset('Hardstyle')..stepUp = StepUp.auto);
-    expect(hs.hits.every((h) => h.stepUp == 0), isTrue);
+    // In a major key +3 is +4, +8 is +9, +10 is +11 (the key's notes).
+    expect([3, 5, 8, 10, -4, -2, 12, 15].map((s) => keyStep(s, false)), [
+      4,
+      5,
+      9,
+      11,
+      -3,
+      -1,
+      12,
+      16,
+    ]);
   });
 
   test('the settings: off by default and in old saves', () {
@@ -161,10 +204,10 @@ void main() {
     expect(j.containsKey('dropMoves') || j.containsKey('stepUp'), isFalse);
     final o = ZaagOptions()
       ..dropMoves = DropMoves.on
-      ..stepUp = StepUp.last;
+      ..stepUp = StepUp.beforeLast;
     final back = ZaagOptions.fromJson(o.toJson());
     expect(back.dropMoves, DropMoves.on);
-    expect(back.stepUp, StepUp.last);
+    expect(back.stepUp, StepUp.beforeLast);
   });
 }
 

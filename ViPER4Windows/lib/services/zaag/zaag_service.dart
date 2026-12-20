@@ -1549,6 +1549,7 @@ Future<ZaagResult> runZaagify({
           finish: o.kickFinish,
           take: take,
           stepUp: stepUp,
+          vowel: o.kickVowel,
         )
       : b.strike(semis, kickBeat, zaagSampleRate);
 
@@ -3090,6 +3091,7 @@ class ZaagService extends ChangeNotifier {
       // (Nor is the engine that makes the synthesized kicks.)
       final engine = o.kickEngine, kick = o.kickSound, screech = o.screech;
       final finish = o.kickFinish, moves = o.dropMoves, up = o.stepUp;
+      final vowel = o.kickVowel;
       p.apply(o);
       o.melody = melody;
       o.longSound = sound;
@@ -3097,6 +3099,7 @@ class ZaagService extends ChangeNotifier {
       o.kickEngine = engine;
       o.kickSound = kick;
       o.kickFinish = finish;
+      o.kickVowel = vowel;
       o.dropMoves = moves;
       o.stepUp = up;
       o.screech = screech;
@@ -4285,6 +4288,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'kickEngine': (o) => 'Kick engine: ${o.kickEngine.label}',
   'kickSound': (o) => 'Kick sound: ${o.kickSound.label}',
   'kickFinish': (o) => 'Kick finish: ${o.kickFinish.label}',
+  'kickVowel': (o) => 'Kick vowel: ${o.kickVowel.label}',
   'dropMoves': (o) => 'Drop moves: ${o.dropMoves.label}',
   'stepUp': (o) => 'Step-up: ${o.stepUp.label}',
   'screech': (o) => 'Screech layer: ${_onOff(o.screech)}',

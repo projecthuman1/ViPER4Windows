@@ -128,6 +128,27 @@ enum KickFinish {
       values.firstWhere((v) => v.name == name, orElse: () => classic);
 }
 
+/// The vowel of a Studio kick (K6 of v3.6): the zaag's open "aa" or the
+/// closed one it has had.
+enum KickVowel {
+  byStyle(
+    'By the style',
+    'Zaag-tail styles sing an open "aa"; long, Latin and tonal kicks keep '
+        'their own vowel.',
+  ),
+  open(
+    'Open "aa"',
+    'The open vowel on long and Latin kicks too (tonal kicks keep theirs).',
+  ),
+  closed('As it was', 'The vowel the kicks have had.');
+
+  final String label, help;
+  const KickVowel(this.label, this.help);
+
+  static KickVowel named(Object? name) =>
+      values.firstWhere((v) => v.name == name, orElse: () => byStyle);
+}
+
 /// How many takes of a kick [KickFinish.studio] makes ([kickTake]).
 const kKickTakes = 4;
 
@@ -182,7 +203,10 @@ _Family _familyOf(String style, KickSound3 sound) => switch (sound) {
 /// - each take a little different: the stack's detune within ±30 %, the
 ///   first bell and the second stage within ±0.6 dB (take 0 as made);
 /// - Rawstyle, Raw uptempo and Switch-up's third bank odd-heavy (no
-///   offset into the square, so fewer even harmonics).
+///   offset into the square, so fewer even harmonics);
+/// - the open "aa" vowel by [vowel]: the first bell up to 820 Hz and
+///   wider (Q 2), and after the chain 330 Hz 6 dB down and 800 Hz 6 dB up,
+///   so the loudest harmonics sit around 700-870 Hz through the whole hit.
 Map<String, double> kickFinishEdits(
   KickFinish finish,
   String style, {
@@ -190,6 +214,7 @@ Map<String, double> kickFinishEdits(
   int bank = 0,
   int take = 0,
   Map<String, double> settings = const {},
+  KickVowel vowel = KickVowel.byStyle,
 }) {
   if (finish == KickFinish.classic) return const {};
   take %= kKickTakes;
@@ -217,6 +242,14 @@ Map<String, double> kickFinishEdits(
       sound == KickSound3.style &&
       (style == 'Rawstyle' || style == 'Raw uptempo' || style == 'Switch-up')) {
     e['sqBias'] = 0;
+  }
+  if (family == _Family.zaag && vowel != KickVowel.closed ||
+      family == _Family.long && vowel == KickVowel.open) {
+    e
+      ..['b1Hz'] = 820
+      ..['b1Q'] = 2
+      ..['aaDb'] = 6
+      ..['aaLoDb'] = -6;
   }
   return e;
 }
@@ -322,6 +355,8 @@ const _base = <String, double>{
   // Width in the mids on top of the kick's own: a 0.6 ms delayed copy of
   // the middle into the sides, above max(sideHz, monoHz).
   'midWidth': 0,
+  // The open vowel's EQ after the chain (see [KickVowel]).
+  'aaHz': 800, 'aaDb': 0, 'aaLoHz': 330, 'aaLoDb': 0,
 };
 
 final _uptempo = <String, double>{
@@ -1543,6 +1578,7 @@ Float32List strikeV3(
   KickFinish finish = KickFinish.classic,
   int take = 0,
   int stepUp = 0,
+  KickVowel vowel = KickVowel.byStyle,
 }) {
   final p = kick3Settings(
     style,
@@ -1560,6 +1596,7 @@ Float32List strikeV3(
         bank: bank,
         take: take,
         settings: p,
+        vowel: vowel,
       ),
     )
     ..addAll(edits);
@@ -2037,12 +2074,23 @@ Float32List strikeV3(
     }
   }
   final out = Float32List(2 * n);
-  var top = 1e-9;
   for (var i = 0; i < n; i++) {
     // A soft clip against full scale, without drive.
     final a = mid[i].abs();
     final c = a <= 0.8 ? a : 0.8 + 0.2 * _tanhOf((a - 0.8) / 0.2);
     mid[i] = mid[i].sign * c;
+  }
+  // The open vowel's EQ (see [KickVowel]), after every clip so it stays.
+  for (final (hzKey, q, dbKey) in const [
+    ('aaLoHz', 1.0, 'aaLoDb'),
+    ('aaHz', 1.4, 'aaDb'),
+  ]) {
+    if (p[dbKey] != 0) {
+      _Bq.peak(p[hzKey]!, q, p[dbKey]!, sr.toDouble()).filter(mid);
+    }
+  }
+  var top = 1e-9;
+  for (var i = 0; i < n; i++) {
     top = max(top, max((mid[i] + side[i]).abs(), (mid[i] - side[i]).abs()));
   }
   final g = 0.89 / top;
