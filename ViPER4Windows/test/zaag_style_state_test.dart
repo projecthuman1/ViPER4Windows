@@ -139,6 +139,7 @@ void main() {
         'minBpm',
         'maxBpm',
         'style',
+        ...kAppWideOptions,
       }),
       reason: 'a saved option without a change here',
     );

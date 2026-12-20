@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 const _sr = 44100;
 
@@ -231,7 +232,7 @@ void main() {
     );
   });
 
-  test('the setting: Classic by default and in old saves', () {
+  test('the setting: Classic in old saves and takes, Studio in the app', () {
     expect(ZaagOptions().kickFinish, KickFinish.classic);
     expect(ZaagOptions().kickVowel, KickVowel.byStyle);
     expect(
@@ -240,7 +241,16 @@ void main() {
       ).kickVowel,
       KickVowel.open,
     );
-    expect(ZaagOptions().toJson().containsKey('kickFinish'), isFalse);
+    expect(ZaagOptions().toJson()['kickFinish'], 'classic');
+    // Settings from before v3.6 take Studio; a choice saved since stays.
+    expect(
+      ZaagOptions.fromJson(withV36(const {})).kickFinish,
+      KickFinish.studio,
+    );
+    expect(
+      ZaagOptions.fromJson(withV36(const {'kickFinish': 'classic'})).kickFinish,
+      KickFinish.classic,
+    );
     expect(ZaagOptions.fromJson(const {}).kickFinish, KickFinish.classic);
     final o = ZaagOptions()..kickFinish = KickFinish.studio;
     expect(ZaagOptions.fromJson(o.toJson()).kickFinish, KickFinish.studio);

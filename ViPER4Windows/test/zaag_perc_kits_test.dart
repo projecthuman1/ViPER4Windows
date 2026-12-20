@@ -1187,6 +1187,10 @@ void main() {
         'growlBass': 'higher',
         'kickEngine': 'auto',
         'kickSound': 'style',
+        // (v3.6's sound, the default since.)
+        'kickFinish': 'studio',
+        'dropMoves': 'on',
+        'stepUp': 'beforeDrops',
         'screech': false,
         'melody': 'song',
         'power': 'front',

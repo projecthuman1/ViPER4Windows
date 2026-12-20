@@ -93,7 +93,15 @@ void main() {
           isTrue,
           reason: '$why: no bass cut before $d',
         );
-        final inside = on.hits.where((h) => h.t >= from && h.t < d - 0.01);
+        // (A full silence before the drop clears it itself: what leads
+        // out of it into the drop stays.)
+        final silence = on.pauses.where(
+          (p) => p.cutMusic && p.start < d && p.end > from,
+        );
+        final clearTo = silence.isEmpty ? d : silence.first.start;
+        final inside = on.hits.where(
+          (h) => h.t >= from && h.t < clearTo - 0.01,
+        );
         expect(inside.length, lessThanOrEqualTo(long ? 2 : 0), reason: why);
         for (final h in inside) {
           expect(h.t, greaterThan(d - 2.1 * beat), reason: why);
@@ -137,27 +145,27 @@ void main() {
       expectInKey(p, s, why);
       final drops = p.dropTimes;
       expect(drops.length, 3, reason: why);
-      final beat = s.beatSec;
       // Every drop lands home: its first kick unshifted.
       for (final d in drops) {
         final first = p.hits.firstWhere((h) => (h.t - d).abs() < 0.02);
         expect(first.shift, 0, reason: '$why: drop at $d');
       }
-      // Before the first drop: +3 (6 bars, or what room there is), then
-      // +5 for the bar before the drop.
-      final into1 = p.hits.where(
-        (h) => h.t >= drops[0] - 4 * beat - 0.01 && h.t < drops[0] - 0.01,
-      );
-      expect(into1, isNotEmpty, reason: why);
-      expect(into1.every((h) => h.shift == 5), isTrue, reason: why);
-      // Before the middle drop: from below.
-      final into2 = p.hits.where(
-        (h) => h.t >= drops[1] - 8 * beat - 0.01 && h.t < drops[1] - 0.01,
-      );
-      expect(into2.map((h) => h.shift).toSet(), {-4, -2}, reason: why);
-      // Before the last: +8, +10, then home, under the drop's level.
+      // The runs fill the bars without kicks before each drop (the build
+      // rolls stay): up 3 then 5 before the first, from below before the
+      // middle one, up 8 then 10 before the last.
+      Set<int> steps(double from, double to) => {
+        for (final h in p.hits)
+          if (h.t >= from && h.t < to - 0.01 && h.shift != 0) h.shift,
+      };
+      final s1 = steps(0, drops[0]), s2 = steps(drops[0] + 1, drops[1]);
+      expect(s1, isNotEmpty, reason: why);
+      expect({3, 5}.containsAll(s1), isTrue, reason: why);
+      expect({-4, -2}.containsAll(s2), isTrue, reason: why);
       final into3 = p.hits.where(
-        (h) => h.t > drops[1] + 0.5 && h.t < drops[2] - 0.01 && h.shift != 0,
+        (h) =>
+            h.t > p.kickSections[1].end &&
+            h.t < drops[2] - 0.01 &&
+            h.shift != 0,
       );
       expect(into3.map((h) => h.shift).toSet(), {8, 10}, reason: why);
       final dropGain = p.hits.firstWhere((h) => (h.t - drops[2]).abs() < 0.02);
@@ -197,11 +205,72 @@ void main() {
     ]);
   });
 
-  test('the settings: off by default and in old saves', () {
+  test('v3.6 on, every preset: in key, no rubs, kicks apart, no dead gap', () {
+    // A song whose bars change chord, so the runs meet chords that differ.
+    final roots = [
+      for (var b = 0; b < 80; b++) const [4, 0, 9, 7][(b ~/ 2) % 4],
+    ];
+    final a = steadySong(150, [
+      ...List.filled(8, -26.0),
+      ...List.filled(16, -10.0),
+      ...List.filled(8, -20.0),
+      ...List.filled(16, -10.0),
+      ...List.filled(8, -20.0),
+      ...List.filled(16, -9.0),
+      ...List.filled(8, -26.0),
+    ], barRoots: roots);
+    for (final pr in zaagPresets) {
+      final o = preset(pr.name)
+        ..dropMoves = DropMoves.on
+        ..stepUp = StepUp.beforeDrops;
+      final p = planFor(a, o);
+      final s = scaled(a, o);
+      final why = pr.name;
+      expectInKey(p, s, why);
+      // Every stepped note (a shift of the step-up) clears its bar's chord.
+      for (final h in p.hits.where((h) => h.shift != 0)) {
+        final bar = ((h.t - s.beats.first) / s.beatSec / 4 + 1e-6).floor();
+        final d = ((h.step + h.shift - barChord(s, bar)) % 12 + 12) % 12;
+        expect(
+          const [1, 2, 6, 11].contains(d),
+          isFalse,
+          reason: '$why at ${h.t.toStringAsFixed(2)}: ${h.step}+${h.shift}',
+        );
+      }
+      // No two kicks on top of each other.
+      final ts = [for (final h in p.hits) h.t]..sort();
+      for (var i = 1; i < ts.length; i++) {
+        expect(
+          ts[i] - ts[i - 1],
+          greaterThan(0.04),
+          reason: '$why at ${ts[i]}',
+        );
+      }
+      // Every full silence leads into a kick.
+      for (final q in p.pauses.where((q) => q.cutMusic)) {
+        expect(
+          p.hits.any((h) => (h.t - q.end).abs() < 0.06),
+          isTrue,
+          reason: '$why: silent ${q.start}-${q.end}',
+        );
+      }
+    }
+  });
+
+  test('the settings: off in old saves and takes, on in the app', () {
     expect(ZaagOptions().dropMoves, DropMoves.off);
     expect(ZaagOptions().stepUp, StepUp.off);
     final j = ZaagOptions().toJson();
-    expect(j.containsKey('dropMoves') || j.containsKey('stepUp'), isFalse);
+    expect([j['dropMoves'], j['stepUp']], ['off', 'off']);
+    // Settings from before v3.6 take them on; a choice saved since stays.
+    final was = ZaagOptions.fromJson(withV36(const {}));
+    expect(was.dropMoves, DropMoves.on);
+    expect(was.stepUp, StepUp.beforeDrops);
+    final kept = ZaagOptions.fromJson(
+      withV36(const {'dropMoves': 'off', 'stepUp': 'off'}),
+    );
+    expect(kept.dropMoves, DropMoves.off);
+    expect(kept.stepUp, StepUp.off);
     final o = ZaagOptions()
       ..dropMoves = DropMoves.on
       ..stepUp = StepUp.beforeLast;

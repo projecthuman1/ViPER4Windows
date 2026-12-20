@@ -2617,7 +2617,10 @@ class ZaagService extends ChangeNotifier {
   ZaagService._();
   static final ZaagService instance = ZaagService._();
 
-  ZaagOptions options = ZaagOptions(randomize: Randomize.some);
+  ZaagOptions options = ZaagOptions(randomize: Randomize.some)
+    ..kickFinish = KickFinish.studio
+    ..dropMoves = DropMoves.on
+    ..stepUp = StepUp.beforeDrops;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
 
@@ -2769,10 +2772,12 @@ class ZaagService extends ChangeNotifier {
         sfx = SfxSettings.fromJson(j['sfx']);
         // --- end Sound FX ---
         options = ZaagOptions.fromJson(
-          withLongKicks(
-            withStylePerc(
-              j['options'] as Map? ?? const {},
-              current: _percCurrent(j),
+          withV36(
+            withLongKicks(
+              withStylePerc(
+                j['options'] as Map? ?? const {},
+                current: _percCurrent(j),
+              ),
             ),
           ),
         );
@@ -4169,6 +4174,17 @@ Map withStylePerc(Map options, {required bool current}) {
   return options;
 }
 
+/// Settings [options] from before v3.6 with its sound, the default since:
+/// the Studio kick finish, the drop moves and the step-up. (Saved edits
+/// and takes keep [ZaagOptions.fromJson]'s Classic and Off, so they play
+/// as they did; a choice saved since stays.)
+Map withV36(Map options) => {
+  ...options,
+  if (!options.containsKey('kickFinish')) 'kickFinish': KickFinish.studio.name,
+  if (!options.containsKey('dropMoves')) 'dropMoves': DropMoves.on.name,
+  if (!options.containsKey('stepUp')) 'stepUp': StepUp.beforeDrops.name,
+};
+
 /// [options] (settings or a saved style) from before the long kicks, with
 /// them left to the take's dice, as every style has them. (Saved edits and
 /// takes keep [ZaagOptions.fromJson]'s off, as with [withStylePerc].)
@@ -4228,9 +4244,13 @@ ZaagOptions _presetOptions(ZaagPreset p) {
 
 /// Saved options against each other, leaving out the style's name; numbers
 /// may differ by rounding (a save and load).
+/// The options of v3.6 that go with every style (picking a style keeps
+/// them; see [ZaagService.applyPreset]): no style is changed by them.
+const kAppWideOptions = {'kickFinish', 'kickVowel', 'dropMoves', 'stepUp'};
+
 bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
   for (final k in {...a.keys, ...b.keys}) {
-    if (k == 'style') continue;
+    if (k == 'style' || kAppWideOptions.contains(k)) continue;
     if (k == 'perc' && _samePerc(a, b)) continue;
     final x = a[k], y = b[k];
     if (x is num && y is num) {
@@ -4287,10 +4307,6 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'growlBass': (o) => 'Growl bass: ${o.growlBass.label}',
   'kickEngine': (o) => 'Kick engine: ${o.kickEngine.label}',
   'kickSound': (o) => 'Kick sound: ${o.kickSound.label}',
-  'kickFinish': (o) => 'Kick finish: ${o.kickFinish.label}',
-  'kickVowel': (o) => 'Kick vowel: ${o.kickVowel.label}',
-  'dropMoves': (o) => 'Drop moves: ${o.dropMoves.label}',
-  'stepUp': (o) => 'Step-up: ${o.stepUp.label}',
   'screech': (o) => 'Screech layer: ${_onOff(o.screech)}',
   'groove': (o) => 'Groove: ${o.groove.label}',
   'perc': (o) => 'Percussion: ${o.perc.label}',
