@@ -686,6 +686,9 @@ class RemixRecipe {
   final bool roll, arp, swell;
   final RemixBreak brk;
   final bool pad;
+
+  /// The sound the drops' lead plays ([RemixSound.auto]: the supersaw).
+  final RemixSound leadSound;
   const RemixRecipe({
     this.drop = RemixDrop.none,
     this.throws = false,
@@ -695,6 +698,7 @@ class RemixRecipe {
     this.swell = false,
     this.brk = RemixBreak.none,
     this.pad = false,
+    this.leadSound = RemixSound.auto,
   });
 }
 
@@ -708,15 +712,27 @@ RemixRecipe remixRecipe(String style) => switch (style) {
     brk: RemixBreak.melody4,
     pad: true,
   ),
-  'Hard' || 'Raw uptempo' || 'Terror' => const RemixRecipe(
+  // (The hard styles' melody: a screech lead in the drops.)
+  'Hard' || 'Raw uptempo' => const RemixRecipe(
     drop: RemixDrop.deepBar1,
+    synths: {RemixKind.lead},
+    leadSound: RemixSound.screech,
+    roll: true,
+    brk: RemixBreak.throws,
+  ),
+  'Terror' => const RemixRecipe(
+    drop: RemixDrop.deepBar1,
+    synths: {RemixKind.stab},
     roll: true,
     brk: RemixBreak.throws,
   ),
   'Long zaag' => const RemixRecipe(
     drop: RemixDrop.deepBar1,
+    synths: {RemixKind.lead},
+    leadSound: RemixSound.screech,
     throws: true,
     swell: true,
+    pad: true,
   ),
   'Frenchcore' => const RemixRecipe(
     drop: RemixDrop.stutterEnd,
@@ -739,6 +755,8 @@ RemixRecipe remixRecipe(String style) => switch (style) {
   ),
   'Rawstyle' => const RemixRecipe(
     drop: RemixDrop.deepEnd,
+    synths: {RemixKind.lead},
+    leadSound: RemixSound.screech,
     roll: true,
     brk: RemixBreak.throws,
   ),
@@ -779,7 +797,21 @@ RemixRecipe remixRecipe(String style) => switch (style) {
     roll: true,
     brk: RemixBreak.throws,
   ),
-  'Downtempo' => const RemixRecipe(throws: true, swell: true, pad: true),
+  'Downtempo' => const RemixRecipe(
+    throws: true,
+    swell: true,
+    pad: true,
+    arp: true,
+  ),
+  'Uptempo' || 'Drops only' => const RemixRecipe(
+    drop: RemixDrop.answer,
+    synths: {RemixKind.lead},
+    leadSound: RemixSound.screech,
+    throws: true,
+    roll: true,
+    swell: true,
+    brk: RemixBreak.melody4,
+  ),
   _ => const RemixRecipe(
     drop: RemixDrop.answer,
     throws: true,
@@ -1121,6 +1153,7 @@ RemixParts? planRemixParts(
               RemixKind.lead,
               midi: 60 + r + tn[pick],
               bar: b,
+              sound: recipe.leadSound,
             ),
           );
         }

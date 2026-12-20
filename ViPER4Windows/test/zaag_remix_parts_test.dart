@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_melody.dart' show RemixSound;
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -245,6 +246,34 @@ void main() {
       )!;
       expect(eu.hits.where((h) => h.kind == RemixKind.lead), isNotEmpty);
       expect(eu.hits.where((h) => h.kind == RemixKind.bass), isNotEmpty);
+    });
+
+    test('every style plays a melody of its own kind', () {
+      // The hard styles a screech lead, Terror rave stabs, Downtempo an
+      // arp; the ones that had them keep theirs.
+      for (final (style, kind, sound) in const [
+        ('Uptempo', RemixKind.lead, RemixSound.screech),
+        ('Rawstyle', RemixKind.lead, RemixSound.screech),
+        ('Hard', RemixKind.lead, RemixSound.screech),
+        ('Raw uptempo', RemixKind.lead, RemixSound.screech),
+        ('Long zaag', RemixKind.lead, RemixSound.screech),
+        ('Terror', RemixKind.stab, RemixSound.auto),
+        ('Downtempo', RemixKind.arp, RemixSound.auto),
+        ('Euphoric hardstyle', RemixKind.lead, RemixSound.auto),
+        ('Latin zaag', RemixKind.dembow, RemixSound.auto),
+      ]) {
+        final p = planRemixParts(
+          song,
+          _sr,
+          a,
+          _plan(a, style),
+          style,
+          seed: 3,
+        )!;
+        final notes = p.hits.where((h) => h.kind == kind).toList();
+        expect(notes, isNotEmpty, reason: style);
+        expect(notes.every((h) => h.sound == sound), isTrue, reason: style);
+      }
     });
 
     test('no chop plays over the song\'s own singing', () {
