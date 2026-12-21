@@ -37,6 +37,15 @@ enum LongSound {
     'Razor',
     'Synthesized: Screech with more throat and grit and a softer top.',
     {'screech': 1, 'depth': 1.45, 'throat': 1.65, 'edge': 0.70, 'grit': 1.40},
+  ),
+
+  /// The kick the style plays, held (see HoldCache in zaag_long_kick.dart).
+  kick(
+    'Same as the kicks',
+    'The style\'s own kick, held on its note and pumping on every kick beat: '
+        'one sound with the short kicks (P4\'s kick; with another kick '
+        'engine, the kick played, held).',
+    {},
   );
 
   final String label, help;
@@ -45,7 +54,8 @@ enum LongSound {
   final Map<String, double> controls;
   const LongSound(this.label, this.help, this.controls);
 
-  bool get synthesized => this != recorded;
+  /// Whether [synthZaagVoice] makes it.
+  bool get synthesized => controls.isNotEmpty;
 
   /// The sound saved as [name] (recorded for a name from before there was a
   /// choice, or an unknown one).

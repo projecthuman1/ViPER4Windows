@@ -430,20 +430,28 @@ Float32List voicedKick(
   KickHold hold,
   LongSound sound,
 ) {
-  final beat =
-      hold.kickBeat /
-      switch (hold.growl) {
-        HoldGrowl.beat => 1,
-        HoldGrowl.half => 2,
-        HoldGrowl.triplet => 3,
-      };
   final out = synthZaagVoice(
     hz: hz,
     sec: frames / sr,
     sr: sr,
     p: sound.controls,
-    beat: beat,
+    beat: growlBeat(hold),
   );
+  return _ending(_asLoudAs(out, kick, sr), sr, hz, hold);
+}
+
+/// Seconds between a hold's growls: its kick beat, or a half or a third
+/// of it.
+double growlBeat(KickHold hold) =>
+    hold.kickBeat /
+    switch (hold.growl) {
+      HoldGrowl.beat => 1,
+      HoldGrowl.half => 2,
+      HoldGrowl.triplet => 3,
+    };
+
+/// [out] as loud as [kick]'s loudest quarter second, peaking no higher.
+Float32List _asLoudAs(Float32List out, Float32List kick, int sr) {
   final (want, wantPeak) = _level(kick, sr);
   final (has, hasPeak) = _level(out, sr);
   if (want > 0 && has > 0 && hasPeak > 0) {
@@ -452,8 +460,12 @@ Float32List voicedKick(
       out[i] *= g;
     }
   }
-  return _ending(out, sr, hz, hold);
+  return out;
 }
+
+/// The kick engine's own kick held on a note: ([hz], frames, seconds
+/// between its growls) to the kick, null where the engine can't hold one.
+typedef HeldKick = Float32List? Function(double hz, int frames, double pulse);
 
 /// [x] with the hold's ending on it.
 Float32List _ending(Float32List x, int sr, double hz, KickHold hold) {
@@ -512,13 +524,15 @@ class HoldCache {
 
   /// [kick] held as [h] asks, for as long as it rings, on [hz] (null: the
   /// kick's own tail's note). A synthesized [sound] is played in its place,
-  /// as loud as [kick] is.
+  /// as loud as [kick] is; so is [held]'s kick for [LongSound.kick] (where
+  /// it gives none, [kick] itself is held).
   Float32List of(
     Float32List kick,
     int sr,
     KickHit h,
     double? hz, {
     LongSound sound = LongSound.recorded,
+    HeldKick? held,
   }) {
     final hold = h.hold!;
     final frames = (h.maxLen * sr).round();
@@ -532,6 +546,10 @@ class HoldCache {
       }
       if (sound.synthesized) {
         return voicedKick(kick, sr, f, frames, hold, sound);
+      }
+      if (sound == LongSound.kick) {
+        final out = held?.call(f, frames, growlBeat(hold));
+        if (out != null) return _ending(_asLoudAs(out, kick, sr), sr, f, hold);
       }
       // Long enough as it is: played as it was recorded.
       if (kick.length ~/ 2 >= frames) {

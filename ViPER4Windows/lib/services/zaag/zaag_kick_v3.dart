@@ -1581,6 +1581,22 @@ Float64List _oneChain(
   return x;
 }
 
+/// The third engine's kick for [style] held on [hz] for [frames] frames,
+/// pumping every [pulse] seconds (see [strikeP4]): P4's own kick; null for
+/// an engine (or another kind of kick) that holds none.
+Float32List? holdV3(
+  String style, {
+  required double hz,
+  required double beat,
+  required int frames,
+  required double pulse,
+  int sr = 44100,
+  KickSound3 sound = KickSound3.style,
+  int rev = 0,
+}) => rev == kP4Rev && sound == KickSound3.style
+    ? strikeP4(hz: hz, beat: beat, sec: frames / sr, sr: sr, pulse: pulse)
+    : null;
+
 /// A kick of the third engine on [hz], on a kick grid of [beat] seconds:
 /// stereo interleaved, peak 0.89, as [synthStyleStrike] gives its own.
 /// [style] names the style ([kick3Styles]); [sound] another kind of kick.

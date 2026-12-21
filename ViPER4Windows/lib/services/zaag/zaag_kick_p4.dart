@@ -82,6 +82,25 @@ double _tanh(double x) {
   return (e - 1) / (e + 1);
 }
 
+/// A setting that moves to where it is asked to over a few milliseconds
+/// ([k]: the share of the way it goes per step; 1: at once).
+class _Glide {
+  final double k;
+  double? _v;
+  _Glide(this.k);
+
+  double next(double to) {
+    if (k >= 1) return to;
+    final v = _v == null ? to : _v! + k * (to - _v!);
+    _v = v;
+    return v;
+  }
+}
+
+/// The step share that glides over 3 ms at [rate] steps a second (1 when
+/// nothing glides).
+double _glideK(bool on, double rate) => on ? 1 - exp(-1 / (0.003 * rate)) : 1;
+
 double _sign(double x) => x > 0
     ? 1
     : x < 0
@@ -168,7 +187,8 @@ Float64List _voiceOf(
   double hz,
   int m,
   double os,
-  double beat,
+  double Function(double sec) uAt,
+  bool glides,
   Float64List tA,
   Float64List tB,
 ) {
@@ -194,12 +214,12 @@ Float64List _voiceOf(
     if (ph >= 1) ph -= 1;
   }
   final shelf = _Biq(), bell = _Biq()..peak(kP4BellHz, 2, 16.84, os);
+  final glide = _Glide(_glideK(glides, os / 16));
   for (var i = 0; i < m; i++) {
     if (i % 16 == 0) {
-      final e0 = _env0(i / os / beat);
-      final g = min(
-        24.0,
-        -18.56 + 0.4442 * 48 * e0 + 0.4003 * 48 * _bassMacro(e0),
+      final e0 = _env0(uAt(i / os));
+      final g = glide.next(
+        min(24.0, -18.56 + 0.4442 * 48 * e0 + 0.4003 * 48 * _bassMacro(e0)),
       );
       shelf.lowShelf(130, g, os);
     }
@@ -227,6 +247,10 @@ Float64List _moving(Float64List x, double os, double phase) {
 /// interleaved at [sr], peak 0.89. [take] picks the copies' starting
 /// phases; [stepUp] (1, 2) drives the square's bell and, at 2, the top
 /// harder.
+///
+/// [pulse] (seconds) holds the kick: its envelopes start over every
+/// [pulse] (gliding there over 3 ms) while the notes go on, so a long
+/// kick pumps in time and is never struck again.
 Float32List strikeP4({
   required double hz,
   required double beat,
@@ -234,10 +258,17 @@ Float32List strikeP4({
   int sr = 44100,
   int take = 0,
   int stepUp = 0,
+  double? pulse,
 }) {
   if (!hz.isFinite || hz <= 0 || !beat.isFinite || beat <= 0 || sr < 22050) {
     throw ArgumentError('Invalid kick settings');
   }
+  if (pulse != null && (!pulse.isFinite || pulse <= 0)) {
+    throw ArgumentError('Invalid kick settings');
+  }
+  final glides = pulse != null;
+  // Where the envelopes are, in their beats, [t] seconds in.
+  double uAt(double t) => pulse == null ? t / beat : (t % pulse) / pulse;
   final n = max(64, (sec * sr).round());
   final os = 4.0 * sr, m = 4 * n;
   final rnd = Random(4049 + 7919 * take);
@@ -269,9 +300,9 @@ Float32List strikeP4({
   // through its own slowly moving delay, 40 % in, left and right the
   // other way round.
   const cents = 0.342 * 25;
-  final dry = _voiceOf(hz, m, os, beat, tA, tB);
-  final up = _voiceOf(hz * pow(2, cents / 1200), m, os, beat, tA, tB);
-  final down = _voiceOf(hz * pow(2, -cents / 1200), m, os, beat, tA, tB);
+  final dry = _voiceOf(hz, m, os, uAt, glides, tA, tB);
+  final up = _voiceOf(hz * pow(2, cents / 1200), m, os, uAt, glides, tA, tB);
+  final down = _voiceOf(hz * pow(2, -cents / 1200), m, os, uAt, glides, tA, tB);
   final ph = [for (var i = 0; i < 4; i++) 2 * pi * rnd.nextDouble()];
   final l1 = _moving(up, os, ph[0]), l2 = _moving(down, os, ph[1]);
   final r1 = _moving(down, os, ph[2]), r2 = _moving(up, os, ph[3]);
@@ -287,6 +318,8 @@ Float32List strikeP4({
   final tops = <Float64List>[];
   for (final x in sides) {
     final note = _Biq(), post = _Biq(), shelf = _Biq();
+    final gk = _glideK(glides, os / 16);
+    final gNote = _Glide(gk), gPost = _Glide(gk), gShelf = _Glide(gk);
     final band = _Biq()..bandPass(hz, 0.6, os);
     final lp = [
       for (final q in const [0.5098, 0.6013, 0.9, 2.5629])
@@ -297,21 +330,25 @@ Float32List strikeP4({
     final tube = pow(10, (18 + (stepUp > 0 ? 5 : 0)) / 20).toDouble();
     for (var i = 0; i < m; i++) {
       if (i % 16 == 0) {
-        final u = i / os / beat;
+        final u = uAt(i / os);
         final e0 = _env0(u), mb = _bassMacro(e0);
         note.peak(
           hz,
           1.4,
-          min(24.0, -21.44 + 0.4761 * 48 * e0 + 0.3724 * 48 * mb),
+          gNote.next(min(24.0, -21.44 + 0.4761 * 48 * e0 + 0.3724 * 48 * mb)),
           os,
         );
         post.peak(
           kP4PostBellHz,
           2,
-          0.574 + 0.2169 * 48 * _env1(u) + (stepUp > 0 ? 4 : 0),
+          gPost.next(0.574 + 0.2169 * 48 * _env1(u) + (stepUp > 0 ? 4 : 0)),
           os,
         );
-        shelf.lowShelf(130, -5.93 + 0.1691 * 48 * e0 + 0.1954 * 48, os);
+        shelf.lowShelf(
+          130,
+          gShelf.next(-5.93 + 0.1691 * 48 * e0 + 0.1954 * 48),
+          os,
+        );
       }
       var v = _sign(x[i]);
       v = post.run(note.run(v));
@@ -357,8 +394,9 @@ Float32List strikeP4({
     (_Biq()..highPass(1700, sqrt1_2, os)).runAll(ch);
     final cut = _Biq()..peak(315, 1.2, -7.66, os);
     final lift = stepUp > 1 ? 2.0 : 1.0;
+    final gRoom = _Glide(_glideK(glides, os));
     for (var i = 0; i < m; i++) {
-      final w = 0.56 * _env3(i / os / beat);
+      final w = gRoom.next(0.56 * _env3(uAt(i / os)));
       final v = hi[i] + 0.21 * ch[i];
       hi[i] = lift * cut.run(v + w * wetRoom[i]);
     }

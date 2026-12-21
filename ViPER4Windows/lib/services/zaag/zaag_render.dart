@@ -9705,6 +9705,9 @@ RenderStats renderZaag(
   Float32List Function(KickHit h) kickFor,
   ZaagOptions o, {
   double? Function(KickHit h)? noteHz,
+  // The kick engine's own kick held for [h] (see [HeldKick]); null: none.
+  Float32List? Function(KickHit h, double hz, int frames, double pulse)?
+  heldKick,
   bool Function(KickHit h)? bassOf,
   bool adaptiveMix = true,
   Float32List Function(PercHit h)? percFor,
@@ -10528,6 +10531,9 @@ RenderStats renderZaag(
             h,
             noteHz?.call(h),
             sound: holdSound(o.kickSourceUsed, o.longSound),
+            held: heldKick == null
+                ? null
+                : (hz, frames, pulse) => heldKick(h, hz, frames, pulse),
           );
     final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
     final kFrames = kick.length ~/ 2 - skip;

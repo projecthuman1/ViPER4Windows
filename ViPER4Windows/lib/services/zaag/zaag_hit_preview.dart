@@ -196,6 +196,18 @@ class ZaagHitPreview {
           cents: r.kickCents,
         ),
         sound: sound,
+        held: v3 == null
+            ? null
+            : (hz, frames, pulse) => holdV3(
+                synth.voice.name,
+                hz: hz,
+                beat: beat,
+                frames: frames,
+                pulse: pulse,
+                sr: sr,
+                sound: KickSound3.named(r.options?['kickSound']),
+                rev: _engineOf(r.options, synth.voice.name).rev,
+              ),
       );
     }
     final longs = [

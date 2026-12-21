@@ -171,4 +171,81 @@ void main() {
     expect(other, isNot(kick));
     expect(_db(_rms(om) / _rms(mid)).abs(), lessThan(1));
   });
+
+  test('held, it pumps on every pulse and never dies or clicks', () {
+    const beats = 6;
+    final held = strikeP4(
+      hz: _f1,
+      beat: _beat,
+      sec: beats * _beat,
+      pulse: _beat,
+    );
+    expect(held.length, 2 * (beats * _beat * _sr).round());
+    var peak = 0.0;
+    for (final v in held) {
+      peak = max(peak, v.abs());
+    }
+    expect(peak, lessThanOrEqualTo(0.8901));
+    final (hm, _) = _ms(held);
+    final n = (_beat * _sr).round();
+    double beatRms(int b) => _rms(hm.sublist(b * n, (b + 1) * n));
+    // Every beat after the first about as loud as the second.
+    for (var b = 2; b < beats - 1; b++) {
+      expect(_db(beatRms(b) / beatRms(1)).abs(), lessThan(1.5));
+    }
+    // The top moves within each pulse (the pump), and starts over.
+    final top = _band(hm, 800, 2500);
+    double part(int b, double a, double z) =>
+        _rms(top.sublist(b * n + (a * n).round(), b * n + (z * n).round()));
+    expect(_db(part(3, 0.05, 0.3) / part(3, 0.7, 0.95)).abs(), greaterThan(1));
+    expect(_db(part(3, 0.05, 0.3) / part(4, 0.05, 0.3)).abs(), lessThan(0.5));
+    // No click where a pulse starts over: no jump much bigger than the
+    // biggest inside a pulse.
+    double jump(int from, int to) {
+      var j = 0.0;
+      for (var i = max(1, from); i < to; i++) {
+        j = max(j, (hm[i] - hm[i - 1]).abs());
+      }
+      return j;
+    }
+
+    final inside = jump(2 * n + 200, 3 * n - 200);
+    final seam = jump(3 * n - 200, 3 * n + 200);
+    expect(seam, lessThan(1.5 * inside));
+    // Held only on the engine's own kick.
+    expect(
+      holdV3(
+        'Uptempo',
+        hz: _f1,
+        beat: _beat,
+        frames: 100,
+        pulse: _beat,
+        rev: kP4Rev,
+      ),
+      isNotNull,
+    );
+    expect(
+      holdV3(
+        'Uptempo',
+        hz: _f1,
+        beat: _beat,
+        frames: 100,
+        pulse: _beat,
+        rev: 5,
+      ),
+      isNull,
+    );
+    expect(
+      holdV3(
+        'Uptempo',
+        hz: _f1,
+        beat: _beat,
+        frames: 100,
+        pulse: _beat,
+        rev: kP4Rev,
+        sound: KickSound3.gated,
+      ),
+      isNull,
+    );
+  });
 }

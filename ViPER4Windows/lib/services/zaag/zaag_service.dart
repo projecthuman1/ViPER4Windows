@@ -1749,6 +1749,26 @@ Future<ZaagResult> runZaagify({
     return tidied(r.semis);
   }
 
+  // The style's kick held (Long kick sound: Same as the kicks): P4's own,
+  // pumping in time; null for another engine (its played kick is held).
+  Float32List? heldKick(KickHit h, double hz, int frames, double pulse) {
+    if (!synth) return null;
+    final b = SynthBank.named(chosen[bankOf(h)].$1.name)!;
+    if (b.growl != null) return null;
+    final e = o.kickEngine.forStyle(b.voice.name, o.kickSound);
+    if (!e.third) return null;
+    return holdV3(
+      b.voice.name,
+      hz: hz,
+      beat: kickBeat,
+      frames: frames,
+      pulse: pulse,
+      sr: zaagSampleRate,
+      sound: o.kickSound,
+      rev: e.rev,
+    );
+  }
+
   // The note a long kick holds: the one [kickFor] tunes the hit to.
   double holdNote(KickHit h) {
     final pc = chosen[bankOf(h)].$3;
@@ -1905,6 +1925,7 @@ Future<ZaagResult> runZaagify({
     kickFor,
     o,
     noteHz: holdNote,
+    heldKick: heldKick,
     bassOf: ownBass,
     adaptiveMix: adaptiveMix,
     // The percussion is synthesised (tuned in the planner to the key the
@@ -1969,6 +1990,7 @@ Future<ZaagResult> runZaagify({
         kickFor,
         o,
         noteHz: holdNote,
+        heldKick: heldKick,
         bassOf: ownBass,
         adaptiveMix: adaptiveMix,
         percFor: percOf,

@@ -760,4 +760,6 @@ SynthBank synthBankFor(
 /// What a long kick is made of when the kicks come from [source]: a
 /// synthesized source has no recorded long kick to hold.
 LongSound holdSound(KickSource source, LongSound sound) =>
-    source == KickSource.synth && !sound.synthesized ? kMainLongSound : sound;
+    source == KickSource.synth && sound == LongSound.recorded
+    ? kMainLongSound
+    : sound;

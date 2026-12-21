@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart'
+    show KickSource, holdSound;
 
 const _sr = 44100;
 const _f1 = 43.6535;
@@ -162,5 +164,52 @@ void main() {
     expect(ZaagOptions.fromJson(old).longSound, LongSound.recorded);
     expect(ZaagOptions().longSound, kMainLongSound);
     expect(kMainLongSound, LongSound.screech);
+  });
+
+  test('Same as the kicks: the engine\'s own kick held, else the kick', () {
+    expect(LongSound.kick.synthesized, isFalse);
+    expect(LongSound.named('kick'), LongSound.kick);
+    expect(holdSound(KickSource.synth, LongSound.kick), LongSound.kick);
+    final frames = _sr ~/ 2;
+    final kick = Float32List(2 * frames);
+    for (var i = 0; i < frames; i++) {
+      kick[2 * i] = kick[2 * i + 1] =
+          0.4 * math.sin(2 * math.pi * 49 * i / _sr) * (1 - i / frames);
+    }
+    const h = KickHit(0, 1, 2, 0, hold: KickHold(4, beatSec: 0.5));
+    var asked = 0.0;
+    final held = HoldCache().of(
+      kick,
+      _sr,
+      h,
+      49,
+      sound: LongSound.kick,
+      held: (hz, n, pulse) {
+        asked = pulse;
+        final x = Float32List(2 * n);
+        for (var i = 0; i < 2 * n; i++) {
+          x[i] = 0.9 * math.sin(2 * math.pi * hz * (i ~/ 2) / _sr);
+        }
+        return x;
+      },
+    );
+    expect(asked, closeTo(0.5, 1e-9));
+    expect(held.length, 2 * 2 * _sr);
+    var peak = 0.0;
+    for (final s in held) {
+      peak = math.max(peak, s.abs());
+    }
+    // As loud as the kick, never louder.
+    expect(peak, lessThanOrEqualTo(0.4 + 1e-6));
+    // An engine that holds none: the kick itself held.
+    final plain = HoldCache().of(
+      kick,
+      _sr,
+      h,
+      49,
+      sound: LongSound.kick,
+      held: (_, _, _) => null,
+    );
+    expect(plain, HoldCache().of(kick, _sr, h, 49));
   });
 }
