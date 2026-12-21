@@ -1750,7 +1750,7 @@ Future<ZaagResult> runZaagify({
   }
 
   // The style's kick held (Long kick sound: Same as the kicks): P4's own,
-  // pumping in time; null for another engine (its played kick is held).
+  // one note that rings on; null for another engine (its played kick is held).
   Float32List? heldKick(KickHit h, double hz, int frames, double pulse) {
     if (!synth) return null;
     final b = SynthBank.named(chosen[bankOf(h)].$1.name)!;
@@ -1762,7 +1762,6 @@ Future<ZaagResult> runZaagify({
       hz: hz,
       beat: kickBeat,
       frames: frames,
-      pulse: pulse,
       sr: zaagSampleRate,
       sound: o.kickSound,
       rev: e.rev,

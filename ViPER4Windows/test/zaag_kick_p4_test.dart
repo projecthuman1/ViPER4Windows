@@ -214,25 +214,11 @@ void main() {
     expect(seam, lessThan(1.5 * inside));
     // Held only on the engine's own kick.
     expect(
-      holdV3(
-        'Uptempo',
-        hz: _f1,
-        beat: _beat,
-        frames: 100,
-        pulse: _beat,
-        rev: kP4Rev,
-      ),
+      holdV3('Uptempo', hz: _f1, beat: _beat, frames: 100, rev: kP4Rev),
       isNotNull,
     );
     expect(
-      holdV3(
-        'Uptempo',
-        hz: _f1,
-        beat: _beat,
-        frames: 100,
-        pulse: _beat,
-        rev: 5,
-      ),
+      holdV3('Uptempo', hz: _f1, beat: _beat, frames: 100, rev: 5),
       isNull,
     );
     expect(
@@ -241,11 +227,35 @@ void main() {
         hz: _f1,
         beat: _beat,
         frames: 100,
-        pulse: _beat,
         rev: kP4Rev,
         sound: KickSound3.gated,
       ),
       isNull,
     );
+  });
+
+  test('a long kick is one note that rings on, never a pump', () {
+    const beats = 8;
+    final held = holdV3(
+      'Uptempo',
+      hz: _f1,
+      beat: _beat,
+      frames: (beats * _beat * _sr).round(),
+      rev: kP4Rev,
+    )!;
+    final (hm, _) = _ms(held);
+    final top = _band(hm, 300, 2500);
+    final q = (_beat * _sr / 4).round();
+    // From the second beat on, every quarter of a beat about as loud as
+    // the next: no "wowowo" (the copies' slow shimmer only, over seconds).
+    final levels = [
+      for (var i = 4; i < 4 * (beats - 1); i++)
+        _db(_rms(top.sublist(i * q, (i + 1) * q))),
+    ];
+    for (var i = 1; i < levels.length; i++) {
+      expect((levels[i] - levels[i - 1]).abs(), lessThan(2), reason: '$levels');
+    }
+    final lo = levels.reduce(min), hi = levels.reduce(max);
+    expect(hi - lo, lessThan(7), reason: '$levels');
   });
 }

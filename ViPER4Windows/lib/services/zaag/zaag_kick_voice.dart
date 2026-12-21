@@ -42,7 +42,7 @@ enum LongSound {
   /// The kick the style plays, held (see HoldCache in zaag_long_kick.dart).
   kick(
     'Same as the kicks',
-    'The style\'s own kick, held on its note and pumping on every kick beat: '
+    'The style\'s own kick, held on its note as one long note: '
         'one sound with the short kicks (P4\'s kick; with another kick '
         'engine, the kick played, held).',
     {},
