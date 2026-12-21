@@ -1765,6 +1765,7 @@ Future<ZaagResult> runZaagify({
       sr: zaagSampleRate,
       sound: o.kickSound,
       rev: e.rev,
+      bank: b.local,
     );
   }
 

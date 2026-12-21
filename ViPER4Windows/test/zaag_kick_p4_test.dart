@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_p4.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 const _sr = 44100;
 const _f1 = 43.65;
@@ -257,5 +258,155 @@ void main() {
     }
     final lo = levels.reduce(min), hi = levels.reduce(max);
     expect(hi - lo, lessThan(7), reason: '$levels');
+  });
+
+  group('P4.2', () {
+    Float32List strike(String style, {double hz = _f1, int bank = 0}) =>
+        strikeV3(style, hz: hz, beat: _beat, rev: kP42Rev, bank: bank);
+    // A band's level from [a] to [b] seconds against the whole kick, dB.
+    double part(List<double> m, double lo, double hi, double a, double b) =>
+        _db(
+          _rms(_band(m, lo, hi).sublist((a * _sr).round(), (b * _sr).round())) /
+              _rms(m),
+        );
+
+    test('a trial of its own; P4 stays as it was', () {
+      expect(KickEngine.p42.rev, kP42Rev);
+      expect(KickEngine.named('p42'), KickEngine.p42);
+      expect(KickEngine.p42.forStyle('Uptempo'), KickEngine.p42);
+      expect(KickEngine.auto.forStyle('Uptempo'), KickEngine.p4);
+      expect(strike('Uptempo'), strike('Uptempo'));
+      // The other kinds of kick are Version 3.5's.
+      expect(
+        strikeV3(
+          'Uptempo',
+          hz: _f1,
+          beat: _beat,
+          rev: kP42Rev,
+          sound: KickSound3.gated,
+        ),
+        strikeV3(
+          'Uptempo',
+          hz: _f1,
+          beat: _beat,
+          rev: 5,
+          sound: KickSound3.gated,
+        ),
+      );
+    });
+
+    test('every style on low and high notes: a hit, a growl, a mono low', () {
+      for (final v in styleVoices) {
+        for (final hz in [32.7, _f1, 87.3]) {
+          final why = '${v.name} $hz';
+          final k = strike(v.name, hz: hz);
+          expect(
+            k.every((x) => x.isFinite && x.abs() <= 0.8901),
+            isTrue,
+            reason: why,
+          );
+          final (m, s) = _ms(k);
+          // The punch: the growl's band louder at the hit than in P4, and
+          // than in its own ring (even with it in the softest styles).
+          final hit = part(m, 800, 2500, 0.01, 0.04);
+          final was = _ms(
+            strikeV3(v.name, hz: hz, beat: _beat, rev: kP4Rev),
+          ).$1;
+          expect(
+            hit,
+            greaterThan(part(was, 800, 2500, 0.01, 0.04) + 6),
+            reason: why,
+          );
+          expect(
+            hit,
+            greaterThan(part(m, 800, 2500, 0.15, 0.24) - 1),
+            reason: why,
+          );
+          // The sub still leads the kick; the low end stays in the middle.
+          expect(
+            _db(_rms(_band(m, 0, 120)) / _rms(m)),
+            greaterThan(-6),
+            reason: why,
+          );
+          expect(
+            _db(_rms(_band(s, 0, 150)) / _rms(m)),
+            lessThan(-30),
+            reason: why,
+          );
+        }
+      }
+    });
+
+    test('the styles and the banks of one differ', () {
+      double top(Float32List k) {
+        final (m, _) = _ms(k);
+        return _db(_rms(_band(m, 2500, 0)) / _rms(m));
+      }
+
+      expect(
+        top(strike('Raw uptempo')) - top(strike('Downtempo')),
+        greaterThan(4),
+      );
+      final all = {for (final v in styleVoices) strike(v.name).join(',')};
+      expect(all.length, styleVoices.length);
+      expect(strike('Uptempo', bank: 1), isNot(strike('Uptempo')));
+    });
+
+    test('a long kick opens up and stays: steadier than P4\'s', () {
+      // How far the growl wanders (its spread, dB) after the first beats,
+      // and its level late against early.
+      (double, double) hold(int rev, String style, double hz) {
+        final k = holdV3(
+          style,
+          hz: hz,
+          beat: _beat,
+          frames: 3 * _sr,
+          rev: rev,
+        )!;
+        expect(k.length, 6 * _sr);
+        final b = _band(_ms(k).$1, 800, 2500);
+        const q = _sr ~/ 50;
+        final e = [
+          for (var i = _sr; i + q < b.length - 900; i += q)
+            _db(_rms(b.sublist(i, i + q))),
+        ];
+        final mean = e.reduce((x, y) => x + y) / e.length;
+        final sd = sqrt(
+          e.map((x) => (x - mean) * (x - mean)).reduce((x, y) => x + y) /
+              e.length,
+        );
+        final early = _rms(b.sublist(_sr ~/ 5, _sr * 2 ~/ 5));
+        return (sd, _db(_rms(b.sublist(2 * _sr)) / early));
+      }
+
+      for (final style in ['Long zaag', 'Rawstyle', 'Latin zaag']) {
+        for (final hz in [36.7, _f1, 65.4]) {
+          final (now, drop) = hold(kP42Rev, style, hz);
+          final (was, _) = hold(kP4Rev, style, hz);
+          expect(now, lessThan(was), reason: '$style $hz');
+          expect(now, lessThan(2.5), reason: '$style $hz');
+          expect(drop, greaterThan(-4), reason: '$style $hz');
+        }
+      }
+    });
+
+    test('its note stands still, held as well', () {
+      final k = holdV3(
+        'Long zaag',
+        hz: _f1,
+        beat: _beat,
+        frames: 2 * _sr,
+        rev: kP42Rev,
+      )!;
+      final low = _band(_band(_ms(k).$1, 0, 70), 25, 0);
+      for (final from in [0.1, 0.7, 1.3]) {
+        final ups = [
+          for (var i = (from * _sr).round(); i < (from + 0.6) * _sr; i++)
+            if (low[i] <= 0 && low[i + 1] > 0) i,
+        ];
+        final hz = (ups.length - 1) * _sr / (ups.last - ups.first);
+        expect(hz, closeTo(_f1, _f1 * 0.02), reason: 'from $from');
+      }
+    });
   });
 }

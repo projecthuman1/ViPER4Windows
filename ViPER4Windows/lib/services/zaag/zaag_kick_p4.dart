@@ -45,6 +45,20 @@ class _Biq {
     );
   }
 
+  void highShelf(double hz, double db, double fs) {
+    final w = 2 * pi * hz / fs, cs = cos(w);
+    final a = pow(10, db / 40).toDouble();
+    final s = 2 * sqrt(a) * sin(w) / 2 * sqrt2;
+    _set(
+      a * ((a + 1) + (a - 1) * cs + s),
+      -2 * a * ((a - 1) + (a + 1) * cs),
+      a * ((a + 1) + (a - 1) * cs - s),
+      (a + 1) - (a - 1) * cs + s,
+      2 * ((a - 1) - (a + 1) * cs),
+      (a + 1) - (a - 1) * cs - s,
+    );
+  }
+
   void lowPass(double hz, double q, double fs) {
     final w = 2 * pi * hz / fs, cs = cos(w), al = sin(w) / (2 * q);
     _set((1 - cs) / 2, 1 - cs, (1 - cs) / 2, 1 + al, -2 * cs, 1 - al);
@@ -181,6 +195,70 @@ const kP4TopDb = 5.5;
 /// Where the low end (mono) and the top are split, Hz.
 const kP4SplitHz = 434.0;
 
+/// What a style makes of the patch (P4.2): its hit, its growl and its top.
+/// Levels only: nothing here moves a pitch.
+class P4Shape {
+  /// How much louder the top is at the hit, dB, falling back within a few
+  /// hundredths of a second: the punch.
+  final double snapDb;
+
+  /// The knock at the very start: its level and its (fixed) pitch, Hz.
+  final double knock, knockHz;
+
+  /// The growl: the whole top, dB, and its throat (a bell at [throatHz]).
+  final double topDb, throatDb, throatHz;
+
+  /// Above 4 kHz, dB, and where the top ends, Hz.
+  final double airDb, cutoff;
+
+  /// The low mids (190 Hz), dB, and the whole low end, dB (a bright style's
+  /// top takes room from its sub in the last clip: this gives it back).
+  final double bodyDb, lowDb;
+
+  /// How much harder the tube is driven, dB.
+  final double driveDb;
+
+  const P4Shape({
+    this.snapDb = 0,
+    this.knock = 0,
+    this.knockHz = 1500,
+    this.topDb = 0,
+    this.throatDb = 0,
+    this.throatHz = 1100,
+    this.airDb = 0,
+    this.cutoff = 17000,
+    this.bodyDb = 0,
+    this.lowDb = 0,
+    this.driveDb = 0,
+  });
+
+  /// From a style's voice ([StyleVoice.settings]).
+  factory P4Shape.of(Map<String, double> v) => P4Shape(
+    snapDb: 4 + 5 * v['punch']!,
+    knock: 0.10 + 0.16 * v['punch']!,
+    knockHz: v['knockHz']!,
+    topDb: 1.5 + 3 * v['edge']!,
+    throatDb: 1 + 2.5 * v['throat']!,
+    throatHz: 800 + 350 * v['depth']!,
+    airDb: 3 * v['edge']! - 1,
+    cutoff: max(6500, v['cutoff']!),
+    bodyDb: 2 * v['body']!,
+    lowDb: 2.4 * v['edge']!,
+    driveDb: 5 * log(v['drive']!) / ln2,
+  );
+}
+
+/// Where in the beat a P4.2 long kick stays: the hit has opened up and the
+/// growl is at its fullest there (later the bass comes back over it).
+const kP4HoldAt = 0.65;
+
+/// How hard P4.2's body is driven into the last soft clip (P4: 2).
+const kP42Push = 3.2;
+
+/// Where in the beat a P4.2 kick's envelopes begin: at 0 the bass is all
+/// there is of the first hundredths of a second, and the hit is soft.
+const kP4StartAt = 0.14;
+
 /// The patch's sound on [hz] for [n] samples at [os]: the sources, the
 /// moving shelf and the bell (all before the square).
 Float64List _voiceOf(
@@ -251,6 +329,11 @@ Float64List _moving(Float64List x, double os, double phase) {
 /// [pulse] (seconds) holds the kick: its envelopes start over every
 /// [pulse] (gliding there over 3 ms) while the notes go on, so a long
 /// kick pumps in time and is never struck again.
+///
+/// [shape]: the style's own hit, growl and top (P4.2; null: P4 as it was).
+/// [held] (with a [shape]): a long kick, which opens as the short one does
+/// and then stays there ([kP4HoldAt]), its copies closer together so the
+/// note stands still.
 Float32List strikeP4({
   required double hz,
   required double beat,
@@ -259,6 +342,8 @@ Float32List strikeP4({
   int take = 0,
   int stepUp = 0,
   double? pulse,
+  P4Shape? shape,
+  bool held = false,
 }) {
   if (!hz.isFinite || hz <= 0 || !beat.isFinite || beat <= 0 || sr < 22050) {
     throw ArgumentError('Invalid kick settings');
@@ -268,7 +353,14 @@ Float32List strikeP4({
   }
   final glides = pulse != null;
   // Where the envelopes are, in their beats, [t] seconds in.
-  double uAt(double t) => pulse == null ? t / beat : (t % pulse) / pulse;
+  final stays = held && shape != null;
+  // (P4.2 comes in where the bass already lets the growl through.)
+  final start = shape == null ? 0.0 : kP4StartAt;
+  double uAt(double t) => pulse != null
+      ? (t % pulse) / pulse
+      : stays
+      ? min(start + t / beat, kP4HoldAt)
+      : start + t / beat;
   final n = max(64, (sec * sr).round());
   final os = 4.0 * sr, m = 4 * n;
   final rnd = Random(4049 + 7919 * take);
@@ -299,14 +391,14 @@ Float32List strikeP4({
   // ---- The spread: two copies a side, 8.5 cents up and down, each
   // through its own slowly moving delay, 40 % in, left and right the
   // other way round.
-  const cents = 0.342 * 25;
+  final cents = stays ? 1.5 : 0.342 * 25;
   final dry = _voiceOf(hz, m, os, uAt, glides, tA, tB);
   final up = _voiceOf(hz * pow(2, cents / 1200), m, os, uAt, glides, tA, tB);
   final down = _voiceOf(hz * pow(2, -cents / 1200), m, os, uAt, glides, tA, tB);
   final ph = [for (var i = 0; i < 4; i++) 2 * pi * rnd.nextDouble()];
   final l1 = _moving(up, os, ph[0]), l2 = _moving(down, os, ph[1]);
   final r1 = _moving(down, os, ph[2]), r2 = _moving(up, os, ph[3]);
-  const wet = 0.404;
+  final wet = stays ? 0.16 : 0.404;
   final sides = [Float64List(m), Float64List(m)];
   for (var i = 0; i < m; i++) {
     sides[0][i] = (1 - wet) * dry[i] + wet * 0.5 * (l1[i] + l2[i]);
@@ -327,7 +419,10 @@ Float32List strikeP4({
     ];
     final r = 1 - 2 * pi * 10 / os;
     var dcIn = 0.0, dcOut = 0.0;
-    final tube = pow(10, (18 + (stepUp > 0 ? 5 : 0)) / 20).toDouble();
+    final tube = pow(
+      10,
+      (18 + (stepUp > 0 ? 5 : 0) + (shape?.driveDb ?? 0)) / 20,
+    ).toDouble();
     for (var i = 0; i < m; i++) {
       if (i % 16 == 0) {
         final u = uAt(i / os);
@@ -425,16 +520,23 @@ Float32List strikeP4({
     }
   }
 
+  if (shape != null) _shapeTop(shape, lows, tops, os);
+
   // ---- Together, level, the last soft clip (6 dB in), back to [sr].
   final outs = [Float64List(m), Float64List(m)];
   var top = 1e-9;
+  // (P4.2 is driven by its body, so the hit presses into the clip and the
+  // kick stays as loud as P4: set by the hit's peak, it came out 4 dB
+  // quieter.)
+  final body = shape == null ? 0 : min(m ~/ 2, (0.12 * os).round());
   for (var c = 0; c < 2; c++) {
     for (var i = 0; i < m; i++) {
       final v = lows[i] + tops[c][i];
       outs[c][i] = v;
-      top = max(top, v.abs());
+      if (i >= body) top = max(top, v.abs());
     }
   }
+  final push = shape == null ? 2.0 : kP42Push;
   final out = Float32List(2 * n);
   var most = 1e-9;
   for (var c = 0; c < 2; c++) {
@@ -444,7 +546,7 @@ Float32List strikeP4({
         _Biq()..lowPass(17000, q, os),
     ];
     for (var i = 0; i < m; i++) {
-      var v = _tanh(2 * x[i] / top);
+      var v = _tanh(push * x[i] / top);
       for (final f in lp) {
         v = f.run(v);
       }
@@ -463,6 +565,45 @@ Float32List strikeP4({
     out[2 * i + 1] *= 0.89 / most * g;
   }
   return out;
+}
+
+/// [shape] on a kick's low end and its two tops: the body, the growl's
+/// throat and air, the punch (the top louder at the hit) and the knock.
+void _shapeTop(
+  P4Shape shape,
+  Float64List lows,
+  List<Float64List> tops,
+  double os,
+) {
+  double gain(double db) => pow(10, db / 20).toDouble();
+  (_Biq()..peak(190, 0.9, shape.bodyDb, os)).runAll(lows);
+  final deep = gain(shape.lowDb);
+  var low = 1e-9;
+  for (var i = 0; i < lows.length; i++) {
+    low = max(low, lows[i].abs());
+    lows[i] *= deep;
+  }
+  final top = gain(shape.topDb), snap = gain(shape.snapDb) - 1;
+  for (final x in tops) {
+    (_Biq()..peak(shape.throatHz, 1.1, shape.throatDb, os)).runAll(x);
+    (_Biq()..highShelf(4000, shape.airDb, os)).runAll(x);
+    (_Biq()..lowPass(shape.cutoff, sqrt1_2, os)).runAll(x);
+    for (var i = 0; i < x.length; i++) {
+      final t = i / os;
+      x[i] *= top * (1 + snap * exp(-t / 0.032));
+      // (Two partials of a struck thing, in from nothing over 0.3 ms, gone
+      // in a few thousandths of a second.)
+      if (t < 0.03) {
+        final w = 2 * pi * shape.knockHz * t;
+        x[i] +=
+            low *
+            shape.knock *
+            (1 - exp(-t / 0.0003)) *
+            exp(-t / 0.0035) *
+            (sin(w) + 0.6 * sin(2.31 * w));
+      }
+    }
+  }
 }
 
 /// A plain mono hall on [x] at [fs]: four combs ringing [rt] seconds to

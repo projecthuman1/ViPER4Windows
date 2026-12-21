@@ -84,6 +84,14 @@ enum KickEngine {
     'A kick built the way a zaag kick is made in a synth: a sine sub and '
         'two harmonic oscillators, spread wide and squared, then shaped '
         'over the beat. The low end lands on the hit and stays mono.',
+  ),
+
+  /// [strikeP4] with each style's own [P4Shape].
+  p42(
+    'P4.2 (trial)',
+    'P4 with a real punch at the hit, a stronger growl and each style\'s '
+        'own character. Long kicks open up and then stay there, steady. '
+        'To try by ear.',
   );
 
   /// Whether [strikeV3] may make its kicks (for [auto]: in some styles,
@@ -109,6 +117,7 @@ enum KickEngine {
     v34 => 4,
     v35 => 5,
     p4 => kP4Rev,
+    p42 => kP42Rev,
     _ => 0,
   };
 
@@ -122,6 +131,9 @@ enum KickEngine {
 
 /// [KickEngine.rev] of [KickEngine.p4].
 const kP4Rev = 6;
+
+/// [KickEngine.rev] of [KickEngine.p42].
+const kP42Rev = 7;
 
 /// The engine unless another is picked (settings and styles saved before
 /// there was a choice get it too).
@@ -1593,9 +1605,20 @@ Float32List? holdV3(
   int sr = 44100,
   KickSound3 sound = KickSound3.style,
   int rev = 0,
-}) => rev == kP4Rev && sound == KickSound3.style
-    ? strikeP4(hz: hz, beat: beat, sec: frames / sr, sr: sr)
+  int bank = 0,
+}) => (rev == kP4Rev || rev == kP42Rev) && sound == KickSound3.style
+    ? strikeP4(
+        hz: hz,
+        beat: beat,
+        sec: frames / sr,
+        sr: sr,
+        shape: rev == kP42Rev ? _p4Shape(style, beat, bank) : null,
+        held: true,
+      )
     : null;
+
+P4Shape _p4Shape(String style, double beat, int bank) =>
+    P4Shape.of(styleVoice(style, bpm: 60 / beat).settings(bank % 3));
 
 /// A kick of the third engine on [hz], on a kick grid of [beat] seconds:
 /// stereo interleaved, peak 0.89, as [synthStyleStrike] gives its own.
@@ -1616,7 +1639,7 @@ Float32List strikeV3(
   KickVowel vowel = KickVowel.byStyle,
 }) {
   // P4 makes the style's own kick; the other kinds are Version 3.5's.
-  if (rev == kP4Rev) {
+  if (rev == kP4Rev || rev == kP42Rev) {
     if (sound == KickSound3.style) {
       return strikeP4(
         hz: hz,
@@ -1625,6 +1648,7 @@ Float32List strikeV3(
         sr: sr,
         take: finish == KickFinish.classic ? 0 : take % kKickTakes,
         stepUp: stepUp,
+        shape: rev == kP42Rev ? _p4Shape(style, beat, bank) : null,
       );
     }
     rev = 5;
