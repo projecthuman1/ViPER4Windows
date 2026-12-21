@@ -11,6 +11,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'zaag_kick_p4.dart';
 import 'zaag_style_voice.dart';
 
 /// Which engine makes the synthesized kicks.
@@ -74,6 +75,16 @@ enum KickEngine {
     'The 3.4 kick\'s build for every style: the sub is part of the '
         'distorted sound, the harmonics sit on the note, the low end is '
         'mono. Each style keeps its own character.',
+  ),
+
+  /// [strikeP4]: the kick made as one synth patch (the style's own kick
+  /// only; the other kinds play Version 3.5's).
+  p4(
+    'P4 (trial)',
+    'A kick built the way a zaag kick is made in a synth: a sine sub and '
+        'two harmonic oscillators, spread wide and squared, then shaped '
+        'over the beat. The low end lands on the hit and stays mono. To '
+        'try by ear.',
   );
 
   /// Whether [strikeV3] may make its kicks (for [auto]: in some styles,
@@ -93,6 +104,7 @@ enum KickEngine {
     v33 => 3,
     v34 => 4,
     v35 => 5,
+    p4 => kP4Rev,
     _ => 0,
   };
 
@@ -103,6 +115,9 @@ enum KickEngine {
   static KickEngine named(Object? name) =>
       values.firstWhere((v) => v.name == name, orElse: () => v2);
 }
+
+/// [KickEngine.rev] of [KickEngine.p4].
+const kP4Rev = 6;
 
 /// The engine unless another is picked (settings and styles saved before
 /// there was a choice get it too).
@@ -1580,6 +1595,20 @@ Float32List strikeV3(
   int stepUp = 0,
   KickVowel vowel = KickVowel.byStyle,
 }) {
+  // P4 makes the style's own kick; the other kinds are Version 3.5's.
+  if (rev == kP4Rev) {
+    if (sound == KickSound3.style) {
+      return strikeP4(
+        hz: hz,
+        beat: beat,
+        sec: beat * styleVoice(style, bpm: 60 / beat).ring,
+        sr: sr,
+        take: finish == KickFinish.classic ? 0 : take % kKickTakes,
+        stepUp: stepUp,
+      );
+    }
+    rev = 5;
+  }
   final p = kick3Settings(
     style,
     bank: bank,
