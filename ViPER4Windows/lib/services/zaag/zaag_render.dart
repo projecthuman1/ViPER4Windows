@@ -8098,6 +8098,10 @@ ZaagPlan planKicks(
                   return pauses.any(
                         (p) => p.start < t1 - 1e-3 && p.end > t0 + 1e-3,
                       ) ||
+                      // A chop bar's kick-free spans (the Latin chops).
+                      kickFree.any(
+                        (p) => p.start < t1 - 1e-3 && p.end > t0 + 1e-3,
+                      ) ||
                       // The last bars of a tape stop or a fade-out.
                       (endTime != null && t1 > endTime - 1e-3) ||
                       (o.ending == Ending.tapeStop &&
@@ -8216,6 +8220,16 @@ ZaagPlan planKicks(
       hit.maxLen > 0 ? hit.maxLen : double.infinity,
     );
     if (hit.gate <= 0) {
+      // (A long kick in the Latin chops program stops where a kick-free
+      // span starts, as the program's own kicks do.)
+      if (hit.hold != null) {
+        for (final x in kickFree) {
+          if (x.start > hit.t + 1e-6 && x.start < next) {
+            next = x.start;
+            break;
+          }
+        }
+      }
       hits[h] = hit.withLen(math.min(next - hit.t, cap));
       continue;
     }

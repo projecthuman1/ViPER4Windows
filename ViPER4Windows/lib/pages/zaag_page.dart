@@ -1385,11 +1385,10 @@ class _ZaagPageState extends State<ZaagPage> {
       const Padding(
         padding: EdgeInsets.only(left: 112, bottom: 8),
         child: Text(
-          'Kicks that hold their note and growl for up to two bars, in '
-          'a section of a drop. Auto lets Randomize put them in some '
-          'takes; Always puts them in every drop. The Latin chops '
-          'program plays none by itself; in the editor any kick can '
-          'be made longer.',
+          'Kicks that hold one long note: two bars of the style\'s kicks, '
+          'then two held, through a drop (Long zaag holds nearly all of '
+          'it). Auto lets Randomize put them in some takes; Always puts '
+          'them in every drop. In the editor any kick can be made longer.',
           style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ),

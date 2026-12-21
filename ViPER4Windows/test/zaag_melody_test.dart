@@ -249,11 +249,11 @@ void main() {
           expect(p.hits.length - holds.length, greaterThan(8), reason: why);
         }
       }
-      // Long kicks set to Off stay off, and the Latin chops keep theirs.
+      // Long kicks set to Off stay off; the Latin chops hold them too.
       final off = _opts('Terror', KickMelody.low)..longKicks = LongKicks.off;
       expect(_plan(a, off, 2).hits.any((h) => h.hold != null), isFalse);
       final latin = _plan(a, _opts('Latin zaag', KickMelody.low), 2);
-      expect(latin.hits.any((h) => h.hold != null), isFalse);
+      expect(latin.hits.any((h) => h.hold != null), isTrue);
       // The other melodies are not touched: take 0 has none.
       final song = _plan(a, _opts('Terror', KickMelody.song), 0);
       expect(song.hits.any((h) => h.hold != null), isFalse);

@@ -276,23 +276,47 @@ void main() {
   });
 
   group('the figures', () {
-    test('are whole loops that fit', () {
-      for (final (loop, all) in [(8, longFigures8), (6, longFigures6)]) {
-        expect(all.where((f) => !f.busy).length, greaterThan(2));
-        for (final f in all) {
-          expect(f.longest, greaterThanOrEqualTo(1.75), reason: f.name);
-          // The holds never fill it: a kick on the beat always follows.
-          expect(
-            f.hits.fold(0.0, (n, h) => n + h.len),
-            lessThan(0.75 * loop),
-            reason: f.name,
+    test('every style answers two bars of its kicks with two held', () {
+      for (final p in zaagPresets) {
+        if (p.name == 'Long zaag') continue;
+        final a = goldenSongs['E']!;
+        for (var t = 1; t <= 3; t++) {
+          final plan = goldenPlan(
+            a,
+            p,
+            t,
+            randomize: Randomize.some,
+            longKicks: LongKicks.always,
           );
-          var at = -1.0;
-          for (final h in f.hits) {
-            expect(h.at, greaterThanOrEqualTo(at), reason: f.name);
-            at = h.at + math.max(h.len, 0.25);
+          final why = '${p.name}|$t';
+          final holds = [
+            for (final h in plan.hits)
+              if (h.hold != null) h,
+          ];
+          expect(holds, isNotEmpty, reason: why);
+          // Each held span starts on a bar and covers at most two.
+          for (final x in plan.longKicks) {
+            expect(
+              x.end - x.start,
+              lessThan(2 * plan.barSec + 0.05),
+              reason: why,
+            );
           }
-          expect(at, lessThanOrEqualTo(loop), reason: f.name);
+          // Between two held spans, kicks of the style's own.
+          for (var i = 1; i < plan.longKicks.length; i++) {
+            final gap = plan.longKicks[i].start - plan.longKicks[i - 1].end;
+            if (gap < 0.1) continue;
+            expect(
+              plan.hits.any(
+                (h) =>
+                    h.hold == null &&
+                    h.t >= plan.longKicks[i - 1].end - 1e-3 &&
+                    h.t < plan.longKicks[i].start,
+              ),
+              isTrue,
+              reason: why,
+            );
+          }
         }
       }
     });
@@ -312,8 +336,8 @@ void main() {
                 randomize: r,
                 longKicks: LongKicks.always,
               );
-              if (p.name == 'Latin zaag') {
-                expect(plan.longKicks, isEmpty, reason: why);
+              if (p.name == 'Latin zaag' && t > 0) {
+                expect(plan.longKicks, isNotEmpty, reason: why);
               }
               for (var i = 0; i < plan.hits.length; i++) {
                 final h = plan.hits[i];
@@ -438,7 +462,8 @@ void main() {
         expect(lots, lessThan(115), reason: name);
         expect(takes(name, Randomize.off), 0, reason: name);
       }
-      expect(takes('Latin zaag', Randomize.lots), 0);
+      // (The Latin chops too: the held kicks answer them.)
+      expect(takes('Latin zaag', Randomize.lots), greaterThan(40));
     });
 
     test('the same take is the same; takes differ', () {

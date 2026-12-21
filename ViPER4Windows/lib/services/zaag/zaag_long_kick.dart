@@ -1,6 +1,7 @@
 // Long kicks: a kick that keeps ringing on its note for several beats, its
 // own growl in time with the kicks. Two halves: the sound ([loopKick]:
-// a recorded kick that holds, for as long as asked) // take plays them ([planLongKicks]: two-bar figures in some of the drops).
+// a recorded kick that holds, for as long as asked) // take plays them ([planLongKicks]: two bars of the style's kicks answered
+// by two held, in some of the drops).
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -573,168 +574,6 @@ class HoldCache {
   }
 }
 
-// ----------------------------------------------------------- the figures
-
-/// One kick of a figure, in kick beats from the loop's start: a hold of
-/// [len] kick beats, or ([len] 0) a short hit, or a stab (a 16th).
-class FigureHit {
-  final double at, len;
-  final bool stab;
-  const FigureHit.hold(this.at, this.len) : stab = false;
-  const FigureHit.hit(this.at) : len = 0, stab = false;
-  const FigureHit.stab(this.at) : len = 0, stab = true;
-  bool get hold => len > 0;
-}
-
-/// A long-kick loop: its kicks, and whether it is a busy one (stutters and
-/// answers: the variation at the end of a phrase rather than its main
-/// figure).
-class LongFigure {
-  final String name;
-  final List<FigureHit> hits;
-  final bool busy;
-  const LongFigure(this.name, this.hits, {this.busy = false});
-
-  /// Its longest hold, kick beats.
-  double get longest => hits.fold(0, (m, h) => math.max(m, h.len));
-}
-
-/// The loops of eight kick beats (two bars, or one at two kicks a beat).
-/// Most of every loop is kicks on the beat; the hold is what stands out.
-const longFigures8 = [
-  LongFigure('long hold + hits', [
-    FigureHit.hold(0, 5.75),
-    FigureHit.hit(6),
-    FigureHit.hit(7),
-  ]),
-  LongFigure('hits + long hold', [
-    FigureHit.hit(0),
-    FigureHit.hit(1),
-    FigureHit.hold(2, 5.75),
-  ]),
-  LongFigure('hold + hits', [
-    FigureHit.hold(0, 2.75),
-    FigureHit.hit(3),
-    FigureHit.hit(4),
-    FigureHit.hit(5),
-    FigureHit.hit(6),
-    FigureHit.hit(7),
-  ]),
-  LongFigure('four + hold', [
-    FigureHit.hit(0),
-    FigureHit.hit(1),
-    FigureHit.hit(2),
-    FigureHit.hit(3),
-    FigureHit.hold(4, 3.75),
-  ]),
-  LongFigure('hits + hold + hits', [
-    FigureHit.hit(0),
-    FigureHit.hit(1),
-    FigureHit.hold(2, 2.75),
-    FigureHit.hit(5),
-    FigureHit.hit(6),
-    FigureHit.hit(7),
-  ]),
-  LongFigure('hits, hold at the end', [
-    FigureHit.hit(0),
-    FigureHit.hit(1),
-    FigureHit.hit(2),
-    FigureHit.hit(3),
-    FigureHit.hit(4),
-    FigureHit.hold(5, 2.75),
-  ]),
-  LongFigure('two short holds', [
-    FigureHit.hold(0, 1.75),
-    FigureHit.hit(2),
-    FigureHit.hit(3),
-    FigureHit.hold(4, 1.75),
-    FigureHit.hit(6),
-    FigureHit.hit(7),
-  ]),
-  LongFigure('hold + stutter', [
-    FigureHit.hit(0),
-    FigureHit.hold(1, 2.75),
-    FigureHit.hit(4),
-    FigureHit.hit(5),
-    FigureHit.hit(6),
-    FigureHit.stab(6.75),
-    FigureHit.stab(7),
-    FigureHit.stab(7.25),
-    FigureHit.stab(7.5),
-    FigureHit.stab(7.75),
-  ], busy: true),
-  LongFigure('mixed', [
-    FigureHit.hit(0),
-    FigureHit.hit(1),
-    FigureHit.stab(1.75),
-    FigureHit.hold(2, 1.75),
-    FigureHit.hit(4),
-    FigureHit.stab(4.75),
-    FigureHit.hold(5, 2.75),
-  ], busy: true),
-  LongFigure('gallop + hold', [
-    FigureHit.hit(0),
-    FigureHit.stab(0.75),
-    FigureHit.hit(1),
-    FigureHit.stab(1.75),
-    FigureHit.hit(2),
-    FigureHit.hit(3),
-    FigureHit.hold(4, 2.75),
-    FigureHit.hit(7),
-  ], busy: true),
-];
-
-/// The loops of six (a bar at three kicks to two beats).
-const longFigures6 = [
-  LongFigure('hold + hits', [
-    FigureHit.hold(0, 2.75),
-    FigureHit.hit(3),
-    FigureHit.hit(4),
-    FigureHit.hit(5),
-  ]),
-  LongFigure('hits + hold', [
-    FigureHit.hit(0),
-    FigureHit.hit(1),
-    FigureHit.hit(2),
-    FigureHit.hold(3, 2.75),
-  ]),
-  LongFigure('short hold', [
-    FigureHit.hit(0),
-    FigureHit.hit(1),
-    FigureHit.hold(2, 1.75),
-    FigureHit.hit(4),
-    FigureHit.hit(5),
-  ]),
-  LongFigure('hold + stutter', [
-    FigureHit.hit(0),
-    FigureHit.hold(1, 1.75),
-    FigureHit.hit(3),
-    FigureHit.hit(4),
-    FigureHit.stab(5),
-    FigureHit.stab(5.25),
-    FigureHit.stab(5.5),
-    FigureHit.stab(5.75),
-  ], busy: true),
-];
-
-/// Where a part plays its long kicks.
-enum LongPlace {
-  /// A switch section of four or eight bars in the second half.
-  section,
-
-  /// From the middle of the drop to its end.
-  secondHalf,
-
-  /// Two bars of the style's kicks, two bars of long ones.
-  answer,
-
-  /// Four and four.
-  phrases,
-
-  /// The drop starts with them, then the style's own kicks.
-  opening,
-}
-
 /// What [planLongKicks] knows about one kick part.
 class LongPart {
   /// The beat index its first bar starts on, and its bars.
@@ -782,24 +621,18 @@ typedef ZaagOptionsView = ({
 
 /// The chance that a randomized take plays long kicks at all: always in
 /// the fast, hard styles they come from (the zaag kick's own sound, held:
-/// a drop of every take has it), less in the hardstyle and slow ones and
-/// where the kicks play a dembow (their groove is the style). Never in the
-/// Latin chops program.
+/// a drop of every take has it), less in the hardstyle and slow ones;
+/// half the takes where the kicks play a dembow or the Latin chops (their
+/// groove is the style, which the held kicks answer).
 double longKickChance(ZaagOptionsView o, {required bool lots}) =>
-    o.group == StyleGroup.latin
-    ? 0
-    : o.dembow
-    ? (lots ? 0.5 : 0.25)
+    o.group == StyleGroup.latin || o.dembow
+    ? (lots ? 0.75 : 0.5)
     : switch (o.group) {
         StyleGroup.uptempo || StyleGroup.hard || StyleGroup.rolling => 1,
         StyleGroup.hardstyle => lots ? 0.75 : 0.4,
         StyleGroup.slow => lots ? 0.6 : 0.3,
         StyleGroup.latin => 0,
       };
-
-/// The longest hold in seconds: at slow tempos the long figures would
-/// drone.
-const kMaxHoldSec = 2.4;
 
 /// How long a long kick of the low motion melody lasts, about, in
 /// seconds: whole bars of the kick grid, the count that comes closest.
@@ -808,16 +641,18 @@ const kLowHoldSec = 3.5;
 /// Puts the take's long kicks into [hits] (in place, in time order) and
 /// returns where they play. [parts]: the kick parts; [dice]: the take's
 /// (off: only parts set to always, on dice of their own: [fallback]).
-/// Whole loops are replaced, on the bars of a part that hold no fill, stop,
-/// opening or breakdown; a hold never rings on over a change of chord
-/// ([chordAt], per song bar): it is struck again on the new note.
+/// Every long kick is one continuous held note (see [_holdPart]), on the
+/// bars of a part that hold no fill, stop, opening or breakdown; a hold
+/// never rings on over a change of chord ([chordAt], per song bar): it is
+/// struck again on the new note. A part plays two bars of its own kicks,
+/// then two of held ones (bars 3-4 and 7-8 of every eight).
 ///
-/// [low]: the kicks play the low motion melody (a part made of long kicks
-/// always plays them so). Long kicks are then what
-/// the drops are mostly made of, in every part that may have them and on
-/// every take: holds of about [kLowHoldSec] seconds, with the style's own
-/// kicks in the last two bars of every eight (see [_lowPart]), or with
-/// [lowBars] in those bars of every eight (first, one past the last).
+/// [low]: the kicks play the low motion melody (a part made of long kicks,
+/// Long zaag's, always plays them so). Long kicks are then what the drops
+/// are mostly made of, in every part that may have them and on every
+/// take: holds of about [kLowHoldSec] seconds, with the style's own kicks
+/// in the last two bars of every eight, or with [lowBars] in those bars of
+/// every eight (first, one past the last).
 List<Section> planLongKicks(
   List<KickHit> hits,
   List<LongPart> parts, {
@@ -831,8 +666,7 @@ List<Section> planLongKicks(
   (int, int)? lowBars,
 }) {
   final spans = <Section>[];
-  bool may(LongPart p) =>
-      p.mode != LongKicks.off && p.o.group != StyleGroup.latin && p.bars >= 4;
+  bool may(LongPart p) => p.mode != LongKicks.off && p.bars >= 4;
   // One draw per take, then which of its drops.
   final autos = [
     for (final p in parts)
@@ -864,45 +698,45 @@ List<Section> planLongKicks(
       // (The editor's "new idea" draws the part again on its own.)
       final on = p.reroll > 0
           ? u(0) < longKickChance(p.o, lots: dice.lots)
-          : takeHas && (identical(p, sure) || u(0) < (dice.lots ? 0.7 : 0.4));
+          : takeHas && (identical(p, sure) || u(0) < (dice.lots ? 0.9 : 0.75));
       if (!on) continue;
     }
     // A part made of long kicks (Long zaag's) holds them as the low motion
-    // melody does, whatever the melody: mostly long notes, not figures.
-    if (low || p.o.whole) {
-      // (With Randomize off as on every take: it is the melody's sound.)
-      spans.addAll(
-        _lowPart(
-          hits,
-          p,
-          u: u,
-          pick: pick,
-          beatSec: beatSec,
-          beatTime: beatTime,
-          barOfBeat: barOfBeat,
-          chordAt: chordAt,
-          span: lowBars,
-        ),
-      );
-      continue;
-    }
-    final span = _longPart(
-      hits,
-      p,
-      u: u,
-      pick: pick,
-      beatSec: beatSec,
-      beatTime: beatTime,
-      barOfBeat: barOfBeat,
-      chordAt: chordAt,
+    // melody does, whatever the melody: mostly long notes. Every other
+    // part answers two bars of its own kicks with two held.
+    spans.addAll(
+      _holdPart(
+        hits,
+        p,
+        u: u,
+        pick: pick,
+        beatSec: beatSec,
+        beatTime: beatTime,
+        barOfBeat: barOfBeat,
+        chordAt: chordAt,
+        inEight: low || p.o.whole
+            ? (lowBars == null ? null : [lowBars])
+            : kAnswerBars,
+      ),
     );
-    spans.addAll(span);
   }
   hits.sort((x, y) => x.t.compareTo(y.t));
   return spans;
 }
 
-List<Section> _longPart(
+/// The bars of every eight a part answers with held kicks (first, one past
+/// the last): two of its own kicks, two held, and again.
+const kAnswerBars = [(2, 4), (6, 8)];
+
+/// The long kicks of a part: one hold after the other, each one
+/// continuous note over as many bars as come closest to [kLowHoldSec]
+/// (with a short rest before the next). [inEight]: the bars of every eight
+/// they take (first, one past the last); null: the first six, the last two
+/// keeping the style's own kicks so the drop still drives (a part of long
+/// kicks all through, Long zaag's, holds there too). Bars with a fill, a
+/// stop, an opening or a breakdown keep their own kicks, and a hold is
+/// struck again where the note changes.
+List<Section> _holdPart(
   List<KickHit> hits,
   LongPart p, {
   required double Function(int sub) u,
@@ -911,231 +745,7 @@ List<Section> _longPart(
   required double Function(double pos) beatTime,
   required int Function(double pos) barOfBeat,
   required int Function(int bar) chordAt,
-}) {
-  final perBar = (4 * p.k).round();
-  // A loop: eight kick beats over two bars or one, six over one.
-  final loop = perBar == 6 ? 6 : 8;
-  final loopBars = math.max(1, (loop / perBar).round());
-  final kb = beatSec / p.k;
-
-  // Which bars play them.
-  final n = p.bars;
-  final half = (n / 8).ceil() * 4;
-  var place =
-      LongPlace.values[pick(1, [
-        n >= 12 ? 3 : 1,
-        2.5,
-        n >= 8 ? 2.5 : 0,
-        n >= 12 ? 2 : 0,
-        n >= 16 ? 1.5 : 0,
-      ])];
-  final length = n >= 24 && u(2) < 0.5 ? 8 : 4;
-  final late = n >= 24 && u(3) < 0.5 ? half + 4 : half;
-  bool plays(int bar) =>
-      p.o.whole ||
-      switch (place) {
-        LongPlace.section => bar >= late && bar < late + length,
-        LongPlace.secondHalf => bar >= half,
-        LongPlace.answer => bar % 4 >= 2,
-        LongPlace.phrases => bar % 8 >= 4,
-        LongPlace.opening => bar < length || (n >= 32 && bar >= 16 && bar < 20),
-      };
-  // Where fills and stops take every bar of it, the next place with room.
-  bool room(int bar) =>
-      plays(bar) &&
-      bar + loopBars <= n &&
-      !p.keep.contains(bar) &&
-      !p.keep.contains(bar + loopBars - 1);
-  for (final other in [
-    place,
-    LongPlace.phrases,
-    LongPlace.answer,
-    LongPlace.secondHalf,
-    LongPlace.opening,
-  ]) {
-    place = other;
-    if ([for (var b = 0; b < n; b += loopBars) b].any(room)) break;
-  }
-
-  // The part's figures: a main one, and a busier one that answers it.
-  final all = [
-    for (final f in loop == 6 ? longFigures6 : longFigures8)
-      if (f.longest * kb <= kMaxHoldSec) f,
-  ];
-  final mains = [
-    for (final f in all)
-      if (!f.busy) f,
-  ];
-  final busy = [
-    for (final f in all)
-      if (f.busy) f,
-  ];
-  if (mains.isEmpty) return const [];
-  final main = mains[(u(4) * mains.length).floor()];
-  final answer = busy.isEmpty ? main : busy[(u(5) * busy.length).floor()];
-  var second = mains[(u(6) * mains.length).floor()];
-  if (identical(second, main)) {
-    second = mains[(mains.indexOf(main) + 1) % mains.length];
-  }
-  // The growl of the part; a second one for the answers of some parts.
-  const weights = {
-    HoldGrowl.beat: 3.0,
-    HoldGrowl.half: 2.0,
-    HoldGrowl.triplet: 1.0,
-  };
-  final growl = HoldGrowl
-      .values[pick(7, [for (final g in HoldGrowl.values) weights[g]!])];
-  final other = u(8) < 0.5
-      ? growl
-      : HoldGrowl.values[pick(9, [
-          for (final g in HoldGrowl.values) g == growl ? 0 : weights[g]!,
-        ])];
-  // (Never a dive: a pitch that falls is a laser. It is there in the editor.)
-  final lastEnd = HoldEnd.values[pick(10, const [1.5, 1, 0])];
-
-  // Now and then a very long one, as the low motion melody plays them
-  // (about [kLowHoldSec]): at most one in every four turns, never two in
-  // a row, and only over bars that are all free for it.
-  final veryBars =
-      ((kLowHoldSec / (perBar * kb)).round().clamp(1, 4) / loopBars).ceil() *
-      loopBars;
-  var sinceVery = 2;
-  final added = <KickHit>[];
-  final spans = <Section>[];
-  var turn = 0;
-  for (var bar = 0; bar + loopBars <= n; bar += loopBars) {
-    if (!plays(bar) || p.keep.contains(bar)) continue;
-    // The loop's bars up to the first that keeps its own kicks.
-    var take = 1;
-    while (take < loopBars && !p.keep.contains(bar + take)) {
-      take++;
-    }
-    final very =
-        take == loopBars &&
-        sinceVery >= 2 &&
-        veryBars * perBar * kb > kMaxHoldSec &&
-        bar + veryBars <= n &&
-        [
-          for (var b = bar; b < bar + veryBars; b++)
-            plays(b) && !p.keep.contains(b),
-        ].every((x) => x) &&
-        u(64 + (bar % 128)) < 0.45;
-    if (very) take = veryBars;
-    final from = p.b0 + 4.0 * bar;
-    final room = take * perBar.toDouble(); // kick beats
-    final t0 = beatTime(from) - 1e-3, t1 = beatTime(from + 4 * take) - 1e-3;
-    final own = [
-      for (final h in hits)
-        if (h.t >= t0 && h.t < t1) h,
-    ];
-    if (own.isEmpty) continue;
-    // (In half a loop, a figure that gets to its hold in time.)
-    final first = main.hits.firstWhere((f) => f.hold).at;
-    final figure = very
-        ? LongFigure('very long', [FigureHit.hold(0, room)])
-        : take < loopBars
-        ? (first <= 1 ? main : mains.first)
-        : switch (turn % 4) {
-            0 || 2 => main,
-            1 => second,
-            _ => answer,
-          };
-    final g = turn.isOdd ? other : growl;
-    final sound = own.firstWhere(
-      (h) => h.duck > 0 && h.rise == 0,
-      orElse: () => own.first,
-    );
-    final made = <KickHit>[];
-    void put(double at, double len, {required bool hold, bool stab = false}) {
-      final pos = from + at / p.k;
-      made.add(
-        KickHit(
-          beatTime(pos),
-          p.level * (stab ? 0.9 : 1),
-          hold ? len / p.k * beatSec : len * kb,
-          p.o.sidechain * (stab ? 0.5 : 1),
-          bank: sound.bank,
-          step: chordAt(barOfBeat(pos + 1e-6)),
-          lp: p.o.lp,
-          gateFade: hold ? kHoldFade : 0.008,
-          // (On D1 to C#2, where a sub is felt and heard, see [KickHit.lift].)
-          lift: hold,
-          hold: hold
-              ? KickHold(len / p.k, k: p.k, growl: g, beatSec: beatSec)
-              : null,
-        ),
-      );
-    }
-
-    for (final f in figure.hits) {
-      if (f.at >= room) continue;
-      if (!f.hold) {
-        put(f.at, f.stab ? 0.24 : 0.94, hold: false, stab: f.stab);
-        continue;
-      }
-      // Up to the loop's end (a short rest before the bar that follows).
-      final end = math.min(
-        f.at + f.len,
-        very || take < loopBars ? room - 0.25 : loop,
-      );
-      // Struck again at each bar that moves to another note.
-      var at = f.at;
-      for (
-        var line = ((at / perBar).floor() + 1) * perBar.toDouble();
-        line < end - 1e-6;
-        line += perBar
-      ) {
-        final a = chordAt(barOfBeat(from + at / p.k + 1e-6));
-        final b = chordAt(barOfBeat(from + line / p.k + 1e-6));
-        if (a == b) continue;
-        put(at, line - at, hold: true);
-        at = line.toDouble();
-      }
-      if (end - at >= 0.75) put(at, end - at, hold: true);
-    }
-    if (!made.any((h) => (h.hold?.beats ?? 0) * p.k >= 1.25)) continue;
-    hits.removeWhere((h) => h.t >= t0 && h.t < t1);
-    added.addAll(made);
-    turn++;
-    sinceVery = very ? 0 : sinceVery + 1;
-    if (very) bar += veryBars - loopBars;
-    final a = t0 + 1e-3, b = t1 + 1e-3;
-    if (spans.isNotEmpty && (spans.last.end - a).abs() < 1e-3) {
-      spans[spans.length - 1] = Section(spans.last.start, b);
-    } else {
-      spans.add(Section(a, b));
-    }
-  }
-  // The part's last hold rounds it off.
-  final last = added.lastIndexWhere(
-    (h) => (h.hold?.beats ?? 0) * p.k >= 2.5 && h.hold != null,
-  );
-  if (last >= 0) {
-    added[last] = added[last].withHold(
-      added[last].hold!.copyWith(end: lastEnd),
-    );
-  }
-  hits.addAll(added);
-  return spans;
-}
-
-/// The long kicks of a part under the low motion melody: one hold after
-/// the other, each over as many bars as come closest to [kLowHoldSec]
-/// (with a short rest before the next), in the first six bars of every
-/// eight; the last two keep the style's own kicks, so the drop still
-/// drives (a part of long kicks all through, Long zaag's, holds there
-/// too). Bars with a fill, a stop, an opening or a breakdown keep their
-/// own kicks, and a hold is struck again where the note changes.
-List<Section> _lowPart(
-  List<KickHit> hits,
-  LongPart p, {
-  required double Function(int sub) u,
-  required int Function(int sub, List<double> weights) pick,
-  required double beatSec,
-  required double Function(double pos) beatTime,
-  required int Function(double pos) barOfBeat,
-  required int Function(int bar) chordAt,
-  (int, int)? span,
+  List<(int, int)>? inEight,
 }) {
   final perBar = (4 * p.k).round();
   if (perBar <= 0) return const [];
@@ -1162,89 +772,91 @@ List<Section> _lowPart(
     final bars = math.min(8, n - phrase);
     // ([span]: the bars of every eight the holds take, in place of the
     // first six.)
-    final until =
-        phrase +
-        (span != null
-            ? math.min(span.$2, bars)
-            : p.o.whole || bars < 6
-            ? bars
-            : bars - 2);
-    var bar = phrase + (span?.$1 ?? 0);
-    while (bar < until) {
-      if (p.keep.contains(bar)) {
-        bar++;
-        continue;
-      }
-      var take = 1;
-      while (take < holdBars &&
-          bar + take < until &&
-          !p.keep.contains(bar + take)) {
-        take++;
-      }
-      final from = p.b0 + 4.0 * bar;
-      final t0 = beatTime(from) - 1e-3, t1 = beatTime(from + 4 * take) - 1e-3;
-      final own = [
-        for (final h in hits)
-          if (h.t >= t0 && h.t < t1) h,
-      ];
-      final start = bar;
-      bar += take;
-      if (own.isEmpty) continue;
-      // Mostly the whole of it; some end a beat early on the style's own
-      // kicks, and some give their last bar to them.
-      final v = u(64 + (start % 128));
-      final beat = perBar / 4;
-      final cut = v < 0.3
-          ? beat
-          : v < 0.45 && take >= 2
-          ? perBar.toDouble()
-          : 0.0;
-      final t2 = cut > 0 ? beatTime(from + 4 * take - cut / p.k) - 1e-3 : t1;
-      final sound = own.firstWhere(
-        (h) => h.duck > 0 && h.rise == 0,
-        orElse: () => own.first,
-      );
-      final g = (turn ~/ 2).isOdd ? other : growl;
-      final made = <KickHit>[];
-      void put(double at, double len) {
-        final pos = from + at / p.k;
-        made.add(
-          KickHit(
-            beatTime(pos),
-            p.level,
-            len / p.k * beatSec,
-            p.o.sidechain,
-            bank: sound.bank,
-            step: chordAt(barOfBeat(pos + 1e-6)),
-            lp: p.o.lp,
-            gateFade: kHoldFade,
-            lift: true,
-            hold: KickHold(len / p.k, k: p.k, growl: g, beatSec: beatSec),
-          ),
+    for (final span in inEight ?? const <(int, int)?>[null]) {
+      final until =
+          phrase +
+          (span != null
+              ? math.min(span.$2, bars)
+              : p.o.whole || bars < 6
+              ? bars
+              : bars - 2);
+      var bar = phrase + (span?.$1 ?? 0);
+      while (bar < until) {
+        if (p.keep.contains(bar)) {
+          bar++;
+          continue;
+        }
+        var take = 1;
+        while (take < holdBars &&
+            bar + take < until &&
+            !p.keep.contains(bar + take)) {
+          take++;
+        }
+        final from = p.b0 + 4.0 * bar;
+        final t0 = beatTime(from) - 1e-3, t1 = beatTime(from + 4 * take) - 1e-3;
+        final own = [
+          for (final h in hits)
+            if (h.t >= t0 && h.t < t1) h,
+        ];
+        final start = bar;
+        bar += take;
+        if (own.isEmpty) continue;
+        // Mostly the whole of it; some end a beat early on the style's own
+        // kicks, and some give their last bar to them.
+        final v = u(64 + (start % 128));
+        final beat = perBar / 4;
+        final cut = v < 0.3
+            ? beat
+            : v < 0.45 && take >= 2
+            ? perBar.toDouble()
+            : 0.0;
+        final t2 = cut > 0 ? beatTime(from + 4 * take - cut / p.k) - 1e-3 : t1;
+        final sound = own.firstWhere(
+          (h) => h.duck > 0 && h.rise == 0,
+          orElse: () => own.first,
         );
-      }
+        final g = (turn ~/ 2).isOdd ? other : growl;
+        final made = <KickHit>[];
+        void put(double at, double len) {
+          final pos = from + at / p.k;
+          made.add(
+            KickHit(
+              beatTime(pos),
+              p.level,
+              len / p.k * beatSec,
+              p.o.sidechain,
+              bank: sound.bank,
+              step: chordAt(barOfBeat(pos + 1e-6)),
+              lp: p.o.lp,
+              gateFade: kHoldFade,
+              lift: true,
+              hold: KickHold(len / p.k, k: p.k, growl: g, beatSec: beatSec),
+            ),
+          );
+        }
 
-      // Up to a short rest before the next one, struck again at each bar
-      // that moves to another note.
-      final end = take * perBar - (cut > 0 ? cut : 0.25);
-      var at = 0.0;
-      for (var line = perBar.toDouble(); line < end - 1e-6; line += perBar) {
-        final a = chordAt(barOfBeat(from + at / p.k + 1e-6));
-        final b = chordAt(barOfBeat(from + line / p.k + 1e-6));
-        if (a == b) continue;
-        put(at, line - at);
-        at = line;
-      }
-      if (end - at >= 0.75) put(at, end - at);
-      if (made.isEmpty) continue;
-      hits.removeWhere((h) => h.t >= t0 && h.t < t2);
-      added.addAll(made);
-      turn++;
-      final a = beatTime(p.b0 + 4.0 * start), b = t1 + 1e-3;
-      if (spans.isNotEmpty && (spans.last.end - a).abs() < 1e-3) {
-        spans[spans.length - 1] = Section(spans.last.start, b);
-      } else {
-        spans.add(Section(a, b));
+        // Up to a short rest before the next one, struck again at each bar
+        // that moves to another note.
+        final end = take * perBar - (cut > 0 ? cut : 0.25);
+        var at = 0.0;
+        for (var line = perBar.toDouble(); line < end - 1e-6; line += perBar) {
+          final a = chordAt(barOfBeat(from + at / p.k + 1e-6));
+          final b = chordAt(barOfBeat(from + line / p.k + 1e-6));
+          if (a == b) continue;
+          put(at, line - at);
+          at = line;
+        }
+        if (end - at >= 0.75) put(at, end - at);
+        if (made.isEmpty) continue;
+        hits.removeWhere((h) => h.t >= t0 && h.t < t2);
+        added.addAll(made);
+        turn++;
+        final a = beatTime(p.b0 + 4.0 * start), b = t1 + 1e-3;
+        if (spans.isNotEmpty && (spans.last.end - a).abs() < 1e-3) {
+          spans[spans.length - 1] = Section(spans.last.start, b);
+        } else {
+          spans.add(Section(a, b));
+        }
       }
     }
   }
