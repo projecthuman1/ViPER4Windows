@@ -1180,7 +1180,7 @@ void main() {
       expect(o.toJson(), {
         ...(latin['options'] as Map).cast<String, dynamic>(),
         'longKicks': 'auto',
-        'longSound': 'screech',
+        'longSound': 'kick',
         'kickSource': 'synth',
         'latinVoice': 'original',
         'growlEngine': 'v2',

@@ -63,8 +63,12 @@ enum LongSound {
       values.firstWhere((v) => v.name == name, orElse: () => recorded);
 }
 
-/// The long kicks' sound unless another is picked.
-const kMainLongSound = LongSound.screech;
+/// The long kicks' sound unless another is picked: the kick itself, held.
+const kMainLongSound = LongSound.kick;
+
+/// The settings' long kick sound version: settings saved before 2 that
+/// play Screech (the default then) move to [kMainLongSound] once.
+const kLongSoundVersion = 2;
 
 // Harmonic levels in dB relative to the sub. Each row describes a vowel,
 // not a recorded waveform. The oscillators run through the beat boundary.

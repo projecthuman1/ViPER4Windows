@@ -1,6 +1,8 @@
 // The long kick's synthesized voice (zaag_kick_voice.dart) and its place
 // in the long kicks (voicedKick, HoldCache).
 
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -8,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart'
     show KickSource, holdSound;
 
@@ -163,7 +166,7 @@ void main() {
     final old = ZaagOptions().toJson()..remove('longSound');
     expect(ZaagOptions.fromJson(old).longSound, LongSound.recorded);
     expect(ZaagOptions().longSound, kMainLongSound);
-    expect(kMainLongSound, LongSound.screech);
+    expect(kMainLongSound, LongSound.kick);
   });
 
   test('Same as the kicks: the engine\'s own kick held, else the kick', () {
@@ -211,5 +214,23 @@ void main() {
       held: (_, _, _) => null,
     );
     expect(plain, HoldCache().of(kick, _sr, h, 49));
+  });
+
+  test('settings that played Screech by default move to the kick once', () {
+    final dir = Directory.systemTemp.createTempSync('zaag_long_sound_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/zaag.json');
+    final z = ZaagService.instance..settingsPath = file.path;
+    Map settings(Object? version) => {
+      'options': (ZaagOptions()..longSound = LongSound.screech).toJson(),
+      'longSoundV': ?version,
+    };
+    file.writeAsStringSync(jsonEncode(settings(null)));
+    z.load(force: true);
+    expect(z.options.longSound, LongSound.kick);
+    // Picked again after the move: kept.
+    file.writeAsStringSync(jsonEncode(settings(kLongSoundVersion)));
+    z.load(force: true);
+    expect(z.options.longSound, LongSound.screech);
   });
 }

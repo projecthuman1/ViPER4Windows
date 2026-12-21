@@ -90,7 +90,7 @@ void main() {
     final old = ZaagOptions().toJson()..remove('kickSource');
     expect(ZaagOptions.fromJson(old).kickSource, KickSource.recorded);
     // Synthesized kicks hold a synthesized long kick.
-    expect(holdSound(KickSource.synth, LongSound.recorded).synthesized, isTrue);
+    expect(holdSound(KickSource.synth, LongSound.recorded), kMainLongSound);
     expect(holdSound(KickSource.synth, LongSound.bite), LongSound.bite);
     expect(
       holdSound(KickSource.recorded, LongSound.recorded),

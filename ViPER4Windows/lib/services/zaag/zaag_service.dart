@@ -2803,6 +2803,12 @@ class ZaagService extends ChangeNotifier {
             ),
           ),
         );
+        // (Screech was the default before the long kicks could be the
+        // kick itself: settings from then move to it once.)
+        if (j['longSoundV'] != kLongSoundVersion &&
+            options.longSound == LongSound.screech) {
+          options.longSound = kMainLongSound;
+        }
         kickChoice = j['kick'] as String? ?? 'auto';
         useBuiltIn = j['useBuiltIn'] as bool? ?? true;
         final vol = j['editorVolume'];
@@ -2872,6 +2878,7 @@ class ZaagService extends ChangeNotifier {
         const JsonEncoder.withIndent('  ').convert({
           'percV': kPercVersion,
           'options': options.toJson(),
+          'longSoundV': kLongSoundVersion,
           'kick': kickChoice,
           'useBuiltIn': useBuiltIn,
           'editorVolume': editorVolume,
