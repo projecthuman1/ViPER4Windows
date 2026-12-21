@@ -19,8 +19,8 @@ enum KickEngine {
   /// The engine approved by ear ([forStyle]).
   auto(
     'Recommended',
-    'Every style plays the kick approved for it: Version 3.5, the one '
-        'chain with each style\'s own character.',
+    'Every style plays the kick approved for it: P4, the kick built as '
+        'one synth patch (the other kick kinds: Version 3.5).',
   ),
 
   /// [synthStyleStrike]: the vowel voice shaped into a struck kick.
@@ -80,11 +80,10 @@ enum KickEngine {
   /// [strikeP4]: the kick made as one synth patch (the style's own kick
   /// only; the other kinds play Version 3.5's).
   p4(
-    'P4 (trial)',
+    'P4',
     'A kick built the way a zaag kick is made in a synth: a sine sub and '
         'two harmonic oscillators, spread wide and squared, then shaped '
-        'over the beat. The low end lands on the hit and stays mono. To '
-        'try by ear.',
+        'over the beat. The low end lands on the hit and stays mono.',
   );
 
   /// Whether [strikeV3] may make its kicks (for [auto]: in some styles,
@@ -92,9 +91,14 @@ enum KickEngine {
   bool get third => this != v2;
 
   /// The engine that makes the kick of [style] (or of the kind [sound]):
-  /// this one, or for [auto] the one approved by ear, 3.5 in every style.
+  /// this one, or for [auto] the one approved by ear: P4 for the style's
+  /// own kick, 3.5 for the other kinds.
   KickEngine forStyle(String style, [KickSound3 sound = KickSound3.style]) =>
-      this != auto ? this : v35;
+      this != auto
+      ? this
+      : sound == KickSound3.style
+      ? p4
+      : v35;
 
   /// Which set of values [strikeV3] takes for the raw and slow kicks
   /// (0: the first).
