@@ -194,6 +194,30 @@ void main() {
       }
     });
 
+    test('Long zaag holds long kicks whatever the melody', () {
+      final a = _song();
+      for (final m in KickMelody.values) {
+        for (var take = 0; take < 4; take++) {
+          final o = _opts('Long zaag', m);
+          final p = _plan(a, o, take);
+          final why = '${m.name} take $take';
+          final holds = [
+            for (final h in p.hits)
+              if (h.hold != null) h,
+          ];
+          expect(holds, isNotEmpty, reason: why);
+          // Most of the time the kicks play, one of them is held, and
+          // most hold a whole bar (here every bar has a new chord, and a
+          // hold moves to it).
+          final held = holds.fold(0.0, (s, h) => s + h.maxLen);
+          final plays = p.kickSections.fold(0.0, (s, x) => s + x.end - x.start);
+          expect(held, greaterThan(0.6 * plays), reason: why);
+          final long = holds.where((h) => h.maxLen > 1.2).length;
+          expect(long, greaterThanOrEqualTo(holds.length * 0.5), reason: why);
+        }
+      }
+    });
+
     test('low motion is mostly long kicks of three to four seconds', () {
       final a = _song();
       for (final style in ['Terror', 'Uptempo', 'Hardstyle', 'Slowtempo']) {

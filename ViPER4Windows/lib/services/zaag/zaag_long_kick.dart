@@ -812,7 +812,8 @@ const kLowHoldSec = 3.5;
 /// opening or breakdown; a hold never rings on over a change of chord
 /// ([chordAt], per song bar): it is struck again on the new note.
 ///
-/// [low]: the kicks play the low motion melody. Long kicks are then what
+/// [low]: the kicks play the low motion melody (a part made of long kicks
+/// always plays them so). Long kicks are then what
 /// the drops are mostly made of, in every part that may have them and on
 /// every take: holds of about [kLowHoldSec] seconds, with the style's own
 /// kicks in the last two bars of every eight (see [_lowPart]), or with
@@ -856,7 +857,19 @@ List<Section> planLongKicks(
     double u(int sub) => d.unit(DiceTag.longPart, at + sub, reroll: p.reroll);
     int pick(int sub, List<double> w) =>
         d.pick(DiceTag.longPart, at + sub, w, reroll: p.reroll);
-    if (low) {
+    // (Auto: only on the take's dice, but under the low motion melody,
+    // whose sound they are.)
+    if (!low && p.mode == LongKicks.auto) {
+      if (!dice.on) continue;
+      // (The editor's "new idea" draws the part again on its own.)
+      final on = p.reroll > 0
+          ? u(0) < longKickChance(p.o, lots: dice.lots)
+          : takeHas && (identical(p, sure) || u(0) < (dice.lots ? 0.7 : 0.4));
+      if (!on) continue;
+    }
+    // A part made of long kicks (Long zaag's) holds them as the low motion
+    // melody does, whatever the melody: mostly long notes, not figures.
+    if (low || p.o.whole) {
       // (With Randomize off as on every take: it is the melody's sound.)
       spans.addAll(
         _lowPart(
@@ -872,14 +885,6 @@ List<Section> planLongKicks(
         ),
       );
       continue;
-    }
-    if (p.mode == LongKicks.auto) {
-      if (!dice.on) continue;
-      // (The editor's "new idea" draws the part again on its own.)
-      final on = p.reroll > 0
-          ? u(0) < longKickChance(p.o, lots: dice.lots)
-          : takeHas && (identical(p, sure) || u(0) < (dice.lots ? 0.7 : 0.4));
-      if (!on) continue;
     }
     final span = _longPart(
       hits,
