@@ -126,6 +126,56 @@ double kickFit(Analysis a, int bar, int pc) {
   return total == 0 ? 0 : sum / total;
 }
 
+/// The note the song in bars [from] up to [to] comes home to (a pitch
+/// class): the key's root, unless its chords say otherwise. A chord it
+/// keeps reaching from the fifth above (its dominant) weighs most, then the
+/// key, then the chord the song starts on. (A key and its relatives share
+/// their notes, so the key alone often names the wrong one of them.)
+int homeNote(Analysis a, {int from = 0, int? to}) {
+  final end = math.min(to ?? a.bars, a.barRoots.length);
+  final key = a.key.root;
+  bool sure(int b) =>
+      a.barRootConf.isEmpty ||
+      a.barRootConf[b.clamp(0, a.barRootConf.length - 1)] >= 0.3;
+  // The chords in order, a held one once.
+  final line = <int>[];
+  for (var b = math.max(0, from); b < end; b++) {
+    if (!sure(b)) continue;
+    if (line.isEmpty || line.last != a.barRoots[b]) line.add(a.barRoots[b]);
+  }
+  if (line.length < 4 || a.keyUnsure) return key;
+  final scale = {
+    for (final s in a.key.minor ? minorSteps : majorSteps) _mod12(key + s),
+  };
+  final relative = _mod12(key + (a.key.minor ? 3 : -3));
+  final first = [
+    for (var b = 0; b < a.barRoots.length; b++)
+      if (sure(b)) a.barRoots[b],
+  ].firstOrNull;
+  var best = key;
+  var top = double.negativeInfinity;
+  for (final pc in [key, ...line.toSet()]) {
+    if (!scale.contains(pc)) continue;
+    var here = 0, fifth = 0, fourth = 0;
+    for (var i = 1; i < line.length; i++) {
+      if (line[i] != pc) continue;
+      here++;
+      if (_mod12(line[i - 1] - pc) == 7) fifth++;
+      if (_mod12(line[i - 1] - pc) == 5) fourth++;
+    }
+    final v =
+        (pc == key ? 1.0 : 0.0) +
+        (pc == relative ? 0.3 : 0.0) +
+        (pc == first ? 0.4 : 0.0) +
+        (here >= 2 ? (1.2 * fifth + 0.3 * fourth) / here : 0.0);
+    if (v > top + 1e-9) {
+      top = v;
+      best = pc;
+    }
+  }
+  return best;
+}
+
 /// The least [kickFit] a kick's note may have in a bar; under it the bar
 /// takes the nearest note that fits.
 const kMelodyFitMin = -0.12;

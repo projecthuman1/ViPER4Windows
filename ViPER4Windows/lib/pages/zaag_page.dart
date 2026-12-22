@@ -1440,6 +1440,34 @@ class _ZaagPageState extends State<ZaagPage> {
         (e) => e.label,
         busy ? null : (v) => _z.update((o) => o.ending = v),
       ),
+      _comboRow<ShortKicks>(
+        'Short kicks',
+        o.shortKicks,
+        ShortKicks.values,
+        (l) => l.label,
+        busy ? null : (v) => _z.update((o) => o.shortKicks = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          o.shortKicks.help,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<Landing>(
+        'Landing',
+        o.landing,
+        Landing.values,
+        (l) => l.label,
+        busy ? null : (v) => _z.update((o) => o.landing = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          o.landing.help,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
       _comboRow<KickVariety>(
         'Kick variety',
         o.variety,

@@ -294,7 +294,9 @@ enum _Say { call, reply, turn, half, close }
 /// The bars [parts] (first bar, bar after the last) as [style]'s tune, the
 /// same one in each. [chord] is the chord at a bar and beat, [kick] the
 /// Notes lie from [low] to at most [TuneStyle.range]
-/// above it. The same [seed] writes the same tune.
+/// above it. The same [seed] writes the same tune. [land]: the bar the
+/// whole edit lands in and the note it lands on (a pitch class): the tune
+/// ends there, on that note from the bar's first beat.
 List<TuneNote> writeTune({
   required Analysis a,
   required List<(int, int)> parts,
@@ -302,11 +304,19 @@ List<TuneNote> writeTune({
   required int low,
   required int seed,
   required TuneChord Function(int bar, double beat) chord,
+  (int, int)? land,
 }) {
   final bars = [
     for (final p in parts)
-      if (p.$2 > p.$1) p,
+      if (p.$2 > p.$1 && (land == null || p.$1 < land.$1)) p,
   ];
+  if (land != null && bars.isNotEmpty) {
+    if (bars.last.$2 >= land.$1) {
+      bars.last = (bars.last.$1, land.$1 + 1);
+    } else {
+      bars.add((land.$1, land.$1 + 1));
+    }
+  }
   if (bars.isEmpty) return const [];
   final high = low + style.range;
 
@@ -420,6 +430,11 @@ List<TuneNote> writeTune({
         }
 
         final (r1, l1, r2, l2) = m;
+        if (land != null && b == land.$1) {
+          final from = out.isEmpty ? l1.first : out.last.midi;
+          out.add(TuneNote(b, 0, 3.5, near(from, (x) => x % 12 == land.$2)));
+          continue;
+        }
         switch (what) {
           case _Say.call:
             phrase(r1, l1);
@@ -468,8 +483,10 @@ List<TuneNote> writeTune({
       }
     }
     // A note between chord notes only passes: a step from the one before
-    // and the one after, else it is the chord's too.
+    // and the one after, else it is the chord's too. (The note the edit
+    // lands on is what it is: the song has stopped there.)
     for (var i = 0; i < out.length; i++) {
+      if (land != null && out[i].bar == land.$1) continue;
       final n = out[i];
       final c = chord(n.bar, n.beat);
       if (c.has(n.midi)) continue;

@@ -1192,6 +1192,8 @@ void main() {
         'dropMoves': 'on',
         'stepUp': 'beforeDrops',
         'melodyWriting': 'written',
+        'landing': 'home',
+        'shortKicks': 'tight',
         'screech': false,
         'melody': 'song',
         'power': 'front',

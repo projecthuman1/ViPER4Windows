@@ -2645,7 +2645,9 @@ class ZaagService extends ChangeNotifier {
     ..kickFinish = KickFinish.studio
     ..dropMoves = DropMoves.on
     ..stepUp = StepUp.beforeDrops
-    ..melodyWriting = MelodyWriting.written;
+    ..melodyWriting = MelodyWriting.written
+    ..landing = Landing.home
+    ..shortKicks = ShortKicks.tight;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
 
@@ -3128,7 +3130,8 @@ class ZaagService extends ChangeNotifier {
       // (Nor is the engine that makes the synthesized kicks.)
       final engine = o.kickEngine, kick = o.kickSound, screech = o.screech;
       final finish = o.kickFinish, moves = o.dropMoves, up = o.stepUp;
-      final writing = o.melodyWriting;
+      final writing = o.melodyWriting, landing = o.landing;
+      final shortKicks = o.shortKicks;
       final vowel = o.kickVowel;
       p.apply(o);
       o.melody = melody;
@@ -3141,6 +3144,8 @@ class ZaagService extends ChangeNotifier {
       o.dropMoves = moves;
       o.stepUp = up;
       o.melodyWriting = writing;
+      o.landing = landing;
+      o.shortKicks = shortKicks;
       o.screech = screech;
     });
   }
@@ -4210,7 +4215,7 @@ Map withStylePerc(Map options, {required bool current}) {
 
 /// Settings [options] from before v3.6 with its sound, the default since:
 /// the Studio kick finish, the drop moves and the step-up; and the written
-/// tune. (Saved edits
+/// tune, the landing and the tight short kicks. (Saved edits
 /// and takes keep [ZaagOptions.fromJson]'s Classic and Off, so they play
 /// as they did; a choice saved since stays.)
 Map withV36(Map options) => {
@@ -4220,6 +4225,8 @@ Map withV36(Map options) => {
   if (!options.containsKey('stepUp')) 'stepUp': StepUp.beforeDrops.name,
   if (!options.containsKey('melodyWriting'))
     'melodyWriting': MelodyWriting.written.name,
+  if (!options.containsKey('landing')) 'landing': Landing.home.name,
+  if (!options.containsKey('shortKicks')) 'shortKicks': ShortKicks.tight.name,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -4289,6 +4296,8 @@ const kAppWideOptions = {
   'dropMoves',
   'stepUp',
   'melodyWriting',
+  'landing',
+  'shortKicks',
 };
 
 bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
@@ -4369,6 +4378,8 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'djIntro': (o) => 'Mixable intro and outro: ${_onOff(o.djIntro)}',
   'remixFlavor': (o) => 'Remix flavour: ${o.remixFlavor.label}',
   'remixSound': (o) => 'Melody sound: ${o.remixSound.label}',
+  'landing': (o) => 'Landing: ${o.landing.label}',
+  'shortKicks': (o) => 'Short kicks: ${o.shortKicks.label}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'synthTone': (o) => 'Synth sound: ${o.synthTone.label}',
   'vocalDb': (o) =>

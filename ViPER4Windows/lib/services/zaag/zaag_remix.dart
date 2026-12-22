@@ -521,13 +521,16 @@ Float32List _faded(Float32List x, int a, int b, int sr) {
 /// syllables (60-250 ms between two onsets), a vowel (120 ms or more on one
 /// note within 40 cents) and a phrase (a bar, [barFrames] long, from the
 /// strongest onset's bar start; [barStarts] in frames of [voice]). The
-/// dice ([seed]) pick among the three best of each kind.
+/// dice ([seed]) pick among the three best of each kind. [tuned]: only
+/// syllables that hold a clear note, with that note (else the start of the
+/// vowel, else none), so they can be played on the bar's chord.
 RemixChops findChops(
   Float32List voice,
   int sr, {
   required int seed,
   List<int> barStarts = const [],
   int barFrames = 0,
+  bool tuned = false,
 }) {
   const hop = 512, n = 2048;
   final count = voice.length < n ? 0 : (voice.length - n) ~/ hop + 1;
@@ -562,6 +565,21 @@ RemixChops findChops(
   // (An onset's cut: the hop before its rise, where the level is lowest.)
   int cut(int f) => math.max(0, f - 1) * hop;
 
+  final pitch = framePitch(voice, sr);
+  // The note hops [f0] to [f1] hold: 0 unless most of them hold one.
+  double noteOf(int f0, int f1) {
+    final p = [
+      for (var f = f0; f < math.min(f1, pitch.length); f++)
+        if (pitch[f] > 0) pitch[f],
+    ]..sort();
+    if (p.length < 3 || p.length < 0.6 * (f1 - f0)) return 0;
+    final mid = p[p.length ~/ 2];
+    final near = p.where(
+      (v) => (1200 * math.log(v / mid) / math.ln2).abs() < 50,
+    );
+    return near.length < 0.7 * p.length ? 0 : mid;
+  }
+
   final syll = <(double, int, int)>[];
   for (var i = 0; i + 1 < onsets.length; i++) {
     final a = cut(onsets[i]), b = cut(onsets[i + 1]);
@@ -569,6 +587,7 @@ RemixChops findChops(
     if (ms < 60 || ms > 250) continue;
     final r = _rms(voice, a, b);
     if (r < 0.5 * whole) continue;
+    if (tuned && noteOf(a ~/ hop, b ~/ hop) <= 0) continue;
     syll.add((r, a, b));
   }
   syll.sort((x, y) => y.$1.compareTo(x.$1));
@@ -578,11 +597,15 @@ RemixChops findChops(
     final s = pool.removeAt(
       (_unit(seed, 11 + k) * pool.length).floor().clamp(0, pool.length - 1),
     );
-    picked.add(RemixSlice(_faded(voice, s.$2, s.$3, sr)));
+    picked.add(
+      RemixSlice(
+        _faded(voice, s.$2, s.$3, sr),
+        tuned ? noteOf(s.$2 ~/ hop, s.$3 ~/ hop) : 0,
+      ),
+    );
   }
 
   // The vowel: the longest run of hops on one note.
-  final pitch = framePitch(voice, sr);
   final vowels = <(double, int, int, double)>[];
   var f = 0;
   while (f < pitch.length) {
@@ -620,6 +643,10 @@ RemixChops findChops(
     final v =
         top[(_unit(seed, 21) * top.length).floor().clamp(0, top.length - 1)];
     vowel = RemixSlice(_faded(voice, v.$2, v.$3, sr), v.$4);
+    if (tuned && picked.isEmpty) {
+      final end = math.min(v.$3, v.$2 + (0.2 * sr).round());
+      picked.add(RemixSlice(_faded(voice, v.$2, end, sr), v.$4));
+    }
   }
 
   // The phrase: the loudest bar.
@@ -702,6 +729,10 @@ class RemixRecipe {
     this.leadSound = RemixSound.auto,
   });
 }
+
+/// How far under its old level a chop of a written tune sits (-4 dB): it
+/// answers the melody, it doesn't cover it.
+const kChopGain = 0.63;
 
 /// The level of a lead note under the song's singing (-7 dB).
 const kLeadUnderVoice = 0.45;
@@ -968,6 +999,7 @@ RemixParts? planRemixParts(
           for (var k = 0; k < 4; k++) (at(best + k, 0) * sr).round() - from,
         ],
         barFrames: (4 * beatSec * sr).round(),
+        tuned: writing == MelodyWriting.written,
       );
     } else {
       chops = const RemixChops();
@@ -1006,6 +1038,16 @@ RemixParts? planRemixParts(
     return ((a.key.root + on.step + on.rise + on.shift) % 12 + 12) % 12;
   }
 
+  // The bar the edit lands in (see [Landing.home]).
+  final landing = written ? plan.land : null;
+  final landBar = landing == null
+      ? -1
+      : [
+              for (var b = 0; b < bars; b++)
+                if ((at(b, 0) - landing.t).abs() < 0.3 * beatSec) b,
+            ].firstOrNull ??
+            -1;
+  final land = landBar < 0 ? null : (landBar, landing!.pc);
   TuneChord chordOf(int b, [double beat = 0]) =>
       chords[4 * b + beat.floor().clamp(0, 3)] ??= tuneChord(
         a,
@@ -1040,6 +1082,29 @@ RemixParts? planRemixParts(
   int inOctave(int pc, int low) => low + ((pc - low) % 12 + 12) % 12;
 
   var chopCount = 0;
+  int chopNote(double hz, int b, double beat, RemixKind kind) {
+    if (hz <= 0) return 0;
+    final own =
+        69 +
+        12 * math.log(hz / 440) / math.ln2 -
+        cents / 100 +
+        (kind == RemixKind.high
+            ? 12
+            : kind == RemixKind.deep
+            ? -12
+            : 0);
+    final c = chordOf(
+      (b + beat ~/ 4).clamp(0, bars - 1),
+      beat - 4 * (beat ~/ 4),
+    );
+    var best = 0;
+    for (var m = own.floor() - 7; m <= own.ceil() + 7; m++) {
+      if (!c.holds(m)) continue;
+      if (best == 0 || (m - own).abs() < (best - own).abs()) best = m;
+    }
+    return best;
+  }
+
   // One chop move in a drop per two bars at most.
   final moved = <int>{};
   bool free(int b) => moved.add(dropNo[b] * 100000 + dropBar[b] ~/ 2);
@@ -1056,6 +1121,12 @@ RemixParts? planRemixParts(
     if (slice < 0 || slice >= slices.length) return;
     final t = at(b, beat);
     if (t < 0 || t * sr >= frames) return;
+    if (written && midi == 0 && kind != RemixKind.swell) {
+      // A chop sings a note of the chord it sounds over, the one nearest
+      // its own (an echo that rings into the next bar moves along).
+      midi = chopNote(slices[slice].hz, b, beat, kind);
+      gain *= kChopGain;
+    }
     hits.add(
       RemixHit(
         t,
@@ -1110,6 +1181,7 @@ RemixParts? planRemixParts(
       low: low,
       seed: seed ^ salt,
       chord: chordOf,
+      land: salt == 0 ? land : null,
     )) {
       (out[n.bar] ??= []).add(n);
     }
@@ -1251,6 +1323,35 @@ RemixParts? planRemixParts(
           );
         }
       }
+    }
+    if (land != null && b == landBar) {
+      // --- the landing: the tune's last note and an open chord under it ---
+      final last = at(b, 4) - at(b, 0);
+      final bright = tune[b]?.firstOrNull;
+      final kind = stabs
+          ? RemixKind.stab
+          : dembow
+          ? RemixKind.dembow
+          : RemixKind.lead;
+      void ring(RemixKind kind, int midi, double gain) => hits.add(
+        RemixHit(
+          at(b, 0),
+          0.9 * last,
+          kind,
+          midi: midi,
+          gain: gain,
+          bar: b,
+          sound: kind == RemixKind.lead ? recipe.leadSound : RemixSound.auto,
+        ),
+      );
+      if (bright != null) {
+        ring(kind, bright.midi, 1);
+        // (And the octave under it: a full ending.)
+        ring(kind, bright.midi - 12, 0.7);
+      }
+      ring(RemixKind.pad, inOctave(land.$2, 48), 1.4);
+      ring(RemixKind.pad, inOctave((land.$2 + 7) % 12, 55), 1.4);
+      continue;
     }
     if (part[b] == 2) {
       // --- the drops' synths ---
@@ -2125,18 +2226,29 @@ Float32List buildRemixTrack(
     } else {
       final slice = parts.slices[h.slice];
       final want = (h.len * sr).round();
+      // (A chop on a note of its own: [RemixHit.midi].)
+      final sung = slice.hz > 0 && h.midi > 0
+          ? remixHz(h.midi, parts.cents) / slice.hz
+          : null;
+      // The slice from its start, on its note.
+      Float32List cut() => sung != null
+          ? _repitch(slice.pcm, sung, want)
+          : Float32List.fromList(
+              Float32List.sublistView(
+                slice.pcm,
+                0,
+                math.min(want, slice.pcm.length),
+              ),
+            );
       Float32List y;
       switch (h.kind) {
         case RemixKind.deep:
-          y = _repitch(slice.pcm, 0.5, want);
+          y = _repitch(slice.pcm, sung ?? 0.5, want);
           _filter(y, [_Bq.highpass(200, sr), _Bq.lowpass(4000, sr)]);
         case RemixKind.high:
-          y = _repitch(slice.pcm, 2, want);
+          y = _repitch(slice.pcm, sung ?? 2, want);
         case RemixKind.melody:
-          final ratio = slice.hz > 0 && h.midi > 0
-              ? remixHz(h.midi, parts.cents) / slice.hz
-              : 1.0;
-          y = _repitch(slice.pcm, ratio, want);
+          y = _repitch(slice.pcm, sung ?? 1, want);
         case RemixKind.swell:
           // The phrase's end, backwards.
           final n = math.min(want, slice.pcm.length);
@@ -2145,13 +2257,7 @@ Float32List buildRemixTrack(
             y[i] = slice.pcm[slice.pcm.length - n + (n - 1 - i)] * (i / n);
           }
         case RemixKind.roll:
-          y = Float32List.fromList(
-            Float32List.sublistView(
-              slice.pcm,
-              0,
-              math.min(want, slice.pcm.length),
-            ),
-          );
+          y = cut();
           // (A build's roll thins out as it speeds up: a high-pass from
           // 200 Hz up to 1200 Hz, set per hit.)
           if (h.tone < 1) {
@@ -2160,13 +2266,7 @@ Float32List buildRemixTrack(
             ]);
           }
         default:
-          y = Float32List.fromList(
-            Float32List.sublistView(
-              slice.pcm,
-              0,
-              math.min(want, slice.pcm.length),
-            ),
-          );
+          y = cut();
           if (h.kind == RemixKind.echo) {
             _filter(y, [_Bq.highpass(300, sr), _Bq.lowpass(5000, sr)]);
           }
