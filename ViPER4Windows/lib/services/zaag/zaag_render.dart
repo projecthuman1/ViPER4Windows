@@ -17,6 +17,7 @@ import 'package:viper4windows/services/zaag/zaag_key.dart'
     show majorSteps, minorSteps;
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
+import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
@@ -1019,6 +1020,9 @@ class ZaagOptions {
   /// The sound of the melody notes among the remix parts.
   RemixSound remixSound;
 
+  /// How those notes are picked.
+  MelodyWriting melodyWriting;
+
   /// How the remix parts' synths are built (Classic: as they always were,
   /// in everything saved before there was a choice).
   SynthTone synthTone;
@@ -1054,6 +1058,7 @@ class ZaagOptions {
     this.djIntro = true,
     this.remixFlavor = RemixFlavor.style,
     this.remixSound = RemixSound.auto,
+    this.melodyWriting = MelodyWriting.dice,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
@@ -1124,6 +1129,7 @@ class ZaagOptions {
     if (!djIntro) 'djIntro': false,
     if (remixFlavor != RemixFlavor.style) 'remixFlavor': remixFlavor.name,
     if (remixSound != RemixSound.auto) 'remixSound': remixSound.name,
+    'melodyWriting': melodyWriting.name,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
     'variety': variety.name,
     'fills': fills.name,
@@ -1192,6 +1198,7 @@ class ZaagOptions {
       orElse: () => RemixFlavor.style,
     ),
     remixSound: RemixSound.named(j['remixSound']),
+    melodyWriting: MelodyWriting.named(j['melodyWriting']),
     synthTone: SynthTone.named(j['synthTone']),
     variety: KickVariety.values.firstWhere(
       (v) => v.name == j['variety'],
@@ -5413,6 +5420,7 @@ ZaagPlan planKicks(
           parts: partBars(),
           seed: takeSeed(a, take),
           dj: o.djMode,
+          landHome: o.melodyWriting == MelodyWriting.written,
         );
 
   int chordStep(int bar) {

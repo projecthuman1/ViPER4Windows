@@ -21,6 +21,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'zaag_tune.dart';
 import 'zaag_analysis.dart';
 import 'zaag_key.dart';
 import 'zaag_melody.dart' show RemixPatch, RemixSound, SynthTone;
@@ -830,7 +831,8 @@ RemixRecipe remixRecipe(String style) => switch (style) {
 /// song as the edit plays it) by [plan] in [style], or null when there is
 /// nothing to plan (no bars). [cents]: the song's tuning off A440 as the
 /// edit plays it. Chops are left out of a song without a clear main line;
-/// the synth parts still play.
+/// the synth parts still play. [writing]: how the melody notes are picked
+/// (see zaag_tune.dart).
 RemixParts? planRemixParts(
   Float32List music,
   int sr,
@@ -840,6 +842,7 @@ RemixParts? planRemixParts(
   required int seed,
   double cents = 0,
   RemixChops? chops,
+  MelodyWriting writing = MelodyWriting.dice,
 }) {
   final bars = a.bars;
   final frames = music.length ~/ 2;
@@ -986,8 +989,42 @@ RemixParts? planRemixParts(
     ];
   }
 
+  // (A written tune takes the chord from what the song plays in the bar.)
+  final written = writing == MelodyWriting.written;
+  final chords = <int, TuneChord>{};
+
+  // The note the kicks are on at [t] (a step-up or a reply moves them off
+  // the bar's): the last one struck, if it still sounds.
+  int? kickPc(double t) {
+    KickHit? on;
+    for (final h in plan.hits) {
+      if (h.t > t + 0.03) break;
+      on = h;
+    }
+    if (on == null) return null;
+    if (t - on.t > (on.hold?.len ?? 1.1 * beatSec) + 0.03) return null;
+    return ((a.key.root + on.step + on.rise + on.shift) % 12 + 12) % 12;
+  }
+
+  TuneChord chordOf(int b, [double beat = 0]) =>
+      chords[4 * b + beat.floor().clamp(0, 3)] ??= tuneChord(
+        a,
+        b,
+        rootPc(b),
+        half: beat >= 2 ? 1 : 0,
+        kick: kickPc(at(b, beat.floorToDouble())) ?? rootPc(b),
+      );
+
+  /// The root of bar [b]'s chord: the kicks' note, or the written tune's.
+  int chordRootPc(int b) => written ? chordOf(b).root : rootPc(b);
+
   /// Semitones over the root: root, third, fifth, octave.
   List<int> tones(int b) {
+    if (written) {
+      final c = chordOf(b);
+      if (c.tones.length < 3) return const [0, 0, 7, 12];
+      return [0, c.minor ? 3 : 4, 7, 12];
+    }
     if (a.keyUnsure) return const [0, 12, 0, 12];
     final r = rootPc(b), sc = scaleOf(b);
     final third = sc.contains((r + 3) % 12)
@@ -1046,6 +1083,69 @@ RemixParts? planRemixParts(
     }
   }
 
+  // The written tune, by bar: one theme for the whole edit, said in the
+  // bars [plays] is true for.
+  Map<int, List<TuneNote>> tuneIn(
+    bool Function(int b) plays,
+    TuneStyle style, {
+    required int low,
+    int salt = 0,
+  }) {
+    final spans = <(int, int)>[];
+    for (var b = 0; b < bars; b++) {
+      if (!plays(b)) continue;
+      final on =
+          spans.isNotEmpty && spans.last.$2 == b && dropNo[b] == dropNo[b - 1];
+      if (on) {
+        spans.last = (spans.last.$1, b + 1);
+      } else {
+        spans.add((b, b + 1));
+      }
+    }
+    final out = <int, List<TuneNote>>{};
+    for (final n in writeTune(
+      a: a,
+      parts: spans,
+      style: style,
+      low: low,
+      seed: seed ^ salt,
+      chord: chordOf,
+    )) {
+      (out[n.bar] ??= []).add(n);
+    }
+    return out;
+  }
+
+  // (The lead and the stabs wait for a drop's second half or a later drop:
+  // the first bars belong to the kicks.)
+  bool lateBar(int b) => part[b] == 2 && (dropNo[b] > 0 || dropBar[b] >= 8);
+  final stabs = recipe.synths.contains(RemixKind.stab);
+  final dembow = recipe.synths.contains(RemixKind.dembow);
+  final tune = !written
+      ? const <int, List<TuneNote>>{}
+      : recipe.synths.contains(RemixKind.lead)
+      ? tuneIn(lateBar, tuneStyle(style), low: 65)
+      : stabs
+      ? tuneIn(
+          (b) => lateBar(b) && (dropBar[b] ~/ 4).isOdd,
+          tuneStyle(style),
+          low: 64,
+        )
+      : dembow
+      ? tuneIn((b) => part[b] == 2, tuneStyle(style), low: 64)
+      : const <int, List<TuneNote>>{};
+  final sung = chops.vowel;
+  final vowelNote = sung == null
+      ? 0
+      : (69 + 12 * math.log(sung.hz / 440) / math.ln2 - cents / 100).round();
+  final vowelTune =
+      written &&
+          sung != null &&
+          recipe.brk != RemixBreak.none &&
+          recipe.brk != RemixBreak.throws
+      ? tuneIn((b) => part[b] == 3, kVowelTune, low: vowelNote - 5, salt: 77)
+      : const <int, List<TuneNote>>{};
+
   final fast = a.bpm > 170;
   final slow = a.bpm < 125;
   for (var b = 0; b < bars; b++) {
@@ -1099,18 +1199,32 @@ RemixParts? planRemixParts(
     }
     if (part[b] == 3) {
       // --- the breaks ---
-      final r = rootPc(b), tn = tones(b);
+      final r = chordRootPc(b), tn = tones(b);
       final vowel = chops.vowel;
       if (recipe.brk == RemixBreak.throws) {
         if (b % 4 == 3 && nSyll > 0 && !sings(at(b, 2), at(b, 4))) {
           throwAt(b, 2);
         }
       } else if (recipe.brk != RemixBreak.none && vowel != null && b.isOdd) {
+        if (written) {
+          // The vowel sings the tune's answers, every other bar.
+          for (final n in vowelTune[b] ?? const <TuneNote>[]) {
+            if (sings(at(b, n.beat), at(b, n.beat + n.beats))) continue;
+            chop(
+              b,
+              n.beat,
+              0.9 * n.beats,
+              RemixKind.melody,
+              chops.vowelAt,
+              midi: n.midi,
+            );
+          }
+        }
         // The vowel on the chord's notes, answering every other bar.
         final step = recipe.brk == RemixBreak.melody8 ? 0.5 : 1.0;
         final own = 69 + 12 * math.log(vowel.hz / 440) / math.ln2 - cents / 100;
         var i = 0;
-        for (var x = 0.0; x < 4 - 1e-6; x += step, i++) {
+        for (var x = written ? 4.0 : 0.0; x < 4 - 1e-6; x += step, i++) {
           if (sings(at(b, x), at(b, x + step))) continue;
           final pick = (_unit(seed, 400 + (b % 8) * 16 + i) * 4).floor() % 4;
           // The chord note nearest the vowel's own, 5 down to 7 up.
@@ -1141,9 +1255,42 @@ RemixParts? planRemixParts(
     if (part[b] == 2) {
       // --- the drops' synths ---
       final r = rootPc(b), tn = tones(b);
-      // (The lead and the stabs wait for a drop's second half or a later
-      // drop: the first bars belong to the kicks.)
-      final late = dropNo[b] > 0 || k >= 8;
+      for (final n in tune[b] ?? const <TuneNote>[]) {
+        final kind = stabs
+            ? RemixKind.stab
+            : dembow
+            ? RemixKind.dembow
+            : RemixKind.lead;
+        final under =
+            kind == RemixKind.lead &&
+            voiceShare(at(b, n.beat), at(b, n.beat + n.beats)) >= 0.3;
+        // (A stab: the tune on top, the chord's next two notes under it.)
+        final c = chordOf(b, n.beat);
+        final midis = [n.midi];
+        for (
+          var m = n.midi - 3;
+          stabs && midis.length < 3 && m > n.midi - 13;
+          m--
+        ) {
+          if (c.has(m) && m % 12 != n.midi % 12) midis.add(m);
+        }
+        for (final m in midis) {
+          hits.add(
+            RemixHit(
+              at(b, n.beat),
+              math.min(n.beats, stabs ? 0.6 : 4) * 0.9 * beatSec,
+              kind,
+              midi: m,
+              gain: under ? kLeadUnderVoice : 1,
+              bar: b,
+              sound: kind == RemixKind.lead
+                  ? recipe.leadSound
+                  : RemixSound.auto,
+            ),
+          );
+        }
+      }
+      final late = !written && lateBar(b);
       if (recipe.synths.contains(RemixKind.lead) && late) {
         for (var i = 0; i < 8; i++) {
           final x = i * 0.5;
@@ -1179,7 +1326,7 @@ RemixParts? planRemixParts(
           }
         }
       }
-      if (recipe.synths.contains(RemixKind.dembow)) {
+      if (dembow && !written) {
         var i = 0;
         for (final x in const [0.0, 0.75, 1.5, 2.0, 2.75, 3.5]) {
           if (k.isEven && i.isOdd) {
@@ -1261,7 +1408,7 @@ RemixParts? planRemixParts(
       var i = 0;
       for (var x = from; x < beats - 1e-6; x += 0.25, i++) {
         final b = b0 + (x / 4).floor();
-        final r = rootPc(b), tn = tones(b);
+        final r = chordRootPc(b), tn = tones(b);
         hits.add(
           RemixHit(
             at(b0, x),

@@ -16,6 +16,7 @@ import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_growl_bass.dart';
 import 'package:viper4windows/services/zaag/zaag_latin_v2.dart';
+import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_own_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
@@ -1838,6 +1839,7 @@ Future<ZaagResult> runZaagify({
       arrangeStyle(o.style),
       seed: takeSeed(a, take),
       cents: a.tuningCents + a.shiftCents,
+      writing: o.melodyWriting,
     );
     if (remixPlan != null) {
       final play = melodyHits(
@@ -2642,7 +2644,8 @@ class ZaagService extends ChangeNotifier {
   ZaagOptions options = ZaagOptions(randomize: Randomize.some)
     ..kickFinish = KickFinish.studio
     ..dropMoves = DropMoves.on
-    ..stepUp = StepUp.beforeDrops;
+    ..stepUp = StepUp.beforeDrops
+    ..melodyWriting = MelodyWriting.written;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
 
@@ -3125,6 +3128,7 @@ class ZaagService extends ChangeNotifier {
       // (Nor is the engine that makes the synthesized kicks.)
       final engine = o.kickEngine, kick = o.kickSound, screech = o.screech;
       final finish = o.kickFinish, moves = o.dropMoves, up = o.stepUp;
+      final writing = o.melodyWriting;
       final vowel = o.kickVowel;
       p.apply(o);
       o.melody = melody;
@@ -3136,6 +3140,7 @@ class ZaagService extends ChangeNotifier {
       o.kickVowel = vowel;
       o.dropMoves = moves;
       o.stepUp = up;
+      o.melodyWriting = writing;
       o.screech = screech;
     });
   }
@@ -4204,7 +4209,8 @@ Map withStylePerc(Map options, {required bool current}) {
 }
 
 /// Settings [options] from before v3.6 with its sound, the default since:
-/// the Studio kick finish, the drop moves and the step-up. (Saved edits
+/// the Studio kick finish, the drop moves and the step-up; and the written
+/// tune. (Saved edits
 /// and takes keep [ZaagOptions.fromJson]'s Classic and Off, so they play
 /// as they did; a choice saved since stays.)
 Map withV36(Map options) => {
@@ -4212,6 +4218,8 @@ Map withV36(Map options) => {
   if (!options.containsKey('kickFinish')) 'kickFinish': KickFinish.studio.name,
   if (!options.containsKey('dropMoves')) 'dropMoves': DropMoves.on.name,
   if (!options.containsKey('stepUp')) 'stepUp': StepUp.beforeDrops.name,
+  if (!options.containsKey('melodyWriting'))
+    'melodyWriting': MelodyWriting.written.name,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -4275,7 +4283,13 @@ ZaagOptions _presetOptions(ZaagPreset p) {
 /// may differ by rounding (a save and load).
 /// The options of v3.6 that go with every style (picking a style keeps
 /// them; see [ZaagService.applyPreset]): no style is changed by them.
-const kAppWideOptions = {'kickFinish', 'kickVowel', 'dropMoves', 'stepUp'};
+const kAppWideOptions = {
+  'kickFinish',
+  'kickVowel',
+  'dropMoves',
+  'stepUp',
+  'melodyWriting',
+};
 
 bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
   for (final k in {...a.keys, ...b.keys}) {
@@ -4355,6 +4369,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'djIntro': (o) => 'Mixable intro and outro: ${_onOff(o.djIntro)}',
   'remixFlavor': (o) => 'Remix flavour: ${o.remixFlavor.label}',
   'remixSound': (o) => 'Melody sound: ${o.remixSound.label}',
+  'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'synthTone': (o) => 'Synth sound: ${o.synthTone.label}',
   'vocalDb': (o) =>
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',

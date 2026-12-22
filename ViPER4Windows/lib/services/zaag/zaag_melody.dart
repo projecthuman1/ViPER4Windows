@@ -146,13 +146,16 @@ int _tail(int pc) => pc < 2 ? pc + 12 : pc;
 /// The kicks' note (pitch class) in each of [a]'s bars by [mode]. [parts]:
 /// the kick parts as (first bar, bar after the last); [seed]: the take's.
 /// Bars outside them hold the next part's first note (its build leads
-/// there), after the last part the home note. Not for [KickMelody.song].
+/// there), after the last part the home note. [landHome]: the parts' own
+/// tunes end on the home note where the song allows it. Not for
+/// [KickMelody.song].
 List<int> kickMelodyNotes(
   Analysis a,
   KickMelody mode, {
   required List<(int, int)> parts,
   required int seed,
   bool dj = false,
+  bool landHome = false,
 }) {
   final n = a.bars;
   final out = List<int>.filled(n, a.key.root);
@@ -166,6 +169,19 @@ List<int> kickMelodyNotes(
               ? _lowMotionDj(a, b0, b1, seed + 31 * p)
               : _lowMotion(a, b0, b1, seed + 31 * p))
         : _ownMelody(a, b0, b1, seed);
+    // A tune ends where it rests: its last note home, if the song lets it.
+    if (landHome && mode == KickMelody.own && b1 - b0 >= 4) {
+      final home = a.keyAt(b1 - 1).root;
+      var s = b1 - b0 - 1;
+      while (s > b1 - b0 - 2 && line[s - 1] == line[s]) {
+        s--;
+      }
+      if ([
+        for (var x = s; x < b1 - b0; x++) kickFit(a, b0 + x, home),
+      ].every((f) => f >= 0.1)) {
+        line.fillRange(s, b1 - b0, home);
+      }
+    }
     for (var b = from; b < b0; b++) {
       out[b] = line.first;
     }

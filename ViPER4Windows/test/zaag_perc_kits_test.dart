@@ -1191,6 +1191,7 @@ void main() {
         'kickFinish': 'studio',
         'dropMoves': 'on',
         'stepUp': 'beforeDrops',
+        'melodyWriting': 'written',
         'screech': false,
         'melody': 'song',
         'power': 'front',

@@ -11,6 +11,7 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
+import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -945,6 +946,23 @@ class _ZaagPageState extends State<ZaagPage> {
           'can change it per part or per note, and move, add or remove '
           'the notes.',
           style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      const SizedBox(height: 10),
+      Text(
+        'Melody notes',
+        style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
+      ),
+      const SizedBox(height: 4),
+      KeyedSubtree(
+        key: const ValueKey('zaag-melody-writing'),
+        child: _choices(
+          [for (final w in MelodyWriting.values) (w.label, w.help)],
+          o.melodyWriting.index,
+          busy
+              ? null
+              : (i) =>
+                    _z.update((o) => o.melodyWriting = MelodyWriting.values[i]),
         ),
       ),
       const SizedBox(height: 10),

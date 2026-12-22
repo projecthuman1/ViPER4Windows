@@ -10,6 +10,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart' show RemixSound;
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 import 'zaag_plan_checks.dart';
@@ -283,6 +284,52 @@ void main() {
           }
           expect(bars.values.every((n) => n == 8), isTrue, reason: style);
         }
+      }
+    });
+
+    test('the written tune: every melody style, in key, on the grid', () {
+      for (final style in zaagPresets.map((p) => p.name)) {
+        final plan = _plan(a, style);
+        List<RemixHit> hits(MelodyWriting w) => planRemixParts(
+          song,
+          _sr,
+          a,
+          plan,
+          style,
+          seed: 3,
+          writing: w,
+        )!.hits;
+        final now = hits(MelodyWriting.written);
+        final was = hits(MelodyWriting.dice);
+        for (final k in RemixKind.values) {
+          // The same kinds of parts, only their notes differ.
+          expect(
+            now.any((h) => h.kind == k),
+            was.any((h) => h.kind == k),
+            reason: '$style $k',
+          );
+        }
+        for (final h in now) {
+          final x = h.t / _beat * 8;
+          expect((x - x.round()).abs() * _beat / 8, lessThan(0.002));
+          if (h.midi == 0) continue;
+          expect(
+            const [9, 11, 0, 2, 4, 5, 7],
+            contains(h.midi % 12),
+            reason: '$style ${h.kind} ${h.t}',
+          );
+        }
+        // Room to breathe: fewer notes than one on every 8th.
+        final leads = now.where((h) => h.kind == RemixKind.lead).toList();
+        if (leads.isNotEmpty) {
+          final bars = {for (final h in leads) h.bar}.length;
+          expect(leads.length / bars, inInclusiveRange(1.5, 6), reason: style);
+        }
+        expect(
+          {for (final h in now) '${h.key}:${h.slice}'}.length,
+          now.length,
+          reason: '$style: a note twice',
+        );
       }
     });
 
