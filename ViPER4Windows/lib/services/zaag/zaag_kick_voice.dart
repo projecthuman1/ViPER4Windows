@@ -43,7 +43,7 @@ enum LongSound {
   kick(
     'Same as the kicks',
     'The style\'s own kick, held on its note as one long note: '
-        'one sound with the short kicks (P4\'s kick; with another kick '
+        'one sound with the short kicks (P4.2 or P4; with another kick '
         'engine, the kick played, held).',
     {},
   );
