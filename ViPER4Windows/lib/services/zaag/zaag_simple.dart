@@ -4,6 +4,7 @@
 
 import 'dart:math' as math;
 
+import 'zaag_high.dart' show HighZaag;
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart';
 import 'zaag_render.dart';
@@ -144,7 +145,7 @@ final simpleQuestions = <SimpleQuestion>[
     const [1, 3, 2],
   ),
   SimpleQuestion(
-    'Long growling kicks?',
+    'Long zaag kicks?',
     'saw',
     [
       SimpleChoice(
@@ -155,20 +156,29 @@ final simpleQuestions = <SimpleQuestion>[
       SimpleChoice(
         'Sometimes',
         'The app picks which versions and drops get them.',
-        (o, _) => o.longKicks = LongKicks.auto,
+        (o, _) {
+          o.longKicks = LongKicks.auto;
+          if (o.highZaag == HighZaag.lots) o.highZaag = HighZaag.some;
+        },
       ),
       SimpleChoice(
         'Every drop',
-        'Kicks that hold and growl in every drop.',
-        (o, _) => o.longKicks = LongKicks.always,
+        'Kicks that hold one long, high note in every drop.',
+        (o, _) {
+          o.longKicks = LongKicks.always;
+          if (o.highZaag == HighZaag.some) o.highZaag = HighZaag.lots;
+        },
       ),
     ],
     (o, _) => switch (o.longKicks) {
       LongKicks.off => 0,
-      LongKicks.auto => 1,
+      // (With a lot of high notes they are in every drop.)
+      LongKicks.auto =>
+        o.highZaag == HighZaag.lots && o.tone != KickTone.muffled ? 2 : 1,
       LongKicks.always => 2,
     },
-    const [1, 2, 3],
+    // (A surprise leaves the high notes as they are.)
+    const [1, 0, 5],
   ),
   SimpleQuestion(
     'What do the kicks sound like?',

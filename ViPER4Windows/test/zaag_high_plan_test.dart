@@ -468,6 +468,134 @@ void main() {
     }
   });
 
+  test('as the app comes, every drop of every style sings high', () {
+    final set = ZaagOptions.fromJson(withV36(const {}).cast<String, dynamic>());
+    expect(set.highZaag, HighZaag.lots);
+    for (final root in [1, 9]) {
+      final a = _songOn(root, _threeDrops);
+      for (final style in zaagPresets.map((p) => p.name)) {
+        for (final randomize in [Randomize.some, Randomize.off]) {
+          for (var t = 1; t <= 4; t++) {
+            final p = _plan(
+              a,
+              style,
+              t,
+              high: set.highZaag,
+              chops: set.kickChops,
+              randomize: randomize,
+            );
+            final o = ZaagOptions();
+            presetNamed(style)!.apply(o);
+            o.highZaag = set.highZaag;
+            final mix = o.switchUp ? switchUpStyles(o, t) : const [];
+            for (final (i, s) in p.kickSections.indexed) {
+              // (A switch-up's muffled part holds no high note.)
+              final its = [o, ...mix][i % (mix.length + 1)];
+              if (its.tone == KickTone.muffled) continue;
+              if (s.end - s.start < 32 * a.beatSec) continue;
+              expect(
+                p.hits.any(
+                  (h) => _sings(h) && h.t > s.start - 0.01 && h.t < s.end,
+                ),
+                isTrue,
+                reason: '$style, take $t, ${randomize.name}, part $i',
+              );
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test('Long zaag and the low motion keep their long notes, and sing', () {
+    final a = _songOn(9, _threeDrops);
+    for (final (style, melody) in const [
+      ('Long zaag', null),
+      ('Uptempo', KickMelody.low),
+      ('Hardstyle', KickMelody.low),
+    ]) {
+      for (var t = 1; t <= 6; t++) {
+        ZaagPlan plan(HighZaag high) {
+          final o = ZaagOptions();
+          presetNamed(style)!.apply(o);
+          if (melody != null) o.melody = melody;
+          return _planOf(a, o..highZaag = high, t);
+        }
+
+        final off = plan(HighZaag.off), lots = plan(HighZaag.lots);
+        final why = '$style, take $t';
+        // The same holds in the same places, each with a note of its own.
+        List<(double, double)> holds(ZaagPlan p) => [
+          for (final h in p.hits)
+            if (h.hold != null) (h.t, h.hold!.beats),
+        ];
+        expect(holds(lots), holds(off), reason: why);
+        expect(holds(lots), isNotEmpty, reason: why);
+        for (final h in lots.hits.where((h) => h.hold != null)) {
+          expect(_sings(h), isTrue, reason: '$why at ${h.t}');
+          expect(h.hold!.at, greaterThan(0), reason: '$why at ${h.t}');
+        }
+      }
+    }
+  });
+
+  test('a lot of them: DJ mode\'s outro stays plain, and Auto of a muffled '
+      'drop has its own draw', () {
+    final a = _songOn(9, [
+      ...List.filled(48, -12.0),
+      ...List.filled(8, -28.0),
+      ...List.filled(32, -12.0),
+      ...List.filled(8, -28.0),
+      ...List.filled(16, -12.0),
+    ]);
+    const dj = DjEdges(16, 96, 112, 96);
+    var sung = 0;
+    for (final style in ['Hardstyle', 'Latin zaag', 'Downtempo', 'Uptempo']) {
+      for (var t = 1; t <= 6; t++) {
+        final p = _plan(a, style, t, high: HighZaag.lots, dj: dj);
+        for (final h in p.hits.where((h) => h.hold != null)) {
+          final bar = (h.t / a.beatSec / 4 + 1e-6).floor();
+          expect(dj.edge(bar), isFalse, reason: '$style, take $t, bar $bar');
+          sung++;
+        }
+      }
+    }
+    expect(sung, greaterThan(50));
+    // The muffled drop of a switch-up, its long kicks off but for that one.
+    final b = _songOn(9, _threeDrops);
+    var has = 0;
+    for (var t = 1; t <= 12; t++) {
+      final o = ZaagOptions();
+      presetNamed('Uptempo')!.apply(o);
+      o
+        ..switchUp = true
+        ..highZaag = HighZaag.lots
+        ..longKicks = LongKicks.off;
+      final parts = _planOf(b, o, t).kickSections;
+      final styles = [o, ...switchUpStyles(o, t)];
+      for (final (i, s) in parts.indexed) {
+        if (styles[i % styles.length].tone != KickTone.muffled) continue;
+        final first = (s.start / (16 * b.beatSec)).round();
+        final last = (s.end / (16 * b.beatSec)).round();
+        final q = _planOf(
+          b,
+          o,
+          t,
+          edits: ZaagEdits(
+            input: 'song',
+            blocks: b.bars ~/ 4,
+            parts: {
+              for (var k = first; k < last; k++)
+                k: const BlockEdit(longKicks: LongKicks.auto),
+            },
+          ),
+        );
+        if (q.longKicks.isNotEmpty) has++;
+      }
+    }
+    expect(has, greaterThan(0));
+  });
+
   test('what the page says of Auto is what the takes do', () {
     final a = _songOn(9, _threeDrops);
     final seen = <AutoLong>{};
@@ -584,6 +712,17 @@ void main() {
           check(style, high, r, set: (o) => o.switchUp = true);
         }
       }
+    }
+    // Muffled kicks, but not the parts by turns.
+    for (final r in [Randomize.off, Randomize.some]) {
+      void muffled(ZaagOptions o) => o.tone = KickTone.muffled;
+      check('Hardstyle', HighZaag.lots, r, mix: ['Uptempo'], set: muffled);
+      check(
+        'Hardstyle',
+        HighZaag.lots,
+        r,
+        set: (o) => muffled(o..switchUp = true),
+      );
     }
     // Switched off, where they are what the kicks are made of.
     void off(String style, void Function(ZaagOptions o) set) => check(
@@ -1203,7 +1342,7 @@ void main() {
     expect(ZaagOptions.fromJson(old).kickChops, KickChops.off);
     // Settings and saved styles from before get them.
     final now = ZaagOptions.fromJson(withV36(old).cast<String, dynamic>());
-    expect(now.highZaag, HighZaag.some);
+    expect(now.highZaag, HighZaag.lots);
     expect(now.kickChops, KickChops.some);
   });
 }

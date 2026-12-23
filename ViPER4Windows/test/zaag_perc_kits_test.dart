@@ -1196,7 +1196,7 @@ void main() {
         'landing': 'home',
         'shortKicks': 'tight',
         // (Later still.)
-        'highZaag': 'some',
+        'highZaag': 'lots',
         'kickChops': 'some',
         'holdMix': 'steady',
         'screech': false,

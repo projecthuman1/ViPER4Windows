@@ -2651,7 +2651,7 @@ class ZaagService extends ChangeNotifier {
     ..melodyWriting = MelodyWriting.written
     ..landing = Landing.home
     ..shortKicks = ShortKicks.tight
-    ..highZaag = HighZaag.some
+    ..highZaag = HighZaag.lots
     ..kickChops = KickChops.some
     ..holdMix = HoldMix.steady;
   String kickChoice = 'auto'; // 'auto' or a kick path
@@ -3919,7 +3919,7 @@ final zaagPresets = <ZaagPreset>[
   ZaagPreset(
     'Long zaag',
     '160 BPM: hard zaag kicks on the beat, and every bar or two a long one '
-        'that holds and growls in time; the drums of the song stay in.',
+        'that holds its note; the drums of the song stay in.',
     _style(
       bpm: 160,
       range: (145, 175),
@@ -4283,7 +4283,7 @@ Map withV36(Map options) => {
     'melodyWriting': MelodyWriting.written.name,
   if (!options.containsKey('landing')) 'landing': Landing.home.name,
   if (!options.containsKey('shortKicks')) 'shortKicks': ShortKicks.tight.name,
-  if (!options.containsKey('highZaag')) 'highZaag': HighZaag.some.name,
+  if (!options.containsKey('highZaag')) 'highZaag': HighZaag.lots.name,
   if (!options.containsKey('kickChops')) 'kickChops': KickChops.some.name,
   if (!options.containsKey('holdMix')) 'holdMix': HoldMix.steady.name,
 };

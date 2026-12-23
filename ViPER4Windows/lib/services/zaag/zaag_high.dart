@@ -28,8 +28,9 @@ enum HighZaag {
   ),
   lots(
     'A lot',
-    'Every take has long kicks (unless they are Off, or Auto with '
-        'Randomize off), and every drop with them holds them high.',
+    'Every drop has long kicks (unless they are Off), and they hold them '
+        'high: a plain kick, then a long one with a bright synth fused '
+        'into it.',
   );
 
   final String label, help;

@@ -1428,6 +1428,10 @@ class _ZaagPageState extends State<ZaagPage> {
           '${o.style == kHighStyle
               ? ' $kHighStyle\'s long kicks that sing have a sound of '
                     'their own: this is for its others.'
+              : o.highZaag == HighZaag.lots && o.tone != KickTone.muffled
+              ? ' With High notes on A lot nearly every long kick has the '
+                    'high zaag\'s sound: pick Sometimes or Off there to hear '
+                    'this one.'
               : o.highZaag != HighZaag.off && o.tone != KickTone.muffled
               ? ' Long kicks that sing high (see High notes) have a sound '
                     'of their own.'
@@ -1864,7 +1868,10 @@ class _ZaagPageState extends State<ZaagPage> {
             ? 'quiet intro'
             : 'quiet intro and breaks',
       ...arrangementSummary(o, _z.styleMix, _editedParts),
-      if (o.longKicks == LongKicks.always) 'long kicks in every drop',
+      if (o.longKicks == LongKicks.always ||
+          o.longKicks == LongKicks.auto &&
+              AutoLong.of(o, _z.styleMix) == AutoLong.drops)
+        'long kicks in every drop',
       if (o.switchUp) 'a new kick style each drop',
       if (o.pauses != Pauses.off)
         switch (o.pauses) {

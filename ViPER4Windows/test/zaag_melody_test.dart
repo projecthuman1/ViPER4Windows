@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -374,6 +375,26 @@ void main() {
         simpleQuestions[1].choices[1].apply(o, base);
         expect(o.targetBpm, base.targetBpm);
       }
+    });
+
+    test('long kicks: the answer is what the drops get', () {
+      final q = simpleQuestions.firstWhere((q) => q.title.contains('Long'));
+      final base = _opts('Hardstyle', KickMelody.song);
+      final o = _opts('Hardstyle', KickMelody.song)
+        ..longKicks = LongKicks.auto
+        ..highZaag = HighZaag.lots;
+      // As the app comes: in every drop.
+      expect(q.choices[q.selected(o, base)].label, 'Every drop');
+      q.choices[1].apply(o, base);
+      expect(o.highZaag, HighZaag.some);
+      expect(q.selected(o, base), 1);
+      q.choices[2].apply(o, base);
+      expect(o.highZaag, HighZaag.lots);
+      // Off stays off.
+      o.highZaag = HighZaag.off;
+      q.choices[1].apply(o, base);
+      q.choices[2].apply(o, base);
+      expect(o.highZaag, HighZaag.off);
     });
 
     test('surprise me always changes something', () {

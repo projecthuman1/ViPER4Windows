@@ -755,8 +755,18 @@ enum AutoLong {
   /// For what is made of [o] and the styles [mix], by turns.
   static AutoLong of(ZaagOptions o, [List<String> mix = const []]) {
     if (o.melody == KickMelody.low || _flavored(o)) return drops;
+    // (A lot of high notes asks for them, but in muffled kicks: a switch-up
+    // has a part of those.)
+    final lots =
+        o.highZaag == HighZaag.lots &&
+        (o.tone.lowPassHz <= 0 || o.tone.lowPassHz >= kHighLeastLp);
+    if (lots && !o.switchUp) return drops;
     if (o.style == kHighStyle) {
       return o.switchUp || mix.isNotEmpty ? high : drops;
+    }
+    // (The styles mixed in have open kicks, whatever these are.)
+    if (o.highZaag == HighZaag.lots && (o.switchUp || mix.isNotEmpty)) {
+      return takes;
     }
     // (Nothing draws a take's long kicks without them; a switch-up still has
     // a part of the high zaag, with high notes.)
@@ -766,7 +776,6 @@ enum AutoLong {
           : mix.contains(kHighStyle);
       return has ? high : none;
     }
-    if (o.highZaag == HighZaag.lots) return takes;
     // (The take's draw is the main style's.)
     final chance = longKickChance((
       group: styleGroupOf(o, o),
@@ -801,7 +810,8 @@ enum AutoLong {
       drops || high when o.style == kHighStyle =>
         '$kHighStyle is made of them: they play in every drop$its unless '
             'this is Off.',
-      drops || takes => 'Auto puts them in most drops of every take; $always',
+      drops => 'With High notes on A lot Auto puts them in every drop.',
+      takes => 'Auto puts them in most drops of every take; $always',
       some => 'Auto lets Randomize put them in some takes; $always',
       high => 'Auto puts them in every $kHighStyle part; $always',
       none => 'Auto needs Randomize and a Structure to put them in; $always',
@@ -850,9 +860,13 @@ List<Section> planLongKicks(
 }) {
   final spans = <Section>[];
   final made = <Section>[]; // where the figures play
+  // (Not muffled kicks: they would take the high note with them.)
+  bool clear(LongPart p) => p.o.lp <= 0 || p.o.lp >= kHighLeastLp;
   // (Asking for a lot of high notes is asking for the long kicks they are
-  // in: every take has them then.)
-  bool wanted(LongPart p) => song != null && p.high == HighZaag.lots;
+  // in: every drop has them then, whatever the take draws.)
+  bool wanted(LongPart p) =>
+      song != null && p.high == HighZaag.lots && clear(p);
+  final lots = parts.any(wanted);
   // One draw per take, then which of its drops plays them at least. [mode]:
   // each part's.
   ({bool has, LongPart? sure}) take(LongKicks Function(LongPart p) mode) {
@@ -863,12 +877,11 @@ List<Section> planLongKicks(
     final has =
         dice.on &&
         autos.isNotEmpty &&
-        (autos.any(wanted) ||
-            dice.chance(
-              DiceTag.longTake,
-              0,
-              longKickChance(autos.first.o, lots: dice.lots),
-            ));
+        dice.chance(
+          DiceTag.longTake,
+          0,
+          longKickChance(autos.first.o, lots: dice.lots),
+        );
     return (
       has: has,
       sure: has
@@ -880,7 +893,7 @@ List<Section> planLongKicks(
   // As planned, and with what the editor set a part to. (With a lot of high
   // notes that moves nothing in the other parts.)
   final before = take((p) => p.planned);
-  final now = parts.any(wanted) ? before : take((p) => p.mode);
+  final now = lots ? before : take((p) => p.mode);
   final d = dice.on ? dice : fallback;
   // [edited]: with the editor's pick and its new ideas for the part.
   bool plays(LongPart p, {bool edited = true}) {
@@ -890,24 +903,22 @@ List<Section> planLongKicks(
     if (mode == LongKicks.off || p.bars < 4) return false;
     // (Auto: only on the take's dice, but under the low motion melody,
     // whose sound they are.)
-    if (low || mode != LongKicks.auto) return true;
+    if (low || mode != LongKicks.auto || wanted(p)) return true;
     if (!dice.on) return false;
-    // (Set to Auto by the editor alone: with a lot of high notes every take
-    // has them, and the draws of the other parts know nothing of it.)
-    if (reroll == 0 && wanted(p) && p.planned != mode) return true;
+    // (DJ mode's mixable outro stays plain, however many the drops have.)
+    if (lots && p.edge.length >= p.bars) return false;
     final u = d.unit(DiceTag.longPart, p.first * 256, reroll: reroll);
-    // (The editor's "new idea" draws the part again on its own.)
-    return reroll > 0
-        ? u < (wanted(p) ? 0.9 : longKickChance(p.o, lots: dice.lots))
+    // (The editor's "new idea" draws the part again on its own, and so does
+    // its Auto for one the take's draw left out.)
+    return reroll > 0 || lots && p.planned != mode
+        ? u < longKickChance(p.o, lots: dice.lots)
         : its.has && (identical(p, its.sure) || u < (dice.lots ? 0.9 : 0.75));
   }
 
   // The part that sings high at least, a later one rather than the first:
   // each draws its own number, so a new idea for one part (or its long kicks
   // switched off) leaves the others as they are. (Not one with muffled
-  // kicks: they would take the high note with them; nor DJ mode's mixable
-  // intro, all plain kicks.)
-  bool clear(LongPart p) => p.o.lp <= 0 || p.o.lp >= kHighLeastLp;
+  // kicks, nor DJ mode's mixable intro, all plain kicks.)
   LongPart? leadOf({required bool edited}) {
     LongPart? lead;
     var most = -1.0;
@@ -962,7 +973,10 @@ List<Section> planLongKicks(
     final inEight = low || p.o.whole
         ? (lowBars == null ? null : [lowBars])
         : kAnswerBars;
-    if (sings(p)) {
+    // (Where nearly all of it is held, the high note is in those long ones:
+    // the figures of the high zaag are its own.)
+    final sung = sings(p);
+    if (sung && (p.sings || !(low || p.o.whole))) {
       final own = _figurePart(
         hits,
         p,
@@ -991,6 +1005,7 @@ List<Section> planLongKicks(
         barOfBeat: barOfBeat,
         chordAt: chordAt,
         inEight: inEight,
+        sing: sung ? _singer(p, song!, d, phrase) : null,
       ),
     );
   }
@@ -1349,6 +1364,29 @@ List<Section> _figurePart(
   return spans;
 }
 
+/// What a kick held on [step] from bar [bar] of the part to song bar [last]
+/// sings (see [KickHold.high] and [KickHold.at]); [first]: its song bar.
+typedef Sing =
+    (HighTone, double) Function(int bar, int step, int first, int last);
+
+/// The notes the held kicks of part [p] sing where they are most of it: the
+/// synths and the line of [_figurePart].
+Sing _singer(LongPart p, FigureSong song, StructureDice dice, int phrase) {
+  final line = _HighLine(song);
+  final toneBars = _toneBars(p);
+  return (bar, step, first, last) {
+    final sung = bar ~/ toneBars;
+    final tone = _toneOrder[(phrase + sung) % _toneOrder.length];
+    final u = dice.unit(
+      DiceTag.highPart,
+      p.first * 256 + 8 + sung % 8,
+      reroll: p.reroll,
+    );
+    final away = u < 0.4 && bar % toneBars >= toneBars / 2;
+    return (tone, line.at(tone, first, step, last: last, away: away));
+  };
+}
+
 /// The synths of a take's high long kicks, eight bars each, in turn.
 const _toneOrder = [HighTone.ring, HighTone.cry, HighTone.ring, HighTone.open];
 
@@ -1501,7 +1539,7 @@ const kAnswerBars = [(2, 4), (6, 8)];
 /// keeping the style's own kicks so the drop still drives (a part of long
 /// kicks all through, Long zaag's, holds there too). Bars with a fill, a
 /// stop, an opening or a breakdown keep their own kicks, and a hold is
-/// struck again where the note changes.
+/// struck again where the note changes. [sing]: what they sing, if they do.
 List<Section> _holdPart(
   List<KickHit> hits,
   LongPart p, {
@@ -1512,6 +1550,7 @@ List<Section> _holdPart(
   required int Function(double pos) barOfBeat,
   required int Function(int bar) chordAt,
   List<(int, int)>? inEight,
+  Sing? sing,
 }) {
   final perBar = (4 * p.k).round();
   if (perBar <= 0) return const [];
@@ -1585,6 +1624,15 @@ List<Section> _holdPart(
         final made = <KickHit>[];
         void put(double at, double len) {
           final pos = from + at / p.k;
+          final in0 = barOfBeat(pos + 1e-6);
+          final (high, ring) =
+              sing?.call(
+                start + (at / perBar + 1e-6).floor(),
+                chordAt(in0),
+                in0,
+                barOfBeat(pos + (len - 0.05) / p.k),
+              ) ??
+              (HighTone.none, 0.0);
           made.add(
             KickHit(
               beatTime(pos),
@@ -1592,11 +1640,18 @@ List<Section> _holdPart(
               len / p.k * beatSec,
               p.o.sidechain,
               bank: sound.bank,
-              step: chordAt(barOfBeat(pos + 1e-6)),
+              step: chordAt(in0),
               lp: p.o.lp,
               gateFade: kHoldFade,
               lift: true,
-              hold: KickHold(len / p.k, k: p.k, growl: g, beatSec: beatSec),
+              hold: KickHold(
+                len / p.k,
+                k: p.k,
+                growl: g,
+                beatSec: beatSec,
+                high: high,
+                at: ring,
+              ),
             ),
           );
         }
@@ -1626,8 +1681,8 @@ List<Section> _holdPart(
       }
     }
   }
-  // The part's last hold rounds it off.
-  if (added.isNotEmpty) {
+  // The part's last hold rounds it off. (One that sings is held out.)
+  if (added.isNotEmpty && sing == null) {
     added[added.length - 1] = added.last.withHold(
       added.last.hold!.copyWith(end: lastEnd),
     );
