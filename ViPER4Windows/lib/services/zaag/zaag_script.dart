@@ -1505,7 +1505,8 @@ void _scriptStops(
       final s = chopScore[si];
       bars =
           ([...c]..sort((a, b) {
-                final d = s[a]!.compareTo(s[b]!);
+                // (A Latin part that chops its own bars drew none.)
+                final d = (s[a] ?? 1.0).compareTo(s[b] ?? 1.0);
                 return d != 0 ? d : a.compareTo(b);
               }))
               .take(cnt)

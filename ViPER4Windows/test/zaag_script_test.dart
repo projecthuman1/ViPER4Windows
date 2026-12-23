@@ -2031,6 +2031,27 @@ void main() {
       });
     });
 
+    test('as the last drop of a song whose stops chop: it chops its own '
+        'bars, and the stops it takes over have places', () {
+      final o = ZaagOptions();
+      presetNamed('Uptempo')!.apply(o);
+      o.pauses = Pauses.chops;
+      final latin = latinChopsStyle();
+      var stops = 0;
+      for (final level in [Randomize.some, Randomize.lots]) {
+        for (var t = 1; t <= 60; t++) {
+          final own = _drops(o, [32, 32], baseSeed: t);
+          final last = _drops(latin, [32, 32], baseSeed: t).last;
+          final s = _take(_dice(level, t), o, [own.first, last]);
+          final bars = [...?s.part(1).stops?.keys];
+          stops += bars.length;
+          expect(bars.toSet().length, bars.length);
+          expect(bars.every((b) => b >= 0 && b < 32), isTrue);
+        }
+      }
+      expect(stops, greaterThan(0));
+    });
+
     test('the first drop takes any short build; the planner\'s own is the '
         '1-beat roll, then a bass-cut bar and a roll with one by turns', () {
       final o = latinChopsStyle();
