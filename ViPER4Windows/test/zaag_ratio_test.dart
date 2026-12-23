@@ -296,7 +296,7 @@ void main() {
         final want = {
           24,
           for (var kbar = 0; kbar < 3; kbar++)
-            for (final s in p.sixteenths) kbar * 16 + s,
+            for (final s in p.inBar(kbar)) kbar * 16 + s,
         }.toList()..sort();
         expect(got, want, reason: p.name);
       }

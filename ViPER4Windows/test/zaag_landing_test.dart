@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -193,6 +194,8 @@ void main() {
   test('tight: every short kick ends before the next one', () {
     for (final style in presetLibrary().keys) {
       final p = planFor(_song(), _o(style));
+      // (The tekk beat has no air in it, see zaag_kick_tekk_test.)
+      if (isTekkStyle(style)) continue;
       for (var i = 0; i + 1 < p.hits.length; i++) {
         final h = p.hits[i];
         if (h.hold != null || h.gate > 0) continue;

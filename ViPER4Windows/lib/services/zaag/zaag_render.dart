@@ -114,12 +114,62 @@ enum KickPattern {
     13,
     14,
     15,
-  ]);
+  ]),
+  tekk(
+    'Hardtekk (every beat, with doubles and runs over four bars)',
+    [0, 4, 8, 12],
+    [
+      [0, 4, 8, 10, 12],
+      [0, 4, 6, 8, 9, 10, 12],
+      [0, 4, 8, 10, 12],
+      [0, 4, 6, 8, 10, 11, 12],
+    ],
+  ),
+  tekkBounce(
+    'Tekk bounce (every beat, with off-beat doubles over four bars)',
+    [0, 4, 8, 12],
+    [
+      [0, 4, 6, 8, 12, 14],
+      [0, 4, 6, 8, 10, 11, 12],
+      [0, 4, 6, 8, 12, 14],
+      [0, 3, 4, 8, 10, 11, 12],
+    ],
+  );
 
   final String label;
+
+  /// The 16ths of a kick bar (of a groove over four bars: the beats, which
+  /// every bar of it has).
   final List<int> sixteenths;
-  const KickPattern(this.label, this.sixteenths);
+
+  /// The four kick bars of a groove that takes four, else null. Every beat
+  /// has a kick; where there is none on the half beat, the kick before it
+  /// plays its bass there (see [strikeTekkBeat]). These grooves are the
+  /// drop: they play at full level on one note, with fills of their own
+  /// ([tekkFill]) and none of the replies, riffs and rests of the others.
+  final List<List<int>>? cells;
+  const KickPattern(this.label, this.sixteenths, [this.cells]);
+
+  bool get fourBars => cells != null;
+
+  /// The 16ths of kick bar [kickBar], counted from the part's start.
+  List<int> inBar(int kickBar) => cells?[kickBar % 4] ?? sixteenths;
 }
+
+/// The last kick bar of a phrase on a [KickPattern.fourBars] groove, in
+/// 16ths: more of the same doubles and runs, into the next bar's 1. [big]:
+/// the busier ones, every other phrase; [n]: which of them (any number).
+List<int> tekkFill(int n, {required bool big}) => (big
+    ? const [
+        [0, 4, 6, 8, 10, 12, 13, 14, 15],
+        [0, 4, 8, 9, 10, 12, 13, 14, 15],
+        [0, 4, 6, 8, 10, 11, 12, 14, 15],
+      ]
+    : const [
+        [0, 4, 6, 8, 10, 11, 12, 14],
+        [0, 4, 8, 10, 12, 13, 14],
+        [0, 4, 6, 8, 9, 10, 12, 14],
+      ])[n % 3];
 
 /// How strictly the kicks follow the beat. Every groove plays the first bar
 /// of each phrase, phrase ends (fills) and a part's last bar plain.
@@ -507,7 +557,8 @@ enum ShortKicks {
     'Tight',
     'Every short kick ends before the next one starts, so each one hits on '
         'its own, and the ones between the beats of a fast burst are a '
-        'little softer. Long kicks stay long.',
+        'little softer. Long kicks stay long, and so does the kick of '
+        'Hardtekk and Tekk bounce: its second half is the bass.',
   );
 
   final String label, help;
@@ -859,13 +910,14 @@ Float32List drumHits(Float32List top, int sr) {
 /// kicks' top (over 1.5 kHz) dips by up to [kDrumRoomDb] and the song's
 /// comes up by up to [kDrumLiftDb], within [parts]. The kicks' body and sub
 /// stay as they are. In [held] (seconds, in time order) they dip by
-/// [kHeldRoomDb] at most.
+/// [kHeldRoomDb] at most. [most]: in place of [kDrumRoomDb].
 void makeDrumRoom(
   Float32List music,
   Float32List kicks,
   int sr,
   List<Section> parts, {
   List<(double, double)> held = const [],
+  double most = kDrumRoomDb,
 }) {
   if (parts.isEmpty) return;
   Float32List topOf(Float32List x) {
@@ -891,7 +943,7 @@ void makeDrumRoom(
       }
       final room = hold < held.length && i >= held[hold].$1 * sr
           ? kHeldRoomDb
-          : kDrumRoomDb;
+          : most;
       final p = i / step, k = math.min(hits.length - 1, p.floor());
       final g =
           hits[k] +
@@ -1131,7 +1183,7 @@ class ZaagOptions {
       : HighZaag.lots;
 
   /// Whether a part in the style of [part] plays the tekk kick
-  /// ([strikeTekk]) in an edit with these settings.
+  /// ([strikeTekkBeat]) in an edit with these settings.
   bool playsTekk(ZaagOptions part) =>
       kickSourceUsed == KickSource.synth &&
       kickSound == KickSound3.style &&
@@ -2850,12 +2902,60 @@ const kHighOverDb = 4.5;
 /// were quieter than the kicks around them.
 const kTekkOverDb = 2.0;
 
+/// The tekk beat ([strikeTekkBeat]) leads in its drops, all of it: how much
+/// further than the style's older kick its hits stand over the song, and
+/// its mids over the voice before they are cut for it, dB. (Its knock is in
+/// the voice's range.)
+const kTekkLeadDb = 9.5, kTekkMidDb = 14.0;
+
+/// The furthest the level by ear moves a kick, dB, and the tekk beat: it
+/// stands far over the song on purpose, and has no quiet part that would be
+/// turned up with it.
+const kKickCorrMax = 3.0, kTekkCorrMax = 10.0;
+
+/// How much of its duck the song keeps while a tekk kick's bass plays, up to
+/// the next kick (0 to 1): it stays back under the whole beat, where it would
+/// come up over the bass and dip again on every hit.
+const kTekkDuckStay = 0.5;
+
+/// How much louder than -9 dBFS RMS the tekk beat's drops are mastered, dB: a
+/// kick this even has hardly a peak for the limiter to catch. (To the ear no
+/// louder than any style may be, see [kMasterMaxK].)
+const kTekkMasterDb = 1.5;
+
+/// The parts another style plays in an edit of the tekk beat: how far under
+/// its drops they may be to the ear, dB, how much they are turned up for it
+/// at most, and how far over their own style's level their kicks may stand
+/// over the song (which the lead of the tekk beat would push them past).
+const kTekkOthersDb = 2.0, kTekkOthersMaxDb = 8.0, kTekkOthersOverDb = 2.0;
+
+/// As [kDrumRoomDb], for the tekk beat: its grit is part of a kick that never
+/// stops, so a deep dip in it is a hole.
+const kTekkRoomDb = 3.0;
+
 /// The most a long kick is turned down for standing far over the song, dB.
 const kHoldDownMax = 3.0;
 
 /// The fade at the end of a kick hit where the next one chokes it,
 /// seconds (every style but the Latin chops program).
 const kChokeFade = 0.004;
+
+/// How long a tekk kick takes to stop where the next one starts, seconds:
+/// at once, so there is no dip between its bass and the next knock.
+const kTekkFade = 0.003;
+
+/// The same where nothing starts there (a stop, the end of a drop), seconds:
+/// about one wave of its bass, which would end in a thump otherwise...
+const kTekkStopFade = 0.02;
+
+/// ...and the last kick of an edit, which rings out: the part of it that
+/// fades.
+const kTekkLastFade = 0.5;
+
+/// A tekk kick that was to end a little before the next one (an accent of a
+/// bar's phrasing) plays on up to it, if it would last at least this much of
+/// the way: a full bass that stops for a moment is a hole.
+const kTekkFill = 0.7;
 
 /// The Latin chops program ([Fills.phrase]) gates its kicks the way the
 /// reference does: each one stops this long before the next hit, seconds
@@ -2947,6 +3047,15 @@ class KickHit {
   /// How far the kick's sound has stepped up from drop to drop (see
   /// [applyStepUp]): 0 as made, 1 louder in the mids, 2 also brighter.
   final int stepUp;
+
+  /// Seconds between the kick beats of its part, for a kick that has a
+  /// rhythm of its own ([strikeTekkBeat]) in a part on another grid than the
+  /// song's other kicks; 0: theirs ([ZaagPlan.kickBeat]).
+  final double kickBeat;
+
+  /// A tekk kick on a half beat: its bass comes in early (see [kTekkEarly]),
+  /// so that it too has one before the next kick.
+  final bool early;
   const KickHit(
     this.t,
     this.gain,
@@ -2965,7 +3074,59 @@ class KickHit {
     this.low = false,
     this.hold,
     this.stepUp = 0,
+    this.kickBeat = 0,
+    this.early = false,
   });
+
+  /// This hit with [early] set, or not.
+  KickHit withEarly(bool early) => early == this.early
+      ? this
+      : KickHit(
+          t,
+          gain,
+          maxLen,
+          duck,
+          bank: bank,
+          step: step,
+          rise: rise,
+          hp: hp,
+          shift: shift,
+          lp: lp,
+          skip: skip,
+          gate: gate,
+          gateFade: gateFade,
+          lift: lift,
+          low: low,
+          hold: hold,
+          stepUp: stepUp,
+          kickBeat: kickBeat,
+          early: early,
+        );
+
+  /// This hit on the kick grid of [beat] seconds (see [kickBeat]).
+  KickHit onGrid(double beat) => beat == kickBeat
+      ? this
+      : KickHit(
+          t,
+          gain,
+          maxLen,
+          duck,
+          bank: bank,
+          step: step,
+          rise: rise,
+          hp: hp,
+          shift: shift,
+          lp: lp,
+          skip: skip,
+          gate: gate,
+          gateFade: gateFade,
+          lift: lift,
+          low: low,
+          hold: hold,
+          stepUp: stepUp,
+          kickBeat: beat,
+          early: early,
+        );
 
   /// This hit, ringing [len] seconds (and fading out over [fade] seconds,
   /// if given).
@@ -2987,6 +3148,8 @@ class KickHit {
     low: low,
     hold: hold,
     stepUp: stepUp,
+    kickBeat: kickBeat,
+    early: early,
   );
 
   /// This hit as a long kick (its length with it).
@@ -3008,6 +3171,8 @@ class KickHit {
     low: low,
     hold: h,
     stepUp: stepUp,
+    kickBeat: kickBeat,
+    early: early,
   );
 
   KickHit withShift(int s) => KickHit(
@@ -3028,6 +3193,8 @@ class KickHit {
     low: low,
     hold: hold,
     stepUp: stepUp,
+    kickBeat: kickBeat,
+    early: early,
   );
 
   /// This hit on another note ([step]) or with another [rise].
@@ -3049,6 +3216,8 @@ class KickHit {
     low: low,
     hold: hold,
     stepUp: stepUp,
+    kickBeat: kickBeat,
+    early: early,
   );
 
   /// This hit with [lift] set.
@@ -3070,6 +3239,8 @@ class KickHit {
     low: low,
     hold: hold,
     stepUp: stepUp,
+    kickBeat: kickBeat,
+    early: early,
   );
 
   /// This hit at another time, [gain] times as loud (a re-strike of it).
@@ -3091,6 +3262,8 @@ class KickHit {
     low: low,
     hold: hold,
     stepUp: stepUp,
+    kickBeat: kickBeat,
+    early: early,
   );
 
   /// This hit stepped up to [level] (see [StepUp]).
@@ -3112,6 +3285,8 @@ class KickHit {
     low: low,
     hold: hold,
     stepUp: level,
+    kickBeat: kickBeat,
+    early: early,
   );
 }
 
@@ -4592,7 +4767,7 @@ bool _samePositions(List<double> x, List<double> y) {
 List<double> kickPositions(KickPattern p, int bar, int perBar) {
   final pos = [
     for (var x = 0; x < perBar; x++)
-      for (final s in p.sixteenths)
+      for (final s in p.inBar((bar * perBar + x) ~/ 4))
         if (s ~/ 4 == (bar * perBar + x) % 4) (x + (s % 4) / 4) / perBar,
   ];
   if (pos.isEmpty || pos.first != 0) pos.insert(0, 0.0);
@@ -5174,7 +5349,8 @@ bool gridStop(
 }
 
 /// The planner's fake-drop (muted-bass start) condition for a part: zaag
-/// or tekk kicks, not subtle, not rolling, at least 16 bars.
+/// or tekk kicks, not subtle, not rolling, at least 16 bars. (Not on a
+/// groove over four bars: its bass is half of it, from the first bar on.)
 bool fakeDropRule(
   KickKind mainKind,
   ZaagOptions part,
@@ -5184,6 +5360,7 @@ bool fakeDropRule(
     (mainKind == KickKind.zaag || mainKind == KickKind.tekk) &&
     part.variation != Variation.subtle &&
     part.pattern != KickPattern.roll &&
+    !part.pattern.fourBars &&
     partSec >= 64 * beatSec - 0.01;
 
 /// The planner's own build for a drop (the editor's pick aside): none
@@ -7280,6 +7457,12 @@ ZaagPlan planKicks(
     // two notes per kick beat (the first half one note, the second half
     // another), changing as the bars go. Pairs in semitones over the root.
     final rolling = o.pattern == KickPattern.roll;
+    // A groove over four bars (see [KickPattern.cells]): it plays as it is
+    // for the whole part, and has fills of its own at the end of every
+    // eight kick bars (with a lot of them every four).
+    final driving = o.pattern.fourBars;
+    final driveEight = perBar >= 6 ? 4 : 8;
+    final drivePhrase = o.fills == Fills.lots ? driveEight ~/ 2 : driveEight;
     const rollGains = [1.0, 0.55, 0.8, 0.9];
     // Between the beats: the kick's tone from 80 ms in (past the click),
     // darker, and not ducking the song (only the beat pumps it).
@@ -7372,7 +7555,7 @@ ZaagPlan planKicks(
 
     final rotation = ps.rotation ?? si;
     List<double> grooveFor(int bar) => switch (o.variation) {
-      _ when rolling => mainGroove(bar),
+      _ when rolling || driving => mainGroove(bar),
       Variation.subtle => mainGroove(bar),
       Variation.lively => livelyGroove(bar),
       Variation.wild => switch ((bar ~/ 4 + rotation) % 3) {
@@ -7437,6 +7620,12 @@ ZaagPlan planKicks(
     int barBank(int bar) => switch (o.variety) {
       KickVariety.one => 0,
       KickVariety.perDrop => dropBank,
+      // (The tekk styles come back to their own kick every other phrase, and
+      // start every part with it.)
+      KickVariety.perPhrase when driving => math.min(
+        const [0, 1, 0, 2][(bar ~/ 8) % 4],
+        math.min<int>(banks, 3) - 1,
+      ),
       KickVariety.perPhrase => (si + bar ~/ 8) % math.min<int>(banks, 3),
     };
     // The chop bars' kicks on the song bar [bar] (from song beat
@@ -7512,7 +7701,9 @@ ZaagPlan planKicks(
         o.fills != Fills.off &&
         !isLastBar(bar) &&
         !isStop(bar) &&
-        bar % phraseLen == phraseLen - 1;
+        (driving
+            ? bar % drivePhrase == drivePhrase - 1
+            : bar % phraseLen == phraseLen - 1);
     // The part's fills, planned together: never the same one twice in a
     // row, at most one breath, and the part's last fill a big one. A
     // rolling line keeps to fills that leave room or move the note;
@@ -7549,7 +7740,9 @@ ZaagPlan planKicks(
               if (x != 7) x,
           ]
         : kinds;
-    final fills = rolling
+    final fills = driving
+        ? <int>[]
+        : rolling
         ? fillPlan(fillCount, fillKinds(const [0, 1, 7, 8, 10]), const {
             7,
             8,
@@ -7563,6 +7756,13 @@ ZaagPlan planKicks(
             roll,
           );
     var nextFill = 0;
+    if (driving) {
+      // (Never the same one twice in a row.)
+      for (var i = 0, last = -1; i < fillCount; i++) {
+        final n = last < 0 ? roll(3) : (last + 1 + roll(2)) % 3;
+        fills.add(last = n);
+      }
+    }
     // The program's bars, from the part's own dice (take 0 fixed, a new
     // one each take and "new idea"). Half-time bars and a stop keep their
     // own kicks. A song that ends on one last kick after this part gets a
@@ -7661,6 +7861,7 @@ ZaagPlan planKicks(
           !lastBar &&
           bar >= openBars &&
           !fillBar(bar) &&
+          !driving &&
           (scriptStops == null || !scriptStops.containsKey(bar)) &&
           (!latin || latinPlan[bar] == LatinBar.plain);
       final touches = <double, _Touch>{};
@@ -7668,7 +7869,8 @@ ZaagPlan planKicks(
         base = [...base];
         touches.addAll(_phraseTouches(base, perBar, bar, phraseSeed, o));
       }
-      if (!halfBar && !_samePositions(base, mainGroove(bar))) {
+      // (The percussion knows a bar of a four-bar groove by what it plays.)
+      if (!halfBar && (driving || !_samePositions(base, mainGroove(bar)))) {
         grooveBars[si][bar] = base;
       }
       var pos = base;
@@ -7677,6 +7879,20 @@ ZaagPlan planKicks(
       // A fill bar always takes its turn (its kind dropped in half-time
       // bars); a breakdown's last bar throws a pickup into the drop.
       int? fillKind = fillBar(bar) ? fills[nextFill++] : null;
+      if (driving && !edge && !halfBar && fillKind != null) {
+        // The groove's own fill, over the bar's last four kick beats.
+        final from = math.max(0, perBar - 4);
+        pos = [
+          for (final p in base)
+            if (p * perBar < from - 1e-9) p,
+          for (final s in tekkFill(
+            fillKind,
+            big: bar % (2 * driveEight) == 2 * driveEight - 1,
+          ))
+            if (s < 4 * perBar) (from + s / 4) / perBar,
+        ];
+        fillKind = null;
+      }
       if (halfBar) fillKind = null;
       if (breakdown && bar == bd + 3) fillKind = 1;
       if (fillKind != null) {
@@ -7839,7 +8055,12 @@ ZaagPlan planKicks(
       // (Neither with a tune of their own: the line is the tune.)
       // (DJ mode: riffs only in a phrase's last bar.)
       final riff =
-          halfBar || latin || tune != null || (o.djMode && bar % 8 != 7) || edge
+          halfBar ||
+              latin ||
+              driving ||
+              tune != null ||
+              (o.djMode && bar % 8 != 7) ||
+              edge
           ? null
           : drawn;
       // (Low motion still draws, so the fills after it stay the same.)
@@ -8051,7 +8272,13 @@ ZaagPlan planKicks(
                   ? 0.25
                   : 1.0) *
               (!rolls
-                  ? (offCell ? o.sidechain * 0.8 : o.sidechain)
+                  ? (offCell
+                        ? o.sidechain * 0.8
+                        // (The doubles and runs leave the song's voice alone:
+                        // it breathes with the beat, not with each of them.)
+                        : driving && !onBeat
+                        ? o.sidechain * 0.6
+                        : o.sidechain)
                   : (between ? 0 : o.sidechain * 0.6)),
           bank: mapBank(bank),
           step: chord,
@@ -8452,7 +8679,16 @@ ZaagPlan planKicks(
               lp: po.tone.lowPassHz,
               whole: po.kickKind == KickKind.long,
             ),
-            mode: flavor ?? own ?? mode,
+            // (The tekk kick is its own bass note: long ones only where the
+            // user asks for them, or for high notes, which are in them.)
+            mode:
+                flavor == null &&
+                    o.melody != KickMelody.low &&
+                    mainO.playsTekk(po) &&
+                    mainO.highZaag == HighZaag.off &&
+                    (own ?? mode) == LongKicks.auto
+                ? LongKicks.off
+                : flavor ?? own ?? mode,
             planned: flavor ?? mode,
             first: run.first,
             reroll: run.edit.reroll,
@@ -8478,8 +8714,20 @@ ZaagPlan planKicks(
             },
             edge: edge,
             high: run.edge ? HighZaag.off : mainO.highNotesFor(po),
-            chops: run.edge ? KickChops.off : mainO.kickChops,
+            // (The runs of a four-bar groove are its chops, unless there
+            // should be many.)
+            chops:
+                run.edge ||
+                    po.pattern.fourBars && mainO.kickChops != KickChops.lots
+                ? KickChops.off
+                : mainO.kickChops,
             sings: sings,
+            accents:
+                mainO.playsTekk(po) &&
+                mainO.highZaag == HighZaag.auto &&
+                flavor == null &&
+                o.melody != KickMelody.low &&
+                (run.edit.longKicks ?? o.longKicks) == LongKicks.auto,
           );
         }(),
     ],
@@ -8529,6 +8777,7 @@ ZaagPlan planKicks(
             )
           : null,
       figures: figures,
+      driving: [for (final r in runs) r.o.pattern.fourBars],
     );
   }
   // The landing.
@@ -8642,7 +8891,26 @@ ZaagPlan planKicks(
     while (sp < stopStarts.length && stopStarts[sp] <= hits[h].t + 1e-6) {
       sp++;
     }
-    final hit = hits[h];
+    // (The tekk kick's bass comes in on the half beats of its own part.)
+    final part = math.max(
+      0,
+      sections.lastIndexWhere((s) => s.start <= hits[h].t + 0.01),
+    );
+    final tekk = part < runs.length && mainO.playsTekk(runs[part].o);
+    final partBeat = tekk ? a.beatSec / runs[part].k : kb;
+    var hit = (partBeat - kb).abs() > 1e-6 ? hits[h].onGrid(partBeat) : hits[h];
+    if (tekk && hit.hold == null) {
+      // (One on a half beat that has the room gets its bass early. The beats
+      // are counted from the part's start.)
+      final near = beatIndex(hit.t);
+      final song = near < 1 || a.beats[near] <= hit.t ? near : near - 1;
+      final into = song + (hit.t - beatTime(song.toDouble())) / a.beatSec;
+      final at = (into - beatIndex(sections[part].start)) * runs[part].k;
+      hit = hit.withEarly(
+        ((at - at.floor()) - 0.5).abs() < 0.06 &&
+            next - hit.t > kTekkEarlyFrom * partBeat,
+      );
+    }
     // (A long kick the user played rings for as long as the key was down.)
     final own = hit.hold != null && mine.contains(hit.t);
     if (sp < stopStarts.length && !own) next = math.min(next, stopStarts[sp]);
@@ -8667,6 +8935,37 @@ ZaagPlan planKicks(
         }
       }
       final room = math.min(next - hit.t, cap);
+      if (hit.hold == null &&
+          tekk &&
+          (hit.maxLen <= 0 || !shaped.contains(hit.t))) {
+        if (h == hits.length - 1 && lastKick) {
+          final len = math.min(room, kTekkMostBeats * partBeat);
+          hits[h] = hit.withLen(len, fade: kTekkLastFade * len);
+          continue;
+        }
+        // The tekk kick is a whole beat of kick and bass, however short the
+        // others are: it lasts until the next one cuts it, over a missing
+        // beat too, and one beat long before anything longer. Where the song
+        // goes silent (before a drop) it leaves the silence: a kick right
+        // before one is only its first half, without the bass.
+        for (final x in pauses) {
+          if (!x.cutMusic || x.start < hit.t - 1e-3 || x.start > next) continue;
+          next = math.min(next, math.max(x.start, hit.t + partBeat / 2));
+        }
+        final way = next - hit.t;
+        final len = way > kTekkMostBeats * partBeat + 0.01
+            ? math.min(room, kTekkBeats * partBeat)
+            : room >= kTekkFill * way
+            ? way
+            : room;
+        final cut =
+            h + 1 < hits.length && hits[h + 1].t - hit.t - len < kTekkStopFade;
+        hits[h] = hit.withLen(
+          len,
+          fade: math.min(cut ? kTekkFade : kTekkStopFade, 0.3 * len),
+        );
+        continue;
+      }
       if (o.shortKicks == ShortKicks.tight &&
           hit.hold == null &&
           // (A length the user gave a kick stays.)
@@ -9687,7 +9986,7 @@ const mixRefs = <String, MixRef>{
   ),
   'Hardtekk': MixRef(
     KickKind.tekk,
-    KickPattern.straight,
+    KickPattern.tekk,
     kickDb: 1.0,
     hitK: 4.64,
     voiceDb: 4.46,
@@ -9697,7 +9996,7 @@ const mixRefs = <String, MixRef>{
   ),
   'Tekk bounce': MixRef(
     KickKind.tekk,
-    KickPattern.straight,
+    KickPattern.tekkBounce,
     kickDb: 1.0,
     hitK: 4.77,
     voiceDb: 4.65,
@@ -9836,11 +10135,16 @@ const mixRefs = <String, MixRef>{
 MixRef mixRefFor(ZaagOptions o) {
   final kind = o.kickKind;
   final own = mixRefs[arrangeStyle(o.style)];
-  if (own != null && own.kind == kind && own.pattern == o.pattern) return own;
+  // (The tekk styles had straight kicks before their groove of four bars:
+  // edits from then, and older kicks, keep the balance they had.)
+  bool plays(MixRef r) =>
+      r.pattern == o.pattern ||
+      r.pattern.fourBars && o.pattern == KickPattern.straight;
+  if (own != null && own.kind == kind && plays(own)) return own;
   MixRef? best;
   var bestScore = -1;
   for (final r in mixRefs.values) {
-    final score = (r.kind == kind ? 2 : 0) + (r.pattern == o.pattern ? 1 : 0);
+    final score = (r.kind == kind ? 2 : 0) + (plays(r) ? 1 : 0);
     if (score > bestScore) {
       best = r;
       bestScore = score;
@@ -10483,6 +10787,18 @@ RenderStats renderZaag(
         );
   }
 
+  // The tekk beat: whether the main style plays it, and whether a hit is one.
+  final tekk = o.playsTekk(o);
+  ZaagOptions styleAt(double t) {
+    ScriptPart? part;
+    for (final p in plan.scriptParts) {
+      if (part == null || p.startSec <= t + 0.01) part = p;
+    }
+    return part?.o ?? o;
+  }
+
+  bool tekkHit(KickHit h) => h.hold == null && o.playsTekk(styleAt(h.t));
+
   final release = plan.kickBeat * 0.8;
   const pre = 0.003; // duck starts just before the kick
   var hi = 0;
@@ -10493,6 +10809,8 @@ RenderStats renderZaag(
     for (final h in hits)
       plan.holdSpans.any((s) => h.t >= s.start && h.t < s.end),
   ];
+  // (See [kTekkDuckStay].)
+  final stays = [for (final h in hits) tekkHit(h)];
   final holdEnd = plan.kickBeat * kHoldDuck;
   final holdRelease = plan.kickBeat * kHoldRelease;
   // The last hit that ducks (rolling 16ths between the beats don't): its
@@ -10527,9 +10845,9 @@ RenderStats renderZaag(
         } else {
           continue;
         }
-      } else if (d < release) {
-        final x = 1 - d / release;
-        env = x * x;
+      } else if (d < release || stays[k] && d < h.maxLen) {
+        final x = math.max(0.0, 1 - d / release);
+        env = stays[k] && d < h.maxLen ? math.max(x * x, kTekkDuckStay) : x * x;
       } else {
         continue;
       }
@@ -11093,8 +11411,9 @@ RenderStats renderZaag(
       fade = chokeFadeFrames(noteHz?.call(h), len, sr);
     }
     final cuts = [
-      // (A long kick plays as it was recorded.)
-      if (skip == 0 && h.hp == 0 && h.hold == null)
+      // (A long kick plays as it was recorded. The tekk beat has no ringing
+      // tail to fit in: a knock on fixed pitches and one bass note.)
+      if (skip == 0 && h.hp == 0 && h.hold == null && !tekkHit(h))
         for (final f in tailMask.clashes(music, s0, kick, len))
           _Biquad.bandpass(f, 13, sr),
     ];
@@ -11155,7 +11474,8 @@ RenderStats renderZaag(
     final carve = _Biquad.peaking(
       2500,
       0.9,
-      -math.min(5.0, o.vocalDb * 0.8) * o.power.carveShare,
+      // (A quarter of it for the tekk beat, whose knock is close by.)
+      -math.min(5.0, o.vocalDb * 0.8) * o.power.carveShare * (tekk ? 0.25 : 1),
       sr,
     );
     for (var i = 0; i < frames; i++) {
@@ -11259,14 +11579,19 @@ RenderStats renderZaag(
   var kickBand = _bandDb(kickTrack, measured, sr);
   var carveDb = 0.0;
   var kickCorr = 0.0;
+  final lead = tekk ? kTekkLeadDb : 0.0, mids = tekk ? kTekkMidDb : 0.0;
   if (ref != null && enough) {
     double corrNow() {
-      var c = (ref.hitK + kickOffset - hitKNow).clamp(-3.0, 3.0);
+      final most = tekk ? kTekkCorrMax : kKickCorrMax;
+      var c = (ref.hitK + lead + kickOffset - hitKNow).clamp(-most, most);
       if (c > 0) {
         final voiceOver = musicBand - (kickBand + db(kickGain0));
         c = math.min(
           c,
-          math.max(0.0, voiceOver - 1.0 + 2 * math.max(0, o.power.db)),
+          math.max(
+            0.0,
+            voiceOver - 1.0 + 2 * math.max(0, o.power.db) + (tekk ? 20 : 0),
+          ),
         );
       }
       return c;
@@ -11274,7 +11599,7 @@ RenderStats renderZaag(
 
     kickCorr = corrNow();
     for (var round = 0; round < 3; round++) {
-      final excess = voiceNow + kickCorr - ref.voiceDb - kickOffset;
+      final excess = voiceNow + kickCorr - ref.voiceDb - mids - kickOffset;
       if (excess <= 0.3 || carveDb >= o.power.carveMax) break;
       final depth = math.min(1.3 * excess, o.power.carveMax - carveDb);
       final cut = _Biquad.peaking(1200, 0.5, -depth, sr);
@@ -11471,6 +11796,67 @@ RenderStats renderZaag(
     }
     if (n > 0 && p > 0) kick60 = 10 * math.log(p / n) / math.ln10;
   }
+  // The parts of other styles in an edit of the tekk beat: everything above
+  // set one level for all kicks, and the song under it, by a beat that is
+  // far fuller than theirs. Their kicks go back to their own place over the
+  // song, and then the part comes up to the drops around it.
+  final others = [
+    if (tekk && enough && ref != null)
+      for (final s in sections)
+        if (!o.playsTekk(styleAt(s.start))) s,
+  ];
+  if (others.isNotEmpty) {
+    (int, int) span(double a, double b) => ((a * sr).round(), (b * sr).round());
+    double loud(List<(int, int)> spans) {
+      final both = Float32List(music.length);
+      for (final (a, b) in spans) {
+        for (int i = 2 * math.max(0, a); i < 2 * math.min(b, frames); i++) {
+          both[i] = music[i] + kickTrack[i] * kickGain;
+        }
+      }
+      return _spansDb(both, spans, kWeight, mid: false);
+    }
+
+    final own = [
+      for (final s in sections)
+        if (o.playsTekk(styleAt(s.start))) span(s.start, s.end),
+    ];
+    final drops = own.isEmpty ? null : loud(own);
+    for (final s in others) {
+      final at = [span(s.start, s.end)];
+      final on = [
+        for (final t in probes)
+          if (t >= s.start && t < s.end) span(t, t + 0.05),
+      ];
+      final style = styleAt(s.start);
+      if (on.isNotEmpty) {
+        final over =
+            _spansDb(
+              kickTrack,
+              on,
+              kWeight,
+              mid: false,
+              pre: settle,
+              gain: kickGain,
+            ) -
+            _spansDb(music, at, kWeight, mid: false);
+        final most = mixRefFor(style).hitK + kickOffset + kTekkOthersOverDb;
+        if (over > most) {
+          applyPartKickDb(kickTrack, sr, [
+            (start: s.start, end: s.end, db: most - over),
+          ]);
+        }
+      }
+      if (drops == null) continue;
+      final up = (drops - kTekkOthersDb - loud(at)).clamp(
+        0.0,
+        kTekkOthersMaxDb,
+      );
+      for (final track in [music, kickTrack]) {
+        applyPartKickDb(track, sr, [(start: s.start, end: s.end, db: up)]);
+      }
+    }
+  }
   // The editor's per-part kick levels go on only now: the level match and
   // the rules above measured the kicks without them, so a part turned up
   // or down moves by just that and the other parts stay as they were.
@@ -11485,6 +11871,7 @@ RenderStats renderZaag(
           ? ([...holdSpans, for (final s in plan.figures) (s.start, s.end)]
               ..sort((x, y) => x.$1.compareTo(y.$1)))
           : const [],
+      most: tekk ? kTekkRoomDb : kDrumRoomDb,
     );
   }
   for (var i = 0; i < music.length; i++) {
@@ -11821,7 +12208,7 @@ RenderStats renderZaag(
   //    limiter.
   final mixDb = _rmsDb(music, sections, sr);
   final master0 = math
-      .pow(10, (-9 + o.power.drive - mixDb) / 20)
+      .pow(10, (-9 + (tekk ? kTekkMasterDb : 0) + o.power.drive - mixDb) / 20)
       .toDouble()
       .clamp(0.1, 4.0);
   var master = master0;
@@ -12931,8 +13318,11 @@ bool _holds(KickHit h) => h.hold != null && h.hold!.end != HoldEnd.stutter;
 /// [stepUp] marks the hits that step up ([KickHit.stepUp]). Nothing here
 /// slides a pitch; no move adds a full silence. The kicks in [figures] are
 /// phrased already (see zaag_figures.dart): the moves inside a part (A3 to
-/// A6) leave them as they are. [edge]: whether the bar at a song beat is one
-/// of DJ mode's mixable bars, which A3 to A5 leave plain.
+/// A6) leave them as they are. [driving]: the parts (by section) on a groove
+/// over four bars ([KickPattern.fourBars]), which never rests nor leaves its
+/// note: no A2 to A5 there, and no other notes inside. [edge]: whether the
+/// bar at a song beat is one of DJ mode's mixable bars, which A3 to A5 leave
+/// plain.
 void applyDropMoves({
   required DropMoves moves,
   required StepUp stepUp,
@@ -12952,8 +13342,10 @@ void applyDropMoves({
   double Function(int step, double t)? fit,
   List<Section> figures = const [],
   bool Function(double pos)? edge,
+  List<bool> driving = const [],
 }) {
   bool mixable(int beat) => edge?.call(beat.toDouble()) ?? false;
+  bool drives(int si) => si < driving.length && driving[si];
   bool phrased(double s, double e) =>
       figures.any((f) => f.start < e - 1e-3 && s < f.end - 1e-3);
   final family = _moveFamily(style);
@@ -13046,7 +13438,10 @@ void applyDropMoves({
           final silentInto = pauses.any(
             (p) => p.cutMusic && (p.end - sec.start).abs() < 0.06,
           );
-          if (family == _MoveFamily.zaag && first != null && !silentInto) {
+          if (family == _MoveFamily.zaag &&
+              first != null &&
+              !silentInto &&
+              !drives(si)) {
             // (In a phrase the long kick may come in before the second beat,
             // where the kicks play in double time: up to there.)
             var rest = beatTime(b0 + 1.0);
@@ -13061,7 +13456,7 @@ void applyDropMoves({
       }
       final bars = ((beatIndex(sec.end) - b0) / 4).floor();
       // ---- A3: the phrase ends.
-      for (var r = 0; r + 1 < bars; r++) {
+      for (var r = 0; r + 1 < bars && !drives(si); r++) {
         final bar = b0 + 4 * r;
         final end = beatTime(bar + 4.0);
         if (mixable(bar) || phrased(beatTime(bar.toDouble()), end)) continue;
@@ -13096,7 +13491,7 @@ void applyDropMoves({
         }
       }
       // ---- A4: held kicks in zaag styles rest on every 8th beat.
-      if (family == _MoveFamily.zaag) {
+      if (family == _MoveFamily.zaag && !drives(si)) {
         final held = hits.any(
           (h) => _holds(h) && h.t >= sec.start - 1e-3 && h.t < sec.end,
         );
@@ -13112,6 +13507,7 @@ void applyDropMoves({
       }
       // ---- A5: a busier last 4 bars.
       if (bars >= 8 &&
+          !drives(si) &&
           (family == _MoveFamily.long || family == _MoveFamily.zaag)) {
         for (var r = bars - 4; r < bars; r++) {
           final bar = b0 + 4 * r;
@@ -13156,6 +13552,7 @@ void applyDropMoves({
       builds: builds,
       fit: fit,
       figures: figures,
+      driving: driving,
     );
   }
 }
@@ -13385,6 +13782,7 @@ void applyStepUp({
   List<Section> builds = const [],
   double Function(int step, double t)? fit,
   List<Section> figures = const [],
+  List<bool> driving = const [],
 }) {
   // Whether the fifth over [step] carries the song at [t] too.
   bool fifth(int step, double t) => fit!(step + 7, t) >= 0.1;
@@ -13477,7 +13875,7 @@ void applyStepUp({
         bar += 4 * bars;
       }
     }
-    if (!last) continue;
+    if (!last || si < driving.length && driving[si]) continue;
     // ---- Inside the last drop: short moves, each a new strike.
     void move(double from, double to, int semis) {
       final s = beatTime(from), e = beatTime(to);

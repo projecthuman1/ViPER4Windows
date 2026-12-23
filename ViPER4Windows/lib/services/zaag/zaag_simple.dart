@@ -279,7 +279,9 @@ final simpleQuestions = <SimpleQuestion>[
           o.longKicks = LongKicks.auto;
           // (A lot of high notes means every drop, but in a switch-up. The
           // service gives them back with the next style.)
-          if (o.highNotes.everyDrop && !o.switchUp) {
+          if (AutoLong.of(o) == AutoLong.drops &&
+              o.highNotes.everyDrop &&
+              !o.switchUp) {
             o.highZaag = HighZaag.some;
           }
         },

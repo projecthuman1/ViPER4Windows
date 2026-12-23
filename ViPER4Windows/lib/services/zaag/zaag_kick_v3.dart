@@ -22,8 +22,8 @@ enum KickEngine {
   auto(
     'Recommended',
     'Every style plays its newest kick: P4.3, with a punch and a character '
-        'of its own, and a real tekk kick in Hardtekk (the other kick '
-        'sounds: Version 3.5).',
+        'of its own, and a real hardtekk beat in Hardtekk and Tekk bounce '
+        '(the other kick sounds: Version 3.5).',
   ),
 
   /// [synthStyleStrike]: the vowel voice shaped into a struck kick.
@@ -96,12 +96,12 @@ enum KickEngine {
         'own character. Long kicks open up and then stay there, steady.',
   ),
 
-  /// [p42], with [strikeTekk] for the tekk styles ([isTekkStyle]).
+  /// [p42], with [strikeTekkBeat] for the tekk styles ([isTekkStyle]).
   p43(
     'P4.3',
-    'P4.2, but Hardtekk and Tekk bounce have a kick of their own: short, '
-        'dry and knocking, with a hollow body and a bass note, not a zaag. '
-        'Every other style sounds as in P4.2.',
+    'P4.2, but Hardtekk and Tekk bounce have a kick of their own, not a '
+        'zaag: a gritty knock, and on the half beat a square bass that '
+        'lasts until the next kick. Every other style sounds as in P4.2.',
   );
 
   /// Whether [strikeV3] may make its kicks (for [auto]: in some styles,
@@ -1625,11 +1625,12 @@ Float32List? holdV3(
   int bank = 0,
 }) => rev == kP43Rev
     ? sound == KickSound3.style && isTekkStyle(style)
-          ? strikeTekk(
+          ? strikeTekkBeat(
               hz: hz,
+              beat: beat,
               sec: frames / sr,
               sr: sr,
-              shape: tekkShape(style, bank),
+              tone: tekkTone(style, bank),
               held: true,
             )
           // (P4.2's, for every other style.)
@@ -1691,17 +1692,21 @@ Float32List strikeV3(
   int take = 0,
   int stepUp = 0,
   KickVowel vowel = KickVowel.byStyle,
+  bool early = false,
 }) {
   // P4.3: the tekk styles have a kick of their own, the others P4.2's.
   if (rev == kP43Rev) {
     if (sound == KickSound3.style && isTekkStyle(style)) {
-      return strikeTekk(
+      // (Made longer than the beat: the next hit cuts it, wherever it is.)
+      return strikeTekkBeat(
         hz: hz,
-        sec: beat * styleVoice(style, bpm: 60 / beat).ring,
+        beat: beat,
+        sec: beat * kTekkMostBeats,
         sr: sr,
         take: finish == KickFinish.classic ? 0 : take % kKickTakes,
         stepUp: stepUp,
-        shape: tekkShape(style, bank),
+        tone: tekkTone(style, bank),
+        bassAt: early ? kTekkEarly * beat : null,
       );
     }
     rev = kP42Rev;

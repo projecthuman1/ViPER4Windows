@@ -120,6 +120,16 @@ void main() {
             reason: why,
           );
         }
+        // (The tekk groove drives on as it is: no rests, nothing added.)
+        if (o.pattern.fourBars) {
+          List<int> times(ZaagPlan p) => [
+            for (final h in p.hits)
+              if (h.t > sec.start - 0.01 && h.t < sec.end - 0.01)
+                (h.t * 1e4).round(),
+          ];
+          expect(times(on), times(off), reason: why);
+          continue;
+        }
         // A5: the last 4 bars busier (long kicks and zaag tails).
         if (!tonal && style != 'Long zaag') {
           int count(ZaagPlan p, double t0, double t1) =>

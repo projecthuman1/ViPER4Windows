@@ -110,15 +110,22 @@ class KeyKicks {
     final notes = plan.barNotes;
     final bar = (here / 4 + 1e-6).floor();
     var perBeat = c.result?.kickRatio ?? 1;
+    final o = c.previewOptions();
     var style = '${c.result?.options?['style'] ?? ''}';
+    var tekk = o.playsTekk(o);
     for (final p in plan.scriptParts) {
       if (p.startSec > t + 1e-3) continue;
       perBeat = p.perBar / 4;
       style = p.o.style;
+      tekk = o.playsTekk(p.o);
     }
     // (As long as the planner lets a kick ring that nothing follows.)
-    final tight = c.previewOptions().shortKicks == ShortKicks.tight;
-    final short = tight
+    // (A tap of the tekk kick is its first half, the kick: the bass comes in
+    // where a key is still down then.)
+    final tight = o.shortKicks == ShortKicks.tight;
+    final short = tekk
+        ? 0.5 * a.beatSec / perBeat
+        : tight
         ? tightLen(
             style == kHighStyle ? style : arrangeStyle(style),
             kMaxRing,
@@ -141,6 +148,10 @@ class KeyKicks {
             ? 0
             : foldStep(notes[bar.clamp(0, notes.length - 1)] - a.key.root),
         stepUp: src?.stepUp ?? 0,
+        kickBeat:
+            tekk && (perBeat - (c.result?.kickRatio ?? perBeat)).abs() > 1e-6
+            ? a.beatSec / perBeat
+            : 0,
       ),
       hold: KickHold(
         1,
@@ -159,7 +170,7 @@ class KeyKicks {
   /// it, nor where [like] is: a press sets the first, the keys all play a
   /// kick on the beat.)
   String get _key =>
-      '${like.bank} ${like.lp} ${like.stepUp} '
+      '${like.bank} ${like.lp} ${like.stepUp} ${like.kickBeat} '
       '${hold.copyWith(beats: 1).toJson()} ${hold.beatSec} $sub $short';
 }
 
@@ -681,6 +692,7 @@ class _KickJob {
       low: true,
       gateFade: math.min(0.03, 0.3 * sound.short),
       stepUp: like.stepUp,
+      kickBeat: like.kickBeat,
     );
     final beats = math.min(kKeyHoldBeats, kKeyKickSec / a.beatSec);
     final hold = sound.hold.copyWith(beats: beats, beatSec: a.beatSec);

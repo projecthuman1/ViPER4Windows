@@ -1,11 +1,13 @@
-// The tekk kick (P4.3): a kick of its own for Hardtekk and Tekk bounce. In
-// tune, short, no slide after the hit, mono low end, a body where the zaag
-// kick has a hole; every other style as it was, and the zaag only an accent.
+// The tekk beat (P4.3): one kick beat of Hardtekk and Tekk bounce in one
+// sound, the kick on the beat and its bass on the half beat, and the groove
+// of four bars they play it in: no air inside a drop, one note a bar, the
+// high zaag only an accent; every other style as it was.
 
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_p4.dart';
@@ -82,27 +84,6 @@ double _level(List<double> x, double a, double b) {
   return _db(sqrt(s / (j - i)));
 }
 
-/// How far [x] is off [hz] from [a] to [b] seconds, cents: how its
-/// fundamental turns against that note.
-double _cents(List<double> x, double hz, double a, double b) {
-  final turns = max(2, ((b - a) * hz / 2).floor());
-  final n = (turns / hz * _sr).round();
-  double phase(int at) {
-    var c = 0.0, s = 0.0;
-    for (var i = 0; i < n; i++) {
-      final p = 2 * pi * hz * (at + i) / _sr;
-      c += x[at + i] * cos(p);
-      s += x[at + i] * sin(p);
-    }
-    return atan2(c, s);
-  }
-
-  final i = (a * _sr).round(), j = (b * _sr).round() - n;
-  var d = phase(j) - phase(i);
-  d -= 2 * pi * (d / (2 * pi)).round();
-  return 1200 * d / (2 * pi) / ((j - i) / _sr) / hz / ln2;
-}
-
 /// How alike each turn of the note is to the next one, from [from] seconds
 /// on: the least of them (1: the same). A pitch that slides fails it.
 double _repeats(List<double> x, double hz, {double from = 0.025}) {
@@ -125,173 +106,165 @@ double _repeats(List<double> x, double hz, {double from = 0.025}) {
 }
 
 void main() {
-  group('the kick', () {
+  group('the beat', () {
     test('the same every time, whole and at its level', () {
       for (final style in const [kTekkStyle, kTekkBounceStyle]) {
         for (var bank = 0; bank < 3; bank++) {
           final x = _tekk(49, style: style, bank: bank);
-          expect(x, _tekk(49, style: style, bank: bank));
-          expect(x.every((v) => v.isFinite), isTrue);
+          final why = '$style, bank $bank';
+          expect(
+            x,
+            _tekk(49, style: style, bank: bank),
+            reason: why,
+          );
+          expect(x.every((v) => v.isFinite), isTrue, reason: why);
           expect(x.fold(0.0, (m, v) => max(m, v.abs())), closeTo(0.89, 1e-3));
-          expect(x[0].abs() + x[1].abs(), lessThan(0.05));
+          // (No step at either end.)
+          expect(x[0].abs() + x[1].abs(), lessThan(0.05), reason: why);
+          expect(x[x.length - 2].abs(), lessThan(0.05), reason: why);
         }
       }
       // Three characters, and each style leads with another one.
       expect(_tekk(49), isNot(_tekk(49, bank: 1)));
       expect(_tekk(49), isNot(_tekk(49, bank: 2)));
+      expect(tekkTone(kTekkStyle, 0), isNot(tekkTone(kTekkBounceStyle, 0)));
+      // Hits that are not quite alike, and harder ones.
+      expect(_tekk(49, take: 1), isNot(_tekk(49)));
+      expect(_tekk(49, stepUp: 1), isNot(_tekk(49)));
       expect(
-        tekkShape(kTekkStyle, 0),
-        isNot(same(tekkShape(kTekkBounceStyle, 0))),
-      );
-      expect(
-        () => strikeTekk(hz: double.nan, sec: 0.2),
+        () => strikeTekkBeat(hz: double.nan, beat: 0.4, sec: 0.4),
         throwsA(isA<ArgumentError>()),
       );
     });
 
-    test('takes differ a little, never in their note or their weight', () {
-      final was = _part(_tekk(49));
-      for (var take = 1; take < kKickTakes; take++) {
-        final x = _part(_tekk(49, take: take));
-        expect(x, isNot(was));
-        expect(_level(x, 0, 0.2), closeTo(_level(was, 0, 0.2), 0.7));
-        expect(_cents(_pass(x, 90), 49, 0.14, 0.24).abs(), lessThan(8));
+    test('full level through both halves of the beat, at every tempo', () {
+      for (final bpm in [140.0, 155.0, 170.0, 200.0]) {
+        final beat = 60 / bpm;
+        for (final hz in _notes) {
+          final x = _part(_tekk(hz, bpm: bpm));
+          final whole = _level(x, 0, beat);
+          for (var i = 0; i < 6; i++) {
+            expect(
+              _level(x, i * beat / 6, (i + 1) * beat / 6),
+              greaterThan(whole - 6),
+              reason: '$bpm BPM, $hz Hz, sixth $i',
+            );
+          }
+        }
       }
     });
 
-    test('in tune on every note, and nothing slides after the hit', () {
+    test('a loud knock first, then a dark square bass', () {
       for (final hz in _notes) {
-        for (var bank = 0; bank < 3; bank++) {
-          final x = _part(_tekk(hz, bank: bank));
-          final why = '${hz.toStringAsFixed(1)} Hz, bank $bank';
-          expect(
-            _cents(_pass(x, 1.5 * hz), hz, 0.13, 0.24).abs(),
-            lessThan(10),
-            reason: why,
-          );
-          expect(_repeats(x, hz), greaterThan(0.65), reason: why);
-        }
+        final x = _part(_tekk(hz, bpm: 155));
+        const half = 60 / 155 / 2;
+        double at(double lo, double hi, double a, double b) =>
+            _level(_band(x, lo, hi), a, b);
+        final why = '$hz Hz';
+        // The knock stands over its low tone at first, and then under it.
+        expect(
+          at(900, 1500, 0.01, 0.04),
+          greaterThan(at(30, 120, 0.01, 0.04) - 1),
+          reason: why,
+        );
+        expect(
+          at(900, 1500, 0.12, 0.18),
+          lessThan(at(30, 120, 0.12, 0.18) - 8),
+          reason: why,
+        );
+        // Hardly anything between the two.
+        expect(
+          at(300, 600, 0.01, 0.15),
+          lessThan(at(900, 1500, 0.01, 0.15) - 8),
+          reason: why,
+        );
+        // The bass: its edges ring at first, soon there is only the note.
+        final bass = at(30, 200, half + 0.1, 2 * half);
+        expect(
+          at(350, 700, half + 0.01, half + 0.05),
+          greaterThan(at(350, 700, half + 0.1, 2 * half) + 6),
+          reason: why,
+        );
+        expect(
+          at(700, 8000, half + 0.1, 2 * half),
+          lessThan(bass - 25),
+          reason: why,
+        );
       }
-      // (What the test would say of a drop that takes a tenth of a second.)
-      var ph = 0.0;
-      final slide = [
-        for (var i = 0; i < _sr ~/ 4; i++)
-          sin(ph += 2 * pi * 49 * (1 + 3 * exp(-i / _sr / 0.035)) / _sr),
-      ];
-      expect(_repeats(slide, 49), lessThan(0.3));
     });
 
-    test('short, with air after it from 150 to 180 BPM', () {
-      for (final style in const [kTekkStyle, kTekkBounceStyle]) {
-        for (final bpm in [150.0, 160.0, 180.0]) {
-          final beat = 60 / bpm;
-          final sec = _tekk(49, style: style, bpm: bpm).length / 2 / _sr;
-          expect(sec, inInclusiveRange(0.2, 0.32));
-          expect(beat - sec, greaterThan(0.2 * beat));
-        }
+    test('with the bass early it starts there, at full level', () {
+      const beat = 0.387;
+      for (final hz in const [36.7, 43.65, 55.0]) {
+        final x = _part(
+          strikeTekkBeat(
+            hz: hz,
+            beat: beat,
+            sec: beat / 2,
+            bassAt: kTekkEarly * beat,
+          ),
+        );
+        const at = kTekkEarly * beat;
+        final knock = _band(x, 900, 5000), low = _pass(x, 200);
+        expect(_level(knock, 0, at), greaterThan(-14), reason: '$hz');
+        expect(
+          _level(knock, at + 0.03, beat / 2),
+          lessThan(_level(knock, 0, at) - 12),
+          reason: '$hz',
+        );
+        expect(_level(low, at + 0.03, beat / 2), greaterThan(-6.5));
       }
+      expect(
+        () => strikeTekkBeat(hz: 49, beat: 0.4, sec: 0.4, bassAt: 0),
+        throwsA(isA<ArgumentError>()),
+      );
     });
 
-    test('its low end is mono, and there from the hit', () {
+    test('its low end is mono', () {
       for (final hz in [36.7, 49.0, 65.4]) {
         for (var bank = 0; bank < 3; bank++) {
-          final x = _tekk(hz, bank: bank), p4 = _tekk(hz, rev: kP42Rev);
-          final mid = _band(_part(x), 30, 120);
-          final side = _band(_part(x, side: true), 30, 120);
+          final x = _tekk(hz, bank: bank);
           expect(
-            _level(side, 0, 0.2),
-            lessThan(_level(mid, 0, 0.2) - 25),
+            _level(_band(_part(x, side: true), 30, 120), 0, 0.3),
+            lessThan(_level(_band(_part(x), 30, 120), 0, 0.3) - 20),
             reason: '$hz $bank',
           );
-          final was = _band(_part(p4), 30, 120);
-          expect(
-            _level(mid, 0, 0.02),
-            greaterThan(_level(was, 0, 0.02) - 1.5),
-            reason: '$hz $bank',
-          );
-          expect(_level(mid, 0, 0.2), greaterThan(_level(was, 0, 0.2)));
         }
       }
     });
 
-    test('a tekk kick and not the zaag one: a body, less growl, the top '
-        'loudest at the hit', () {
-      for (final hz in [41.2, 49.0, 55.0]) {
-        for (var bank = 0; bank < 3; bank++) {
-          final x = _part(_tekk(hz, bank: bank));
-          final z = _part(_tekk(hz, bank: bank, rev: kP42Rev));
-          final why = '$hz Hz, bank $bank';
-          // Against the whole kick.
-          double at(List<double> v, double lo, double hi, double a, double b) =>
-              _level(_band(v, lo, hi), a, b) - _level(v, 0, 0.2);
-          expect(
-            at(x, 65, 250, 0.02, 0.06),
-            greaterThan(at(z, 65, 250, 0.02, 0.06) + 4),
-            reason: why,
-          );
-          expect(
-            at(x, 1000, 8000, 0.06, 0.12),
-            lessThan(at(z, 1000, 8000, 0.06, 0.12) - (bank == 2 ? 2 : 5)),
-            reason: why,
-          );
-          expect(
-            at(x, 4000, 16000, 0.12, 0.2),
-            lessThan(at(z, 4000, 16000, 0.12, 0.2) - 5),
-            reason: why,
-          );
-          expect(
-            at(x, 1000, 8000, 0, 0.012),
-            greaterThan(at(x, 1000, 8000, 0.06, 0.12) + 2),
-            reason: why,
-          );
-          // As loud as it at the same peak.
-          expect(_level(x, 0, 0.05), greaterThan(_level(z, 0, 0.05)));
+    test('any octave is played on the same low note', () {
+      for (final hz in _notes) {
+        final low = tekkLowHz(hz);
+        expect(low, inInclusiveRange(34, 68));
+        for (final k in [0.25, 0.5, 2.0, 4.0]) {
+          expect(tekkLowHz(hz * k), closeTo(low, 1e-9));
         }
       }
-    });
-
-    test('stepped up: harder, with all of its sub', () {
-      for (final hz in [41.2, 55.0]) {
-        final x = [for (var u = 0; u < 3; u++) _part(_tekk(hz, stepUp: u))];
-        double top(List<double> v) => _level(_band(v, 1000, 8000), 0.02, 0.2);
-        double sub(List<double> v) => _level(_band(v, 30, 120), 0, 0.2);
-        expect(top(x[1]), greaterThan(top(x[0]) + 0.7));
-        expect(top(x[2]), greaterThan(top(x[1]) + 0.7));
-        expect(sub(x[1]), greaterThan(sub(x[0]) - 0.5));
-        expect(sub(x[2]), greaterThan(sub(x[0]) - 0.5));
-      }
+      expect(_tekk(98), _tekk(49));
     });
 
     test('held: struck once, then one steady note', () {
       for (final hz in [36.7, 49.0, 65.4]) {
-        for (var bank = 0; bank < 3; bank++) {
-          final x = _part(
-            holdV3(
-              kTekkStyle,
-              hz: hz,
-              beat: 0.375,
-              frames: 2 * _sr,
-              rev: kP43Rev,
-              bank: bank,
-            )!,
-          );
-          final why = '$hz Hz, bank $bank';
-          final levels = [
-            for (var t = 0.2; t < 1.9; t += 0.1) _level(x, t, t + 4 / hz),
-          ];
-          expect(
-            levels.reduce(max) - levels.reduce(min),
-            lessThan(0.6),
-            reason: why,
-          );
-          expect(_repeats(x, hz), greaterThan(0.65), reason: why);
-          expect(_repeats(x, hz, from: 0.3), greaterThan(0.97), reason: why);
-          expect(
-            _cents(_pass(x, 1.5 * hz), hz, 0.3, 1.9).abs(),
-            lessThan(2),
-            reason: why,
-          );
-        }
+        final x = _part(
+          holdV3(
+            kTekkStyle,
+            hz: hz,
+            beat: 0.375,
+            frames: 2 * _sr,
+            rev: kP43Rev,
+          )!,
+        );
+        expect(x.length, 2 * _sr);
+        final levels = [
+          for (var t = 0.3; t < 1.8; t += 0.1) _level(x, t, t + 0.1),
+        ];
+        expect(
+          levels.reduce(max) - levels.reduce(min),
+          lessThan(2.5),
+          reason: '$hz Hz',
+        );
+        expect(_repeats(x, tekkLowHz(hz), from: 0.3), greaterThan(0.9));
       }
     });
   });
@@ -432,45 +405,49 @@ void main() {
 
     bool sings(KickHit h) => h.hold != null && h.hold!.high != HighTone.none;
 
-    test('in the last bars of a phrase, a few percent of the kicks\' time; '
-        'the rhythm stays as it was', () {
+    test('one every sixteen bars, a few percent of the kicks\' time', () {
       for (final style in const [kTekkStyle, kTekkBounceStyle]) {
-        var zaag = 0.0, all = 0.0, was = 0.0;
+        var zaag = 0.0, all = 0.0;
         for (final song in goldenSongs.keys) {
-          final a = goldenSongs[song]!;
           for (var take = 1; take <= 4; take++) {
-            final now = plan(song, style, take, HighZaag.auto);
-            final lots = plan(song, style, take, HighZaag.lots);
-            // (But for the high note alone over a resting beat.)
-            List<(int, int, double)> beat(ZaagPlan p) => [
-              for (final h in p.hits)
-                if (h.hp != kToneHp)
-                  ((h.t * 1e5).round(), (h.maxLen * 1e5).round(), h.gain),
-            ];
-            expect(beat(now), beat(lots), reason: '$song, $style, take $take');
-            for (final h in now.hits) {
+            final p = plan(song, style, take, HighZaag.auto);
+            for (final h in p.hits) {
               all += min(h.maxLen, 4);
-              if (!sings(h)) continue;
+              // (The last kick of the song may ring on, on its own.)
+              if (h.hold == null || identical(h, p.hits.last)) continue;
+              expect(sings(h), isTrue, reason: '$song ${h.t}');
               zaag += h.maxLen;
-              final s = now.kickSections.lastWhere((s) => s.start < h.t + 0.01);
-              final bar = ((h.t - s.start) / a.beatSec / 4 + 1e-3).floor();
-              expect(bar % 8, greaterThanOrEqualTo(6), reason: '$song ${h.t}');
-              // (Every sixteen bars, or in the drop's last eight.)
-              final bars = ((s.end - s.start) / a.beatSec / 4).round();
-              expect(
-                bar % 16 >= 14 || bar + 8 >= bars,
-                isTrue,
-                reason: '$song ${h.t}, bar $bar of $bars',
-              );
+              final s = p.kickSections.lastWhere((s) => s.start < h.t + 0.01);
+              final bar = ((h.t - s.start) / p.kickBeat / 4 + 1e-3).floor();
+              expect(bar % 4, 3, reason: '$song ${h.t}, bar $bar');
             }
-            for (final h in lots.hits.where(sings)) {
-              was += h.maxLen;
-            }
+            // (With none, the kicks play on there.)
+            final off = plan(song, style, take, HighZaag.off);
+            expect(off.hits.where((h) => h.hold != null).length, lessThan(2));
+            expect(off.hits.any(sings), isFalse);
           }
         }
-        printOnFailure('$style: ${zaag / all}');
-        expect(zaag / all, inInclusiveRange(0.03, 0.12), reason: style);
-        expect(zaag, lessThan(0.65 * was), reason: style);
+        expect(zaag / all, inInclusiveRange(0.01, 0.08), reason: style);
+      }
+    });
+
+    test('long kicks and high notes the user asks for are played', () {
+      for (final song in goldenSongs.keys) {
+        final a = goldenSongs[song]!;
+        double held(void Function(ZaagOptions o) set) {
+          final o = options(kTekkStyle, HighZaag.auto);
+          set(o);
+          final p = planKicks(a, tempoPlanFor(a.bpm, o).kickRatio, o, take: 1);
+          // (Not the last kick of the song, which may ring on.)
+          return p.hits
+              .where((h) => h.hold != null && !identical(h, p.hits.last))
+              .fold(0.0, (m, h) => m + h.maxLen);
+        }
+
+        final auto = held((o) {});
+        expect(held((o) => o.longKicks = LongKicks.always), greaterThan(auto));
+        expect(held((o) => o.highZaag = HighZaag.lots), greaterThan(auto));
+        expect(held((o) => o.longKicks = LongKicks.off), 0);
       }
     });
 
@@ -500,7 +477,9 @@ void main() {
         )..kickSource = KickSource.recorded).highNotes,
         HighZaag.lots,
       );
-      expect(AutoLong.of(options(kTekkStyle, HighZaag.auto)), AutoLong.drops);
+      expect(AutoLong.of(options(kTekkStyle, HighZaag.auto)), AutoLong.accents);
+      expect(AutoLong.of(options(kTekkStyle, HighZaag.off)), AutoLong.beat);
+
       // (Its long kicks may stand further over the song, whatever sings.)
       for (final p in zaagPresets) {
         final o = options(p.name, HighZaag.off);
@@ -529,6 +508,355 @@ void main() {
       expect(UserStyle.fromJson(now.toJson())!.options, now.options);
       // (An edit keeps what it was made with.)
       expect(ZaagOptions.fromJson(lots).highZaag, HighZaag.lots);
+    });
+  });
+
+  group('the groove', () {
+    const styles = {
+      kTekkStyle: KickPattern.tekk,
+      kTekkBounceStyle: KickPattern.tekkBounce,
+    };
+
+    ZaagPlan plan(
+      Analysis a,
+      String style, {
+      int take = 1,
+      TempoRatio? ratio,
+      void Function(ZaagOptions o)? set,
+    }) {
+      final o = ZaagOptions();
+      presetNamed(style)!.apply(o);
+      o.randomize = Randomize.some;
+      if (ratio != null) o.ratio = ratio;
+      set?.call(o);
+      return planKicks(a, tempoPlanFor(a.bpm, o).kickRatio, o, take: take);
+    }
+
+    test('every bar of it has all four beats', () {
+      for (final p in KickPattern.values.where((p) => p.fourBars)) {
+        expect(p.cells, hasLength(4));
+        for (var bar = 0; bar < 8; bar++) {
+          expect(
+            p.inBar(bar),
+            containsAll(
+              p == KickPattern.tekk ? const [0, 4, 8, 12] : const [0, 4, 8],
+            ),
+            reason: '${p.name} $bar',
+          );
+          expect(p.inBar(bar), p.inBar(bar % 4));
+        }
+      }
+      expect(KickPattern.tekk.cells, const [
+        [0, 4, 8, 10, 12],
+        [0, 4, 6, 8, 9, 10, 12],
+        [0, 4, 8, 10, 12],
+        [0, 4, 6, 8, 10, 11, 12],
+      ]);
+      for (var n = 0; n < 6; n++) {
+        for (final big in [false, true]) {
+          final f = tekkFill(n, big: big);
+          expect(f, containsAll(const [0, 4, 8, 12]));
+          expect(f.length, greaterThan(6));
+        }
+      }
+    });
+
+    test('is what a drop plays, with a fill at the end of eight bars', () {
+      for (final MapEntry(key: style, value: pattern) in styles.entries) {
+        final p = plan(
+          goldenSongs['E']!,
+          style,
+          set: (o) {
+            o
+              ..highZaag = HighZaag.off
+              ..pauses = Pauses.off
+              ..structure = Structure.off;
+          },
+        );
+        final s = p.kickSections.first;
+        final bar = 4 * p.kickBeat;
+        for (var b = 0; s.start + (b + 1) * bar < s.end - 0.01; b++) {
+          final from = s.start + b * bar;
+          final got = [
+            for (final h in p.hits)
+              if (h.t > from - 0.01 && h.t < from + bar - 0.01)
+                ((h.t - from) / bar * 16).round(),
+          ];
+          if (b % 8 == 7) {
+            expect(got.length, greaterThan(6), reason: '$style, bar $b');
+          } else {
+            expect(got, pattern.inBar(b), reason: '$style, bar $b');
+          }
+        }
+      }
+    });
+
+    test('no air inside a drop: each kick rings up to the next one', () {
+      for (final style in styles.keys) {
+        for (final song in goldenSongs.keys) {
+          for (var take = 0; take < 4; take++) {
+            final p = plan(
+              goldenSongs[song]!,
+              style,
+              take: take,
+              set: (o) => o.shortKicks = ShortKicks.tight,
+            );
+            var checked = 0;
+            for (var i = 0; i + 1 < p.hits.length; i++) {
+              final h = p.hits[i], next = p.hits[i + 1];
+              if (h.hold != null || next.t - h.t > 1.01 * p.kickBeat) continue;
+              // (Up to a silence, below.)
+              if (p.pauses.any(
+                (x) => x.cutMusic && x.start < next.t && x.end > h.t,
+              )) {
+                continue;
+              }
+              checked++;
+              final why = '$style, $song, take $take, ${h.t}';
+              expect(h.t + h.maxLen, closeTo(next.t, 0.004), reason: why);
+              expect(h.gateFade, lessThanOrEqualTo(kTekkFade), reason: why);
+            }
+            expect(checked, greaterThan(50));
+            // Before a silence: not into it, but for the first half of a
+            // kick right before it.
+            for (final x in p.pauses.where((x) => x.cutMusic)) {
+              for (final h in p.hits.where((h) => h.t < x.start - 1e-3)) {
+                expect(
+                  h.t + h.maxLen,
+                  lessThan(max(x.start, h.t + p.kickBeat / 2) + 0.02),
+                );
+              }
+            }
+          }
+        }
+      }
+    });
+
+    test('straight kicks have no holes between them either', () {
+      // (The phrasing of the other grooves ends its softer kicks early.)
+      for (final style in styles.keys) {
+        final p = plan(
+          goldenSongs['E']!,
+          style,
+          set: (o) => o
+            ..pattern = KickPattern.straight
+            ..highZaag = HighZaag.off
+            ..shortKicks = ShortKicks.tight,
+        );
+        var checked = 0;
+        for (var i = 0; i + 1 < p.hits.length; i++) {
+          final h = p.hits[i], room = p.hits[i + 1].t - h.t;
+          if (h.hold != null || room > 1.01 * p.kickBeat) continue;
+          if (h.maxLen < 0.65 * room) continue;
+          expect(h.maxLen, closeTo(room, 0.004), reason: '$style ${h.t}');
+          checked++;
+        }
+        expect(checked, greaterThan(50));
+      }
+    });
+
+    test('where nothing follows it ends over a wave of its bass', () {
+      for (final style in styles.keys) {
+        final p = plan(goldenSongs['E']!, style, take: 2);
+        var stops = 0;
+        for (var i = 0; i + 1 < p.hits.length; i++) {
+          final h = p.hits[i];
+          if (h.hold != null || h.maxLen < 0.1) continue;
+          final cut = p.hits[i + 1].t - h.t - h.maxLen < 0.004;
+          expect(h.gateFade, cut ? kTekkFade : kTekkStopFade, reason: style);
+          if (!cut) stops++;
+        }
+        expect(stops, greaterThan(0));
+      }
+      // The last kick of an edit rings out.
+      final p = plan(
+        goldenSongs['E']!,
+        kTekkStyle,
+        set: (o) => o
+          ..ending = Ending.lastKick
+          ..landing = Landing.off,
+      );
+      final last = p.hits.last;
+      expect(last.maxLen, closeTo(kTekkMostBeats * p.kickBeat, 0.01));
+      expect(last.gateFade, greaterThan(0.5 * p.kickBeat));
+    });
+
+    test('a kick on a half beat with room gets its bass early', () {
+      for (final MapEntry(key: style, value: pattern) in styles.entries) {
+        for (final song in goldenSongs.keys) {
+          final p = plan(
+            goldenSongs[song]!,
+            style,
+            set: (o) {
+              o
+                ..highZaag = HighZaag.off
+                ..pauses = Pauses.off
+                ..structure = Structure.off;
+            },
+          );
+          final s = p.kickSections.first;
+          final sixteenth = p.kickBeat / 4;
+          var checked = 0;
+          for (final h in p.hits) {
+            final at = ((h.t - s.start) / sixteenth).round();
+            if (at < 0 || at >= 7 * 16) continue;
+            final bar = pattern.inBar(at ~/ 16), i = bar.indexOf(at % 16);
+            if (i < 0) continue;
+            final next = i + 1 < bar.length ? bar[i + 1] : 16;
+            expect(
+              h.early,
+              at % 4 == 2 && next - at % 16 >= 2,
+              reason: '$style, $song, 16th $at',
+            );
+            checked++;
+          }
+          expect(checked, greaterThan(30));
+        }
+      }
+      // (No other style has any.)
+      final o = plan(goldenSongs['E']!, 'Uptempo');
+      expect(o.hits.any((h) => h.early), isFalse);
+    });
+
+    test('one note a bar at most, and doubles stay on it', () {
+      for (final style in styles.keys) {
+        for (final song in goldenSongs.keys) {
+          final p = plan(goldenSongs[song]!, style, take: 2);
+          for (final s in p.kickSections) {
+            for (
+              var from = s.start;
+              from < s.end - 0.01;
+              from += 4 * p.kickBeat
+            ) {
+              final notes = {
+                for (final h in p.hits)
+                  if (h.hold == null &&
+                      h.t > from - 0.01 &&
+                      h.t < from + 4 * p.kickBeat - 0.01)
+                    (h.step + h.rise + h.shift) % 12,
+              };
+              expect(notes.length, lessThan(2), reason: '$style $song $from');
+            }
+          }
+        }
+      }
+    });
+
+    test('at three kicks to two beats too', () {
+      final p = plan(goldenSongs['G']!, kTekkStyle, ratio: TempoRatio.triplet);
+      final sec = 60 / 128 * 2 / 3;
+      expect(p.kickBeat, closeTo(sec, 0.02 * sec));
+      expect(p.hits.length, greaterThan(100));
+      for (final s in p.kickSections) {
+        expect(p.hits.any((h) => (h.t - s.start).abs() < 0.01), isTrue);
+      }
+    });
+
+    test('the parts of another style stay near its level', () {
+      // The song: noise with a low note, the same all the time.
+      const sr = 22050;
+      final a = goldenSongs['E']!;
+      final o = ZaagOptions(), other = ZaagOptions();
+      presetNamed(kTekkStyle)!.apply(o);
+      presetNamed('Uptempo')!.apply(other);
+      o.highZaag = HighZaag.off;
+      final p = planKicks(
+        a,
+        tempoPlanFor(a.bpm, o).kickRatio,
+        o,
+        mix: [other],
+        otherBanks: {other.kickKind: 1},
+        take: 1,
+      );
+      bool tekkAt(double t) => isTekkStyle(
+        p.scriptParts
+            .lastWhere(
+              (s) => s.startSec <= t + 0.01,
+              orElse: () => p.scriptParts.first,
+            )
+            .o
+            .style,
+      );
+      expect(p.kickSections.map((s) => tekkAt(s.start)).toSet(), hasLength(2));
+      final rnd = Random(3);
+      final song = Float32List(2 * (a.duration * sr).round());
+      var soft = 0.0;
+      for (var i = 0; i < song.length; i += 2) {
+        final v = rnd.nextDouble() * 2 - 1;
+        soft += 0.2 * (v - soft);
+        song[i] = song[i + 1] =
+            0.05 * v + 0.2 * soft + 0.1 * sin(2 * pi * 55 * i / 2 / sr);
+      }
+      final kicks = <String, Float32List>{};
+      renderZaag(
+        song,
+        sr,
+        p,
+        (h) => kicks.putIfAbsent(
+          '${tekkAt(h.t)} ${h.early}',
+          () => strikeV3(
+            tekkAt(h.t) ? kTekkStyle : 'Uptempo',
+            hz: 49,
+            beat: p.kickBeat,
+            sr: sr,
+            rev: kP43Rev,
+            early: h.early,
+          ),
+        ),
+        o,
+      );
+      double level(bool tekk) {
+        var s = 0.0;
+        var n = 0;
+        for (final part in p.kickSections) {
+          if (tekkAt(part.start) != tekk) continue;
+          final to = min(song.length, 2 * (part.end * sr).round());
+          for (var i = 2 * (part.start * sr).round(); i < to; i++) {
+            s += song[i] * song[i];
+            n++;
+          }
+        }
+        return _db(sqrt(s / n));
+      }
+
+      printOnFailure('${level(false)} ${level(true)}');
+      // (By plain level the fuller low end of the tekk beat counts for more
+      // than it does to the ear.)
+      expect(level(false), greaterThan(level(true) - 5));
+      expect(level(false), lessThan(level(true) + 1));
+    });
+
+    test('straight kicks, as in older edits, keep their mix', () {
+      for (final style in styles.keys) {
+        final o = ZaagOptions();
+        presetNamed(style)!.apply(o);
+        final now = mixRefFor(o);
+        o.pattern = KickPattern.straight;
+        expect(mixRefFor(o), same(now), reason: style);
+        expect(mixRefFor(o), same(mixRefs[style]), reason: style);
+      }
+    });
+
+    test('saved settings from before it get it, a choice stays', () {
+      final o = ZaagOptions();
+      presetNamed(kTekkBounceStyle)!.apply(o);
+      final old = {
+        ...o.toJson(),
+        'pattern': 'straight',
+        'pauses': 'lots',
+        'fills': 'lots',
+        'groove': 'syncopated',
+      };
+      final now = ZaagOptions.fromJson(withTekkGroove(old, current: false));
+      expect(now.pattern, KickPattern.tekkBounce);
+      expect(now.pauses, o.pauses);
+      expect(now.fills, o.fills);
+      expect(now.groove, Groove.onBeat);
+      expect(withTekkGroove(old, current: true), old);
+      final own = {...old, 'pattern': KickPattern.dembow.name};
+      expect(withTekkGroove(own, current: false), own);
+      final other = {...old, 'style': 'Uptempo'};
+      expect(withTekkGroove(other, current: false), other);
     });
   });
 }

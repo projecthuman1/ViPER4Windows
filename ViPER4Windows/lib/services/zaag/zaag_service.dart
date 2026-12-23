@@ -14,6 +14,7 @@ import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
@@ -1546,6 +1547,8 @@ Future<ZaagResult> runZaagify({
     int shape, {
     int take = 0,
     int stepUp = 0,
+    double beat = 0,
+    bool early = false,
   }) => shape >= 0 && shaped && b.growl != null
       ? growlStrike(b, semis, kickBeat, zaagSampleRate, shape)
       : b.growl == null &&
@@ -1555,7 +1558,7 @@ Future<ZaagResult> runZaagify({
       ? strikeV3(
           b.voice.name,
           hz: b.hz(semis),
-          beat: kickBeat,
+          beat: beat > 0 ? beat : kickBeat,
           sr: zaagSampleRate,
           bank: b.local,
           sound: o.kickSound,
@@ -1565,6 +1568,7 @@ Future<ZaagResult> runZaagify({
           take: take,
           stepUp: stepUp,
           vowel: o.kickVowel,
+          early: early,
         )
       : b.strike(semis, kickBeat, zaagSampleRate);
 
@@ -1711,10 +1715,20 @@ Future<ZaagResult> runZaagify({
       final up = shape < 0 ? h.stepUp : 0;
       final id =
           '${k.$1.name}:${semis.toStringAsFixed(3)}:$shape'
-          '${take > 0 ? ':t$take' : ''}${up > 0 ? ':u$up' : ''}';
+          '${take > 0 ? ':t$take' : ''}${up > 0 ? ':u$up' : ''}'
+          '${h.kickBeat > 0 ? ':b${h.kickBeat.toStringAsFixed(6)}' : ''}'
+          '${h.early ? ':e' : ''}';
       final dry = cache.putIfAbsent(
         id,
-        () => struckSynth(b, semis, shape, take: take, stepUp: up),
+        () => struckSynth(
+          b,
+          semis,
+          shape,
+          take: take,
+          stepUp: up,
+          beat: h.kickBeat,
+          early: h.early,
+        ),
       );
       if (shape < 0 || !bassed) return dry;
       // Its bass lasts as long as the hit is heard.
@@ -1775,7 +1789,7 @@ Future<ZaagResult> runZaagify({
     return holdV3(
       b.voice.name,
       hz: hz,
-      beat: kickBeat,
+      beat: h.kickBeat > 0 ? h.kickBeat : kickBeat,
       frames: frames,
       sr: zaagSampleRate,
       sound: o.kickSound,
@@ -2838,9 +2852,12 @@ class ZaagService extends ChangeNotifier {
           withV36(
             withLongKicks(
               withStylePerc(
-                withHighNotes(
-                  j['options'] as Map? ?? const {},
-                  current: _highCurrent(j),
+                withTekkGroove(
+                  withHighNotes(
+                    j['options'] as Map? ?? const {},
+                    current: _highCurrent(j),
+                  ),
+                  current: _tekkCurrent(j),
                 ),
                 current: _percCurrent(j),
               ),
@@ -2931,6 +2948,7 @@ class ZaagService extends ChangeNotifier {
         const JsonEncoder.withIndent('  ').convert({
           'percV': kPercVersion,
           'highV': kHighVersion,
+          'tekkV': kTekkVersion,
           'options': options.toJson(),
           'longSoundV': kLongSoundVersion,
           'kick': kickChoice,
@@ -4172,37 +4190,35 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Hardtekk',
-    '160 BPM hardtekk: short, punchy kicks on every beat, short drops and '
-        'breaks, frequent stops, lots of fills.',
+    '160 BPM hardtekk: a gritty knock on every beat with the bass on the '
+        'half beats between, doubled kicks and short runs in a groove of '
+        'four bars, full drops with few stops.',
     _style(
       bpm: 160,
       range: (150, 180),
       amount: KickAmount.whole,
+      pattern: KickPattern.tekk,
       kickDb: 1,
       sidechain: 0.65,
       variety: KickVariety.perPhrase,
-      fills: Fills.lots,
       kicks: KickKind.tekk,
       structure: Structure.tight,
-      pauses: Pauses.lots,
     ),
   ),
   ZaagPreset(
     'Tekk bounce',
-    '165 BPM tekk with a bounce: punchy kicks that skip off the beat every '
-        'other bar and land on the 1, short drops, frequent stops.',
+    '165 BPM tekk with a bounce: the hardtekk beat with a rounder kick and '
+        'more doubles off the beat, short drops with few stops.',
     _style(
       bpm: 165,
       range: (155, 175),
       amount: KickAmount.whole,
+      pattern: KickPattern.tekkBounce,
       kickDb: 1,
       sidechain: 0.65,
       variety: KickVariety.perPhrase,
-      fills: Fills.lots,
       kicks: KickKind.tekk,
       structure: Structure.tight,
-      pauses: Pauses.lots,
-      groove: Groove.syncopated,
       dropLen: DropLength.short,
     ),
   ),
@@ -4369,6 +4385,7 @@ class UserStyle {
     'name': name,
     'percV': kPercVersion,
     'highV': kHighVersion,
+    'tekkV': kTekkVersion,
     'options': options,
     'styleMix': styleMix,
   };
@@ -4387,7 +4404,10 @@ class UserStyle {
       ZaagOptions.fromJson(
           withLongKicks(
             withStylePerc(
-              withHighNotes(options, current: _highCurrent(j)),
+              withTekkGroove(
+                withHighNotes(options, current: _highCurrent(j)),
+                current: _tekkCurrent(j),
+              ),
               current: _percCurrent(j),
             ),
           ),
@@ -4431,6 +4451,35 @@ Map withHighNotes(Map options, {required bool current}) =>
     !current && options['highZaag'] == HighZaag.lots.name
     ? {...options, 'highZaag': HighZaag.auto.name}
     : options;
+
+/// The version of the tekk styles the settings and each saved style are
+/// written with (as 'tekkV'): 1 since they play a groove of four bars.
+const kTekkVersion = 1;
+
+bool _tekkCurrent(Map j) {
+  final v = j['tekkV'];
+  return v is num && v >= kTekkVersion;
+}
+
+/// [options] (settings or a saved style) of a tekk style from before
+/// [kTekkVersion] with the groove the style has now, where they still have
+/// the straight kicks, the many stops and fills and the off-beat groove it
+/// came with.
+/// (Saved edits and takes keep theirs.)
+Map withTekkGroove(Map options, {required bool current}) {
+  final style = options['style'];
+  if (current || style is! String || !isTekkStyle(style)) return options;
+  final now = _presetOptions(presetNamed(style)!);
+  final was = options['pattern'] ?? KickPattern.straight.name;
+  if (was != KickPattern.straight.name) return options;
+  return {
+    ...options,
+    'pattern': now.pattern.name,
+    if (options['pauses'] == Pauses.lots.name) 'pauses': now.pauses.name,
+    if (options['fills'] == Fills.lots.name) 'fills': now.fills.name,
+    if (options['groove'] == Groove.syncopated.name) 'groove': now.groove.name,
+  };
+}
 
 /// [options] (settings or a saved style) as read since the percussion
 /// kits. Written since ([current]): as saved, an Off too. Written before:

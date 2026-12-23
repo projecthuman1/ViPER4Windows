@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'zaag_growl_bass.dart';
 import 'zaag_high.dart';
 import 'zaag_hit_preview.dart' show placeHit, resample;
+import 'zaag_kick_tekk.dart';
 import 'zaag_kick_v3.dart';
 import 'zaag_latin_v2.dart';
 import 'zaag_long_kick.dart';
@@ -225,9 +226,17 @@ _Long _longOf(ZaagOptions o) => switch (o.longKicks) {
   LongKicks.always => _Long.whole,
   LongKicks.auto => switch (AutoLong.of(o)) {
     AutoLong.drops || AutoLong.high => _Long.whole,
+    AutoLong.accents || AutoLong.beat => _Long.none,
     _ => _Long.some,
   },
 };
+
+/// The bars of the loop on a groove over four bars: its first and its last,
+/// which leads on, or the fill a phrase ends on.
+List<int> _drive(ZaagOptions o, int bar, int bars, int seed) =>
+    bar < bars - 1 || o.fills == Fills.off
+    ? o.pattern.inBar(bar == 0 ? 0 : 3)
+    : tekkFill(seed.abs(), big: o.fills == Fills.lots);
 
 /// The kicks of the loop: the pattern, a long kick in the second bar and the
 /// fill at the end, each as the planner shapes it.
@@ -248,7 +257,10 @@ List<KickHit> _hits(
   // The fill: where it starts, and its kicks (beat, level, most it rings).
   // (A lot of it leaves a long kick that should last its time: else it is as
   // short as one that comes now and then.)
+  final driving = o.pattern.fourBars;
   final fill = switch (o.fills) {
+    // (A groove over four bars has its own, see [_drive].)
+    _ when driving => const <(double, double, double)>[],
     Fills.off => const <(double, double, double)>[],
     Fills.some => const [(-0.5, 0.7, 0.0), (-0.25, 0.85, 0.0)],
     Fills.lots when slow || long == _Long.whole => const [
@@ -276,7 +288,8 @@ List<KickHit> _hits(
   final holdTo = switch (long) {
     _Long.none => holdAt,
     _Long.some => math.min(fillAt, holdAt + (slow ? 1.5 : 2)),
-    _Long.whole => fillAt,
+    // (Up to the last beat of such a groove, where its fill is.)
+    _Long.whole => driving ? beats - 1.0 : fillAt,
   };
 
   final plain = <KickHit>[];
@@ -313,7 +326,11 @@ List<KickHit> _hits(
       start: seed.abs(),
     );
     for (final s
-        in rolls ? o.pattern.sixteenths : cell ?? o.pattern.sixteenths) {
+        in rolls
+            ? o.pattern.sixteenths
+            : driving
+            ? _drive(o, bar, beats ~/ 4, seed)
+            : cell ?? o.pattern.sixteenths) {
       final b = 4.0 * bar + s / 4;
       if (b >= fillAt - 1e-6) continue;
       if (b > holdAt - 1e-6 && b < holdTo - 1e-6) continue;
@@ -360,6 +377,19 @@ List<KickHit> _hits(
         final room = next - h.t;
         if (h.hold != null) return h.withLen(h.hold!.len, fade: kHoldFade);
         var len = h.maxLen > 0 ? math.min(h.maxLen, room) : room;
+        if (o.playsTekk(o)) {
+          // (Kick and bass: up to the next one, see [planKicks].)
+          if (room > kTekkMostBeats * beat + 0.01) {
+            len = math.min(len, kTekkBeats * beat);
+          }
+          final at = h.t / beat;
+          return h
+              .withEarly(
+                ((at - at.floor()) - 0.5).abs() < 0.06 &&
+                    len > kTekkEarlyFrom * beat,
+              )
+              .withLen(len, fade: math.min(kTekkFade, 0.3 * len));
+        }
         if (latin) {
           len = math.min(len, room - math.min(kGateLead, room / 2));
           return h.withLen(len, fade: kEarlyGateFade);
@@ -482,7 +512,8 @@ class _Taster {
         : -1;
     final id =
         '${bank.name} $semis $beat $shape ${engine.name} ${o.kickSound.name} '
-        '${o.screech} ${o.kickFinish.name} ${o.kickVowel.name}';
+        '${o.screech} ${o.kickFinish.name} ${o.kickVowel.name}'
+        '${h.early ? ' e' : ''}';
     var kick = _keep(
       id,
       () => shape >= 0
@@ -499,6 +530,7 @@ class _Taster {
               rev: engine.rev,
               finish: o.kickFinish,
               vowel: o.kickVowel,
+              early: h.early,
             )
           : bank.strike(semis, beat, _sr),
     );

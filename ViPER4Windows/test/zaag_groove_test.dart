@@ -261,14 +261,20 @@ void main() {
 
   test('the kick bar formula plays every pattern as before', () {
     // The old per-bar groove, frozen.
-    List<double> old(KickPattern p, int k) => [
+    // (A groove of four bars plays the next one of them in every kick bar.)
+    List<double> old(KickPattern p, int k, int bar) => [
       for (var j = 0; j < k; j++)
-        for (final s in p.sixteenths) (j + s / 16) / k,
+        for (final s in p.cells?[(bar * k + j) % 4] ?? p.sixteenths)
+          (j + s / 16) / k,
     ];
     for (final p in KickPattern.values) {
       for (final k in [1, 2]) {
         for (var bar = 0; bar < 5; bar++) {
-          expect(kickPositions(p, bar, 4 * k), old(p, k), reason: '$p x$k');
+          expect(
+            kickPositions(p, bar, 4 * k),
+            old(p, k, bar),
+            reason: '$p x$k',
+          );
         }
       }
     }

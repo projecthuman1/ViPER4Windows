@@ -399,7 +399,8 @@ void main() {
             if (h.t >= t0 - 1e-6 && h.t < a.barStart(11) - 1e-6)
               ((h.t - t0) / (a.beatSec / 4)).round(),
         ];
-        expect(got, p.sixteenths, reason: p.name);
+        final from = plan.kickSections.first.start / (4 * a.beatSec);
+        expect(got, p.inBar(10 - from.round()), reason: p.name);
       }
     });
 

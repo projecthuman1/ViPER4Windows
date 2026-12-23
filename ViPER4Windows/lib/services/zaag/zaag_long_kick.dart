@@ -1,7 +1,8 @@
 // Long kicks: a kick that keeps ringing on its note for several beats, its
 // own growl in time with the kicks. Two halves: the sound ([loopKick]:
-// a recorded kick that holds, for as long as asked) // take plays them ([planLongKicks]: two bars of the style's kicks answered
-// by two held, in some of the drops).
+// a recorded kick that holds, for as long as asked) and where a take plays
+// them ([planLongKicks]: two bars of the style's kicks answered by two held,
+// in some of the drops).
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -691,6 +692,10 @@ class LongPart {
 
   /// Its kicks are made of the high zaag: every long one sings.
   final bool sings;
+
+  /// Its own kicks are a bass line already (the tekk kick): no long ones but
+  /// a high one at the end of every sixteen bars (see [_accents]).
+  final bool accents;
   const LongPart({
     required this.b0,
     required this.bars,
@@ -707,6 +712,7 @@ class LongPart {
     this.high = HighZaag.off,
     this.chops = KickChops.off,
     this.sings = false,
+    this.accents = false,
   }) : planned = planned ?? mode;
 
   /// Kick beats in a bar.
@@ -747,6 +753,12 @@ enum AutoLong {
 
   /// In every part of the high zaag, on some takes in others.
   high('in every $kHighStyle part'),
+
+  /// The tekk styles: their own kick leads, with a high zaag for an accent.
+  accents('one high one every 16 bars'),
+
+  /// The same with the high notes off.
+  beat('none: the kick has its own bass'),
   none('none: nothing is randomized');
 
   final String label;
@@ -755,6 +767,11 @@ enum AutoLong {
   /// For what is made of [o] and the styles [mix], by turns.
   static AutoLong of(ZaagOptions o, [List<String> mix = const []]) {
     if (o.melody == KickMelody.low || _flavored(o)) return drops;
+    if (o.playsTekk(o) && !o.switchUp && mix.isEmpty) {
+      final open = o.tone.lowPassHz <= 0 || o.tone.lowPassHz >= kHighLeastLp;
+      if (o.highZaag == HighZaag.auto) return open ? accents : beat;
+      if (o.highZaag == HighZaag.off) return beat;
+    }
     // (A lot of high notes asks for them, but in muffled kicks: a switch-up
     // has a part of those.)
     final lots =
@@ -813,6 +830,12 @@ enum AutoLong {
       drops when o.highZaag != HighZaag.lots =>
         'High notes ask for them: Auto puts them in every drop.',
       drops => 'With High notes on A lot Auto puts them in every drop.',
+      accents =>
+        'In ${o.style} the kick has a bass of its own, so Auto only puts one '
+            'high zaag at the end of every 16 bars. $always',
+      beat =>
+        'In ${o.style} the kick has a bass of its own, so Auto puts in '
+            'none. $always',
       takes => 'Auto puts them in most drops of every take; $always',
       some => 'Auto lets Randomize put them in some takes; $always',
       high => 'Auto puts them in every $kHighStyle part; $always',
@@ -967,6 +990,23 @@ List<Section> planLongKicks(
     final phrase = phrases;
     phrases += (p.bars / _toneBars(p)).ceil();
     if (!plays(p)) continue;
+    if (p.accents) {
+      final own = !sings(p)
+          ? const <Section>[]
+          : _accents(
+              hits,
+              p,
+              song: song!,
+              beatSec: beatSec,
+              beatTime: beatTime,
+              barOfBeat: barOfBeat,
+              chordAt: chordAt,
+              phrase: phrase,
+            );
+      spans.addAll(own);
+      made.addAll(own);
+      continue;
+    }
     final at = p.first * 256;
     // A part made of long kicks (Long zaag's) holds them as the low motion
     // melody does, whatever the melody: mostly long notes. Every other
@@ -1362,6 +1402,74 @@ List<Section> _figurePart(
         }
       }
     }
+  }
+  return spans;
+}
+
+/// The high zaag in a part whose own kicks lead ([LongPart.accents]): one
+/// long kick at the end of every sixteen kick bars, from the second beat of
+/// the last bar up to the first of its own kicks after the half of the
+/// fourth, which lead on into the next phrase.
+List<Section> _accents(
+  List<KickHit> hits,
+  LongPart p, {
+  required FigureSong song,
+  required double beatSec,
+  required double Function(double pos) beatTime,
+  required int Function(double pos) barOfBeat,
+  required int Function(int bar) chordAt,
+  required int phrase,
+}) {
+  final spans = <Section>[];
+  final eight = _toneBars(p), line = _HighLine(song);
+  if (p.perBar < 4) return spans;
+  // (Where the sixteenth has a stop, as at the end of a drop, the eighth,
+  // and the twelfth where that has one too.)
+  bool free(int bar) =>
+      bar < p.bars &&
+      !p.edge.contains(bar) &&
+      (!p.keep.contains(bar) || p.ends.contains(bar));
+  for (var at16 = 0; at16 < p.bars; at16 += 2 * eight) {
+    final bar = [
+      at16 + 2 * eight - 1,
+      at16 + eight - 1,
+      at16 + eight + eight ~/ 2 - 1,
+    ].firstWhere(free, orElse: () => -1);
+    if (bar < 0) continue;
+    // (In song beats: the bar's last four kick beats.)
+    final from = p.b0 + 4.0 * bar + 4 - 4 / p.k;
+    double at(double beats) => beatTime(from + beats / p.k);
+    final own = [
+      for (final h in hits)
+        if (h.t >= at(0) - 1e-3 && h.t < at(4) - 1e-3) h,
+    ]..sort((x, y) => x.t.compareTo(y.t));
+    if (own.isEmpty || own.first.t > at(0) + 1e-3) continue;
+    var to = 4.0;
+    for (final h in own) {
+      if (h.t < at(3.5) - 1e-3) continue;
+      to = (h.t - at(0)) / (at(4) - at(0)) * 4;
+      break;
+    }
+    final sung = bar ~/ eight;
+    final tone = _toneOrder[(phrase + sung) % _toneOrder.length];
+    final made = _figureKicks(
+      [(kick: FigureKick.held, at: 1, len: to - 1)],
+      p,
+      own.first,
+      from: from,
+      song: song,
+      beatSec: beatSec,
+      beatTime: beatTime,
+      barOfBeat: barOfBeat,
+      chordAt: chordAt,
+      high: tone,
+      ringAt: (bar, last, step) => line.at(tone, bar, step, last: last),
+    );
+    if (made.isEmpty) continue;
+    hits
+      ..removeWhere((h) => h.t >= at(1) - 1e-3 && h.t < at(to) - 1e-3)
+      ..addAll(made);
+    spans.add(Section(at(1), at(to)));
   }
   return spans;
 }

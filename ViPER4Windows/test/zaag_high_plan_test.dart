@@ -493,17 +493,17 @@ void main() {
               // (A switch-up's muffled part holds no high note.)
               final its = [o, ...mix][i % (mix.length + 1)];
               if (its.tone == KickTone.muffled) continue;
-              if (s.end - s.start < 32 * a.beatSec) continue;
-              // (The tekk kick leads its own drops: a long kick in each, but
-              // a high one only at phrase ends, see zaag_kick_tekk_test.)
+              // (The tekk kick leads its own drops: a high one only at the
+              // end of every 16 kick bars, see zaag_kick_tekk_test.)
               final tekk = its.highNotes == HighZaag.ends;
               expect(tekk, isTekkStyle(style), reason: style);
+              if (s.end - s.start < 32 * a.beatSec ||
+                  tekk && s.end - s.start < 63.9 * p.kickBeat) {
+                continue;
+              }
               expect(
                 p.hits.any(
-                  (h) =>
-                      (tekk ? h.hold != null : _sings(h)) &&
-                      h.t > s.start - 0.01 &&
-                      h.t < s.end,
+                  (h) => _sings(h) && h.t > s.start - 0.01 && h.t < s.end,
                 ),
                 isTrue,
                 reason: '$style, take $t, ${randomize.name}, part $i',
@@ -676,8 +676,10 @@ void main() {
           expect(all, takes, reason: why);
         case AutoLong.takes:
           expect(has, takes, reason: why);
-        case AutoLong.none:
+        case AutoLong.none || AutoLong.beat:
           expect(has, 0, reason: why);
+        case AutoLong.accents:
+          expect(has, takes, reason: why);
         case AutoLong.some:
           expect(has, inExclusiveRange(0, takes), reason: why);
         case AutoLong.high:
@@ -751,6 +753,11 @@ void main() {
             (f) => f.longBars != null,
           ),
       );
+    }
+    // The tekk styles, whose kick has a bass of its own.
+    for (final style in [kTekkStyle, kTekkBounceStyle]) {
+      check(style, HighZaag.auto, Randomize.some);
+      check(style, HighZaag.auto, Randomize.off);
     }
     expect(seen, AutoLong.values.toSet());
   });

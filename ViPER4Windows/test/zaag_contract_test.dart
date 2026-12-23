@@ -44,17 +44,18 @@ void main() {
       expect(old.ratio, TempoRatio.classic);
     });
 
-    test('every preset is classic; only Tekk bounce leaves the beat '
-        '(syncopated)', () {
+    test('every preset is classic and on the beat; the tekk styles have a '
+        'groove of four bars', () {
       for (final p in zaagPresets) {
         final o = ZaagOptions(
           groove: Groove.threeOverFour,
           ratio: TempoRatio.related,
         );
         p.apply(o);
+        expect(o.groove, Groove.onBeat, reason: p.name);
         expect(
-          o.groove,
-          p.name == 'Tekk bounce' ? Groove.syncopated : Groove.onBeat,
+          o.pattern.fourBars,
+          const {'Hardtekk', 'Tekk bounce'}.contains(p.name),
           reason: p.name,
         );
         expect(o.ratio, TempoRatio.classic, reason: p.name);
@@ -500,12 +501,18 @@ void main() {
       );
       expect(
         (tb.groove, tb.kickDb, tb.sidechain, tb.variety, tb.fills),
-        (Groove.syncopated, 1.0, 0.65, KickVariety.perPhrase, Fills.lots),
+        (Groove.onBeat, 1.0, 0.65, KickVariety.perPhrase, Fills.some),
       );
       expect(
-        (tb.structure, tb.pauses, tb.dropLen),
-        (Structure.tight, Pauses.lots, DropLength.short),
+        (tb.structure, tb.pauses, tb.dropLen, tb.pattern),
+        (
+          Structure.tight,
+          Pauses.some,
+          DropLength.short,
+          KickPattern.tekkBounce,
+        ),
       );
+      expect(of('Hardtekk').pattern, KickPattern.tekk);
       final zb = of('Zaag bounce');
       expect(
         (zb.targetBpm, zb.minBpm, zb.maxBpm, zb.kicks, zb.pattern),

@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -1029,7 +1030,13 @@ void main() {
             expect(h.gate, 0);
             // (A kick that holds for beats ends softer.)
             if (h.hold == null && pr.name != 'Long zaag') {
-              expect(h.gateFade, kChokeFade);
+              // (The tekk beat has a cut of its own.)
+              expect(
+                h.gateFade,
+                isTekkStyle(pr.name)
+                    ? lessThanOrEqualTo(kTekkStopFade)
+                    : kChokeFade,
+              );
             }
           }
         }

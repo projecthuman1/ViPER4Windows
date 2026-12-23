@@ -2128,6 +2128,8 @@ String zaagSummary(ZaagService z, Iterable<BlockEdit> edited) {
         KickPattern.dembow => 'dembow kicks',
         KickPattern.gallop => 'double kicks',
         KickPattern.roll => 'rolling 16th kicks',
+        KickPattern.tekk => 'a hardtekk beat over four bars',
+        KickPattern.tekkBounce => 'a bouncing tekk beat over four bars',
         _ => 'bouncing kicks',
       },
     if (o.groove != Groove.onBeat)

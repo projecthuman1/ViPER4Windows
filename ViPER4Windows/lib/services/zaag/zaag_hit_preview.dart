@@ -112,7 +112,7 @@ class ZaagHitPreview {
         ? null
         : SynthBank.named(names[h.bank % names.length]);
     if (synth != null) {
-      final beat = a.beatSec / r.kickRatio;
+      final beat = h.kickBeat > 0 ? h.kickBeat : a.beatSec / r.kickRatio;
       final root = (a.key.root - r.songSemitones.round()) % 12;
       final note = (root + h.step + 12) % 12;
       final semis =
@@ -149,7 +149,7 @@ class ZaagHitPreview {
           synth.growl == null && _engineOf(r.options, synth.voice.name).third
           ? '${r.options?['kickEngine']}:${r.options?['kickSound']}:'
                 '${r.options?['screech']}:${finish.name}:$take:${h.stepUp}:'
-                '${vowel.name}'
+                '${vowel.name}${h.early ? ':e' : ''}'
           : null;
       var kick = _prepared.putIfAbsent(
         '${synth.name}:${semis.toStringAsFixed(3)}:'
@@ -168,6 +168,7 @@ class ZaagHitPreview {
                 take: take,
                 stepUp: shape < 0 ? h.stepUp : 0,
                 vowel: vowel,
+                early: h.early,
               )
             : shape < 0
             ? synth.strike(semis, beat, sr)
