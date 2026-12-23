@@ -147,6 +147,12 @@ class _MelodyLaneState extends State<MelodyLane> {
   MelodyRange? _held;
   double _dragY = 0;
   int _dragDone = 0;
+
+  // Sideways: moved (or, from a note's right end, stretched) by so many
+  // seconds so far; [_start]: the edit when the drag began (it is one Undo step).
+  double _slid = 0;
+  bool _atEnd = false;
+  DragStart? _start;
   bool _dragging = false;
 
   // The last click on an empty spot (a second one there adds a note).
@@ -218,6 +224,8 @@ class _MelodyLaneState extends State<MelodyLane> {
     final n = _at(p);
     if (n != null) {
       _downKey = n.key;
+      final r = _rect(n, _range);
+      _atEnd = r.width >= 12 && p.dx > r.right - 6;
     } else {
       _boxFrom = p;
       final kb = HardwareKeyboard.instance;
@@ -242,6 +250,8 @@ class _MelodyLaneState extends State<MelodyLane> {
       _held = MelodyRange.of(c.melody, MelodyLane.rollHeight);
       _dragY = _downAt.dy;
       _dragDone = 0;
+      _slid = 0;
+      _start = c.dragStart;
       _dragging = true;
     }
     _dragUpdate(p);
@@ -266,16 +276,29 @@ class _MelodyLaneState extends State<MelodyLane> {
   void _dragUpdate(Offset p) {
     final r = _held;
     if (!_dragging || r == null) return;
-    final want = ((_dragY - p.dy) / r.row).round();
-    if (want == _dragDone) return;
-    c.nudgeNotes(want - _dragDone);
-    _dragDone = want;
+    // Sideways on a 16th grid (Alt: anywhere).
+    final grid = HardwareKeyboard.instance.isAltPressed
+        ? 0.01
+        : c.a.beatSec / 4;
+    final by = ((p.dx - _downAt.dx) / widget.pxPerSec / grid).round() * grid;
+    final up = _atEnd ? 0 : ((_dragY - p.dy) / r.row).round();
+    if ((by - _slid).abs() < 1e-6 && up == _dragDone) return;
+    // (All of it from where the notes were at first: past a limit and back,
+    // they are where they began.)
+    c.dragFrom(_start!, () {
+      if (by != 0) _atEnd ? c.stretchNotes(by) : c.moveNotes(by);
+      if (up != 0) c.nudgeNotes(up);
+    });
+    _slid = by;
+    if (up == _dragDone) return;
+    _dragDone = up;
     final first = c.selectedNotes.where((n) => !n.off).firstOrNull;
     if (first != null) widget.onHear(first);
   }
 
   void _dragEnd() {
     _dragging = false;
+    _start = null;
     if (_held != null) setState(() => _held = null);
   }
 
@@ -383,10 +406,16 @@ class MelodyPainter extends CustomPainter {
               'The remix added nothing here: the tune you hear is the '
               'kicks\' (the row above). Double-click to add notes of your '
               'own.',
-          style: TextStyle(fontSize: 11, color: Color(0x99FFFFFF)),
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontSize: 11,
+            color: Color(0x99FFFFFF),
+          ),
         ),
         textDirection: TextDirection.ltr,
-      )..layout();
+        maxLines: 1,
+        ellipsis: '…',
+      )..layout(maxWidth: math.max(0, size.width - 16));
       tp.paint(canvas, Offset(8, (size.height - tp.height) / 2));
     }
   }

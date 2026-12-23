@@ -173,10 +173,10 @@ void main() {
     final o = ZaagOptions();
     expect(o.kickEngine, KickEngine.auto);
     expect(kMainKickEngine, KickEngine.auto);
-    // Recommended: P4 (approved by ear) for every style's own kick, 3.5
-    // for the other kinds.
+    // Recommended: P4.3 (P4.2, and a tekk kick for the tekk styles) for every
+    // style's own kick, 3.5 for the other kinds.
     for (final p in zaagPresets) {
-      expect(KickEngine.auto.forStyle(p.name), KickEngine.p42, reason: p.name);
+      expect(KickEngine.auto.forStyle(p.name), KickEngine.p43, reason: p.name);
     }
     expect(
       KickEngine.auto.forStyle('Uptempo', KickSound3.piep),

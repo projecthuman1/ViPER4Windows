@@ -19,8 +19,16 @@ import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
 import 'zaag_script.dart';
 import 'zaag_service.dart';
+import 'zaag_style_voice.dart' show arrangeStyle;
+import 'zaag_remelody.dart';
+import 'zaag_take_kicks.dart';
+
+part 'zaag_editor_takes.dart';
 
 class ZaagEditorController extends ChangeNotifier {
+  /// For the parts of this class in other files.
+  void _tell() => notifyListeners();
+
   ZaagEditorController(this.service) {
     service.addListener(_serviceChanged);
     final r = service.result;
@@ -73,8 +81,17 @@ class ZaagEditorController extends ChangeNotifier {
     bars = barInfos(a);
     final n = starts.length;
     final e = service.edits;
-    edits = e != null && e.fits(r.input, n) ? e : ZaagEdits.empty(r.input, n);
-    _renderedEdits = _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n);
+    _loadPlannedNotes();
+    if (e != null && e.fits(r.input, n)) {
+      edits = _here(e);
+      // (The next Remake may be at another tempo: it has to know this one.)
+      if (!identical(edits, e)) service.edits = edits;
+    } else {
+      edits = ZaagEdits.empty(r.input, n);
+    }
+    _renderedEdits = _here(
+      _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n),
+    );
     rendered = planKicks(
       a,
       r.kickRatio,
@@ -102,6 +119,13 @@ class ZaagEditorController extends ChangeNotifier {
     } on FormatException {
       return null;
     }
+  }
+
+  /// [e], maybe made at another tempo, on this edit's beat.
+  ZaagEdits _here(ZaagEdits e) {
+    final x = e.at(a);
+    final m = x.melody.near(_plannedNotes);
+    return identical(m, x.melody) ? x : x.withMelody(m);
   }
 
   Map<KickKind, int> _otherBanks(ZaagResult r) => {
@@ -830,8 +854,7 @@ class ZaagEditorController extends ChangeNotifier {
     if (_undo.length > 100) _undo.removeAt(0);
     _redo.clear();
     final was = parts;
-    edits = e;
-    service.edits = e;
+    edits = service.edits = _here(e);
     replan();
     // The parts may have moved: their sounds follow (see [_syncRuns]).
     final synced = _syncRuns(edits, was);
@@ -1152,9 +1175,14 @@ class ZaagEditorController extends ChangeNotifier {
   void restoreEditsOf(ZaagResult r) {
     final cur = result;
     if (cur == null || r.input != cur.input || r.take != cur.take) return;
-    final p = _editsOf(r.editsJson) ?? ZaagEdits.empty(cur.input, blocks);
-    if (!p.fits(cur.input, blocks) ||
-        jsonEncode(p.toJson()) == jsonEncode(edits.toJson())) {
+    var p = _editsOf(r.editsJson) ?? ZaagEdits.empty(cur.input, blocks);
+    if (!p.fits(cur.input, blocks)) return;
+    // (Saved before the edits knew their beat: it is that render's.)
+    if (p.grid == null && !p.melody.isEmpty && r.analysis != null) {
+      p = p.at(Analysis.fromJson(r.analysis!));
+    }
+    p = _here(p);
+    if (jsonEncode(p.toJson()) == jsonEncode(edits.toJson())) {
       return;
     }
     _commit(p);
@@ -1171,7 +1199,7 @@ class ZaagEditorController extends ChangeNotifier {
   void undo() {
     if (_undo.isEmpty) return;
     _redo.add(jsonEncode(edits.toJson()));
-    edits = ZaagEdits.fromJson(jsonDecode(_undo.removeLast()) as Map);
+    edits = _here(ZaagEdits.fromJson(jsonDecode(_undo.removeLast()) as Map));
     service.edits = edits;
     replan();
   }
@@ -1179,7 +1207,7 @@ class ZaagEditorController extends ChangeNotifier {
   void redo() {
     if (_redo.isEmpty) return;
     _undo.add(jsonEncode(edits.toJson()));
-    edits = ZaagEdits.fromJson(jsonDecode(_redo.removeLast()) as Map);
+    edits = _here(ZaagEdits.fromJson(jsonDecode(_redo.removeLast()) as Map));
     service.edits = edits;
     replan();
   }
@@ -1529,7 +1557,7 @@ class ZaagEditorController extends ChangeNotifier {
       next = next.remove(k.tick);
       final pos = k.pos + dBeats;
       final bar = (pos / 4).floor();
-      if (!_plays(bar) || pos < 0) continue;
+      if (pos < 0 || (e?.take ?? 0) == 0 && !_plays(bar)) continue;
       final isNew = e?.added ?? false;
       final inOwned = (e?.gen ?? false) && edits.kicks.owned.contains(k.bar);
       final from = e?.from ?? (isNew || inOwned ? null : k.pos);
@@ -1542,6 +1570,7 @@ class ZaagEditorController extends ChangeNotifier {
           semi: (k.planned.shift + (snapToScale ? snapSemi(k, dSemi) : dSemi))
               .clamp(-24, 24),
           added: isNew,
+          take: e?.take ?? 0,
         ),
       );
     }
@@ -1596,7 +1625,9 @@ class ZaagEditorController extends ChangeNotifier {
       final d = trimmedStart(k, dBeats);
       if (d.abs() < 0.01) continue;
       final pos = k.pos + d;
-      if (!_plays((pos / 4).floor())) continue;
+      if ((editAt(k.tick)?.take ?? 0) == 0 && !_plays((pos / 4).floor())) {
+        continue;
+      }
       final len = was - d;
       now = len;
       final e = next.at(k.tick);
@@ -1632,6 +1663,7 @@ class ZaagEditorController extends ChangeNotifier {
           from: from != null && tickOf(from) == tickOf(pos) ? null : from,
           semi: k.planned.shift,
           added: isNew,
+          take: e?.take ?? 0,
         ),
       );
     }
@@ -1845,6 +1877,7 @@ class ZaagEditorController extends ChangeNotifier {
               snap: piece(p.len),
               semi: k.planned.shift,
               added: true,
+              take: e?.take ?? 0,
             ),
           );
         }
@@ -2171,9 +2204,15 @@ class ZaagEditorController extends ChangeNotifier {
   /// New kicks for a section ([song]: the whole song; else see
   /// [regenBars]) that keep the kept kicks and follow them; one Undo step.
   void regenerate({bool song = false, int? fallback}) {
-    final bars = regenBars(song: song, fallback: fallback);
+    final all = regenBars(song: song, fallback: fallback);
+    // (What the user played stays as it was played.)
+    final bars = all.difference(edits.kicks.played);
     if (bars.isEmpty) {
-      _say('Pick kicks or a drop first: there are no kicks to regenerate.');
+      _say(
+        all.isEmpty
+            ? 'Pick kicks or a drop first: there are no kicks to regenerate.'
+            : 'You played these kicks yourself, so they stay.',
+      );
       notifyListeners();
       return;
     }
@@ -2313,7 +2352,9 @@ class ZaagEditorController extends ChangeNotifier {
         }
       }
     }
-    targets.removeAll(_mixable(targets));
+    targets
+      ..removeAll(_mixable(targets))
+      ..removeAll(edits.kicks.played);
     if (targets.isEmpty) {
       _say('There is no other drop to copy to.');
       notifyListeners();
@@ -2351,7 +2392,7 @@ class ZaagEditorController extends ChangeNotifier {
   void clearKickEdits({bool all = false, int? fallback}) {
     if (edits.kicks.isEmpty) return;
     if (all) {
-      _commitKicks(KickEdits.none);
+      _commit(_takenBack(edits.withKicks(KickEdits.none), TakeKind.kicks));
       _say('Every kick change taken back (Undo brings them back).');
       notifyListeners();
       return;
@@ -2367,8 +2408,10 @@ class ZaagEditorController extends ChangeNotifier {
     for (final e in edits.kicks.hits.values) {
       if (inside(e.bar)) next = next.remove(e.tick);
     }
-    next = next.withOwned(next.owned.where((b) => !inside(b)).toSet());
-    _commitKicks(next);
+    next = next
+        .withOwned(next.owned.where((b) => !inside(b)).toSet())
+        .withPlayed(next.played.where((b) => !inside(b)).toSet());
+    _commit(_takenBack(edits.withKicks(next), TakeKind.kicks, inside));
     _say('Kick changes here taken back.');
     notifyListeners();
   }
@@ -2399,28 +2442,53 @@ class ZaagEditorController extends ChangeNotifier {
   /// Whether the edit has remix parts (their melody shows in the editor).
   bool get hasMelody => result?.remix != null;
 
+  /// Whether notes of the user's own can be added: they play with remix
+  /// parts and without them, live and after a Remake. Not in an edit of two
+  /// songs (a Remake of one takes no changes), or in one made before the
+  /// values they play with were kept.
+  bool get canMelody =>
+      ready &&
+      a.bars > 0 &&
+      a.beats.length >= 2 &&
+      _melodyMap != null &&
+      result!.melodyBase?['two'] != true;
+
+  /// Whether the melody has a row in the editor: there are remix parts, or
+  /// notes the user added.
+  bool get showMelody => hasMelody || melody.isNotEmpty;
+
+  /// What the melody is played with (see [ZaagResult.melodyBase]).
+  Map<String, dynamic>? get _melodyMap => result?.remix ?? result?.melodyBase;
+
   /// The song's level the melody is set against and its tuning.
-  double get melodyRms => (result?.remix?['rms'] as num?)?.toDouble() ?? 0;
-  double get melodyCents => (result?.remix?['cents'] as num?)?.toDouble() ?? 0;
+  double get melodyRms => (_melodyMap?['rms'] as num?)?.toDouble() ?? 0;
+  double get melodyCents => (_melodyMap?['cents'] as num?)?.toDouble() ?? 0;
 
   /// How loud the notes play over the live sound; null: the live file has
   /// the melody in it (or there is none), so only a Remake plays a change.
-  double? get melodyGain => (result?.remix?['gain'] as num?)?.toDouble();
+  double? get melodyGain => _melodyMap?['gain'] == null ? null : ownNoteGain;
+
+  /// The level the file has the melody at, whether or not there is one yet
+  /// (the keyboard's keys sound at it). With remix parts it is not theirs,
+  /// which is well under it.
+  double? get ownNoteGain =>
+      ((result?.melodyBase?['gain'] ?? _melodyMap?['gain']) as num?)
+          ?.toDouble();
 
   /// The tidy mix's cleaner remix reverb: on, the drops' times and the
   /// beat.
-  bool get melodyClean => result?.remix?['clean'] == true;
+  bool get melodyClean => _melodyMap?['clean'] == true;
   List<double> get melodyDrops => [
-    for (final x in (result?.remix?['drops'] as List?) ?? const [])
+    for (final x in (_melodyMap?['drops'] as List?) ?? const [])
       (x as num).toDouble(),
   ];
-  double get melodyBeat => (result?.remix?['beat'] as num?)?.toDouble() ?? 0.5;
+  double get melodyBeat => (_melodyMap?['beat'] as num?)?.toDouble() ?? 0.5;
 
   /// How the edit's synths are built, the style that picks their sounds and
   /// the seed of their start phases (Classic in an edit made before).
-  SynthTone get melodySynth => SynthTone.named(result?.remix?['synth']);
-  String get melodyStyle => result?.remix?['style'] as String? ?? '';
-  int get melodySeed => (result?.remix?['seed'] as num?)?.toInt() ?? 0;
+  SynthTone get melodySynth => SynthTone.named(_melodyMap?['synth']);
+  String get melodyStyle => _melodyMap?['style'] as String? ?? '';
+  int get melodySeed => (_melodyMap?['seed'] as num?)?.toInt() ?? 0;
 
   /// The song's held vowel (what its vowel melody plays), when it has one.
   List<RemixSlice> melodySlices = const [];
@@ -2437,23 +2505,30 @@ class ZaagEditorController extends ChangeNotifier {
   Set<String> noteSel = {};
 
   /// The melody differs from what the file has.
-  bool get melodyUnheard => hasMelody && _melodySig != _renderedSig;
+  bool get melodyUnheard =>
+      (hasMelody || canMelody) && _melodySig != _renderedSig;
 
   static String _sigOf(List<MelodyNote> notes) =>
       [for (final n in notes) n.sig].join(',');
 
-  void _loadMelody() {
-    final r = result;
-    final list = r?.remix?['notes'];
+  void _loadPlannedNotes() {
+    final list = result?.remix?['notes'];
     _plannedNotes = [
       for (final x in list is List ? list : const []) ?RemixHit.fromJson(x),
     ];
-    renderedMelody = melodyNotes(
-      _plannedNotes,
-      _renderedEdits.melody,
-      RemixSound.named(r?.options?['remixSound']),
-      starts,
-    );
+  }
+
+  void _loadMelody() {
+    final r = result;
+    renderedMelody = !hasMelody && !canMelody
+        ? const []
+        : melodyNotes(
+            _plannedNotes,
+            _renderedEdits.melody,
+            RemixSound.named(r?.options?['remixSound']),
+            starts,
+            end: a.duration,
+          );
     _renderedSig = _sigOf(renderedMelody);
     final slices = r?.remix?['slices'];
     melodySlices = [
@@ -2464,8 +2539,14 @@ class ZaagEditorController extends ChangeNotifier {
   }
 
   void _remelody() {
-    melody = hasMelody
-        ? melodyNotes(_plannedNotes, edits.melody, melodyBase, starts)
+    melody = hasMelody || canMelody
+        ? melodyNotes(
+            _plannedNotes,
+            edits.melody,
+            melodyBase,
+            starts,
+            end: a.duration,
+          )
         : const [];
     _melodySig = _sigOf(melody);
     if (noteSel.isNotEmpty) {
@@ -2606,6 +2687,7 @@ class ZaagEditorController extends ChangeNotifier {
           added: [for (final x in m.added) x.copyWith(clearSound: true)],
           db: m.db,
           kindsOff: m.kindsOff,
+          ownBars: m.ownBars,
         ),
       );
       return;
@@ -2664,7 +2746,7 @@ class ZaagEditorController extends ChangeNotifier {
   /// A new note near [t] seconds on [midi], on the nearest half beat and
   /// half a beat long; it is selected. Null: no room for one there.
   String? addNote(double t, int midi) {
-    if (!hasMelody || a.beats.length < 2) return null;
+    if (!hasMelody && !canMelody || a.beats.length < 2) return null;
     // The nearest half beat.
     var best = a.beats.first;
     for (var i = 0; i + 1 < a.beats.length; i++) {
@@ -2698,7 +2780,7 @@ class ZaagEditorController extends ChangeNotifier {
   /// The melody as it was planned again.
   void resetMelody() {
     if (edits.melody.isEmpty) return;
-    _commitMelody(MelodyEdits.none);
+    _commit(_takenBack(edits.withMelody(MelodyEdits.none), TakeKind.melody));
     _say('Melody reset (Undo brings the changes back).');
   }
 

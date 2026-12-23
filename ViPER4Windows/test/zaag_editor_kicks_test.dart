@@ -526,8 +526,14 @@ void main() {
   });
   testWidgets('a long kick\'s fade out: picked per kick, removed in one '
       'press; the song\'s ending', (t) async {
-    z.editorEasy = true;
-    addTearDown(() => z.editorEasy = false);
+    z
+      ..editorEasy = true
+      ..editorMore = true;
+    addTearDown(
+      () => z
+        ..editorEasy = false
+        ..editorMore = false,
+    );
     final was = z.options.ending;
     addTearDown(() => z.options.ending = was);
     final tl = await pump(t);

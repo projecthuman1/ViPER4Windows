@@ -758,14 +758,14 @@ enum AutoLong {
     // (A lot of high notes asks for them, but in muffled kicks: a switch-up
     // has a part of those.)
     final lots =
-        o.highZaag == HighZaag.lots &&
+        o.highNotes.everyDrop &&
         (o.tone.lowPassHz <= 0 || o.tone.lowPassHz >= kHighLeastLp);
     if (lots && !o.switchUp) return drops;
     if (o.style == kHighStyle) {
       return o.switchUp || mix.isNotEmpty ? high : drops;
     }
     // (The styles mixed in have open kicks, whatever these are.)
-    if (o.highZaag == HighZaag.lots && (o.switchUp || mix.isNotEmpty)) {
+    if (o.highNotes.everyDrop && (o.switchUp || mix.isNotEmpty)) {
       return takes;
     }
     // (Nothing draws a take's long kicks without them; a switch-up still has
@@ -810,6 +810,8 @@ enum AutoLong {
       drops || high when o.style == kHighStyle =>
         '$kHighStyle is made of them: they play in every drop$its unless '
             'this is Off.',
+      drops when o.highZaag != HighZaag.lots =>
+        'High notes ask for them: Auto puts them in every drop.',
       drops => 'With High notes on A lot Auto puts them in every drop.',
       takes => 'Auto puts them in most drops of every take; $always',
       some => 'Auto lets Randomize put them in some takes; $always',
@@ -864,8 +866,7 @@ List<Section> planLongKicks(
   bool clear(LongPart p) => p.o.lp <= 0 || p.o.lp >= kHighLeastLp;
   // (Asking for a lot of high notes is asking for the long kicks they are
   // in: every drop has them then, whatever the take draws.)
-  bool wanted(LongPart p) =>
-      song != null && p.high == HighZaag.lots && clear(p);
+  bool wanted(LongPart p) => song != null && p.high.everyDrop && clear(p);
   final lots = parts.any(wanted);
   // One draw per take, then which of its drops plays them at least. [mode]:
   // each part's.
@@ -958,7 +959,7 @@ List<Section> planLongKicks(
                     0.4,
                     reroll: p.reroll,
                   ),
-            HighZaag.lots => true,
+            HighZaag.ends || HighZaag.lots || HighZaag.auto => true,
           });
   var phrases = d.unit(DiceTag.highTake, 1) < 0.5 ? 0 : 2;
   for (final p in parts) {
@@ -1323,6 +1324,7 @@ List<Section> _figurePart(
         final tone = _toneOrder[(phrase + sung) % _toneOrder.length];
         // The last figures of its eight bars may sing the next note up.
         final away = u(8 + sung % 8) < 0.4 && start % toneBars >= toneBars / 2;
+        final sings = _singsAt(p, start);
         final kicks = _figureKicks(
           figureSteps(
             figure,
@@ -1332,7 +1334,7 @@ List<Section> _figurePart(
               KickChops.some => chop(n) < 0.75,
               KickChops.lots => true,
             },
-            tone: u(17 + 2 * n) < 0.35,
+            tone: sings && u(17 + 2 * n) < 0.35,
           ),
           p,
           own.firstWhere(
@@ -1345,9 +1347,9 @@ List<Section> _figurePart(
           beatTime: beatTime,
           barOfBeat: barOfBeat,
           chordAt: chordAt,
-          high: tone,
+          high: sings ? tone : HighTone.none,
           ringAt: (bar, last, step) =>
-              line.at(tone, bar, step, last: last, away: away),
+              sings ? line.at(tone, bar, step, last: last, away: away) : 0,
         );
         if (kicks.isEmpty) continue;
         hits.removeWhere((h) => h.t >= t0 && h.t < t1);
@@ -1364,6 +1366,14 @@ List<Section> _figurePart(
   return spans;
 }
 
+/// Whether the long kicks from bar [bar] of part [p] on sing, in a part that
+/// does: at phrase ends only the ones in the last two bars of every sixteen
+/// and of the part's last eight.
+bool _singsAt(LongPart p, int bar) =>
+    p.sings ||
+    p.high != HighZaag.ends ||
+    bar % 8 >= 6 && (bar % 16 >= 14 || bar + 8 >= p.bars);
+
 /// What a kick held on [step] from bar [bar] of the part to song bar [last]
 /// sings (see [KickHold.high] and [KickHold.at]); [first]: its song bar.
 typedef Sing =
@@ -1375,6 +1385,7 @@ Sing _singer(LongPart p, FigureSong song, StructureDice dice, int phrase) {
   final line = _HighLine(song);
   final toneBars = _toneBars(p);
   return (bar, step, first, last) {
+    if (!_singsAt(p, bar)) return (HighTone.none, 0);
     final sung = bar ~/ toneBars;
     final tone = _toneOrder[(phrase + sung) % _toneOrder.length];
     final u = dice.unit(

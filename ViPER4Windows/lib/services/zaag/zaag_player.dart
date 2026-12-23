@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../latency_service.dart';
 import 'zaag_service.dart' show decodeFile;
 
 /// Plays an edit inside the app for the editor, through the app's own
@@ -15,10 +16,20 @@ import 'zaag_service.dart' show decodeFile;
 /// It can loop a stretch of the edit, and keep the render before a remake
 /// to compare against ("A/B": the same position in the other render).
 class ZaagPlayer extends ChangeNotifier {
-  ZaagPlayer({MethodChannel? channel})
-    : _ch = channel ?? const MethodChannel('v4w/stream');
+  /// [outputDelay]: ViPER's own delay of everything played, seconds (the
+  /// app's setting unless given).
+  ZaagPlayer({MethodChannel? channel, double Function()? outputDelay})
+    : _ch = channel ?? const MethodChannel('v4w/stream'),
+      _outputDelay =
+          outputDelay ?? (() => LatencyService.instance.delayMs / 1000);
 
   static const sr = 48000;
+
+  /// The player that is playing (one at a time matters: see Taster).
+  static ZaagPlayer? sounding;
+
+  /// Called when a player begins to play.
+  static void Function()? onStart;
 
   /// Fade at each join of a loop (equal power: a sine in, a cosine out),
   /// so the jump back never clicks.
@@ -28,7 +39,13 @@ class ZaagPlayer extends ChangeNotifier {
   /// is re-sent rarely.
   static const loopClipSec = 60.0;
 
+  /// How far what is heard is behind [position] where the audio engine
+  /// can't tell, seconds: a clip's way to the speaker from a closed output
+  /// (which is how nearly every start finds it).
+  static const heardLag = 0.085;
+
   final MethodChannel _ch;
+  final double Function() _outputDelay;
 
   String? _path;
   Float32List? _pcm; // the latest render
@@ -41,6 +58,8 @@ class ZaagPlayer extends ChangeNotifier {
   final _clock = Stopwatch();
   Timer? _poll;
   Timer? _resend;
+  Timer? _early; // the first look at what is heard, after a start
+  double? _lag; // seconds from [position] back to what is heard, measured
   int _gen = 0; // bumped for every clip sent (see [_start])
   int _sending = 0; // clips being sent right now
   // Bumped by every request (play, loop, pause, stop...): a clip still
@@ -85,14 +104,63 @@ class ZaagPlayer extends ChangeNotifier {
   double get duration => _frames / sr;
 
   /// Seconds into the edit (follows the clock while playing).
-  double get position {
-    final t = _playing ? _clock.elapsedMicroseconds / 1e6 : 0.0;
+  double get position => _placeAt(_playing ? _elapsed : 0);
+
+  double get _elapsed => _clock.elapsedMicroseconds / 1e6;
+
+  /// The place in the edit [t] seconds into the clip playing now.
+  double _placeAt(double t) {
     final l = _loop;
     if (l != null && _playing) {
       final len = l.$2 - l.$1;
       return l.$1 + (_loopOffset + t) % len;
     }
     return (_from + t).clamp(0, duration).toDouble();
+  }
+
+  /// What is heard now, seconds into the edit: [position] runs ahead of it
+  /// by the sound's way to the speaker, which differs from start to start.
+  /// The audio engine is asked for it shortly after each start and on every
+  /// poll ('clipClock'); until it answers, [heardLag] (or the last start's)
+  /// is taken. ViPER's own output delay is in it. Stays at the start until
+  /// the first sound is out; not playing: [position].
+  double get heardPosition => !_playing
+      ? position
+      : _placeAt(math.max(0, _elapsed - (_lag ?? heardLag) - _outputDelay()));
+
+  /// The place in the edit that was heard when the audio engine had played
+  /// [heardClipSeconds] of the clip playing now: what 'clipClock' answers,
+  /// and what a note's press and release answer (see ZaagNotes.noteOn). A
+  /// loop's rounds are taken off. Null when unknown or not playing.
+  ///
+  /// That clock ends where Windows hands the sound to the driver. ViPER's
+  /// own output delay comes after it and Windows does not know of it, so it
+  /// is taken off here, once: who plays along plays to the song as heard,
+  /// that much later. (The notes are delayed as much, but a press counts,
+  /// not the sound it makes. So nothing is to be taken off for them, nor
+  /// from the length of a note: it would be in both of its ends.)
+  ///
+  /// Before the start of the edit or the loop (even under 0) for a press
+  /// before the first sound was heard: early by that much.
+  double? songTimeAt(double? heardClipSeconds) {
+    if (heardClipSeconds == null || !_playing) return null;
+    final t = heardClipSeconds - _outputDelay();
+    if (t >= 0) return _placeAt(t);
+    final l = _loop;
+    return (l == null ? _from : l.$1 + _loopOffset) + t;
+  }
+
+  /// Asks the audio engine how much of the clip has been heard, for
+  /// [heardPosition].
+  Future<void> _measure() async {
+    final gen = _gen;
+    final asked = _elapsed;
+    final heard = await _send<double>('clipClock', _tag);
+    if (heard == null || gen != _gen || !_playing || _sending > 0) return;
+    final now = _elapsed;
+    // (A late answer, the app was busy, says less than the one before.)
+    if (now - asked > 0.03 && _lag != null) return;
+    _lag = (asked + now) / 2 - heard;
   }
 
   /// [pcm] is used instead of decoding [path] (tests have no ffmpeg).
@@ -409,6 +477,8 @@ class ZaagPlayer extends ChangeNotifier {
   }
 
   void _start() {
+    sounding = this;
+    onStart?.call();
     _clock
       ..reset()
       ..start();
@@ -417,8 +487,11 @@ class ZaagPlayer extends ChangeNotifier {
     _resend?.cancel();
     _resend = null;
     final gen = ++_gen;
+    _early?.cancel();
+    _early = Timer(const Duration(milliseconds: 150), _measure);
     _poll = Timer.periodic(const Duration(milliseconds: 250), (_) async {
       if (_sending > 0) return;
+      unawaited(_measure());
       final left = await _send<double>('clipRemaining', _tag) ?? 0;
       // A clip sent meanwhile (or being sent) is not the one measured.
       if (gen != _gen || _sending > 0) return;
@@ -447,10 +520,12 @@ class ZaagPlayer extends ChangeNotifier {
   }
 
   void _halt() {
+    if (sounding == this) sounding = null;
     _playing = false;
     _clock.stop();
     _poll?.cancel();
     _poll = null;
+    _early?.cancel();
     _resend?.cancel();
     _resend = null;
     _notify();
@@ -500,7 +575,9 @@ class ZaagPlayer extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (sounding == this) sounding = null;
     _poll?.cancel();
+    _early?.cancel();
     _resend?.cancel();
     if (playing) _send('stopClips', _tag);
     _send('stopClips', {'tag': hitTag});

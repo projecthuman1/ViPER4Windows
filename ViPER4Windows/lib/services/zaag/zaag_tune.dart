@@ -291,12 +291,38 @@ class TuneNote {
 /// turned towards a close, or the close itself.
 enum _Say { call, reply, turn, half, close }
 
+/// A tune of the user's own, as the start of one [writeTune] writes.
+class TuneMotif {
+  /// Its notes, by time and one at a time; [TuneNote.bar] counts from 0. A
+  /// beat may lie off the grid: it stays where it was played.
+  final List<TuneNote> notes;
+
+  /// How long it is: 1, 2, 4 or 8 bars.
+  final int bars;
+
+  /// The root (pitch class) of the chord each of its bars was played over;
+  /// empty: not known, its notes are only fitted to the chords.
+  final List<int> roots;
+
+  /// Whether it is only the start of a tune that goes its own way (else it
+  /// comes back all through, with small changes in between).
+  final bool free;
+  const TuneMotif(
+    this.notes,
+    this.bars, {
+    this.roots = const [],
+    this.free = false,
+  });
+}
+
 /// The bars [parts] (first bar, bar after the last) as [style]'s tune, the
-/// same one in each. [chord] is the chord at a bar and beat, [kick] the
-/// Notes lie from [low] to at most [TuneStyle.range]
+/// same one in each. [chord] is the chord at a bar and beat. Notes lie from
+/// [low] to at most [TuneStyle.range]
 /// above it. The same [seed] writes the same tune. [land]: the bar the
 /// whole edit lands in and the note it lands on (a pitch class): the tune
-/// ends there, on that note from the bar's first beat.
+/// ends there, on that note from the bar's first beat. [theme]: written from
+/// this tune instead of one of [style]'s own; [place] then says which bar
+/// of the tune a song bar is (null: every part starts it again).
 List<TuneNote> writeTune({
   required Analysis a,
   required List<(int, int)> parts,
@@ -305,6 +331,8 @@ List<TuneNote> writeTune({
   required int seed,
   required TuneChord Function(int bar, double beat) chord,
   (int, int)? land,
+  TuneMotif? theme,
+  int Function(int bar)? place,
 }) {
   final bars = [
     for (final p in parts)
@@ -445,7 +473,8 @@ List<TuneNote> writeTune({
             phrase(r1, l1, lift: 3);
           case _Say.half:
             // Open: the call's start, then a long note that is not home.
-            final n = math.max(1, math.min(2, r1.length - 1));
+            // (A call of one note: the open note only.)
+            final n = math.min(2, r1.length - 1);
             phrase(r1.sublist(0, n), l1.sublist(0, n));
             final from = r1[n].$1;
             final c = chord(b, from / 4);
@@ -453,7 +482,8 @@ List<TuneNote> writeTune({
               l2.last,
               (x) => c.holds(x) && x % 12 != a.keyAt(b).root,
             );
-            out.add(TuneNote(b, from / 4, math.min(8, 14 - from) / 4, open));
+            final len = math.max(1, math.min(8, 14 - from));
+            out.add(TuneNote(b, from / 4, len / 4, open));
           case _Say.close:
             // Down to a resting note, held: home where the chord has it,
             // else the chord's root.
@@ -541,12 +571,505 @@ List<TuneNote> writeTune({
     return v;
   }
 
+  if (theme != null && theme.notes.isNotEmpty) {
+    return _fromTheme(
+      theme,
+      a: a,
+      parts: bars,
+      style: style,
+      low: low,
+      high: high,
+      seed: seed & 0x7fffffff,
+      chord: chord,
+      land: land,
+      place: place,
+      score: score,
+    );
+  }
   // (Twenty-four motifs: enough for a good one, few enough that each take
   // finds its own.)
   var best = const <TuneNote>[];
   var most = double.negativeInfinity;
   for (var i = 0; i < 24; i++) {
     final t = spoken(motif());
+    final v = score(t);
+    if (v > most) {
+      most = v;
+      best = t;
+    }
+  }
+  return best;
+}
+
+/// The notes [line] wants, moved as little as it takes onto the chords of
+/// the song: every note on one the bar's chord or key has, long ones where
+/// they may rest, and the line still goes up, down and stays where it did.
+/// [root]: the root of the chord it was played over; the whole line may
+/// move along with the chord's (null: it stays about where it is). Notes
+/// keep to [low]..[high], two semitones past it at most. [after]: the note
+/// before the line
+/// as it plays, and as it was wanted. [strict]: a long note must rest (else
+/// it rather does). [end]: what the last note has to be.
+List<int> fitTune(
+  List<TuneNote> line, {
+  required TuneChord Function(int bar, double beat) chord,
+  required int low,
+  required int high,
+  int? root,
+  (int, int)? after,
+  bool strict = true,
+  bool Function(int midi)? end,
+}) {
+  if (line.isEmpty) return const [];
+  // How a step of [d] semitones stands in for one of [want].
+  double step(int d, int want) {
+    if (want == 0) return d == 0 ? 0 : 5 + 0.5 * d.abs();
+    if (d == 0) return 5;
+    return (d.sign != want.sign ? 10 : 0) + 0.5 * (d - want).abs();
+  }
+
+  // The notes each one may be, and what being it costs.
+  (double, List<int>) best(int shift) {
+    var costs = <double>[];
+    var midis = <int>[];
+    final from = <List<int>>[], all = <List<int>>[];
+    for (var i = 0; i < line.length; i++) {
+      final n = line[i], c = chord(n.bar, n.beat.clamp(0.0, 3.99));
+      final want = n.midi + shift;
+      final long = n.beats >= 1.5 - 1e-6;
+      final x = n.beat - n.beat.roundToDouble();
+      final strong =
+          i == 0 || n.beats >= 1 - 1e-6 || (x.abs() < 0.06 && n.beat % 2 < 1);
+      final last = i == line.length - 1 ? end : null;
+      final next = <int>[];
+      final own = <double>[];
+      // (A line that leaves the range is looked for at its edge.)
+      final mid = want.clamp(low, high);
+      for (var m = mid - 11; m <= mid + 11; m++) {
+        if (m < low - 2 || m > high + 2) continue;
+        final pc = _mod12(m);
+        if (last != null ? !last(m) : !c.scale.contains(pc) && !c.has(pc)) {
+          continue;
+        }
+        var v = 0.35 * (m - want).abs();
+        if (m < low) v += 2.0 * (low - m);
+        if (m > high) v += 2.0 * (m - high);
+        if (long && !c.holds(m)) {
+          if (strict && last == null) continue;
+          v += 3;
+        } else if (strong && !c.has(m)) {
+          v += strict ? 2 : 1.5;
+        }
+        next.add(m);
+        own.add(v);
+      }
+      if (next.isEmpty) {
+        next.add(mid);
+        own.add(20);
+      }
+      final sums = <double>[];
+      final back = <int>[];
+      for (var j = 0; j < next.length; j++) {
+        if (i == 0) {
+          // (Across a bar line only the way it goes counts, and less.)
+          final s = after == null
+              ? 0.0
+              : 0.2 * step(next[j] - after.$1, n.midi - after.$2);
+          sums.add(own[j] + s);
+          back.add(-1);
+          continue;
+        }
+        final want = n.midi - line[i - 1].midi;
+        var top = double.infinity, at = 0;
+        for (var k = 0; k < midis.length; k++) {
+          final v = costs[k] + step(next[j] - midis[k], want);
+          if (v < top - 1e-9) {
+            top = v;
+            at = k;
+          }
+        }
+        sums.add(top + own[j]);
+        back.add(at);
+      }
+      costs = sums;
+      midis = next;
+      from.add(back);
+      all.add(next);
+    }
+    var at = 0;
+    for (var k = 1; k < costs.length; k++) {
+      if (costs[k] < costs[at] - 1e-9) at = k;
+    }
+    final cost = costs[at] + 0.1 * shift.abs();
+    final out = List<int>.filled(line.length, 0);
+    for (var i = line.length - 1; i >= 0; i--) {
+      out[i] = all[i][at];
+      at = from[i][at];
+    }
+    return (cost, out);
+  }
+
+  var (cost, out) = best(0);
+  final move = root == null ? 0 : _mod12(chord(line.first.bar, 0).root - root);
+  if (move != 0) {
+    for (final shift in [move, move - 12]) {
+      final (v, notes) = best(shift);
+      if (v < cost - 1e-9) {
+        cost = v;
+        out = notes;
+      }
+    }
+  }
+  return out;
+}
+
+/// How many ways an answer to the user's bar can go (see [_answer]).
+const _kAnswers = 5;
+
+/// [bar] of a tune answered, in [way]: the same start or the same rhythm,
+/// and another end. Its notes are only wanted: [fitTune] puts them on the
+/// chords.
+List<TuneNote> _answer(List<TuneNote> bar, int way) {
+  TuneNote up(TuneNote n, int d) =>
+      TuneNote(n.bar, n.beat, n.beats, n.midi + d);
+  // The bar's second half first.
+  List<TuneNote> turned() {
+    final out = [
+      for (final n in bar) TuneNote(n.bar, (n.beat + 2) % 4, n.beats, n.midi),
+    ]..sort((x, y) => x.beat.compareTo(y.beat));
+    return _oneByOne(out);
+  }
+
+  if (bar.length == 1) {
+    final n = bar.first;
+    return switch (way) {
+      0 => [up(n, 3)],
+      1 => [up(n, -3)],
+      2 when n.beats >= 0.5 => [
+        TuneNote(n.bar, n.beat, n.beats / 2, n.midi),
+        TuneNote(n.bar, n.beat + n.beats / 2, n.beats / 2, n.midi + 2),
+      ],
+      3 => [up(n, 5)],
+      _ => turned(),
+    };
+  }
+  final half = (bar.length / 2).ceil();
+  final pivot = bar[half - 1].midi;
+  return switch (way) {
+    // It goes the other way.
+    0 => [
+      ...bar.take(half),
+      for (final n in bar.skip(half))
+        TuneNote(
+          n.bar,
+          n.beat,
+          n.beats,
+          n.midi == pivot ? pivot - 2 : 2 * pivot - n.midi,
+        ),
+    ],
+    // The same, its end higher.
+    1 => [...bar.take(half), for (final n in bar.skip(half)) up(n, 4)],
+    // It stops halfway, on a longer note.
+    2 => [
+      ...bar.take(half),
+      TuneNote(
+        bar[half].bar,
+        bar[half].beat,
+        math.max(bar[half].beats, math.min(1.5, 3.75 - bar[half].beat)),
+        pivot + (bar.last.midi >= pivot ? -2 : 3),
+      ),
+    ],
+    // All of it a third lower.
+    3 => [for (final n in bar) up(n, -3)],
+    _ => turned(),
+  };
+}
+
+/// [notes] (by time) with each one ended where the next begins.
+List<TuneNote> _oneByOne(List<TuneNote> notes) => [
+  for (var i = 0; i < notes.length; i++)
+    if (i + 1 == notes.length || notes[i + 1].beat - notes[i].beat > 0.05)
+      TuneNote(
+        notes[i].bar,
+        notes[i].beat,
+        math.min(
+          notes[i].beats,
+          (i + 1 < notes.length ? notes[i + 1].beat : 4) - notes[i].beat,
+        ),
+        notes[i].midi,
+      ),
+];
+
+/// A bar of [bar]'s notes made into something of its own, for a free tune.
+List<TuneNote> _vary(List<TuneNote> bar, TuneStyle style, math.Random rnd) {
+  final up = (rnd.nextBool() ? 1 : -1) * (2 + rnd.nextInt(4));
+  switch (rnd.nextInt(6)) {
+    case 0:
+      // Upside down.
+      return [
+        for (final n in bar)
+          TuneNote(n.bar, n.beat, n.beats, 2 * bar.first.midi - n.midi),
+      ];
+    case 1:
+      // Its first half twice, the second time on another step.
+      final half = [
+        for (final n in bar)
+          if (n.beat < 2) n,
+      ];
+      if (half.isEmpty) return _answer(bar, 4);
+      return _oneByOne([
+        ...half,
+        for (final n in half) TuneNote(n.bar, n.beat + 2, n.beats, n.midi + up),
+      ]);
+    case 2:
+      // Its long notes in two, the second a step on.
+      final out = <TuneNote>[];
+      for (final n in bar) {
+        if (n.beats < 0.75 || out.length > 8) {
+          out.add(n);
+          continue;
+        }
+        final cut = n.beats >= 1.5 ? 0.5 * (n.beats / 0.5).floor() - 0.5 : 0.5;
+        out
+          ..add(TuneNote(n.bar, n.beat, cut, n.midi))
+          ..add(
+            TuneNote(n.bar, n.beat + cut, n.beats - cut, n.midi + up.sign * 2),
+          );
+      }
+      return out;
+    case 3:
+      // Its notes, over a rhythm of the style's own.
+      final r = style.reply[rnd.nextInt(style.reply.length)];
+      return [
+        for (var i = 0; i < r.length; i++)
+          TuneNote(
+            bar.first.bar,
+            r[i].$1 / 4,
+            r[i].$2 / 4,
+            bar[i % bar.length].midi + (i < bar.length ? 0 : up),
+          ),
+      ];
+    case 4:
+      return [
+        for (final n in bar) TuneNote(n.bar, n.beat, n.beats, n.midi + up),
+      ];
+    default:
+      return _answer(bar, rnd.nextInt(_kAnswers));
+  }
+}
+
+/// [theme] said over the song's own bars: it comes back all through, its
+/// second half is answered, the middle of a phrase stays open and its end
+/// rests. A free one is only a phrase's first bar, and [_vary] goes on from
+/// there. See [writeTune].
+List<TuneNote> _fromTheme(
+  TuneMotif theme, {
+  required Analysis a,
+  required List<(int, int)> parts,
+  required TuneStyle style,
+  required int low,
+  required int high,
+  required int seed,
+  required TuneChord Function(int bar, double beat) chord,
+  required (int, int)? land,
+  required int Function(int bar)? place,
+  required double Function(List<TuneNote> t) score,
+}) {
+  for (final n in theme.notes) {
+    low = math.min(low, n.midi);
+    high = math.max(high, n.midi);
+  }
+  final long = theme.bars;
+  final own = [
+    for (var i = 0; i < long; i++)
+      _oneByOne([
+        for (final n in theme.notes)
+          if (n.bar == i && n.beat < 3.95)
+            TuneNote(0, math.max(0.0, n.beat), math.max(0.1, n.beats), n.midi),
+      ]),
+  ];
+  final first = own.indexWhere((b) => b.isNotEmpty);
+  if (first < 0) return const [];
+  // (One or two notes are no tune yet: the answers take a rhythm of the
+  // style's.)
+  final few = theme.notes.length <= 2;
+  List<TuneNote> answer(List<TuneNote> bar, int way) {
+    if (!few) return _answer(bar, way);
+    const turns = [
+      [0, 2, 3, 2],
+      [0, -2, -3, -2],
+      [0, 3, 2, 5],
+      [0, 5, 3, 2],
+      [0, -3, 2, 0],
+    ];
+    final r = style.reply[way % style.reply.length];
+    return [
+      for (var i = 0; i < r.length; i++)
+        TuneNote(
+          0,
+          r[i].$1 / 4,
+          r[i].$2 / 4,
+          bar.first.midi + turns[way % turns.length][i % 4],
+        ),
+    ];
+  }
+
+  // A bar that ends on a long note: the user's own when [mine] and it has
+  // one, else its notes up to the beat [until], then the note.
+  List<TuneNote> ended(
+    List<TuneNote> bar, {
+    required bool mine,
+    required double until,
+    required int turn,
+  }) {
+    if (mine && bar.last.beats >= 1) return bar;
+    final from =
+        [
+          for (final n in bar)
+            if (n.beat >= until - 1e-6 && n.beat <= until + 0.5) n.beat,
+        ].firstOrNull ??
+        until;
+    final start = _oneByOne([
+      for (final n in bar)
+        if (n.beat < from - 0.05)
+          TuneNote(0, n.beat, math.min(n.beats, from - n.beat), n.midi),
+    ]);
+    final before = start.isEmpty ? bar.first.midi : start.last.midi;
+    return [
+      ...start,
+      TuneNote(0, from, math.min(2.25, 4 - from), before + turn),
+    ];
+  }
+
+  final span = long == 8 ? 16 : 8;
+  _Say say(int k, bool last) {
+    final x = k % span;
+    if (last || x == span - 1) return _Say.close;
+    if (long == 8) {
+      return x == 7
+          ? _Say.half
+          : x == 13
+          ? _Say.reply
+          : x == 14
+          ? _Say.turn
+          : _Say.call;
+    }
+    return switch (x) {
+      3 => style.phrase == 4 ? _Say.close : _Say.half,
+      1 when long == 1 => _Say.reply,
+      5 => _Say.reply,
+      6 => _Say.turn,
+      _ => _Say.call,
+    };
+  }
+
+  final rnd = math.Random(seed);
+  List<TuneNote> varied(List<TuneNote> bar) =>
+      _vary(few ? answer(bar, rnd.nextInt(_kAnswers)) : bar, style, rnd);
+  List<TuneNote> written(bool free) {
+    // Which way everything goes. (Counted off the seed, so that the next
+    // one always differs.)
+    final way = free ? rnd.nextInt(_kAnswers) : seed % _kAnswers;
+    final shut = free ? rnd.nextInt(3) : seed % 3;
+    final open = free ? rnd.nextInt(3) : (seed ~/ 3) % 3;
+    final lift = const [3, 4, -3][free ? rnd.nextInt(3) : (seed ~/ 2) % 3];
+    // A free tune's own bars, by their place in two phrases.
+    final made = <int, List<TuneNote>>{};
+    final out = <TuneNote>[];
+    for (final (b0, b1) in parts) {
+      (int, int)? after;
+      for (var b = b0; b < b1; b++) {
+        if (land != null && b == land.$1) {
+          final from = after?.$1 ?? own[first].first.midi;
+          var to = from;
+          for (var d = 0; d <= 6; d++) {
+            if (_mod12(from - d) == land.$2) to = from - d;
+            if (_mod12(from + d) == land.$2) to = from + d;
+          }
+          out.add(TuneNote(b, 0, 3.5, to));
+          continue;
+        }
+        final k = place?.call(b) ?? b - b0;
+        final src = k % long;
+        final mine = own[src].isEmpty ? own[first] : own[src];
+        final from = own[src].isEmpty ? first : src;
+        final what = say(k, b == b1 - 1);
+        List<TuneNote> line;
+        bool Function(int m)? end;
+        switch (what) {
+          case _Say.call:
+            line = own[src].isEmpty ? answer(mine, way + 1) : mine;
+            // (Free: only where a half phrase starts is it the user's.)
+            if (free && k % 4 != 0) {
+              line = made[k % (2 * span)] ??= varied(mine);
+            }
+          case _Say.reply:
+            line = free
+                ? made[k % (2 * span)] ??= varied(mine)
+                : answer(mine, (way + k ~/ span + (k % 4 == 1 ? 0 : 2)) % 5);
+          case _Say.turn:
+            final by = mine.map((n) => n.midi).reduce(math.max) + lift > high
+                ? -3
+                : lift;
+            line = [
+              for (final n in mine) TuneNote(0, n.beat, n.beats, n.midi + by),
+            ];
+          case _Say.half:
+            // Open: on a note that is not home.
+            line = ended(
+              mine,
+              mine: open != 2,
+              until: 2,
+              turn: const [2, -2, 4][open],
+            );
+            final at = line.last.beat;
+            final c = chord(b, at);
+            final home = a.keyAt(b).root;
+            final can = c.tones.any((t) => t != home && c.holds(t));
+            end = (m) => c.holds(m) && (!can || _mod12(m) != home);
+          case _Say.close:
+            // A resting note: home where the chord has it, else its root.
+            line = ended(
+              mine,
+              mine: shut != 2,
+              until: shut == 0 ? 1 : 2,
+              turn: const [-2, 2, 0][shut],
+            );
+            final c = chord(b, line.last.beat);
+            final home = c.holds(a.keyAt(b).root)
+                ? a.keyAt(b).root
+                : c.holds(c.root)
+                ? c.root
+                : c.tones.firstWhere(c.holds, orElse: () => c.kick);
+            end = (m) => _mod12(m) == home;
+        }
+        final here = [
+          for (final n in line) TuneNote(b, n.beat, n.beats, n.midi),
+        ];
+        final midis = fitTune(
+          here,
+          chord: chord,
+          low: low,
+          high: high,
+          root: from < theme.roots.length ? theme.roots[from] : null,
+          after: after,
+          end: end,
+        );
+        for (var i = 0; i < here.length; i++) {
+          out.add(TuneNote(b, here[i].beat, here[i].beats, midis[i]));
+        }
+        after = (midis.last, here.last.midi);
+      }
+    }
+    return out;
+  }
+
+  if (!theme.free) return written(false);
+  // (A few of them, and the one that sits best on the song.)
+  var best = const <TuneNote>[];
+  var most = double.negativeInfinity;
+  for (var i = 0; i < 4; i++) {
+    final t = written(true);
     final v = score(t);
     if (v > most) {
       most = v;

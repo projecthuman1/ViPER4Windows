@@ -59,8 +59,8 @@ bar. The app closes, updates and opens again by itself.
     Latin Growl and more. You can also mix styles.
   - It finds the tempo and key, adds kicks that follow the song's chords, builds, drops,
     fills and percussion, and masters the result.
-  - *Simple tuning* asks plain questions (how loud, how fast, how crazy).
-    *Advanced fine tuning* has every setting.
+  - *Make it yours*: *Simple* is big picture buttons (how loud, how fast, how crazy).
+    *Advanced* has every setting, and can go past the usual limits.
   - Kicks can be recorded or synthesized, with long held kicks and three kick melody
     modes (follow the song, own melody, low motion).
   - Use your own kick samples, save your own styles, and change single kicks and parts

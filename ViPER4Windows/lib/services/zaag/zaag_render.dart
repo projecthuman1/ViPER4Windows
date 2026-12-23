@@ -14,10 +14,12 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
+import 'package:viper4windows/services/zaag/zaag_limits.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_key.dart'
     show majorSteps, minorSteps;
+import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_tune.dart';
@@ -924,7 +926,10 @@ class ZaagOptions {
 
   /// Kick loudness against the song in dB (0 = balanced, + = kick louder).
   double kickDb;
-  double sidechain; // 0..1, how far the song ducks under each kick
+
+  /// 0..1, how far the song ducks under each kick (over 1: silent for
+  /// longer, see [kDuckRange]).
+  double sidechain;
   bool builds; // kick roll before each drop
   bool dropStops; // short silence right before each drop
 
@@ -954,7 +959,8 @@ class ZaagOptions {
   Ending ending;
   Variation variation;
 
-  /// Lift of the song's voice range under the kicks, dB (0 = off).
+  /// Lift of the song's voice range under the kicks, dB (0 = off, under 0
+  /// further back than in the song).
   double vocalDb;
 
   /// Which kicks play; [KickKind.auto] picks by [targetBpm].
@@ -1016,7 +1022,7 @@ class ZaagOptions {
       : styleKit(style, targetBpm: targetBpm, kicks: kicks);
 
   /// Percussion level on top of where it sits against the kicks, dB
-  /// (-12..+6).
+  /// (see [kPercDbRange]).
   double percDb;
 
   /// A sine sub under each kick, on the kick's note from its attack on
@@ -1114,6 +1120,26 @@ class ZaagOptions {
   /// How often long kicks sing high in the styles not made of it (never in
   /// everything saved before there was a choice).
   HighZaag highZaag;
+
+  /// [highZaag] for a part of these settings in the style of [part]: by the
+  /// style, a lot, but where the tekk kick plays only at phrase ends (its
+  /// own sound leads there; a zaag is an accent).
+  HighZaag highNotesFor(ZaagOptions part) => highZaag != HighZaag.auto
+      ? highZaag
+      : playsTekk(part)
+      ? HighZaag.ends
+      : HighZaag.lots;
+
+  /// Whether a part in the style of [part] plays the tekk kick
+  /// ([strikeTekk]) in an edit with these settings.
+  bool playsTekk(ZaagOptions part) =>
+      kickSourceUsed == KickSource.synth &&
+      kickSound == KickSound3.style &&
+      kickEngine.forStyle(kTekkStyle) == KickEngine.p43 &&
+      isTekkStyle(kickVoiceOf(part, kickEngine, kickSound));
+
+  /// [highNotesFor] of these settings' own style.
+  HighZaag get highNotes => highNotesFor(this);
 
   /// How often the kicks are chopped (as [highZaag]).
   KickChops kickChops;
@@ -1283,7 +1309,10 @@ class ZaagOptions {
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
-    targetBpm: ((j['targetBpm'] as num?)?.toDouble() ?? 200).clamp(90, 240),
+    targetBpm: kKickBpmRange.clamp(
+      (j['targetBpm'] as num?)?.toDouble() ?? 200,
+      wide: true,
+    ),
     feel: TempoFeel.values.firstWhere(
       (f) => f.name == j['feel'],
       orElse: () => TempoFeel.auto,
@@ -1293,8 +1322,14 @@ class ZaagOptions {
       (a) => a.name == j['amount'],
       orElse: () => KickAmount.auto,
     ),
-    kickDb: ((j['kickDb'] as num?)?.toDouble() ?? 0).clamp(-12, 9),
-    sidechain: ((j['sidechain'] as num?)?.toDouble() ?? 0.55).clamp(0, 1),
+    kickDb: kKickDbRange.clamp(
+      (j['kickDb'] as num?)?.toDouble() ?? 0,
+      wide: true,
+    ),
+    sidechain: kDuckRange.clamp(
+      (j['sidechain'] as num?)?.toDouble() ?? 0.55,
+      wide: true,
+    ),
     builds: j['builds'] as bool? ?? true,
     dropStops: j['dropStops'] as bool? ?? true,
     followChords: j['followChords'] as bool? ?? true,
@@ -1334,7 +1369,10 @@ class ZaagOptions {
       (v) => v.name == j['variation'],
       orElse: () => Variation.lively,
     ),
-    vocalDb: ((j['vocalDb'] as num?)?.toDouble() ?? 4).clamp(0, 9),
+    vocalDb: kVocalDbRange.clamp(
+      (j['vocalDb'] as num?)?.toDouble() ?? 4,
+      wide: true,
+    ),
     kicks: KickKind.values.firstWhere(
       (v) => v.name == j['kicks'],
       orElse: () => KickKind.auto,
@@ -1396,7 +1434,10 @@ class ZaagOptions {
       (v) => v.name == j['perc'],
       orElse: () => Percussion.off,
     ),
-    percDb: ((j['percDb'] as num?)?.toDouble() ?? 0).clamp(-12, 6),
+    percDb: kPercDbRange.clamp(
+      (j['percDb'] as num?)?.toDouble() ?? 0,
+      wide: true,
+    ),
     // Settings saved before these existed play as they did.
     kickSub: j['kickSub'] as bool? ?? false,
     pump: Pump.values.firstWhere(
@@ -1573,6 +1614,12 @@ const minAtempo = 0.8;
 /// so it still sounds like itself.
 const maxSplitSemitones = 2;
 
+/// The speeds a song may get for a kick tempo outside the normal ones (see
+/// [kKickBpmRange]), and the most time-stretch in it: 1.5 is a stretch of 1.34
+/// and [maxSplitSemitones].
+const kFarSpeedMin = 0.75, kFarSpeedMax = 1.5;
+const kFarAtempo = 1.35;
+
 /// "Sped up" mode raises the pitch by at most this much; further up, the
 /// bass leaves the kick's range.
 const maxPitchUp = 5.0;
@@ -1651,10 +1698,26 @@ TempoPlan chooseTempo(
   // Without the limits, auto keeps the speed change in the range it always
   // allowed; an explicit full / half-time may go as far as 0.5..2.
   final auto = feel == TempoFeel.auto;
-  final sMin = auto ? 0.75 : 0.5, sMax = auto ? 1.7 : 2.0;
+  // (A kick tempo outside the normal ones: only what still sounds like the
+  // song, whatever the feel; the kicks then fall short of the tempo.)
+  final far = !kKickBpmRange.isNormal(target);
+  final sMin = auto || far ? kFarSpeedMin : 0.5;
+  final sMax = far
+      ? kFarSpeedMax
+      : auto
+      ? 1.7
+      : 2.0;
   if (ratio == TempoRatio.triplet) {
     return _searchTempo(songBpm, target, const [1.5], lo, hi, sMin, sMax)?.$1 ??
-        TempoPlan((target / (songBpm * 1.5)).clamp(0.5, 2.0), 1, 0, 6);
+        TempoPlan(
+          (target / (songBpm * 1.5)).clamp(
+            far ? kFarSpeedMin : 0.5,
+            far ? kFarSpeedMax : 2.0,
+          ),
+          1,
+          0,
+          6,
+        );
   }
   final found = _searchTempo(
     songBpm,
@@ -1833,6 +1896,7 @@ enum KeyMatch { same, relative, neighbour, none }
   double sMin,
   double sMax,
 ) {
+  final far = !kKickBpmRange.isNormal(target);
   TempoPlan? best;
   var bestCost = double.infinity;
   for (final limited in [true, false]) {
@@ -1849,6 +1913,7 @@ enum KeyMatch { same, relative, neighbour, none }
         final shift = math.pow(2, n / 12).toDouble();
         final r = s / shift;
         if (limited && (r < minAtempo || r > maxAtempo)) continue;
+        if (far && r > kFarAtempo) continue;
         final cost = stretchDamageDb(r) + semitoneCost * n + flex + slow;
         if (cost < bestCost - 1e-9) {
           bestCost = cost;
@@ -1975,6 +2040,17 @@ TempoPlan _pitchedTempo(
 /// playable. Auto keeps the speed change small and leans towards speeding
 /// up, since slowing a song down drains its energy.
 TempoPlan _plainTempo(double songBpm, double target, TempoFeel feel) {
+  final p = _straightTempo(songBpm, target, feel);
+  if (kKickBpmRange.isNormal(target)) return p;
+  final s = p.speed.clamp(kFarSpeedMin, kFarSpeedMax).toDouble();
+  return TempoPlan(
+    s,
+    p.kicksPerBeat,
+    s > maxAtempo ? maxSplitSemitones.toDouble() : 0,
+  );
+}
+
+TempoPlan _straightTempo(double songBpm, double target, TempoFeel feel) {
   // Speed factors outside this range sound broken; a song far outside it
   // was probably detected at half or double its tempo.
   double fit(int k) => (target / (songBpm * k)).clamp(0.5, 2.0);
@@ -2768,6 +2844,11 @@ double kickHardnessDb(Float32List stereo, int sr) {
 /// holds ([HoldMix.steady]), dB: 11 dB with [KickPower.front], as in the
 /// drops that are about it.
 const kHighOverDb = 4.5;
+
+/// The same for a long tekk kick: it leads its drops where in the other
+/// styles the high ones do, and at a plain long kick's level those bars
+/// were quieter than the kicks around them.
+const kTekkOverDb = 2.0;
 
 /// The most a long kick is turned down for standing far over the song, dB.
 const kHoldDownMax = 3.0;
@@ -8396,7 +8477,7 @@ ZaagPlan planKicks(
                   bar,
             },
             edge: edge,
-            high: run.edge ? HighZaag.off : mainO.highZaag,
+            high: run.edge ? HighZaag.off : mainO.highNotesFor(po),
             chops: run.edge ? KickChops.off : mainO.kickChops,
             sings: sings,
           );
@@ -8474,9 +8555,11 @@ ZaagPlan planKicks(
   // regenerated ones): last, so they land exactly where the user put them.
   final ke = e?.kicks;
   final shaped = <double>{}; // the kicks the user's changes made or kept
+  var mine = const <double>{}; // the ones played on the keyboard
   if (ke != null && !ke.isEmpty) {
     final before = Set<KickHit>.identity()..addAll(hits);
-    applyKickEdits(hits, ke, a, on: on, endTime: endTime);
+    mine = applyKickEdits(hits, ke, a, on: on, endTime: endTime);
+    clearStopsIn(pauses, ke.played, a);
     for (var h = 0; h < hits.length; h++) {
       if (before.contains(hits[h])) continue;
       shaped.add(hits[h].t);
@@ -8487,9 +8570,12 @@ ZaagPlan planKicks(
       if (level > 0) hits[h] = hits[h].steppedUp(level);
     }
   }
-  // No kicks start inside a pause (the drop kick at its end stays).
+  // No kicks start inside a pause (the drop kick at its end stays, and what
+  // the user played there).
   hits.removeWhere(
-    (h) => pauses.any((p) => h.t >= p.start - 0.002 && h.t < p.end - 0.002),
+    (h) =>
+        !mine.contains(h.t) &&
+        pauses.any((p) => h.t >= p.start - 0.002 && h.t < p.end - 0.002),
   );
   hits.sort((x, y) => x.t.compareTo(y.t));
   // The hits as planned, before the parts' pitch and their lengths (what
@@ -8503,7 +8589,7 @@ ZaagPlan planKicks(
     for (var h = 0; h < hits.length; h++) {
       final t = hits[h].t;
       var b = blockAt(starts, t);
-      if (!on[b]) {
+      if (!on[b] && !mine.contains(t)) {
         final into = leadIns.where((s) => t >= s.start - 1e-6 && t < s.end);
         if (into.isNotEmpty) {
           b = blockAt(starts, into.first.end + 1e-3);
@@ -8556,8 +8642,10 @@ ZaagPlan planKicks(
     while (sp < stopStarts.length && stopStarts[sp] <= hits[h].t + 1e-6) {
       sp++;
     }
-    if (sp < stopStarts.length) next = math.min(next, stopStarts[sp]);
     final hit = hits[h];
+    // (A long kick the user played rings for as long as the key was down.)
+    final own = hit.hold != null && mine.contains(hit.t);
+    if (sp < stopStarts.length && !own) next = math.min(next, stopStarts[sp]);
     // A kick made with a length cap (the short builds' and the chop
     // break's staccato kicks) stops there at the latest.
     final cap = math.min(
@@ -8569,7 +8657,7 @@ ZaagPlan planKicks(
     if (hit.gate <= 0) {
       // (A long kick or a figure in the Latin chops program stops where a
       // kick-free span starts, as the program's own kicks do.)
-      if (hit.hold != null ||
+      if (hit.hold != null && !own ||
           figures.any((f) => hit.t > f.start - 1e-3 && hit.t < f.end - 1e-3)) {
         for (final x in kickFree) {
           if (x.start > hit.t + 1e-6 && x.start < next) {
@@ -9761,6 +9849,41 @@ MixRef mixRefFor(ZaagOptions o) {
   return best!;
 }
 
+/// Percussion turned up [db] past its normal range, in place: louder in its
+/// body, its peaks where they were at the end of that range. (Peaks over the
+/// kicks' made the master turn the whole edit down.) What is rounded off
+/// starts just under the peaks and reaches down to all of it at 3 dB, so a
+/// little more is never quieter.
+void _denser(Float32List x, double db) {
+  var peak = 0.0;
+  for (final v in x) {
+    peak = math.max(peak, v.abs());
+  }
+  final most = peak * math.pow(10, -db / 20);
+  if (most <= 0) return;
+  final knee = most * math.max(0.0, 1 - db / 3), room = most - knee;
+  for (var i = 0; i < x.length; i++) {
+    final over = x[i].abs() - knee;
+    if (over <= 0) continue;
+    final e = math.exp(-2 * over / room);
+    x[i] = x[i].sign * (knee + room * (1 - e) / (1 + e));
+  }
+}
+
+/// The style whose voice the synthesized kicks of [o] have in an edit whose
+/// kicks [engine] makes: its own, or Hardtekk's where the kick type was set
+/// to tekk in a style that has another kick (from P4.3 on: before, the kick
+/// type changed no synthesized kick).
+String kickVoiceOf(ZaagOptions o, KickEngine engine, KickSound3 sound) =>
+    o.kickKind == KickKind.tekk &&
+        mixRefs[arrangeStyle(o.style)]?.kind != KickKind.tekk &&
+        !o.growls &&
+        !o.longVoiced &&
+        sound == KickSound3.style &&
+        engine.forStyle(kTekkStyle) == KickEngine.p43
+    ? kTekkStyle
+    : o.style;
+
 /// K-weighting (ITU-R BS.1770, the loudness meters' ear): +4 dB above
 /// 1.7 kHz, rolled off under 38 Hz.
 List<_Biquad> _kWeight(int sr) => [
@@ -10410,7 +10533,7 @@ RenderStats renderZaag(
       } else {
         continue;
       }
-      g = math.min(g, 1 - h.duck * env);
+      g = math.min(g, math.max(0.0, 1 - h.duck * env));
     }
     return longPump == null ? g : math.min(g, longPump.gainAt(t));
   }
@@ -10544,6 +10667,9 @@ RenderStats renderZaag(
   // is lifted under the kicks by [ZaagOptions.vocalDb], and the ducking
   // pumps mostly the low end, so the voice doesn't dip with every kick.
   final vocalLift = math.pow(10, o.vocalDb / 20).toDouble() - 1;
+  // (A voice turned down goes back only after the kicks are set: they would be
+  // cut to make room for it.)
+  final back = vocalLift < 0 ? Float32List(frames) : null;
   final highDuck = o.vocalDb > 0 ? math.max(0.3, 1 - o.vocalDb / 9) : 1.0;
   // Under the held duck ([Pump.hold], [ZaagPlan.holdSpans]) the song's top
   // ducks as deep as its low end: the reference's whole song breathes with
@@ -10753,8 +10879,14 @@ RenderStats renderZaag(
     }
     final band = vLp.run(0, vHp.run(0, (out[0] + out[1]) * 0.5));
     final voice = band * vocalLift * w;
-    music[2 * i] = out[0] + voice;
-    music[2 * i + 1] = out[1] + voice;
+    if (back != null) {
+      back[i] = voice;
+      music[2 * i] = out[0];
+      music[2 * i + 1] = out[1];
+    } else {
+      music[2 * i] = out[0] + voice;
+      music[2 * i + 1] = out[1] + voice;
+    }
     lastHp = hpR;
     if (hpR != null) prevHp = hpR;
     lastLp = lpR;
@@ -11205,7 +11337,10 @@ RenderStats renderZaag(
   // And no further over the song than that: a long kick sounds all the
   // time, so it buries a song that a short one leaves alone. (By a little
   // only: its bass goes down with it, and a long kick is its bass.)
-  final tooMuch = math.min(kHoldDownMax, holdVsMusic - o.power.holdOver);
+  final mayOver =
+      o.power.holdOver +
+      (o.longSound == LongSound.kick && o.playsTekk(o) ? kTekkOverDb : 0);
+  final tooMuch = math.min(kHoldDownMax, holdVsMusic - mayOver);
   if (holdBodies.isNotEmpty && tooMuch > 0.3) {
     final down = math.pow(10, -tooMuch / 20).toDouble() - 1;
     holdSpan = 0;
@@ -11223,8 +11358,16 @@ RenderStats renderZaag(
     }
     holdVsMusic = overSong(kickTrack, bodies(holdSpans));
   }
+  if (back != null) {
+    for (var i = 0; i < frames; i++) {
+      music[2 * i] += back[i];
+      music[2 * i + 1] += back[i];
+    }
+  }
   // Voice range of the song against the kicks' (dB), for the stats.
-  final vocalVsKick = musicBand - (kickBand + db(kickGain));
+  final vocalVsKick =
+      (back == null ? musicBand : holdLoss + _bandDb(music, measured, sr)) -
+      (kickBand + db(kickGain));
   final bassOn = onHits(0.06);
   List<_Biquad> bassBand() => _band(60, 150, sr);
   final kickBass = enough
@@ -11637,6 +11780,9 @@ RenderStats renderZaag(
         track[2 * i] += kickPerc[2 * i] * gk;
         track[2 * i + 1] += kickPerc[2 * i + 1] * gk;
       }
+    }
+    if (o.percDb > kPercDbRange.max) {
+      _denser(track, o.percDb - kPercDbRange.max);
     }
     // The layer as heard in the drops (for the stats): its loudness against
     // the kicks' and the mix's under it (the song and the kicks), and the

@@ -10,17 +10,27 @@ import 'dart:typed_data';
 
 import 'zaag_melody.dart' show RemixSound;
 import 'zaag_remix.dart';
+import 'zaag_take.dart' show kRecreated;
 
 /// A change to one planned note: [shift] semitones, [len] times as long,
-/// its own [sound] (null: its part's), or [off] (taken out).
+/// its own [sound] (null: its part's), [move] seconds later (earlier under
+/// 0), or [off] (taken out).
 class NoteEdit {
   final int shift;
   final double len;
   final bool off;
   final RemixSound? sound;
-  const NoteEdit({this.shift = 0, this.len = 1, this.off = false, this.sound});
+  final double move;
+  const NoteEdit({
+    this.shift = 0,
+    this.len = 1,
+    this.off = false,
+    this.sound,
+    this.move = 0,
+  });
 
-  bool get isEmpty => shift == 0 && len == 1 && !off && sound == null;
+  bool get isEmpty =>
+      shift == 0 && len == 1 && !off && sound == null && move == 0;
 
   NoteEdit copyWith({
     int? shift,
@@ -28,11 +38,13 @@ class NoteEdit {
     bool? off,
     RemixSound? sound,
     bool clearSound = false,
+    double? move,
   }) => NoteEdit(
     shift: (shift ?? this.shift).clamp(-84, 84),
     len: (len ?? this.len).clamp(0.25, 8.0),
     off: off ?? this.off,
     sound: clearSound ? null : sound ?? this.sound,
+    move: move ?? this.move,
   );
 
   Map<String, dynamic> toJson() => {
@@ -40,6 +52,7 @@ class NoteEdit {
     if (len != 1) 'len': len,
     if (off) 'off': true,
     if (sound != null) 'sound': sound!.name,
+    if (move != 0) 'move': move,
   };
 
   static NoteEdit fromJson(Map j) => NoteEdit(
@@ -47,17 +60,24 @@ class NoteEdit {
     len: ((j['len'] as num?)?.toDouble() ?? 1).clamp(0.25, 8.0),
     off: j['off'] == true,
     sound: j['sound'] is String ? RemixSound.named(j['sound']) : null,
+    move: switch (j['move']) {
+      final num m when m.isFinite => m.toDouble(),
+      _ => 0,
+    },
   );
 }
 
 /// A note the user added: at [t] seconds for [len], on [midi], played as
-/// a part of [kind] (its level) with [sound] (null: the part's).
+/// a part of [kind] (its level) with [sound] (null: the part's). [take]:
+/// the recording it came from (0: added by hand, [kRecreated]: written by
+/// "Re-create").
 class AddedNote {
   final int id;
   final double t, len;
   final int midi;
   final RemixKind kind;
   final RemixSound? sound;
+  final int take;
   const AddedNote(
     this.id,
     this.t,
@@ -65,22 +85,26 @@ class AddedNote {
     this.midi, {
     this.kind = RemixKind.lead,
     this.sound,
+    this.take = 0,
   });
 
   String get key => 'a$id';
 
   AddedNote copyWith({
+    double? t,
     double? len,
     int? midi,
     RemixSound? sound,
     bool clearSound = false,
+    int? take,
   }) => AddedNote(
     id,
-    t,
+    math.max(0, t ?? this.t),
     (len ?? this.len).clamp(0.03, 8.0),
     (midi ?? this.midi).clamp(24, 108),
     kind: kind,
     sound: clearSound ? null : sound ?? this.sound,
+    take: take ?? this.take,
   );
 
   Map<String, dynamic> toJson() => {
@@ -90,6 +114,7 @@ class AddedNote {
     'midi': midi,
     'k': kind.name,
     if (sound != null) 'sound': sound!.name,
+    if (take != 0) 'take': take,
   };
 
   static AddedNote? fromJson(Object? j) {
@@ -105,6 +130,7 @@ class AddedNote {
       midi.toInt().clamp(24, 108),
       kind: kind != null && kind.voiced ? kind : RemixKind.lead,
       sound: j['sound'] is String ? RemixSound.named(j['sound']) : null,
+      take: j['take'] is int ? math.max(kRecreated, j['take'] as int) : 0,
     );
   }
 }
@@ -126,6 +152,12 @@ class MelodyEdits {
 
   /// Kinds of parts switched off altogether.
   final Set<RemixKind> kindsOff;
+
+  /// The song bars where only the user's notes are the melody: the planned
+  /// notes that play the melody sound ([RemixKind.voiced]) are silent there.
+  /// (By bar and not by note: a planned note's key changes with the kicks
+  /// and the settings, and it would come back over the user's.)
+  final Set<int> ownBars;
   const MelodyEdits({
     this.sound,
     this.blocks = const {},
@@ -133,6 +165,7 @@ class MelodyEdits {
     this.added = const [],
     this.db = 0,
     this.kindsOff = const {},
+    this.ownBars = const {},
   });
 
   static const none = MelodyEdits();
@@ -144,6 +177,7 @@ class MelodyEdits {
       notes.isEmpty &&
       added.isEmpty &&
       kindsOff.isEmpty &&
+      ownBars.isEmpty &&
       db == 0;
 
   MelodyEdits copyWith({
@@ -154,6 +188,7 @@ class MelodyEdits {
     List<AddedNote>? added,
     int? db,
     Set<RemixKind>? kindsOff,
+    Set<int>? ownBars,
   }) => MelodyEdits(
     sound: clearSound ? null : sound ?? this.sound,
     blocks: blocks ?? this.blocks,
@@ -161,6 +196,7 @@ class MelodyEdits {
     added: added ?? this.added,
     db: (db ?? this.db).clamp(minDb, maxDb),
     kindsOff: kindsOff ?? this.kindsOff,
+    ownBars: ownBars ?? this.ownBars,
   );
 
   /// The note [key] changed by [f] (an added note: see [withAdded]).
@@ -184,6 +220,60 @@ class MelodyEdits {
         ],
       );
 
+  /// The same changes for the song at another tempo: every time goes to
+  /// where [to] says, lengths are [times] as long, notes [up] semitones up.
+  MelodyEdits moved(
+    double Function(double t) to, {
+    required double times,
+    int up = 0,
+  }) => copyWith(
+    notes: {
+      for (final e in notes.entries)
+        _movedKey(e.key, to, up): e.value.copyWith(move: e.value.move * times),
+    },
+    added: [
+      for (final n in added)
+        n.copyWith(t: to(n.t), len: n.len * times, midi: n.midi + up),
+    ],
+  );
+
+  static String _movedKey(String key, double Function(double t) to, int up) {
+    final k = key.split('|');
+    if (k.length != 3) return key;
+    final ms = int.tryParse(k[1]), midi = int.tryParse(k[2]);
+    if (ms == null || midi == null) return key;
+    // (0: a chop, which has no note.)
+    return '${k[0]}|${(to(ms / 1000) * 1000).round()}|'
+        '${midi == 0 ? 0 : midi + up}';
+  }
+
+  /// The changes on the notes of [planned]: after [moved] a key can be a
+  /// thousandth or two off its note (keys are whole milliseconds).
+  MelodyEdits near(List<RemixHit> planned) {
+    if (notes.isEmpty) return this;
+    final keys = {for (final h in planned) h.key};
+    if (notes.keys.every(keys.contains)) return this;
+    final next = {
+      for (final e in notes.entries)
+        if (keys.contains(e.key)) e.key: e.value,
+    };
+    for (final e in notes.entries) {
+      if (keys.contains(e.key)) continue;
+      final k = e.key.split('|');
+      final ms = k.length == 3 ? int.tryParse(k[1]) : null;
+      final to = ms == null
+          ? null
+          : [
+                  for (final d in const [-1, 1, -2, 2])
+                    '${k[0]}|${ms + d}|${k[2]}',
+                ]
+                .where((x) => keys.contains(x) && !next.containsKey(x))
+                .firstOrNull;
+      next[to ?? e.key] = e.value;
+    }
+    return copyWith(notes: next);
+  }
+
   int get nextId => added.fold(0, (m, n) => math.max(m, n.id)) + 1;
 
   Map<String, dynamic> toJson() => {
@@ -199,6 +289,7 @@ class MelodyEdits {
         for (final k in RemixKind.values)
           if (kindsOff.contains(k)) k.name,
       ],
+    if (ownBars.isNotEmpty) 'own': [...ownBars]..sort(),
   };
 
   /// Changes that can't be read are left out.
@@ -236,6 +327,10 @@ class MelodyEdits {
               in j['kindsOff'] is List ? j['kindsOff'] as List : const [])
             ...RemixKind.values.where((k) => k.name == x),
         },
+        ownBars: {
+          for (final x in j['own'] is List ? j['own'] as List : const [])
+            if (x is int && x >= 0) x,
+        },
       );
     } catch (_) {
       return none;
@@ -245,7 +340,8 @@ class MelodyEdits {
 
 /// One part of the remix as the editor shows it (a melody note or a chop): [hit] as it plays (its sound
 /// worked out), under its [key]; [planned]: the note before the user's
-/// changes (null for an added one); [off]: taken out (it does not play).
+/// changes (null for an added one); [off]: taken out (it does not play), by
+/// hand or because its bar is the user's own ([MelodyEdits.ownBars]).
 class MelodyNote {
   final String key;
   final RemixHit hit;
@@ -265,13 +361,18 @@ class MelodyNote {
 
 /// The melody of an edit: the [planned] notes (the melody ones among them)
 /// with the changes of [m], and the added notes, by time. [base]: the
-/// sound in the settings. [starts]: where each 4-bar block starts.
+/// sound in the settings. [starts]: where each 4-bar block starts. [end]:
+/// the song's end, which no moved note goes past.
+/// A planned note is in the bar it was planned for ([RemixHit.bar]),
+/// wherever the user moved it: that is what [MelodyEdits.ownBars] asks, here
+/// and so in the render and the editor alike.
 List<MelodyNote> melodyNotes(
   List<RemixHit> planned,
   MelodyEdits m,
   RemixSound base,
-  List<double> starts,
-) {
+  List<double> starts, {
+  double end = double.infinity,
+}) {
   int blockOf(double t) {
     var b = 0;
     for (var i = 0; i < starts.length; i++) {
@@ -289,10 +390,14 @@ List<MelodyNote> melodyNotes(
   final out = <MelodyNote>[];
   for (final h in planned) {
     final e = m.notes[h.key];
+    final double t = e == null || e.move == 0
+        ? h.t
+        : (h.t + e.move).clamp(0.0, math.max(0.0, end - 0.05));
     out.add(
       MelodyNote(
         h.key,
         h.copyWith(
+          t: t,
           // (A chop has no note to move and no sound to change.)
           midi: h.kind.tune
               ? (h.midi + (e?.shift ?? 0)).clamp(24, 108)
@@ -300,11 +405,14 @@ List<MelodyNote> melodyNotes(
           len: h.len * (e?.len ?? 1),
           gain: h.gain * up,
           sound: h.kind.tune
-              ? soundAt(h.t, e?.sound, h.kind.voiced)
+              ? soundAt(t, e?.sound, h.kind.voiced)
               : RemixSound.auto,
         ),
         planned: h,
-        off: (e?.off ?? false) || m.kindsOff.contains(h.kind),
+        off:
+            (e?.off ?? false) ||
+            m.kindsOff.contains(h.kind) ||
+            (h.kind.voiced && m.ownBars.contains(h.bar)),
       ),
     );
   }

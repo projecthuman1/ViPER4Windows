@@ -12,6 +12,8 @@ import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_simple.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
+import 'package:viper4windows/services/zaag/zaag_taste.dart';
 
 import 'zaag_plan_checks.dart';
 
@@ -360,8 +362,9 @@ void main() {
         final base = _opts(p.name, KickMelody.song);
         for (final q in simpleQuestions) {
           expect(q.dice, hasLength(q.choices.length));
+          expect(q.choices[q.selected(base, base)].label, isNotEmpty);
           for (var i = 0; i < q.choices.length; i++) {
-            if (!(q.choices[i].works?.call(base) ?? true)) continue;
+            if (!q.choices[i].works(base, base)) continue;
             final o = _opts(p.name, KickMelody.song);
             q.choices[i].apply(o, base);
             expect(q.selected(o, base), i, reason: '${p.name} ${q.title} $i');
@@ -371,8 +374,8 @@ void main() {
         }
         // "Just right" is the style's own speed.
         final o = _opts(p.name, KickMelody.song);
-        simpleQuestions[1].choices[2].apply(o, base);
-        simpleQuestions[1].choices[1].apply(o, base);
+        simpleQuestion('speed').choices[2].apply(o, base);
+        simpleQuestion('speed').choices[1].apply(o, base);
         expect(o.targetBpm, base.targetBpm);
       }
     });
@@ -388,13 +391,144 @@ void main() {
       q.choices[1].apply(o, base);
       expect(o.highZaag, HighZaag.some);
       expect(q.selected(o, base), 1);
+      // (Back to how the app comes: by the style, a lot in this one.)
       q.choices[2].apply(o, base);
-      expect(o.highZaag, HighZaag.lots);
+      expect(o.highZaag, HighZaag.auto);
+      expect(o.highNotes, HighZaag.lots);
+      expect(q.selected(o, base), 2);
       // Off stays off.
       o.highZaag = HighZaag.off;
       q.choices[1].apply(o, base);
       q.choices[2].apply(o, base);
       expect(o.highZaag, HighZaag.off);
+    });
+
+    test('long kicks: what the tune or style is made of can\'t be less', () {
+      final q = simpleQuestion('long');
+      ZaagOptions made(String style, KickMelody m) =>
+          _opts(style, m)..highZaag = HighZaag.lots;
+      final base = _opts('Hardstyle', KickMelody.song);
+      // Low motion: long kicks in every drop also when left to the take.
+      final low = made('Hardstyle', KickMelody.low)
+        ..longKicks = LongKicks.auto
+        ..highZaag = HighZaag.some;
+      expect(q.selected(low, base), 2);
+      expect(q.choices[1].works(low, base), isFalse);
+      expect(q.choices[1].whyNot!(low, base), contains('This tune'));
+      expect(q.choices[0].works(low, base), isTrue);
+      low.longKicks = LongKicks.off;
+      expect(q.selected(low, base), 0);
+      // The style of high long kicks, with any tune.
+      final high = made(kHighStyle, KickMelody.song);
+      expect(q.selected(high, high), 2);
+      expect(q.choices[1].whyNot!(high, high), contains('This style'));
+      // A remix made of long kicks plays them with "No" too.
+      final remix = made('Hardstyle', KickMelody.remix)
+        ..remixFlavor = RemixFlavor.long
+        ..longKicks = LongKicks.off;
+      expect(q.selected(remix, base), 2);
+      expect(q.choices[0].works(remix, base), isFalse);
+      expect(q.choices[1].works(remix, base), isFalse);
+      expect(q.choices[2].works(remix, base), isTrue);
+      // A mood takes what there is, and shows as picked.
+      final sweet = simpleMoods.firstWhere((m) => m.label == 'Sweet');
+      for (final o in [low, remix]) {
+        sweet.apply(o, base);
+        expect(sweet.on(o, base), isTrue);
+        expect(q.selected(o, base), 2);
+      }
+    });
+
+    test('the answer a style comes with is the style', () {
+      for (final p in zaagPresets) {
+        final base = _opts(p.name, KickMelody.song);
+        final kept = '${base.toJson()}';
+        for (final id in ['crazy', 'voice', 'drums', 'speed']) {
+          final q = simpleQuestion(id);
+          final lit = q.selected(base, base);
+          final o = _opts(p.name, KickMelody.song);
+          q.choices[lit].apply(o, base);
+          expect('${o.toJson()}', kept, reason: '${p.name} $id');
+          // Also after trying the others.
+          for (final c in q.choices) {
+            if (c.works(o, base)) c.apply(o, base);
+          }
+          q.choices[lit].apply(o, base);
+          expect('${o.toJson()}', kept, reason: '${p.name} $id, back');
+        }
+      }
+      // Another answer is the same on every style.
+      final terror = _opts('Terror', KickMelody.song);
+      final o = _opts('Terror', KickMelody.song);
+      simpleQuestion('crazy').choices[2].apply(o, terror);
+      expect((o.fills, o.pauses), (Fills.lots, Pauses.lots));
+      // A saved style's own drums come back.
+      final mine = _opts('Terror', KickMelody.song)..perc = Percussion.studio;
+      final drums = simpleQuestion('drums');
+      drums.choices[0].apply(o, mine);
+      expect(o.perc, Percussion.off);
+      drums.choices[1].apply(o, mine);
+      expect(o.perc, Percussion.studio);
+      drums.choices[1].apply(
+        o,
+        _opts('Hard', KickMelody.song)..perc = Percussion.off,
+      );
+      expect(o.perc, Percussion.style);
+    });
+
+    test('Hear it: the questions it can\'t play are marked', () {
+      for (final p in zaagPresets) {
+        ZaagOptions made() =>
+            _opts(p.name, KickMelody.song)..highZaag = HighZaag.lots;
+        final base = made();
+        for (final q in simpleQuestions) {
+          final heard = <String>{};
+          for (final c in q.choices) {
+            final o = made();
+            if (!c.works(o, base)) continue;
+            c.apply(o, base);
+            // (A tune can bring long kicks along; those are heard, the tune
+            // is not.)
+            if (q.id == 'tune') o.longKicks = LongKicks.always;
+            heard.add(tasteKey(o, base, songBpm: 131));
+          }
+          expect(
+            q.songOnly?.call(base) ?? false,
+            heard.length == 1,
+            reason: '${p.name} ${q.id}',
+          );
+        }
+      }
+    });
+
+    test('a mood shows as picked, on every style, and never for another', () {
+      for (final p in zaagPresets) {
+        final base = _opts(p.name, KickMelody.song);
+        for (final m in simpleMoods) {
+          final o = _opts(p.name, KickMelody.song);
+          m.apply(o, base);
+          expect(m.on(o, base), isTrue, reason: '${p.name} ${m.label}');
+          expect(o.style, p.name);
+          expect(partyLevel(o, base), inInclusiveRange(0, 1));
+        }
+      }
+      // From sleepy to monster.
+      final base = _opts('Uptempo', KickMelody.song);
+      double level(String mood) {
+        final o = _opts('Uptempo', KickMelody.song);
+        simpleMoods.firstWhere((m) => m.label == mood).apply(o, base);
+        return partyLevel(o, base);
+      }
+
+      expect(level('Next door'), lessThan(level('Party')));
+      expect(level('Party'), lessThan(level('Rave')));
+      expect(level('Rave'), lessThan(level('Monster')));
+      expect(
+        {
+          for (final v in [0.0, 0.3, 0.5, 0.7, 1.0]) partyWords(v),
+        }.length,
+        5,
+      );
     });
 
     test('surprise me always changes something', () {
@@ -409,6 +543,28 @@ void main() {
       }
     });
 
+    test('surprise me leaves the hidden questions alone', () {
+      final o = _opts('Terror', KickMelody.song);
+      final base = _opts('Terror', KickMelody.song);
+      final hidden = [
+        for (final q in simpleQuestions)
+          if (q.more) q,
+      ];
+      List<int> now() => [for (final q in hidden) q.selected(o, base)];
+      final before = now();
+      final r = math.Random(3);
+      for (var i = 0; i < 60; i++) {
+        surpriseMe(o, base, r, more: false);
+        expect(now(), before);
+      }
+      var changed = false;
+      for (var i = 0; i < 20; i++) {
+        surpriseMe(o, base, r);
+        changed |= '${now()}' != '$before';
+      }
+      expect(changed, isTrue);
+    });
+
     for (final width in [560.0, 1400.0]) {
       testWidgets('the page at $width px', (t) async {
         final z = ZaagService.instance..load();
@@ -417,6 +573,9 @@ void main() {
           ..styleMix = []
           ..userStyles = []
           ..userStyle = ''
+          ..tuneAdvanced = false
+          ..tuneMore = false
+          ..tuneOpen = {}
           ..result = null;
         z.applyPreset(presetNamed('Long zaag')!);
         t.view.physicalSize = Size(width, 4200);
@@ -427,10 +586,22 @@ void main() {
         );
         await t.pump();
         expect(t.takeException(), isNull);
-        // Simple first, no sliders of the advanced tab.
+        // Simple first, no sliders of the advanced view.
+        for (final q in simpleQuestions) {
+          expect(find.text(q.title), q.more ? findsNothing : findsOneWidget);
+        }
+        await t.tap(find.text('More to play with'));
+        await t.pumpAndSettle();
         for (final q in simpleQuestions) {
           expect(find.text(q.title), findsOneWidget);
+          for (var i = 0; i < q.choices.length; i++) {
+            expect(
+              find.byKey(ValueKey('zaag-tile-${q.id}-$i')),
+              findsOneWidget,
+            );
+          }
         }
+        expect(t.takeException(), isNull);
         expect(find.text('Kick tempo'), findsNothing);
 
         await t.tap(find.text('Full power'));
@@ -453,14 +624,16 @@ void main() {
         await t.pumpAndSettle();
         expect(t.takeException(), isNull);
 
-        await t.tap(find.text('Advanced fine tuning'));
+        await t.tap(find.text('Advanced'));
         await t.pumpAndSettle();
+        await t.tap(find.text('Open all'));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
         expect(find.text('Kick tempo'), findsOneWidget);
         expect(find.text('Kick power'), findsOneWidget);
         expect(find.text('Surprise me'), findsNothing);
-        // The melody stays in view on both tabs.
-        expect(find.text('Own melody'), findsOneWidget);
-        await t.tap(find.text('Simple tuning'));
+        expect(find.byType(ComboBox<KickMelody>), findsOneWidget);
+        await t.tap(find.text('Simple'));
         await t.pumpAndSettle();
         expect(find.text('Surprise me'), findsOneWidget);
         expect(t.takeException(), isNull);

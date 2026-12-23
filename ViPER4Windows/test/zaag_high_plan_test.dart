@@ -14,6 +14,7 @@ import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_regen.dart' show scaleOf;
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart'
@@ -470,7 +471,7 @@ void main() {
 
   test('as the app comes, every drop of every style sings high', () {
     final set = ZaagOptions.fromJson(withV36(const {}).cast<String, dynamic>());
-    expect(set.highZaag, HighZaag.lots);
+    expect(set.highZaag, HighZaag.auto);
     for (final root in [1, 9]) {
       final a = _songOn(root, _threeDrops);
       for (final style in zaagPresets.map((p) => p.name)) {
@@ -493,9 +494,16 @@ void main() {
               final its = [o, ...mix][i % (mix.length + 1)];
               if (its.tone == KickTone.muffled) continue;
               if (s.end - s.start < 32 * a.beatSec) continue;
+              // (The tekk kick leads its own drops: a long kick in each, but
+              // a high one only at phrase ends, see zaag_kick_tekk_test.)
+              final tekk = its.highNotes == HighZaag.ends;
+              expect(tekk, isTekkStyle(style), reason: style);
               expect(
                 p.hits.any(
-                  (h) => _sings(h) && h.t > s.start - 0.01 && h.t < s.end,
+                  (h) =>
+                      (tekk ? h.hold != null : _sings(h)) &&
+                      h.t > s.start - 0.01 &&
+                      h.t < s.end,
                 ),
                 isTrue,
                 reason: '$style, take $t, ${randomize.name}, part $i',
@@ -1342,7 +1350,7 @@ void main() {
     expect(ZaagOptions.fromJson(old).kickChops, KickChops.off);
     // Settings and saved styles from before get them.
     final now = ZaagOptions.fromJson(withV36(old).cast<String, dynamic>());
-    expect(now.highZaag, HighZaag.lots);
+    expect(now.highZaag, HighZaag.auto);
     expect(now.kickChops, KickChops.some);
   });
 }

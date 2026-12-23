@@ -407,7 +407,9 @@ class ClipStore {
   // Adds up to n frames of `sink`'s clips into mix. Voices played with
   // `limit` are summed apart and go through one limiter (ceiling 0.9), so
   // overlapping sounds never clip; the others add straight in.
-  void MixInto(const std::wstring &sink, std::vector<float> &mix, UINT32 n) {
+  // `at`: how many frames the output had before these (-1: it has no clock),
+  // for Heard.
+  void MixInto(const std::wstring &sink, std::vector<float> &mix, UINT32 n, int64_t at) {
     std::lock_guard<std::mutex> g(lock_);
     auto it = sinks_.find(sink);
     if (it == sinks_.end()) return;
@@ -435,6 +437,8 @@ class ClipStore {
         }
       }
       v.pos += take * kChannels;
+      v.zero = at < 0 ? -1 : at - v.played;
+      v.played += static_cast<int64_t>(take);
     }
     if (limited) {
       s.limiter.Process(s.scratch.data(), n, /*agc=*/false);
@@ -478,6 +482,41 @@ class ClipStore {
     return static_cast<double>(m) / kRate;
   }
 
+  // Where the output of `sink` was at the QPC time `qpc`: `frames` of what
+  // it was given had been heard.
+  void Stamp(const std::wstring &sink, double frames, LONGLONG qpc) {
+    std::lock_guard<std::mutex> g(lock_);
+    auto it = sinks_.find(sink);
+    if (it == sinks_.end()) return;
+    it->second.heard = frames;
+    it->second.heard_at = qpc;
+  }
+
+  // The seconds of the clip with this tag that have been heard at this
+  // moment (its newest voice that plays to a device; a queued clip counts on
+  // from the one before it). Under 0: it is on its way to the speaker.
+  // False: unknown.
+  bool Heard(const std::string &tag, double *seconds) {
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    std::lock_guard<std::mutex> g(lock_);
+    for (auto &[k, s] : sinks_) {
+      if (s.heard_at == 0) continue;
+      const double since =
+          static_cast<double>(now.QuadPart - s.heard_at) / static_cast<double>(freq.QuadPart);
+      // (Stamped every 10 ms or so: an old stamp is of an output that hangs.)
+      if (since > 0.5) continue;
+      for (auto v = s.voices.rbegin(); v != s.voices.rend(); ++v) {
+        if (v->tag != tag || v->played == 0 || v->zero < 0) continue;
+        const double at = s.heard + since * kRate - static_cast<double>(v->zero);
+        *seconds = std::min(at, static_cast<double>(v->played)) / kRate;
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Tag -> seconds left, for the tags starting with `prefix`.
   std::map<std::string, double> Status(const std::string &prefix) {
     std::lock_guard<std::mutex> g(lock_);
@@ -501,11 +540,15 @@ class ClipStore {
     size_t pos = 0;
     bool limit = false;
     float level = -1.0f;  // the tag's level as it glides (-1: not yet set)
+    int64_t played = 0;   // frames mixed since it started (erased ones too)
+    int64_t zero = -1;    // the output's frame its first one is (-1: unknown)
   };
   struct SinkClips {
     std::vector<ClipVoice> voices;
     MicLeveler limiter;
     std::vector<float> scratch;
+    double heard = 0;       // the output's frames heard at `heard_at` (see Stamp)
+    LONGLONG heard_at = 0;  // (0: not known yet)
   };
 
   template <typename Pred>
@@ -529,6 +572,9 @@ struct Output {
   bool started = false;
   ComPtr<IAudioClient> client;
   ComPtr<IAudioRenderClient> render;
+  ComPtr<IAudioClock> clock;  // may be missing: the clips then have no clock
+  UINT64 clock_hz = 0;
+  int64_t written = 0;  // frames given to the device
   UINT32 buffer_frames = 0;
   std::map<DWORD, std::unique_ptr<Source>> sources;
   std::string error;
@@ -588,7 +634,7 @@ struct Output {
       }
       level.Process(mix.data(), n, /*agc=*/false);  // limiter only
     }
-    g_clips.MixInto(device_id, mix, n);
+    g_clips.MixInto(device_id, mix, n, clock_hz ? written : -1);
     for (auto &v : mix) v = std::clamp(v, -1.0f, 1.0f);
   }
 
@@ -643,6 +689,10 @@ struct Output {
     BYTE *buf = nullptr;
     if (SUCCEEDED(render->GetBuffer(kTargetFrames, &buf))) {
       render->ReleaseBuffer(kTargetFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+      written = kTargetFrames;
+    }
+    if (FAILED(client->GetService(IID_PPV_ARGS(&clock))) || FAILED(clock->GetFrequency(&clock_hz))) {
+      clock_hz = 0;
     }
     hr = client->Start();
     if (FAILED(hr)) {
@@ -665,6 +715,16 @@ struct Output {
     if (SUCCEEDED(render->GetBuffer(n, &out))) {
       memcpy(out, mix.data(), mix.size() * sizeof(float));
       render->ReleaseBuffer(n, 0);
+      written += n;
+    }
+    UINT64 pos = 0, at = 0;
+    if (clock_hz && SUCCEEDED(clock->GetPosition(&pos, &at))) {
+      LARGE_INTEGER freq;
+      QueryPerformanceFrequency(&freq);
+      // (GetPosition gives the QPC time in 100 ns.)
+      g_clips.Stamp(device_id, static_cast<double>(pos) / static_cast<double>(clock_hz) * kRate,
+                    static_cast<LONGLONG>(static_cast<double>(at) * 1e-7 *
+                                          static_cast<double>(freq.QuadPart)));
     }
   }
 
@@ -1061,6 +1121,14 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
         g_clips.Remaining(StringArg(args, "tag"), StringArg(args, "prefix"))));
     return;
   }
+  if (method == "clipClock") {
+    // { tag } -> the seconds of that clip heard at this moment (see
+    // ClipStore::Heard), null when unknown.
+    const auto *tag = StringArg(std::get_if<EncodableMap>(call.arguments()), "tag");
+    double sec = 0;
+    result->Success(tag && g_clips.Heard(*tag, &sec) ? EncodableValue(sec) : EncodableValue());
+    return;
+  }
   if (method == "clipStatus") {
     // { prefix } -> { tag: seconds left } of the clips playing.
     const auto *args = std::get_if<EncodableMap>(call.arguments());
@@ -1140,6 +1208,10 @@ void HandleMethodCall(const flutter::MethodCall<EncodableValue> &call,
 }
 
 }  // namespace
+
+bool ClipHeardSeconds(const std::string &tag, double *seconds) {
+  return g_clips.Heard(tag, seconds);
+}
 
 void RegisterStreamEngineChannel(flutter::BinaryMessenger *messenger) {
   static std::unique_ptr<flutter::MethodChannel<EncodableValue>> channel;

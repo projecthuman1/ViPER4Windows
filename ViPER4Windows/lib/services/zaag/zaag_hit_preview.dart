@@ -23,10 +23,20 @@ import 'zaag_service.dart';
 typedef KickDecoder = Future<Float32List> Function(ZaagKick k);
 
 class ZaagHitPreview {
-  ZaagHitPreview(this.service, {KickDecoder? decode}) : _decodeFn = decode;
+  ZaagHitPreview(ZaagService this.service, {KickDecoder? decode})
+    : _decodeFn = decode,
+      _only = const [];
 
-  final ZaagService service;
+  /// For an isolate, which has no service: [kicks] are the recorded kicks
+  /// there are, [decode] gives their sound.
+  ZaagHitPreview.apart(List<ZaagKick> kicks, KickDecoder decode)
+    : service = null,
+      _decodeFn = decode,
+      _only = kicks;
+
+  final ZaagService? service;
   final KickDecoder? _decodeFn;
+  final List<ZaagKick> _only;
 
   static const sr = zaagSampleRate;
 
@@ -41,7 +51,7 @@ class ZaagHitPreview {
 
   Future<Float32List> _decode(ZaagKick k) =>
       _decodeFn?.call(k) ??
-      decodeFile(service.ffmpegPath, k.path, sr: sr, channels: 2);
+      decodeFile(service!.ffmpegPath, k.path, sr: sr, channels: 2);
 
   /// The kick of bank [bank] in [r] (null: not in the library any more).
   Future<(String, Float32List)?> _kick(ZaagResult r, int bank) async {
@@ -55,7 +65,7 @@ class ZaagHitPreview {
       return k == null ? null : (name, k);
     }
     ZaagKick? kick;
-    for (final k in service.kicks) {
+    for (final k in service?.kicks ?? _only) {
       if (k.name == name) {
         kick = k;
         break;

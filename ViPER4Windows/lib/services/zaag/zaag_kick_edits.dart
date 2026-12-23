@@ -9,8 +9,9 @@
 import 'dart:math' as math;
 
 import 'zaag_analysis.dart';
+import 'zaag_limits.dart' show kDuckRange;
 import 'zaag_long_kick.dart' show KickHold, kHoldFade;
-import 'zaag_render.dart' show KickHit, kChokeFade;
+import 'zaag_render.dart' show KickHit, Pause, kChokeFade;
 
 /// What the user said about a kick: keep it (a green check: it stays as it
 /// is through Regenerate and guides it) or replace it (a red X).
@@ -280,7 +281,7 @@ class KickSnap {
       step: n(1).clamp(-12, 12),
       rise: n(2).clamp(-24, 24),
       gain: d(3).clamp(0.0, 4.0),
-      duck: d(4).clamp(0.0, 1.0),
+      duck: d(4).clamp(0.0, kDuckRange.wideMax),
       cap: math.max(0, d(5)),
       hp: math.max(0, d(6)),
       lp: math.max(0, d(7)),
@@ -322,6 +323,11 @@ class KickEdit {
   /// Added by the user where the planner has none.
   final bool added;
 
+  /// Played on the keyboard: the take it belongs to (see zaag_take.dart), 0
+  /// for any other kick. It plays wherever the user played it: in a break and
+  /// over a stop too.
+  final int take;
+
   const KickEdit(
     this.pos, {
     this.mark = KickMark.none,
@@ -331,6 +337,7 @@ class KickEdit {
     this.gen = false,
     this.semi = 0,
     this.added = false,
+    this.take = 0,
   });
 
   int get tick => tickOf(pos);
@@ -357,6 +364,7 @@ class KickEdit {
     bool? gen,
     int? semi,
     bool? added,
+    int? take,
   }) => KickEdit(
     pos ?? this.pos,
     mark: mark ?? this.mark,
@@ -366,6 +374,7 @@ class KickEdit {
     gen: gen ?? this.gen,
     semi: semi ?? this.semi,
     added: added ?? this.added,
+    take: take ?? this.take,
   );
 
   Map<String, dynamic> toJson() => {
@@ -377,6 +386,7 @@ class KickEdit {
     if (gen) 'g': 1,
     if (semi != 0) 'n': semi,
     if (added) 'a': 1,
+    if (take > 0) 't': take,
   };
 
   /// null for an entry that can't be read.
@@ -401,6 +411,7 @@ class KickEdit {
       gen: j['g'] == 1 || j['g'] == true,
       semi: snap == null ? 0 : ((j['n'] as num?)?.toInt() ?? 0).clamp(-24, 24),
       added: snap != null && (j['a'] == 1 || j['a'] == true),
+      take: snap == null ? 0 : math.max(0, (j['t'] as num?)?.toInt() ?? 0),
     );
     return e.isEmpty ? null : e;
   }
@@ -413,9 +424,17 @@ class KickEdits {
   static const none = KickEdits();
   final Map<int, KickEdit> hits;
   final Set<int> owned;
-  const KickEdits({this.hits = const {}, this.owned = const {}});
 
-  bool get isEmpty => hits.isEmpty && owned.isEmpty;
+  /// Bars that belong to what the user played (see [Take.alone]): none of the
+  /// planner's kicks play there, nor does a long one ring on into them.
+  final Set<int> played;
+  const KickEdits({
+    this.hits = const {},
+    this.owned = const {},
+    this.played = const {},
+  });
+
+  bool get isEmpty => hits.isEmpty && owned.isEmpty && played.isEmpty;
 
   KickEdit? at(int tick) => hits[tick];
 
@@ -423,15 +442,23 @@ class KickEdits {
   KickEdits put(KickEdit e) {
     final next = {...hits}..remove(e.tick);
     if (!e.isEmpty) next[e.tick] = e;
-    return KickEdits(hits: next, owned: owned);
+    return KickEdits(hits: next, owned: owned, played: played);
   }
 
   KickEdits remove(int tick) {
     if (!hits.containsKey(tick)) return this;
-    return KickEdits(hits: {...hits}..remove(tick), owned: owned);
+    return KickEdits(
+      hits: {...hits}..remove(tick),
+      owned: owned,
+      played: played,
+    );
   }
 
-  KickEdits withOwned(Set<int> bars) => KickEdits(hits: hits, owned: bars);
+  KickEdits withOwned(Set<int> bars) =>
+      KickEdits(hits: hits, owned: bars, played: played);
+
+  KickEdits withPlayed(Set<int> bars) =>
+      KickEdits(hits: hits, owned: owned, played: bars);
 
   /// The changes in blocks [from, to) only (a block's key for counting
   /// what changed since the render).
@@ -441,11 +468,14 @@ class KickEdits {
         in hits.values.where((e) => e.block == block).toList()
           ..sort((x, y) => x.tick.compareTo(y.tick))) {
       // A mark alone changes nothing that is heard.
-      final heard = e.toJson()..remove('m');
+      final heard = e.toJson()
+        ..remove('m')
+        ..remove('t');
       if (heard.length > 1) b.write('$heard;');
     }
     for (var bar = 4 * block; bar < 4 * block + 4; bar++) {
       if (owned.contains(bar)) b.write('o$bar;');
+      if (played.contains(bar)) b.write('p$bar;');
     }
     return '$b';
   }
@@ -457,6 +487,7 @@ class KickEdits {
         e.toJson(),
     ],
     if (owned.isNotEmpty) 'own': owned.toList()..sort(),
+    if (played.isNotEmpty) 'play': played.toList()..sort(),
   };
 
   /// [none] for anything unreadable (an old file has none); entries that
@@ -471,14 +502,17 @@ class KickEdits {
         if (e != null) hits[e.tick] = e;
       }
     }
-    final own = j['own'];
-    final owned = <int>{
-      if (own is List)
-        for (final b in own)
+    Set<int> bars(Object? l) => {
+      if (l is List)
+        for (final b in l)
           if (b is int && b >= 0) b,
     };
-    if (hits.isEmpty && owned.isEmpty) return none;
-    return KickEdits(hits: hits, owned: owned);
+    final k = KickEdits(
+      hits: hits,
+      owned: bars(j['own']),
+      played: bars(j['play']),
+    );
+    return k.isEmpty ? none : k;
   }
 }
 
@@ -487,15 +521,18 @@ class KickEdits {
 /// planner's own, and every kick with a sound of its own plays it where
 /// the user put it. Only where kicks play: in a block with kicks ([on]) or
 /// a bar the planner put kicks in (a build); never at or after [endTime]
-/// (but for the kick the edit ends on) or outside the song.
-void applyKickEdits(
+/// (but for the kick the edit ends on) or outside the song. What the user
+/// played on the keyboard ([KickEdit.take]) plays anywhere in it. Returns the
+/// times of those kicks.
+Set<double> applyKickEdits(
   List<KickHit> hits,
   KickEdits k,
   Analysis a, {
   required List<bool> on,
   double? endTime,
 }) {
-  if (k.isEmpty) return;
+  final mine = <double>{};
+  if (k.isEmpty) return mine;
   bool blockOn(int b) => b >= 0 && b < on.length && on[b];
   final posOf = [for (final h in hits) kickPosOf(a, h.t)];
   final barHas = {for (final p in posOf) (p / 4).floor()};
@@ -510,22 +547,67 @@ void applyKickEdits(
   for (var i = 0; i < hits.length; i++) {
     final p = posOf[i];
     final bar = (p / 4).floor();
+    final in4 = (p / 4 + 1e-3).floor(); // (a hair early: the next bar's)
+    if (k.played.contains(in4)) continue;
     if (k.owned.contains(bar) && blockOn((p / 16).floor())) continue;
     if (drop.contains(tickOf(p))) continue;
-    kept.add(hits[i]);
+    // (A long one stops where the user's own bars start.)
+    final h = hits[i].hold;
+    var cut = double.infinity;
+    if (h != null && k.played.isNotEmpty) {
+      for (var b = in4 + 1; 4.0 * b < p + h.beats - 0.01; b++) {
+        if (!k.played.contains(b)) continue;
+        cut = 4.0 * b - p;
+        break;
+      }
+    }
+    kept.add(
+      cut.isInfinite ? hits[i] : hits[i].withHold(h!.copyWith(beats: cut)),
+    );
   }
   for (final e in k.hits.values) {
     final s = e.snap;
     if (s == null || e.deleted) continue;
-    if (!blockOn(e.block) && !barHas.contains(e.bar)) continue;
+    if (e.take > 0) {
+      // (Where two takes strike at once, the later one plays.)
+      if (k.hits.values.any(
+        (x) => x.take > e.take && (x.tick - e.tick).abs() <= _kFlam,
+      )) {
+        continue;
+      }
+    } else if (!blockOn(e.block) && !barHas.contains(e.bar)) {
+      continue;
+    }
     final t = kickTimeOf(a, e.pos);
     if (t < 0 || t >= a.duration) continue;
     if (endTime != null && t >= endTime - 0.005 && !planned.contains(e.tick)) {
       continue;
     }
-    kept.add(s.hit(t, shift: e.semi, beatSec: a.beatSec));
+    final hit = s.hit(t, shift: e.semi, beatSec: a.beatSec);
+    if (e.take > 0) mine.add(hit.t);
+    kept.add(hit);
   }
   hits
     ..clear()
     ..addAll(kept);
+  return mine;
+}
+
+/// Two takes' kicks nearer than this (ticks) are one kick.
+const _kFlam = 4;
+
+/// The stops of the kicks in the bars the user played ([bars]) go: the kicks
+/// there are the user's, rests and all. (A gap in the music stays one, with
+/// what the user played in it.)
+void clearStopsIn(List<Pause> pauses, Set<int> bars, Analysis a) {
+  if (bars.isEmpty) return;
+  pauses.removeWhere(
+    (p) =>
+        p.cutKicks &&
+        !p.cutMusic &&
+        bars.any((b) {
+          final from = kickTimeOf(a, 4.0 * b), to = kickTimeOf(a, 4.0 * b + 4);
+          return p.start < to - 0.01 && p.end > from + 0.01;
+        }),
+  );
 }

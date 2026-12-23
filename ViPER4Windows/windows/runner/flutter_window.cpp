@@ -5,6 +5,7 @@
 #include "apo_registry.h"
 #include "autostart.h"
 #include "hotkeys.h"
+#include "note_engine.h"
 #include "audio_mixer.h"
 #include "stream_engine.h"
 #include "voice.h"
@@ -39,6 +40,7 @@ bool FlutterWindow::OnCreate()
   RegisterHotkeysChannel(flutter_controller_->engine()->messenger(), GetHandle());
   RegisterAudioMixerChannel(flutter_controller_->engine()->messenger());
   RegisterStreamEngineChannel(flutter_controller_->engine()->messenger());
+  RegisterNoteEngineChannel(flutter_controller_->engine()->messenger());
   RegisterVoiceChannel(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -55,6 +57,7 @@ bool FlutterWindow::OnCreate()
 
 void FlutterWindow::OnDestroy()
 {
+  ShutdownNoteEngine();
   if (flutter_controller_)
   {
     flutter_controller_ = nullptr;

@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/pages/zaag_melody_lane.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
@@ -158,6 +159,25 @@ void main() {
     await pump(t);
     expect(find.byKey(lane), findsNothing);
     expect(find.byKey(const ValueKey('zaag-melody-sound')), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('without remix parts the row is there for the user\'s notes', (
+    t,
+  ) async {
+    z.result = zaagResultFromMap({
+      ...zaagResultToMap(result(remix: false)),
+      'melodyBase': {'rms': 0.1, 'cents': 0.0, 'gain': 0.5, 'beat': 0.4},
+    });
+    await pump(t);
+    expect(find.byKey(lane), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    z.edits = ZaagEdits.empty(z.result!.input, a.bars ~/ 4).withMelody(
+      const MelodyEdits(added: [AddedNote(1, 26.0, 0.4, 72, take: 1)]),
+    );
+    await pump(t);
+    expect(find.byKey(lane), findsOneWidget);
+    expect(find.byKey(const ValueKey('zaag-melody-sound')), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 

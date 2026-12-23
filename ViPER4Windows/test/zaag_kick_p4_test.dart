@@ -270,11 +270,15 @@ void main() {
               _rms(m),
         );
 
-    test('the recommended kick; P4 stays a choice', () {
+    test('the recommended kick (as P4.3 plays it); P4 stays a choice', () {
       expect(KickEngine.p42.rev, kP42Rev);
       expect(KickEngine.named('p42'), KickEngine.p42);
       expect(KickEngine.p42.forStyle('Uptempo'), KickEngine.p42);
-      expect(KickEngine.auto.forStyle('Uptempo'), KickEngine.p42);
+      expect(KickEngine.auto.forStyle('Uptempo'), KickEngine.p43);
+      expect(
+        strikeV3('Uptempo', hz: _f1, beat: _beat, rev: kP43Rev),
+        strike('Uptempo'),
+      );
       expect(strike('Uptempo'), strike('Uptempo'));
       // The other kinds of kick are Version 3.5's.
       expect(

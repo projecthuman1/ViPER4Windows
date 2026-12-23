@@ -269,6 +269,155 @@ void main() {
     });
   });
 
+  group('what is heard', () {
+    // Answers as the engine does: [late] seconds after the clip was sent.
+    var late = 0.1;
+    double? told; // what it answers instead
+    var known = true;
+    Completer<void>? gate; // an answer waits for it
+    var asked = false; // and one does
+    final since = Stopwatch();
+    setUp(() {
+      late = 0.1;
+      told = null;
+      known = true;
+      gate = null;
+      asked = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            if (call.method == 'playClip') {
+              since
+                ..reset()
+                ..start();
+            }
+            if (call.method != 'clipClock') {
+              return call.method == 'clipRemaining' ? remaining : null;
+            }
+            final answer = !known
+                ? null
+                : told ?? since.elapsedMicroseconds / 1e6 - late;
+            if (gate case final g?) {
+              asked = true;
+              await g.future;
+            }
+            return answer;
+          });
+    });
+
+    Future<ZaagPlayer> player({double delay = 0, double sec = 10}) async {
+      final p = ZaagPlayer(outputDelay: () => delay);
+      p.debugSetPcm('a.mp3', constant(sec, 0.25));
+      await p.load('ffmpeg', 'a.mp3');
+      return p;
+    }
+
+    Future<void> wait(int ms) =>
+        Future<void>.delayed(Duration(milliseconds: ms));
+
+    test('measured shortly after the start, then on every poll', () async {
+      final p = await player();
+      expect(p.heardPosition, 0);
+      await p.play(from: 2);
+      expect(p.heardPosition, 2); // nothing is out yet
+      expect(calls.where((c) => c.method == 'clipClock'), isEmpty);
+      await wait(200);
+      expect(calls.where((c) => c.method == 'clipClock'), hasLength(1));
+      expect(calls.last.arguments, {'tag': 'zaag'});
+      expect(p.position - p.heardPosition, closeTo(0.1, 0.015));
+      late = 0.16; // (the output opened again)
+      await wait(150);
+      expect(p.position - p.heardPosition, closeTo(0.16, 0.015));
+      await p.pause();
+      expect(p.heardPosition, p.position);
+      calls.clear();
+      await wait(300);
+      expect(calls, isEmpty);
+      p.dispose();
+    });
+
+    test('an engine that can\'t tell: a fixed way to the speaker', () async {
+      known = false;
+      final p = await player();
+      await p.play(from: 1);
+      await wait(200);
+      expect(p.position - p.heardPosition, closeTo(ZaagPlayer.heardLag, 0.005));
+      expect(p.songTimeAt(null), isNull);
+      await p.stop();
+      p.dispose();
+    });
+
+    test('ViPER\'s own delay: off both, once', () async {
+      final p = await player(delay: 0.05);
+      await p.play(from: 1);
+      await wait(250);
+      expect(p.position - p.heardPosition, closeTo(0.15, 0.015));
+      final raw = since.elapsedMicroseconds / 1e6 - late;
+      expect(p.songTimeAt(raw), closeTo(1 + raw - 0.05, 1e-9));
+      expect(p.songTimeAt(raw)!, closeTo(p.heardPosition, 0.01));
+      await p.stop();
+      p.dispose();
+    });
+
+    test('heard clip time to the place in the song', () async {
+      final p = await player();
+      expect(p.songTimeAt(1), isNull); // not playing
+      await p.play(from: 3);
+      expect(p.songTimeAt(0), closeTo(3, 1e-9));
+      expect(p.songTimeAt(1.5), closeTo(4.5, 1e-9));
+      expect(p.songTimeAt(-0.03), closeTo(2.97, 1e-9)); // before any sound
+      expect(p.songTimeAt(100), closeTo(10, 1e-9)); // not past the end
+      // In a loop its rounds come off, wherever the clip started in it.
+      await p.playLoop(2, 4);
+      expect(p.songTimeAt(1.5), closeTo(3.5, 1e-9));
+      expect(p.songTimeAt(2.5), closeTo(2.5, 1e-9));
+      expect(p.songTimeAt(41), closeTo(3, 1e-6));
+      expect(p.songTimeAt(-0.04), closeTo(1.96, 1e-9)); // early, not the end
+      await p.seek(3.5);
+      expect(p.songTimeAt(0), closeTo(3.5, 1e-9));
+      expect(p.songTimeAt(1), closeTo(2.5, 1e-9));
+      await p.stop();
+      expect(p.songTimeAt(1), isNull);
+      p.dispose();
+    });
+
+    test('an answer for the clip before says nothing', () async {
+      final p = await player();
+      await p.play(from: 1);
+      await wait(200);
+      final was = p.position - p.heardPosition;
+      // The next answer is wrong for the clip that follows, and late.
+      told = -5;
+      gate = Completer<void>();
+      while (!asked) {
+        await wait(10);
+      }
+      await p.play(from: 4);
+      gate!.complete();
+      gate = null;
+      told = null;
+      await wait(50);
+      expect(p.position - p.heardPosition, lessThan(was + 0.01));
+      await p.stop();
+      p.dispose();
+    });
+    test('an answer for the clip before says nothing', () async {
+      final p = await player();
+      await p.play(from: 1);
+      await wait(200);
+      holdMethod = null;
+      final was = p.position - p.heardPosition;
+      told = -5;
+      final f = p.play(from: 4); // (sent while the poll may ask)
+      await f;
+      told = null;
+      await wait(20);
+      expect(p.position - p.heardPosition, lessThanOrEqualTo(was + 0.01));
+      await p.stop();
+      p.dispose();
+    });
+  });
+
   test('disposed while loading: it never gets ready or plays', () async {
     final p = ZaagPlayer();
     p.debugSetPcm('a.mp3', constant(3, 0.25));

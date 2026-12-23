@@ -13,6 +13,7 @@ import 'dart:typed_data';
 
 import 'zaag_high.dart';
 import 'zaag_kick_p4.dart';
+import 'zaag_kick_tekk.dart';
 import 'zaag_style_voice.dart';
 
 /// Which engine makes the synthesized kicks.
@@ -20,8 +21,9 @@ enum KickEngine {
   /// The engine approved by ear ([forStyle]).
   auto(
     'Recommended',
-    'Every style plays the kick approved for it: P4.2, with a punch and a '
-        'character of its own (the other kick kinds: Version 3.5).',
+    'Every style plays its newest kick: P4.3, with a punch and a character '
+        'of its own, and a real tekk kick in Hardtekk (the other kick '
+        'sounds: Version 3.5).',
   ),
 
   /// [synthStyleStrike]: the vowel voice shaped into a struck kick.
@@ -92,6 +94,14 @@ enum KickEngine {
     'P4.2',
     'P4 with a real punch at the hit, a stronger growl and each style\'s '
         'own character. Long kicks open up and then stay there, steady.',
+  ),
+
+  /// [p42], with [strikeTekk] for the tekk styles ([isTekkStyle]).
+  p43(
+    'P4.3',
+    'P4.2, but Hardtekk and Tekk bounce have a kick of their own: short, '
+        'dry and knocking, with a hollow body and a bass note, not a zaag. '
+        'Every other style sounds as in P4.2.',
   );
 
   /// Whether [strikeV3] may make its kicks (for [auto]: in some styles,
@@ -99,13 +109,13 @@ enum KickEngine {
   bool get third => this != v2;
 
   /// The engine that makes the kick of [style] (or of the kind [sound]):
-  /// this one, or for [auto] the one approved by ear: P4.2 for the style's
-  /// own kick, 3.5 for the other kinds.
+  /// this one, or for [auto] the newest: P4.3 for the style's own kick,
+  /// 3.5 for the other kinds.
   KickEngine forStyle(String style, [KickSound3 sound = KickSound3.style]) =>
       this != auto
       ? this
       : sound == KickSound3.style
-      ? p42
+      ? p43
       : v35;
 
   /// Which set of values [strikeV3] takes for the raw and slow kicks
@@ -118,6 +128,7 @@ enum KickEngine {
     v35 => 5,
     p4 => kP4Rev,
     p42 => kP42Rev,
+    p43 => kP43Rev,
     _ => 0,
   };
 
@@ -134,6 +145,9 @@ const kP4Rev = 6;
 
 /// [KickEngine.rev] of [KickEngine.p42].
 const kP42Rev = 7;
+
+/// [KickEngine.rev] of [KickEngine.p43].
+const kP43Rev = 8;
 
 /// The engine unless another is picked (settings and styles saved before
 /// there was a choice get it too).
@@ -1609,7 +1623,27 @@ Float32List? holdV3(
   KickSound3 sound = KickSound3.style,
   int rev = 0,
   int bank = 0,
-}) => rev == kP42Rev && sound == KickSound3.style && style == kHighStyle
+}) => rev == kP43Rev
+    ? sound == KickSound3.style && isTekkStyle(style)
+          ? strikeTekk(
+              hz: hz,
+              sec: frames / sr,
+              sr: sr,
+              shape: tekkShape(style, bank),
+              held: true,
+            )
+          // (P4.2's, for every other style.)
+          : holdV3(
+              style,
+              hz: hz,
+              beat: beat,
+              frames: frames,
+              sr: sr,
+              sound: sound,
+              rev: kP42Rev,
+              bank: bank,
+            )
+    : rev == kP42Rev && sound == KickSound3.style && style == kHighStyle
     ? strikeHigh(
         HighTone.none,
         hz: hz,
@@ -1658,6 +1692,20 @@ Float32List strikeV3(
   int stepUp = 0,
   KickVowel vowel = KickVowel.byStyle,
 }) {
+  // P4.3: the tekk styles have a kick of their own, the others P4.2's.
+  if (rev == kP43Rev) {
+    if (sound == KickSound3.style && isTekkStyle(style)) {
+      return strikeTekk(
+        hz: hz,
+        sec: beat * styleVoice(style, bpm: 60 / beat).ring,
+        sr: sr,
+        take: finish == KickFinish.classic ? 0 : take % kKickTakes,
+        stepUp: stepUp,
+        shape: tekkShape(style, bank),
+      );
+    }
+    rev = kP42Rev;
+  }
   // P4 makes the style's own kick; the other kinds are Version 3.5's.
   if (rev == kP4Rev || rev == kP42Rev) {
     if (rev == kP42Rev && sound == KickSound3.style && style == kHighStyle) {

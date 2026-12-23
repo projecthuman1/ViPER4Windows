@@ -374,6 +374,110 @@ void main() {
       );
     });
 
+    test('the user\'s own bars: the planned melody is silent there, the bass '
+        'and the user\'s notes are not', () {
+      final p = [
+        ..._planned(),
+        const RemixHit(26.1, 0.2, RemixKind.chop, slice: 0, bar: 16),
+      ];
+      final m = MelodyEdits(
+        added: const [AddedNote(1, 26.0, 0.4, 72, take: 2)],
+        ownBars: const {16},
+      );
+      final notes = melodyNotes(p, m, RemixSound.auto, starts);
+      for (final n in notes) {
+        expect(
+          n.off,
+          !n.added && n.hit.kind.voiced && n.hit.bar == 16,
+          reason: n.key,
+        );
+      }
+      expect(notes.where((n) => n.off), hasLength(8));
+      // The same after another take of other notes: it goes by the bar.
+      final other = [
+        for (final h in p) h.kind.voiced ? h.copyWith(midi: h.midi + 1) : h,
+      ];
+      expect(
+        melodyNotes(other, m, RemixSound.auto, starts).where((n) => n.off),
+        hasLength(8),
+      );
+    });
+
+    test('a planned note moves in time, never out of the song', () {
+      final p = _planned();
+      MelodyNote moved(double by, {MelodyEdits? m}) => melodyNotes(
+        p,
+        (m ?? MelodyEdits.none).withNote(p[1].key, (e) => e.copyWith(move: by)),
+        RemixSound.bell,
+        starts,
+        end: 60,
+      ).firstWhere((n) => n.key == p[1].key);
+      expect(moved(0.3).hit.t, closeTo(p[1].t + 0.3, 1e-9));
+      expect(moved(0.3).planned!.t, p[1].t);
+      expect(moved(-100).hit.t, 0);
+      expect(moved(100).hit.t, closeTo(59.95, 1e-9));
+      // In its new part it plays that part's sound.
+      expect(
+        moved(8, m: MelodyEdits(blocks: const {5: RemixSound.steel})).hit.sound,
+        RemixSound.steel,
+      );
+      // Moved back it is no change.
+      final back = MelodyEdits.none
+          .withNote(p[1].key, (e) => e.copyWith(move: 0.3))
+          .withNote(p[1].key, (e) => e.copyWith(move: 0));
+      expect(back.isEmpty, isTrue);
+    });
+
+    test(
+      'takes, own bars and moves are saved, and only when there are any',
+      () {
+        const plain = AddedNote(1, 30.0, 0.25, 67);
+        expect(plain.toJson().containsKey('take'), isFalse);
+        expect(const NoteEdit(shift: 1).toJson().containsKey('move'), isFalse);
+        expect(
+          const MelodyEdits(added: [plain]).toJson().containsKey('own'),
+          isFalse,
+        );
+        const m = MelodyEdits(
+          notes: {'k': NoteEdit(move: -0.25)},
+          added: [
+            plain,
+            AddedNote(2, 31.0, 0.25, 69, take: 3),
+            AddedNote(3, 32.0, 0.25, 71, take: kRecreated),
+          ],
+          ownBars: {21, 4},
+        );
+        expect(const MelodyEdits(ownBars: {4}).isEmpty, isFalse);
+        final back = MelodyEdits.fromJson(jsonDecode(jsonEncode(m.toJson())));
+        expect(jsonEncode(back.toJson()), jsonEncode(m.toJson()));
+        expect(back.ownBars, {4, 21});
+        expect([for (final n in back.added) n.take], [0, 3, kRecreated]);
+        expect(back.notes['k']!.move, -0.25);
+        // Every way to change them keeps the rest.
+        expect(back.copyWith(db: 2).ownBars, {4, 21});
+        expect(
+          back.withAdded('a2', (n) => n.copyWith(midi: 60)).added[1].take,
+          3,
+        );
+        expect(plain.copyWith(t: 12.5, take: 4).take, 4);
+        expect(plain.copyWith(t: 12.5).t, 12.5);
+        expect(plain.copyWith(t: -3).t, 0);
+        // What can't be read is left out.
+        final odd = MelodyEdits.fromJson({
+          'own': ['x', -2, 7],
+          'notes': {
+            'k': {'move': 'far', 'st': 1},
+          },
+          'added': [
+            {...plain.toJson(), 'take': 'one'},
+          ],
+        });
+        expect(odd.ownBars, {7});
+        expect(odd.notes['k']!.move, 0);
+        expect(odd.added.single.take, 0);
+      },
+    );
+
     test('the setting is saved only when it is not the style\'s own', () {
       final o = ZaagOptions();
       expect(o.remixSound, RemixSound.auto);
@@ -630,6 +734,121 @@ void main() {
       c.selectNote(c.melody.first.key);
       c.nudgeNotes(-5);
       expect(c.melodyUnheard, isTrue);
+      c.dispose();
+    });
+
+    test('own bars and takes come through Undo, Redo and a new sound', () {
+      final c = ZaagEditorController(z);
+      final m = MelodyEdits(
+        added: const [AddedNote(1, 26.0, 0.4, 72, take: 1)],
+        ownBars: const {16},
+      );
+      z.edits = c.edits.withMelody(m);
+      c.dispose();
+      final d = ZaagEditorController(z);
+      expect(d.melody.where((n) => n.off), hasLength(8));
+      d.setMelodySound(RemixSound.organ, song: true);
+      expect(d.edits.melody.ownBars, {16});
+      expect(d.edits.melody.added.single.take, 1);
+      d.nudgeMelodyDb(2);
+      d.undo();
+      d.undo();
+      expect(d.edits.melody.sound, isNull);
+      expect(jsonEncode(d.edits.melody.toJson()), jsonEncode(m.toJson()));
+      d.redo();
+      expect(d.edits.melody.sound, RemixSound.organ);
+      expect(d.edits.melody.ownBars, {16});
+      d.dispose();
+    });
+
+    // What a render keeps for the user's own notes.
+    Map<String, dynamic> base({bool two = false}) => {
+      'rms': 0.12,
+      'cents': 7.0,
+      'gain': 0.6,
+      'beat': 0.4,
+      'clean': true,
+      'drops': [25.6],
+      'synth': 'deep',
+      'style': 'Uptempo',
+      'seed': 11,
+      if (two) 'two': true,
+    };
+    ZaagResult own(ZaagResult r, {ZaagEdits? edits, bool two = false}) =>
+        zaagResultFromMap({
+          ...zaagResultToMap(r),
+          'melodyBase': base(two: two),
+          'editsJson': edits?.toJson(),
+        });
+
+    test('without remix parts the user\'s notes are the melody', () {
+      z.result = own(result(remix: false));
+      final c = ZaagEditorController(z);
+      expect(c.hasMelody, isFalse);
+      expect(c.canMelody, isTrue);
+      expect(c.showMelody, isFalse);
+      expect(c.melody, isEmpty);
+      expect(c.melodyUnheard, isFalse);
+      // What they are played with.
+      expect(c.melodyRms, 0.12);
+      expect(c.melodyCents, 7);
+      expect(c.melodyGain, 0.6);
+      expect(c.melodyBeat, 0.4);
+      expect(c.melodyClean, isTrue);
+      expect(c.melodyDrops, [25.6]);
+      expect(c.melodySynth, SynthTone.deep);
+      expect(c.melodyStyle, 'Uptempo');
+      expect(c.melodySeed, 11);
+      final key = c.addNote(26.0, 72)!;
+      expect(c.showMelody, isTrue);
+      expect(c.melodyUnheard, isTrue);
+      expect(c.unheard, 1);
+      expect(c.melody.single.key, key);
+      expect(c.melodyBarKeys(c.melody)[16], isNotEmpty);
+      c.undo();
+      expect(c.showMelody, isFalse);
+      expect(c.melodyUnheard, isFalse);
+      c.redo();
+      final edits = c.edits;
+      c.dispose();
+      // Rendered with it: nothing new to hear, until it is taken out.
+      z.result = own(result(remix: false), edits: edits);
+      final d = ZaagEditorController(z);
+      expect(d.renderedMelody, hasLength(1));
+      expect(d.melodyUnheard, isFalse);
+      d.selectNote(key);
+      d.deleteNotes();
+      expect(d.melodyUnheard, isTrue);
+      d.dispose();
+    });
+
+    test('with remix parts too notes play as loud as in the file', () {
+      z.result = own(result(gain: 0.5));
+      final c = ZaagEditorController(z);
+      // (The remix parts' own level is well under the melody's.)
+      expect(c.melodyGain, 0.6);
+      expect(c.ownNoteGain, 0.6);
+      z.edits = c.edits.withMelody(
+        const MelodyEdits(added: [AddedNote(1, 26.0, 0.4, 72, take: 1)]),
+      );
+      c.dispose();
+      final d = ZaagEditorController(z);
+      expect(d.melodyGain, 0.6);
+      d.dispose();
+      // An edit made before it was kept has only the one.
+      z
+        ..edits = null
+        ..result = result(gain: 0.5);
+      final e = ZaagEditorController(z);
+      expect(e.ownNoteGain, 0.5);
+      e.dispose();
+    });
+
+    test('an edit of two songs takes no notes', () {
+      z.result = own(result(remix: false), two: true);
+      final c = ZaagEditorController(z);
+      expect(c.canMelody, isFalse);
+      expect(c.addNote(26.0, 72), isNull);
       c.dispose();
     });
 

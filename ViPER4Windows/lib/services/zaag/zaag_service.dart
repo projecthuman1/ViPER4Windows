@@ -20,10 +20,12 @@ import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_growl_bass.dart';
 import 'package:viper4windows/services/zaag/zaag_latin_v2.dart';
 import 'package:viper4windows/services/zaag/zaag_tune.dart';
+import 'package:viper4windows/services/zaag/zaag_versions.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_own_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
+import 'package:viper4windows/services/zaag/zaag_piano.dart' show PianoPrefs;
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_remix_notes.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -235,6 +237,13 @@ class ZaagResult {
   /// Null: no remix parts, or made before they were kept.
   final Map<String, dynamic>? remix;
 
+  /// What notes of the user's own are played with, with remix parts or
+  /// without: the same values as [remix] has ('rms', 'cents', 'gain',
+  /// 'beat', 'clean', 'drops', 'synth', 'style', 'seed'), but no notes.
+  /// 'two': the edit is of two songs, which take no changes. Null: made
+  /// before this was kept.
+  final Map<String, dynamic>? melodyBase;
+
   /// Each kick of the pool as it was tuned to the song's root (see
   /// [KickTuneInfo]); empty for results made before this was kept.
   final List<KickTuneInfo> kickTunings;
@@ -293,6 +302,7 @@ class ZaagResult {
     this.sfxHits = const [],
     // --- end Sound FX ---
     this.remix,
+    this.melodyBase,
     this.kickTunings = const [],
     this.kickCents = 0,
     this.kickCentsSource = 'harmony',
@@ -1200,8 +1210,9 @@ Future<ZaagResult> runZaagify({
   // The editor's changes, if they were made for this song as analysed.
   // Read before the kick pools: a part switched to another style needs a
   // pool of that style's kicks.
+  // (Made at another tempo: their melody notes move to this one's beat.)
   final ed = second == null && edits != null && edits.fits(input, a.bars ~/ 4)
-      ? edits
+      ? edits.at(a)
       : null;
   final styleLib = presetLibrary();
 
@@ -1491,7 +1502,7 @@ Future<ZaagResult> runZaagify({
         ZaagKick(
           '',
           synthBankFor(
-            s.style,
+            kickVoiceOf(s, o.kickEngine, o.kickSound),
             s.latinVoice,
             i,
             family: s.kickKind.name,
@@ -1829,9 +1840,11 @@ Future<ZaagResult> runZaagify({
   // part of it (ducked, filtered and silenced with it).
   // They go in after the copy for the editor's live sound is taken: the
   // editor shows them and plays them over that itself, as they are
-  // changed.
+  // changed. The notes the user added play with them, and without them.
   RemixParts? remixPlan;
   Float32List? melodyTrack;
+  final melodyRms = remixSongRms(music, zaagSampleRate, plan);
+  final melodyCents = a.tuningCents + a.shiftCents;
   if (o.remixParts) {
     step('Adding the remix parts', 0.68);
     remixPlan = planRemixParts(
@@ -1841,36 +1854,33 @@ Future<ZaagResult> runZaagify({
       plan,
       arrangeStyle(o.style),
       seed: takeSeed(a, take),
-      cents: a.tuningCents + a.shiftCents,
+      cents: melodyCents,
       writing: o.melodyWriting,
     );
-    if (remixPlan != null) {
-      final play = melodyHits(
-        melodyNotes(
-          remixPlan.hits,
-          ed?.melody ?? MelodyEdits.none,
-          o.remixSound,
-          blockStarts(a),
-        ),
+  }
+  if (remixPlan != null || (ed?.melody.added.isNotEmpty ?? false)) {
+    if (remixPlan == null) step('Adding your melody', 0.68);
+    final play = melodyHits(
+      melodyNotes(
+        remixPlan?.hits ?? const [],
+        (ed?.melody ?? MelodyEdits.none).near(remixPlan?.hits ?? const []),
+        o.remixSound,
+        blockStarts(a),
+        end: a.duration,
+      ),
+    );
+    if (play.isNotEmpty) {
+      melodyTrack = buildRemixTrack(
+        RemixParts(play, remixPlan?.slices ?? const [], melodyRms, melodyCents),
+        music.length ~/ 2,
+        zaagSampleRate,
+        clean: o.tidyMix,
+        drops: [for (final s in plan.kickSections) s.start],
+        beat: a.beatSec,
+        synth: o.synthTone,
+        style: arrangeStyle(o.style),
+        seed: takeSeed(a, take),
       );
-      if (play.isNotEmpty) {
-        melodyTrack = buildRemixTrack(
-          RemixParts(
-            play,
-            remixPlan.slices,
-            remixPlan.songRms,
-            remixPlan.cents,
-          ),
-          music.length ~/ 2,
-          zaagSampleRate,
-          clean: o.tidyMix,
-          drops: [for (final s in plan.kickSections) s.start],
-          beat: a.beatSec,
-          synth: o.synthTone,
-          style: arrangeStyle(o.style),
-          seed: takeSeed(a, take),
-        );
-      }
     }
   }
   // DJ mode's transitions on the song: echo-outs into breaks, filter-ins,
@@ -1918,7 +1928,10 @@ Future<ZaagResult> runZaagify({
   final bedInRms = bedMusic == null || remixPlan == null
       ? 0.0
       : kickPartsRms(bedMusic);
-  double? melodyGain;
+  final bedInTop = bedMusic == null
+      ? 0.0
+      : remixTopRms(bedMusic, zaagSampleRate, plan);
+  double? melodyGain, ownGain;
   final percOf = plan.perc.isEmpty
       ? null
       : percKit(sr: zaagSampleRate, semitones: pitchShift - pitchShift.round());
@@ -2012,6 +2025,10 @@ Future<ZaagResult> runZaagify({
       if (bedInRms > 0) {
         melodyGain = (kickPartsRms(bedMusic) / bedInRms).clamp(0.05, 8.0);
       }
+      if (bedInTop > 0) {
+        ownGain = (remixTopRms(bedMusic, zaagSampleRate, plan) / bedInTop)
+            .clamp(0.05, 8.0);
+      }
       File(bed).parent.createSync(recursive: true);
       final part = '$bed.part.mp3';
       await encodeFile(
@@ -2042,6 +2059,25 @@ Future<ZaagResult> runZaagify({
     stats.frames,
     step: ZaagResult.envelopeStep,
   );
+  // What the editor plays melody notes with, as they are rendered here.
+  final melodyBase = {
+    'rms': melodyRms,
+    'cents': melodyCents,
+    // (Only with a live file, which leaves the melody out.)
+    if (bedMade != null && ownGain != null) 'gain': ownGain,
+    'beat': a.beatSec,
+    // (The tidy mix's cleaner reverb.)
+    if (o.tidyMix) ...{
+      'clean': true,
+      'drops': [for (final s in plan.kickSections) s.start],
+    },
+    // (How the synths are built.)
+    if (o.synthTone != SynthTone.classic) ...{
+      'synth': o.synthTone.name,
+      'style': arrangeStyle(o.style),
+      'seed': takeSeed(a, take),
+    },
+  };
   step('Done', 1);
   return ZaagResult(
     output: output,
@@ -2124,25 +2160,13 @@ Future<ZaagResult> runZaagify({
         ? null
         : {
             'notes': [for (final h in remixPlan.hits) h.toJson()],
-            'rms': remixPlan.songRms,
-            'cents': remixPlan.cents,
             // (The chops they play, for the editor.)
             'slices': [for (final x in remixPlan.slices) sliceToJson(x)],
-            // (Only with a live file that leaves the melody out.)
+            ...melodyBase,
+            // (As it always was: over the whole song's level.)
             if (bedMade != null && melodyGain != null) 'gain': melodyGain,
-            'beat': a.beatSec,
-            // (The tidy mix's cleaner reverb, for the editor's live sound.)
-            if (o.tidyMix) ...{
-              'clean': true,
-              'drops': [for (final s in plan.kickSections) s.start],
-            },
-            // (How the synths are built, for the editor's live sound.)
-            if (o.synthTone != SynthTone.classic) ...{
-              'synth': o.synthTone.name,
-              'style': arrangeStyle(o.style),
-              'seed': takeSeed(a, take),
-            },
           },
+    melodyBase: {...melodyBase, if (second != null) 'two': true},
   );
 }
 
@@ -2518,6 +2542,7 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
     'sfxHits': r.sfxHits,
     // --- end Sound FX ---
     if (r.remix != null) 'remix': r.remix,
+    if (r.melodyBase != null) 'melodyBase': r.melodyBase,
     'kickTunings': [for (final k in r.kickTunings) k.toJson()],
     'kickCents': r.kickCents,
     'kickCentsSource': r.kickCentsSource,
@@ -2617,6 +2642,9 @@ ZaagResult zaagResultFromMap(Map m) {
     remix: m['remix'] is Map
         ? Map<String, dynamic>.from(m['remix'] as Map)
         : null,
+    melodyBase: m['melodyBase'] is Map
+        ? Map<String, dynamic>.from(m['melodyBase'] as Map)
+        : null,
     kickTunings: [
       for (final x
           in m['kickTunings'] is List ? m['kickTunings'] as List : const [])
@@ -2651,7 +2679,7 @@ class ZaagService extends ChangeNotifier {
     ..melodyWriting = MelodyWriting.written
     ..landing = Landing.home
     ..shortKicks = ShortKicks.tight
-    ..highZaag = HighZaag.lots
+    ..highZaag = HighZaag.auto
     ..kickChops = KickChops.some
     ..holdMix = HoldMix.steady;
   String kickChoice = 'auto'; // 'auto' or a kick path
@@ -2798,6 +2826,8 @@ class ZaagService extends ChangeNotifier {
     if (_loaded && !force) return;
     _loaded = true;
     try {
+      // (Someone new begins with the easy view.)
+      if (!_file.existsSync()) editorEasy = true;
       if (_file.existsSync()) {
         final j =
             jsonDecode(_file.readAsStringSync().replaceFirst('﻿', '')) as Map;
@@ -2808,7 +2838,10 @@ class ZaagService extends ChangeNotifier {
           withV36(
             withLongKicks(
               withStylePerc(
-                j['options'] as Map? ?? const {},
+                withHighNotes(
+                  j['options'] as Map? ?? const {},
+                  current: _highCurrent(j),
+                ),
                 current: _percCurrent(j),
               ),
             ),
@@ -2829,6 +2862,15 @@ class ZaagService extends ChangeNotifier {
         editorSnapToScale = j['editorSnapToScale'] as bool? ?? true;
         editorEasy = j['editorEasy'] as bool? ?? true;
         editorLive = j['editorLive'] as bool? ?? true;
+        editorPiano = PianoPrefs.fromJson(j['editorPiano']);
+        editorMore = j['editorMore'] as bool? ?? false;
+        tuneAdvanced = j['tuneAdvanced'] as bool? ?? false;
+        tuneMore = j['tuneMore'] as bool? ?? false;
+        _highLent = j['highLent'] == true && options.highZaag == HighZaag.some;
+        tuneWide = j['tuneWide'] as bool? ?? false;
+        if (j['tuneOpen'] case final List l) {
+          tuneOpen = l.whereType<String>().toSet();
+        }
         styleMix = [
           for (final s in (j['styleMix'] as List? ?? const []))
             if (zaagPresets.any((p) => p.name == s)) s as String,
@@ -2888,6 +2930,7 @@ class ZaagService extends ChangeNotifier {
       _file.writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'percV': kPercVersion,
+          'highV': kHighVersion,
           'options': options.toJson(),
           'longSoundV': kLongSoundVersion,
           'kick': kickChoice,
@@ -2896,6 +2939,13 @@ class ZaagService extends ChangeNotifier {
           'editorSnapToScale': editorSnapToScale,
           'editorEasy': editorEasy,
           'editorLive': editorLive,
+          'editorPiano': editorPiano.toJson(),
+          'editorMore': editorMore,
+          'tuneAdvanced': tuneAdvanced,
+          'tuneMore': tuneMore,
+          if (_highLent) 'highLent': true,
+          'tuneWide': tuneWide,
+          'tuneOpen': [...tuneOpen],
           'styleMix': styleMix,
           'mixOn': _mixOn,
           'bpmHints': bpmHints,
@@ -2946,10 +2996,39 @@ class ZaagService extends ChangeNotifier {
     }
   }
 
-  void update(void Function(ZaagOptions o) fn) {
-    fn(options);
+  void update(void Function(ZaagOptions o) fn) => _change(() => fn(options));
+
+  /// The same for an answer of Simple tuning: High notes it turns down are
+  /// only for the style that is picked now.
+  void updateSimple(void Function(ZaagOptions o) fn) =>
+      _change(() => fn(options), lends: true);
+
+  /// The options as [json] says.
+  void replaceOptions(Map<String, dynamic> json) =>
+      _change(() => options = ZaagOptions.fromJson(json));
+
+  /// High notes (which go with every style) were turned down to Sometimes by
+  /// an answer or a saved style, not by the user's own pick: the next style
+  /// brings them back.
+  bool _highLent = false;
+
+  void _change(void Function() change, {bool lends = false}) {
+    final high = options.highZaag;
+    change();
+    if (options.highZaag != high) {
+      _highLent = lends && _full(high) && options.highZaag == HighZaag.some;
+    }
     save();
     notifyListeners();
+  }
+
+  static bool _full(HighZaag h) => h == HighZaag.auto || h == HighZaag.lots;
+
+  void _highBack() {
+    if (_highLent && options.highZaag == HighZaag.some) {
+      options.highZaag = HighZaag.auto;
+    }
+    _highLent = false;
   }
 
   static const _audioExt = {'.wav', '.flac', '.mp3', '.aif', '.aiff', '.ogg'};
@@ -3129,6 +3208,7 @@ class ZaagService extends ChangeNotifier {
   /// Sets every option to [p]'s (and leaves the saved style picked before).
   void applyPreset(ZaagPreset p) {
     userStyle = '';
+    _highBack();
     // The kicks' melody is picked next to the styles, not part of them;
     // nor is what the long kicks are made of.
     update((o) {
@@ -3174,9 +3254,46 @@ class ZaagService extends ChangeNotifier {
     if (u != null) return applyUserStyle(u);
     final p = presetNamed(styleState.base);
     if (p == null) return;
-    options.melody = KickMelody.song;
-    options.longSound = kMainLongSound;
-    applyPreset(p);
+    _highBack();
+    // (Also what a style leaves alone when it is picked, as Remix parts:
+    // the settings are the style's again, not "modified".)
+    final now = options.toJson();
+    replaceOptions({
+      ..._presetOptions(p).toJson(),
+      for (final k in kAppWideOptions) k: now[k],
+    });
+  }
+
+  /// Everything as it comes: the style's own settings (a saved style's mix
+  /// too), and the app's for what goes with every style.
+  void startOver() {
+    final u = activeUserStyle;
+    if (u != null) styleMix = _presetsOnly(u.styleMix);
+    options = ZaagOptions.fromJson(_asItComes);
+    // (Only a saved style's own: see [applyUserStyle].)
+    _highLent = options.highZaag == HighZaag.some;
+    save();
+    notifyListeners();
+  }
+
+  /// Whether [startOver] would change nothing.
+  bool get asItComes {
+    final now = options.toJson(), want = _asItComes;
+    final u = activeUserStyle;
+    return _sameOptions(now, want) &&
+        kAppWideOptions.every((k) => now[k] == want[k]) &&
+        (u == null || listEquals(styleMix, _presetsOnly(u.styleMix)));
+  }
+
+  Map<String, dynamic> get _asItComes {
+    // (What goes with every style is only a saved style's where it names it:
+    // one from before says nothing about it.)
+    final own = activeUserStyle?.options.keys ?? const <String>[];
+    return withV36({
+      for (final e in styleBase.toJson().entries)
+        if (!kAppWideOptions.contains(e.key) || own.contains(e.key))
+          e.key: e.value,
+    }).cast<String, dynamic>();
   }
 
   UserStyle? _userNamed(String name) {
@@ -3247,6 +3364,8 @@ class ZaagService extends ChangeNotifier {
   /// that are no longer built in are left out.
   void applyUserStyle(UserStyle u) {
     u.styleMix = _presetsOnly(u.styleMix);
+    _highBack();
+    final high = options.highZaag;
     final now = options.toJson();
     options = ZaagOptions.fromJson({
       for (final k in kAppWideOptions)
@@ -3255,6 +3374,8 @@ class ZaagService extends ChangeNotifier {
         if (k != 'kickVowel') k: now[k],
       ...u.options,
     });
+    // (Its own "sometimes" doesn't go on to the next style.)
+    _highLent = _full(high) && options.highZaag == HighZaag.some;
     styleMix = [...u.styleMix];
     userStyle = u.name;
     save();
@@ -3383,6 +3504,44 @@ class ZaagService extends ChangeNotifier {
   /// off, only Remake lets a change be heard. Saved with the settings.
   bool editorLive = true;
 
+  /// The editor's keyboard: what was picked on it.
+  PianoPrefs editorPiano = PianoPrefs();
+
+  /// The easy view shows all its quick changes.
+  bool editorMore = false;
+
+  /// "Make it yours" shows every setting instead of the simple questions.
+  bool tuneAdvanced = false;
+
+  /// Its simple view shows the "More to play with" questions too.
+  bool tuneMore = false;
+
+  /// Its sliders go past the normal limits (see ZaagRange).
+  bool tuneWide = false;
+
+  /// Its groups that are open.
+  Set<String> tuneOpen = {'speed', 'levels'};
+
+  void setTuneAdvanced(bool v) => _setView(() => tuneAdvanced = v);
+  void setTuneMore(bool v) => _setView(() => tuneMore = v);
+  void setTuneWide(bool v) => _setView(() => tuneWide = v);
+  void setTuneOpen(Set<String> v) => _setView(() => tuneOpen = v);
+
+  void _setView(void Function() change) {
+    change();
+    save();
+    notifyListeners();
+  }
+
+  /// The versions of edits the user kept.
+  EditVersions get versions {
+    final path = '${_file.parent.path}/zaag-versions.json';
+    final v = _versions;
+    return v != null && v.path == path ? v : _versions = EditVersions(path);
+  }
+
+  EditVersions? _versions;
+
   /// Where the live sound files go (null: the temp folder).
   String? liveDir;
 
@@ -3482,6 +3641,10 @@ class ZaagService extends ChangeNotifier {
   /// the file it may overwrite).
   Future<void> Function()? beforeJob;
 
+  /// Called as a job is asked for, before it looks at the edits: what is
+  /// being recorded in the editor goes in first.
+  void Function()? jobStarts;
+
   /// The parts' styles of the current result's take.
   List<ZaagOptions> get sectionStyles => _stylesFor(result?.take ?? 0);
 
@@ -3516,6 +3679,7 @@ class ZaagService extends ChangeNotifier {
   }) async {
     final input = song;
     if (busy) return;
+    jobStarts?.call();
     // What a cancelled job puts back, as if it never started.
     final before = (result: result, edits: edits, input: this.input);
     if (!keepEdits || edits?.input != song) edits = null;
@@ -3732,8 +3896,8 @@ List<ZaagOptions> switchUpStyles(ZaagOptions main, int take) {
   return [
     // The high zaag right after the main's own, on every other take (a lot
     // of it: on every one).
-    if (main.highZaag == HighZaag.lots ||
-        main.highZaag == HighZaag.some && take.isOdd)
+    if (main.highNotes.everyDrop ||
+        main.highNotes == HighZaag.some && take.isOdd)
       part(
         (o) => o
           ..style = kHighStyle
@@ -4204,6 +4368,7 @@ class UserStyle {
   Map<String, dynamic> toJson() => {
     'name': name,
     'percV': kPercVersion,
+    'highV': kHighVersion,
     'options': options,
     'styleMix': styleMix,
   };
@@ -4220,7 +4385,12 @@ class UserStyle {
     return UserStyle(
       name,
       ZaagOptions.fromJson(
-          withLongKicks(withStylePerc(options, current: _percCurrent(j))),
+          withLongKicks(
+            withStylePerc(
+              withHighNotes(options, current: _highCurrent(j)),
+              current: _percCurrent(j),
+            ),
+          ),
         ).toJson()
         // (What it never said about the options every style shares.)
         ..removeWhere(
@@ -4243,6 +4413,24 @@ bool _percCurrent(Map j) {
   final v = j['percV'];
   return v is num && v >= kPercVersion;
 }
+
+/// The version of the High notes choice the settings and each saved style are
+/// written with (as 'highV'): 1 since it can go by the style. Before, A lot
+/// was what the app came with, not a choice.
+const kHighVersion = 1;
+
+bool _highCurrent(Map j) {
+  final v = j['highV'];
+  return v is num && v >= kHighVersion;
+}
+
+/// [options] (settings or a saved style) with an A lot from before
+/// [kHighVersion] left to the style: the same everywhere but where the tekk
+/// kick plays. (Saved edits and takes keep theirs.)
+Map withHighNotes(Map options, {required bool current}) =>
+    !current && options['highZaag'] == HighZaag.lots.name
+    ? {...options, 'highZaag': HighZaag.auto.name}
+    : options;
 
 /// [options] (settings or a saved style) as read since the percussion
 /// kits. Written since ([current]): as saved, an Off too. Written before:
@@ -4283,7 +4471,7 @@ Map withV36(Map options) => {
     'melodyWriting': MelodyWriting.written.name,
   if (!options.containsKey('landing')) 'landing': Landing.home.name,
   if (!options.containsKey('shortKicks')) 'shortKicks': ShortKicks.tight.name,
-  if (!options.containsKey('highZaag')) 'highZaag': HighZaag.lots.name,
+  if (!options.containsKey('highZaag')) 'highZaag': HighZaag.auto.name,
   if (!options.containsKey('kickChops')) 'kickChops': KickChops.some.name,
   if (!options.containsKey('holdMix')) 'holdMix': HoldMix.steady.name,
 };

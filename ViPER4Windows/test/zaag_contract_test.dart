@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_limits.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -723,8 +724,11 @@ void main() {
       expect(old.perc, Percussion.off);
       expect(old.percDb, 0);
       expect(ZaagOptions.fromJson({'perc': 'bongos'}).perc, Percussion.off);
-      expect(ZaagOptions.fromJson({'percDb': 30}).percDb, 6);
-      expect(ZaagOptions.fromJson({'percDb': -30}).percDb, -12);
+      expect(ZaagOptions.fromJson({'percDb': 30}).percDb, kPercDbRange.wideMax);
+      expect(
+        ZaagOptions.fromJson({'percDb': -30}).percDb,
+        kPercDbRange.wideMin,
+      );
       // Every style plays its own kit (the Latin styles the dembow).
       for (final p in zaagPresets) {
         final x = ZaagOptions();

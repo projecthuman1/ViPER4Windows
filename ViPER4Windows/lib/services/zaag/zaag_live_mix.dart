@@ -84,6 +84,16 @@ class ZaagLiveMix {
   // (16 bits: half the memory, and it only plays under a preview.)
   final Int16List _bed;
   double _bedAt(int i) => _bed[i] / 32767;
+
+  /// The edit without its kicks (for playing kicks to it).
+  Float32List withoutKicks() {
+    final all = Float32List(render.length);
+    for (var i = 0; i < all.length && i < _bed.length; i++) {
+      all[i] = _bedAt(i);
+    }
+    return all;
+  }
+
   final int sr;
 
   /// What plays: the render, patched.

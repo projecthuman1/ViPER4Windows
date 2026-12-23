@@ -11,9 +11,11 @@ import 'zaag_kick_edits.dart';
 import 'zaag_long_kick.dart' show LongKicks;
 import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
+import 'zaag_take.dart';
 
 export 'zaag_kick_edits.dart';
 export 'zaag_remix_notes.dart' show MelodyEdits, NoteEdit, AddedNote;
+export 'zaag_take.dart';
 
 /// What happens at the end of a block.
 enum PartStop {
@@ -298,6 +300,34 @@ class Arrangement {
   }
 }
 
+/// The song's beat the edits were made at: how long it is, where the first
+/// downbeat lies (seconds) and the key's root. Melody notes lie at seconds of
+/// it, on the keys of that pitch ([ZaagEdits.at] moves them to another one).
+class EditGrid {
+  final double beat, first;
+  final int root;
+  const EditGrid(this.beat, this.first, this.root);
+
+  EditGrid.of(Analysis a)
+    : this(a.beatSec, a.bars > 0 ? kickTimeOf(a, 0) : 0, a.key.root);
+
+  bool same(EditGrid g) =>
+      (beat / g.beat - 1).abs() < 1e-7 &&
+      (first - g.first).abs() < 1e-6 &&
+      root == g.root;
+
+  List<num> toJson() => [beat, first, root];
+
+  static EditGrid? fromJson(Object? j) {
+    if (j is! List || j.length < 3 || j.any((v) => v is! num || !v.isFinite)) {
+      return null;
+    }
+    final beat = (j[0] as num).toDouble();
+    if (beat <= 0) return null;
+    return EditGrid(beat, (j[1] as num).toDouble(), (j[2] as num).toInt());
+  }
+}
+
 class ZaagEdits {
   static const version = 1;
   final String input; // the song
@@ -316,6 +346,14 @@ class ZaagEdits {
   /// sound, pitch, length, level, deleted and added notes). Saved under
   /// 'melody' only when there are any.
   final MelodyEdits melody;
+
+  /// What the user recorded on the keyboard, as it was played (what sounds is
+  /// in [kicks] and [melody]). Saved under 'takes' only when there are any.
+  final List<Take> takes;
+
+  /// The beat they were made at; null in an edit saved before (they are then
+  /// taken to fit the song as it is). Saved only with notes that need it.
+  final EditGrid? grid;
   const ZaagEdits({
     required this.input,
     required this.blocks,
@@ -324,6 +362,8 @@ class ZaagEdits {
     this.arrangement,
     this.kicks = KickEdits.none,
     this.melody = MelodyEdits.none,
+    this.takes = const [],
+    this.grid,
   });
 
   factory ZaagEdits.empty(String input, int blocks) =>
@@ -341,7 +381,8 @@ class ZaagEdits {
       parts.isEmpty &&
       arrangement == null &&
       kicks.isEmpty &&
-      melody.isEmpty;
+      melody.isEmpty &&
+      takes.isEmpty;
   bool fits(String input, int blocks) =>
       this.input == input && this.blocks == blocks;
 
@@ -351,6 +392,8 @@ class ZaagEdits {
     Object? arrangement = _keep,
     KickEdits? kicks,
     MelodyEdits? melody,
+    List<Take>? takes,
+    EditGrid? grid,
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
@@ -361,7 +404,50 @@ class ZaagEdits {
         : arrangement as Arrangement?,
     kicks: kicks ?? this.kicks,
     melody: melody ?? this.melody,
+    takes: takes ?? this.takes,
+    grid: grid ?? this.grid,
   );
+
+  /// These edits on the song as [a] has it: at another tempo or pitch than
+  /// they were made at, the melody notes move along with the song (the kicks
+  /// are counted in beats and in steps of the key, they need nothing).
+  ZaagEdits at(Analysis a) {
+    final was = grid, now = EditGrid.of(a);
+    if (was != null && was.same(now)) return this;
+    if (was == null) return _with(grid: now);
+    final f = now.beat / was.beat;
+    // (The song's own pitch moved only where it is the same reading of it:
+    // another one may just hear another key.)
+    final sameSong = (now.first / now.beat - was.first / was.beat).abs() < 1e-4;
+    final up = sameSong ? (now.root - was.root + 6) % 12 - 6 : 0;
+    // (Off the end of the keys: the same note an octave in.)
+    int moved(int midi) => switch (midi + up) {
+      final m when m < 24 => m + 12,
+      final m when m > 108 => m - 12,
+      final m => m,
+    };
+    return _with(
+      melody: melody.moved(
+        (t) => now.first + (t - was.first) * f,
+        times: f,
+        up: up,
+      ),
+      takes: up == 0
+          ? null
+          : [
+              for (final t in takes)
+                t.copyWith(
+                  notes: [
+                    for (final n in t.notes)
+                      n.midi == kSongNote
+                          ? n
+                          : TakeNote(n.pos, n.beats, moved(n.midi)),
+                  ],
+                ),
+            ],
+      grid: now,
+    );
+  }
 
   /// Changes the given blocks (out-of-range ones are ignored; blocks left
   /// without changes are dropped).
@@ -383,6 +469,7 @@ class ZaagEdits {
   ZaagEdits withArrangement(Arrangement? a) => _with(arrangement: a);
   ZaagEdits withKicks(KickEdits k) => _with(kicks: k);
   ZaagEdits withMelody(MelodyEdits m) => _with(melody: m);
+  ZaagEdits withTakes(List<Take> t) => _with(takes: t);
 
   Map<String, dynamic> toJson() => {
     'v': version,
@@ -393,6 +480,9 @@ class ZaagEdits {
     'arrangement': arrangement?.toJson(),
     if (!kicks.isEmpty) 'hits': kicks.toJson(),
     if (!melody.isEmpty) 'melody': melody.toJson(),
+    if (takes.isNotEmpty) 'takes': [for (final t in takes) t.toJson()],
+    if (grid != null && !(melody.isEmpty && takes.isEmpty))
+      'grid': grid!.toJson(),
   };
 
   factory ZaagEdits.fromJson(Map j) {
@@ -419,6 +509,11 @@ class ZaagEdits {
       // Kick changes that can't be read are left out (the rest stays).
       kicks: KickEdits.fromJson(j['hits']),
       melody: MelodyEdits.fromJson(j['melody']),
+      takes: [
+        if (j['takes'] case final List l)
+          for (final t in l) ?Take.fromJson(t),
+      ],
+      grid: EditGrid.fromJson(j['grid']),
     );
   }
 }

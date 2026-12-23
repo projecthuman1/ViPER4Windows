@@ -859,6 +859,183 @@ RemixRecipe remixRecipe(String style) => switch (style) {
 
 // --------------------------------------------------------------- the plan
 
+/// The time of beat [beat] of [bar] in [a] (a fraction falls between two
+/// beats; past the last beat the grid runs on at its last step).
+double remixTimeAt(Analysis a, int bar, double beat) {
+  final x = a.downbeat + 4.0 * bar + beat;
+  final last = a.beats.length - 1;
+  if (x >= last) {
+    return a.beats[last] + (x - last) * (a.beats[last] - a.beats[last - 1]);
+  }
+  if (x <= 0) return a.beats[0] + x * (a.beats[1] - a.beats[0]);
+  final i = x.floor();
+  return a.beats[i] + (x - i) * (a.beats[i + 1] - a.beats[i]);
+}
+
+/// The bars of an edit by where they are in its plan.
+class RemixBars {
+  /// 2 a drop, 1 a build, 3 a break, 0 the rest.
+  final Uint8List part;
+
+  /// A drop's bars: which bar of the drop it is, and which drop (-1: none).
+  final List<int> dropBar, dropNo;
+
+  /// The two-bar pairs a long kick sings high in ([pairOf]).
+  final Set<int> _singing;
+  const RemixBars._(this.part, this.dropBar, this.dropNo, this._singing);
+
+  int pairOf(int b) => dropNo[b] * 100000 + dropBar[b] ~/ 2;
+
+  /// Whether a long kick sings high in bar [b] or the one it is paired with
+  /// (see [HighTone]): its synth is the melody there, and the added one
+  /// waits.
+  bool kicksSing(int b) => part[b] == 2 && _singing.contains(pairOf(b));
+
+  factory RemixBars.of(Analysis a, ZaagPlan plan) {
+    final bars = a.bars, beatSec = a.beatSec;
+    double at(int bar, double beat) => remixTimeAt(a, bar, beat);
+    final part = Uint8List(bars);
+    final dropBar = List<int>.filled(bars, -1);
+    final dropNo = List<int>.filled(bars, -1);
+    for (var d = 0; d < plan.kickSections.length; d++) {
+      final s = plan.kickSections[d];
+      var k = 0;
+      for (var b = 0; b < bars; b++) {
+        final t = at(b, 0);
+        if (t >= s.start - 0.05 && t < s.end - 0.05) {
+          part[b] = 2;
+          dropBar[b] = k++;
+          dropNo[b] = d;
+        }
+      }
+    }
+    for (final s in plan.builds) {
+      for (var b = 0; b < bars; b++) {
+        final t = at(b, 0);
+        if (part[b] == 0 && t >= s.start - 0.05 && t < s.end - 0.05) {
+          part[b] = 1;
+        }
+      }
+    }
+    final sortedDb = [...a.barDb]..sort();
+    final loud = sortedDb[(sortedDb.length * 3) ~/ 4];
+    if (plan.kickSections.isNotEmpty) {
+      final first = plan.kickSections.first.start;
+      final last = plan.kickSections.last.end;
+      for (var b = 0; b < bars; b++) {
+        final t = at(b, 0);
+        if (part[b] == 0 && t > first && t < last && a.barDb[b] > loud - 18) {
+          part[b] = 3;
+        }
+      }
+    }
+
+    int pairOf(int b) => dropNo[b] * 100000 + dropBar[b] ~/ 2;
+    final singing = <int>{
+      for (final h in plan.hits)
+        if (h.hold != null &&
+            h.hold!.high != HighTone.none &&
+            h.maxLen > beatSec - 0.01)
+          for (var b = 0; b < bars; b++)
+            if (part[b] == 2 &&
+                h.t < at(b + 1, 0) - 0.05 &&
+                h.t + h.maxLen > at(b, 0) + 0.05)
+              pairOf(b),
+    };
+    return RemixBars._(part, dropBar, dropNo, singing);
+  }
+}
+
+/// The note (pitch class) the kicks of [plan] are on at [t] (a step-up or a
+/// reply moves them off the bar's): the last one struck, if it still
+/// sounds.
+int? kickPcAt(Analysis a, ZaagPlan plan, double t) {
+  KickHit? on;
+  for (final h in plan.hits) {
+    if (h.t > t + 0.03) break;
+    on = h;
+  }
+  if (on == null) return null;
+  if (t - on.t > (on.hold?.len ?? 1.1 * a.beatSec) + 0.03) return null;
+  return ((a.key.root + on.step + on.rise + on.shift) % 12 + 12) % 12;
+}
+
+/// The chords a melody over the kicks of [plan] follows: the one at a bar
+/// and beat (see [tuneChord]), each worked out once.
+TuneChord Function(int bar, [double beat]) songChords(
+  Analysis a,
+  ZaagPlan plan,
+) {
+  final chords = <int, TuneChord>{};
+  int rootPc(int b) => plan.barNotes.isEmpty
+      ? a.key.root
+      : plan.barNotes[b.clamp(0, plan.barNotes.length - 1)];
+  return (int b, [double beat = 0]) =>
+      chords[4 * b + beat.floor().clamp(0, 3)] ??= tuneChord(
+        a,
+        b,
+        rootPc(b),
+        half: beat >= 2 ? 1 : 0,
+        kick:
+            kickPcAt(a, plan, remixTimeAt(a, b, beat.floorToDouble())) ??
+            rootPc(b),
+      );
+}
+
+/// The bar the edit of [plan] lands in and the note (pitch class) it lands
+/// on (see [Landing.home]), or null when it doesn't.
+(int, int)? landingOf(Analysis a, ZaagPlan plan) {
+  final landing = plan.land;
+  if (landing == null) return null;
+  for (var b = 0; b < a.bars; b++) {
+    if ((remixTimeAt(a, b, 0) - landing.t).abs() < 0.3 * a.beatSec) {
+      return (b, landing.pc);
+    }
+  }
+  return null;
+}
+
+/// How loud [music] (interleaved stereo at [sr]) is in the drops of [plan]
+/// (or all of it when there are none): what the melody's level is set
+/// against ([RemixParts.songRms]).
+double remixSongRms(Float32List music, int sr, ZaagPlan plan) {
+  final frames = music.length ~/ 2;
+  var sum = 0.0, n = 0;
+  final spans = plan.kickSections.isEmpty
+      ? [Section(0, frames / sr)]
+      : plan.kickSections;
+  for (final s in spans) {
+    final f0 = (s.start * sr).round().clamp(0, frames);
+    final f1 = (s.end * sr).round().clamp(f0, frames);
+    for (var i = f0; i < f1; i += 4) {
+      final m = 0.5 * (music[2 * i] + music[2 * i + 1]);
+      sum += m * m;
+      n++;
+    }
+  }
+  return n == 0 ? 0 : math.sqrt(sum / n);
+}
+
+/// How loud [music] is in the drops of [plan] where melody notes sound:
+/// over 400 Hz. Before and after the mix this tells how much quieter (or
+/// louder) the mix makes them; all of the music would not, since a drop's
+/// low cut takes the song's bass away and not the melody.
+double remixTopRms(Float32List music, int sr, ZaagPlan plan) {
+  final frames = music.length ~/ 2;
+  var sum = 0.0, n = 0;
+  for (final s in plan.kickSections) {
+    final f0 = (s.start * sr).round().clamp(0, frames);
+    final f1 = (s.end * sr).round().clamp(f0, frames);
+    final low = _Bq.highpass(400, sr), top = _Bq.highpass(400, sr);
+    for (var i = f0; i < f1; i++) {
+      final y = top.run(low.run(0.5 * (music[2 * i] + music[2 * i + 1])));
+      sum += y * y;
+    }
+    n += f1 - f0;
+  }
+  return n == 0 ? 0 : math.sqrt(sum / n);
+}
+
 /// The remix parts of an edit of [music] (interleaved stereo at [sr], the
 /// song as the edit plays it) by [plan] in [style], or null when there is
 /// nothing to plan (no bars). [cents]: the song's tuning off A440 as the
@@ -882,55 +1059,15 @@ RemixParts? planRemixParts(
   final recipe = remixRecipe(style);
   seed ^= 0x52454d58;
 
-  // The grid: the time of beat [x] of the song (a fraction falls between
-  // two beats; past the last beat the grid runs on at its last step).
-  double beatTime(double x) {
-    final last = a.beats.length - 1;
-    if (x >= last) {
-      return a.beats[last] + (x - last) * (a.beats[last] - a.beats[last - 1]);
-    }
-    if (x <= 0) return a.beats[0] + x * (a.beats[1] - a.beats[0]);
-    final i = x.floor();
-    return a.beats[i] + (x - i) * (a.beats[i + 1] - a.beats[i]);
-  }
-
-  double at(int bar, double beat) => beatTime(a.downbeat + 4.0 * bar + beat);
+  // The grid: the time of a beat of a bar.
+  double at(int bar, double beat) => remixTimeAt(a, bar, beat);
   final beatSec = a.beatSec;
 
-  // The song's parts by bar: 2 a drop, 1 a build, 3 a break, 0 the rest.
-  final part = Uint8List(bars);
-  final dropBar = List<int>.filled(bars, -1); // bar of its drop
-  final dropNo = List<int>.filled(bars, -1);
-  for (var d = 0; d < plan.kickSections.length; d++) {
-    final s = plan.kickSections[d];
-    var k = 0;
-    for (var b = 0; b < bars; b++) {
-      final t = at(b, 0);
-      if (t >= s.start - 0.05 && t < s.end - 0.05) {
-        part[b] = 2;
-        dropBar[b] = k++;
-        dropNo[b] = d;
-      }
-    }
-  }
-  for (final s in plan.builds) {
-    for (var b = 0; b < bars; b++) {
-      final t = at(b, 0);
-      if (part[b] == 0 && t >= s.start - 0.05 && t < s.end - 0.05) part[b] = 1;
-    }
-  }
+  // The song's parts by bar.
+  final where = RemixBars.of(a, plan);
+  final part = where.part, dropBar = where.dropBar, dropNo = where.dropNo;
   final sortedDb = [...a.barDb]..sort();
   final loud = sortedDb[(sortedDb.length * 3) ~/ 4];
-  if (plan.kickSections.isNotEmpty) {
-    final first = plan.kickSections.first.start;
-    final last = plan.kickSections.last.end;
-    for (var b = 0; b < bars; b++) {
-      final t = at(b, 0);
-      if (part[b] == 0 && t > first && t < last && a.barDb[b] > loud - 18) {
-        part[b] = 3;
-      }
-    }
-  }
 
   // Where the song's own voice sings.
   final cs = centreShare(music, sr);
@@ -1024,39 +1161,11 @@ RemixParts? planRemixParts(
 
   // (A written tune takes the chord from what the song plays in the bar.)
   final written = writing == MelodyWriting.written;
-  final chords = <int, TuneChord>{};
+  final chordOf = songChords(a, plan);
 
-  // The note the kicks are on at [t] (a step-up or a reply moves them off
-  // the bar's): the last one struck, if it still sounds.
-  int? kickPc(double t) {
-    KickHit? on;
-    for (final h in plan.hits) {
-      if (h.t > t + 0.03) break;
-      on = h;
-    }
-    if (on == null) return null;
-    if (t - on.t > (on.hold?.len ?? 1.1 * beatSec) + 0.03) return null;
-    return ((a.key.root + on.step + on.rise + on.shift) % 12 + 12) % 12;
-  }
-
-  // The bar the edit lands in (see [Landing.home]).
-  final landing = written ? plan.land : null;
-  final landBar = landing == null
-      ? -1
-      : [
-              for (var b = 0; b < bars; b++)
-                if ((at(b, 0) - landing.t).abs() < 0.3 * beatSec) b,
-            ].firstOrNull ??
-            -1;
-  final land = landBar < 0 ? null : (landBar, landing!.pc);
-  TuneChord chordOf(int b, [double beat = 0]) =>
-      chords[4 * b + beat.floor().clamp(0, 3)] ??= tuneChord(
-        a,
-        b,
-        rootPc(b),
-        half: beat >= 2 ? 1 : 0,
-        kick: kickPc(at(b, beat.floorToDouble())) ?? rootPc(b),
-      );
+  // The bar the edit lands in.
+  final land = written ? landingOf(a, plan) : null;
+  final landBar = land?.$1 ?? -1;
 
   /// The root of bar [b]'s chord: the kicks' note, or the written tune's.
   int chordRootPc(int b) => written ? chordOf(b).root : rootPc(b);
@@ -1189,21 +1298,8 @@ RemixParts? planRemixParts(
     return out;
   }
 
-  // The two bars a long kick sings high in (see [HighTone]): its synth is
-  // the melody there, and the added one waits.
-  int pairOf(int b) => dropNo[b] * 100000 + dropBar[b] ~/ 2;
-  final singing = <int>{
-    for (final h in plan.hits)
-      if (h.hold != null &&
-          h.hold!.high != HighTone.none &&
-          h.maxLen > beatSec - 0.01)
-        for (var b = 0; b < bars; b++)
-          if (part[b] == 2 &&
-              h.t < at(b + 1, 0) - 0.05 &&
-              h.t + h.maxLen > at(b, 0) + 0.05)
-            pairOf(b),
-  };
-  bool kicksSing(int b) => part[b] == 2 && singing.contains(pairOf(b));
+  // (Where a long kick sings high the added melody waits.)
+  final kicksSing = where.kicksSing;
 
   // (The lead and the stabs wait for a drop's second half or a later drop:
   // the first bars belong to the kicks.)
@@ -1546,22 +1642,8 @@ RemixParts? planRemixParts(
     }
   }
 
-  // The song's level in the drops (or all of it).
-  var sum = 0.0, n = 0;
-  final spans = plan.kickSections.isEmpty
-      ? [Section(0, frames / sr)]
-      : plan.kickSections;
-  for (final s in spans) {
-    final f0 = (s.start * sr).round().clamp(0, frames);
-    final f1 = (s.end * sr).round().clamp(f0, frames);
-    for (var i = f0; i < f1; i += 4) {
-      final m = 0.5 * (music[2 * i] + music[2 * i + 1]);
-      sum += m * m;
-      n++;
-    }
-  }
   hits.sort((x, y) => x.t.compareTo(y.t));
-  return RemixParts(hits, slices, n == 0 ? 0 : math.sqrt(sum / n), cents);
+  return RemixParts(hits, slices, remixSongRms(music, sr, plan), cents);
 }
 
 // -------------------------------------------------------------- the sound

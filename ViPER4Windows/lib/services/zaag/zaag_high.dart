@@ -20,11 +20,23 @@ import 'dart:typed_data';
 /// How often long kicks sing high (see [HighTone]) in the styles that are
 /// not made of it.
 enum HighZaag {
+  /// Resolved per style: see [ZaagOptions.highNotesFor].
+  auto(
+    'By the style (recommended)',
+    'A lot in every style. In Hardtekk and Tekk bounce only at phrase ends, '
+        'so their own kick leads.',
+  ),
   off('Off', 'Long kicks hold their own sound.'),
   some(
     'Sometimes',
     'At least one drop of every take with long kicks holds them high: a '
         'plain kick, then a long one with a bright synth fused into it.',
+  ),
+  ends(
+    'At phrase ends',
+    'Every drop has long kicks (unless they are Off). The last ones of '
+        'every sixteen bars and of the drop are held high, the others hold '
+        'the kick\'s own sound.',
   ),
   lots(
     'A lot',
@@ -35,6 +47,9 @@ enum HighZaag {
 
   final String label, help;
   const HighZaag(this.label, this.help);
+
+  /// Whether it asks for long kicks in every drop.
+  bool get everyDrop => this == ends || this == lots;
 
   static HighZaag named(Object? name) =>
       values.firstWhere((v) => v.name == name, orElse: () => off);

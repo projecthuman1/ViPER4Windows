@@ -772,6 +772,8 @@ RegenResult? replaceBadKicks({
         snap: e?.snap ?? KickSnap.of(k.planned),
         semi: k.planned.shift + d,
         from: e?.from,
+        added: (e?.take ?? 0) > 0,
+        take: e?.take ?? 0,
         gen: !(e?.locked ?? false),
         mark: e != null && e.locked && e.mark == KickMark.keep
             ? KickMark.keep

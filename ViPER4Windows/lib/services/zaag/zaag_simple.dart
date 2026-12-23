@@ -9,20 +9,31 @@ import 'zaag_long_kick.dart';
 import 'zaag_melody.dart';
 import 'zaag_render.dart';
 
-/// One answer: its name, what it does in plain words, and the options it
-/// sets. [base]: the options of the style picked, as it comes.
+/// One answer: its name, its picture (assets/icons3d), what it does in plain
+/// words, and the options it sets. [base]: the options of the style picked,
+/// as it comes.
 class SimpleChoice {
   final String label;
+  final String icon;
   final String help;
   final void Function(ZaagOptions o, ZaagOptions base) apply;
 
-  /// Whether it can do anything on a style (null: always).
-  final bool Function(ZaagOptions base)? works;
-  const SimpleChoice(this.label, this.help, this.apply, {this.works});
+  /// Why it can do nothing with these settings (null: it can).
+  final String? Function(ZaagOptions o, ZaagOptions base)? whyNot;
+  const SimpleChoice(
+    this.label,
+    this.icon,
+    this.help,
+    this.apply, {
+    this.whyNot,
+  });
+
+  bool works(ZaagOptions o, ZaagOptions base) => whyNot?.call(o, base) == null;
 }
 
 /// One question and which of its answers the options are now.
 class SimpleQuestion {
+  final String id;
   final String title;
 
   /// Its 3D icon (assets/icons3d).
@@ -32,13 +43,22 @@ class SimpleQuestion {
 
   /// How likely "Surprise me" picks each answer (0: never).
   final List<double> dice;
+
+  /// Shown only with "More to play with".
+  final bool more;
+
+  /// Whether "Hear it" plays every answer the same: only the edit has it.
+  final bool Function(ZaagOptions o)? songOnly;
   const SimpleQuestion(
+    this.id,
     this.title,
     this.icon,
     this.choices,
     this.selected,
-    this.dice,
-  );
+    this.dice, {
+    this.more = false,
+    this.songOnly,
+  });
 }
 
 void _tempo(ZaagOptions o, ZaagOptions base, double factor) {
@@ -64,53 +84,124 @@ int _speedOf(ZaagOptions o, ZaagOptions base) {
       : 1;
 }
 
-/// How busy the kicks are. The Latin chops program is its own rhythm: only
-/// its variation changes.
-void _wild(ZaagOptions o, Variation v, Fills f, Pauses p, Randomize r) {
-  o
-    ..variation = v
-    ..randomize = r;
+/// How busy the kicks are. The answer a style comes with is the style's own
+/// fills, stops and surprises. The Latin chops program is its own rhythm:
+/// only its variation changes.
+void _wild(
+  ZaagOptions o,
+  ZaagOptions base,
+  Variation v,
+  Fills f,
+  Pauses p,
+  Randomize r,
+) {
+  o.variation = v;
+  if (v == base.variation) {
+    o
+      ..fills = base.fills
+      ..pauses = base.pauses
+      ..randomize = base.randomize;
+    return;
+  }
+  o.randomize = r;
   if (o.fills == Fills.phrase) return;
   o
     ..fills = f
     ..pauses = p;
 }
 
+int _voiceOf(double db) => db < 2
+    ? 0
+    : db < 5.5
+    ? 1
+    : 2;
+
+/// (As with [_wild]: the answer a style comes with is its own level.)
+void _voice(ZaagOptions o, ZaagOptions base, double db) =>
+    o.vocalDb = _voiceOf(db) == _voiceOf(base.vocalDb) ? base.vocalDb : db;
+
+/// A remix made of long kicks, whatever else is picked.
+bool _longRemix(ZaagOptions o) =>
+    o.melody == KickMelody.remix && o.remixFlavor.longBars != null;
+
+/// Why "Sometimes" can't thin out the long kicks (null: it can).
+String? _allLong(ZaagOptions o) {
+  final now = ZaagOptions.fromJson(o.toJson())..highZaag = HighZaag.some;
+  if (AutoLong.of(now) != AutoLong.drops) return null;
+  return o.melody == KickMelody.low || _longRemix(o)
+      ? 'This tune is made of long kicks.'
+      : 'This style is made of long kicks.';
+}
+
+bool _always(ZaagOptions _) => true;
+
 final simpleQuestions = <SimpleQuestion>[
   SimpleQuestion(
+    'tune',
+    'What tune do the kicks play?',
+    'note',
+    [
+      for (final (m, icon) in const [
+        (KickMelody.song, 'headphones'),
+        (KickMelody.own, 'star'),
+        (KickMelody.low, 'subwoofer'),
+        (KickMelody.remix, 'vinyl'),
+      ])
+        SimpleChoice(m.label, icon, m.help, (o, _) => o.melody = m),
+    ],
+    (o, _) => o.melody.index,
+    const [2, 3, 2, 0],
+    songOnly: _always,
+  ),
+  SimpleQuestion(
+    'power',
     'How loud are the kicks?',
     'megaphone',
     [
-      for (final p in KickPower.values)
-        SimpleChoice(p.label, p.help, (o, _) => o.power = p),
+      for (final (p, icon) in const [
+        (KickPower.soft, 'cloud'),
+        (KickPower.balanced, 'smile'),
+        (KickPower.front, 'speaker'),
+        (KickPower.max, 'bomb'),
+      ])
+        SimpleChoice(p.label, icon, p.help, (o, _) => o.power = p),
     ],
     (o, _) => o.power.index,
     const [0, 2, 3, 2],
   ),
   SimpleQuestion(
+    'speed',
     'How fast?',
     'gauge',
     [
       SimpleChoice(
         'Slower',
+        'moon',
         'Slower and heavier than the style normally is.',
         (o, b) => _tempo(o, b, 0.87),
         // (The slowest kick tempo there is.)
-        works: (b) => b.targetBpm > 92,
+        whyNot: (_, b) => b.targetBpm > 92
+            ? null
+            : 'This style is already as slow as kicks go.',
       ),
       SimpleChoice(
         'Just right',
+        'check',
         'The speed this style is made for.',
         (o, b) => _tempo(o, b, 1),
       ),
       SimpleChoice(
         'Faster',
+        'rocket',
         'Faster than the style normally is.',
         (o, b) => _tempo(o, b, 1.13),
-        works: (b) => b.targetBpm < 238,
+        whyNot: (_, b) => b.targetBpm < 238
+            ? null
+            : 'This style is already as fast as kicks go.',
       ),
       SimpleChoice(
-        'Same as the song',
+        'Like the song',
+        'note',
         'The song keeps its own speed and the kicks follow it.',
         (o, _) => o.feel = TempoFeel.keep,
       ),
@@ -119,83 +210,121 @@ final simpleQuestions = <SimpleQuestion>[
     const [1, 5, 1, 1],
   ),
   SimpleQuestion(
+    'crazy',
     'How crazy?',
     'dice',
     [
       SimpleChoice(
         'Chill',
+        'sun',
         'A steady beat with few surprises.',
-        (o, _) =>
-            _wild(o, Variation.subtle, Fills.off, Pauses.some, Randomize.some),
+        (o, b) => _wild(
+          o,
+          b,
+          Variation.subtle,
+          Fills.off,
+          Pauses.some,
+          Randomize.some,
+        ),
       ),
       SimpleChoice(
         'Fun',
+        'smile',
         'Rolls, little stops and rhythm changes here and there.',
-        (o, _) =>
-            _wild(o, Variation.lively, Fills.some, Pauses.some, Randomize.some),
+        (o, b) => _wild(
+          o,
+          b,
+          Variation.lively,
+          Fills.some,
+          Pauses.some,
+          Randomize.some,
+        ),
       ),
       SimpleChoice(
         'Crazy',
+        'skull',
         'Something new all the time: lots of rolls, stops and switches.',
-        (o, _) =>
-            _wild(o, Variation.wild, Fills.lots, Pauses.lots, Randomize.lots),
+        (o, b) => _wild(
+          o,
+          b,
+          Variation.wild,
+          Fills.lots,
+          Pauses.lots,
+          Randomize.lots,
+        ),
       ),
     ],
     (o, _) => o.variation.index,
     const [1, 3, 2],
+    songOnly: (o) => o.fills == Fills.phrase,
   ),
   SimpleQuestion(
+    'long',
     'Long zaag kicks?',
     'saw',
     [
       SimpleChoice(
         'No',
+        'drum',
         'Only short kicks.',
         (o, _) => o.longKicks = LongKicks.off,
+        whyNot: (o, _) =>
+            _longRemix(o) ? 'This tune is made of long kicks.' : null,
       ),
       SimpleChoice(
         'Sometimes',
+        'swap',
         'The app picks which versions and drops get them.',
         (o, _) {
           o.longKicks = LongKicks.auto;
-          if (o.highZaag == HighZaag.lots) o.highZaag = HighZaag.some;
+          // (A lot of high notes means every drop, but in a switch-up. The
+          // service gives them back with the next style.)
+          if (o.highNotes.everyDrop && !o.switchUp) {
+            o.highZaag = HighZaag.some;
+          }
         },
+        whyNot: (o, _) => _allLong(o),
       ),
       SimpleChoice(
         'Every drop',
+        'saw',
         'Kicks that hold one long, high note in every drop.',
         (o, _) {
           o.longKicks = LongKicks.always;
-          if (o.highZaag == HighZaag.some) o.highZaag = HighZaag.lots;
+          if (o.highZaag == HighZaag.some) o.highZaag = HighZaag.auto;
         },
       ),
     ],
+    // (What the drops get, whatever puts them there.)
     (o, _) => switch (o.longKicks) {
+      _ when _longRemix(o) => 2,
       LongKicks.off => 0,
-      // (With a lot of high notes they are in every drop.)
-      LongKicks.auto =>
-        o.highZaag == HighZaag.lots && o.tone != KickTone.muffled ? 2 : 1,
+      LongKicks.auto => AutoLong.of(o) == AutoLong.drops ? 2 : 1,
       LongKicks.always => 2,
     },
     // (A surprise leaves the high notes as they are.)
     const [1, 0, 5],
   ),
   SimpleQuestion(
+    'tone',
     'What do the kicks sound like?',
     'knob',
     [
       SimpleChoice(
         'Sharp',
+        'bolt',
         'The full kick, with all its bite.',
         (o, _) => o.tone = KickTone.open,
       ),
       SimpleChoice(
         'Dark',
+        'planet',
         'Less fizz, more weight.',
         (o, _) => o.tone = KickTone.dark,
       ),
       SimpleChoice(
         'Next door',
+        'home',
         'Muffled, like a party behind a wall.',
         (o, _) => o.tone = KickTone.muffled,
       ),
@@ -204,60 +333,283 @@ final simpleQuestions = <SimpleQuestion>[
     const [6, 2, 0],
   ),
   SimpleQuestion(
+    'voice',
     'How loud is the singing?',
     'mic',
     [
       SimpleChoice(
         'Quiet',
+        'speech',
         'The voice stays as it is in the song.',
-        (o, _) => o.vocalDb = 0,
+        (o, b) => _voice(o, b, 0),
       ),
       SimpleChoice(
         'Normal',
+        'mic',
         'The voice comes forward a little, so you can follow it.',
-        (o, _) => o.vocalDb = 4,
+        (o, b) => _voice(o, b, 4),
       ),
       SimpleChoice(
         'Loud',
+        'megaphone',
         'The voice is right up front.',
-        (o, _) => o.vocalDb = 7,
+        (o, b) => _voice(o, b, 7),
       ),
     ],
-    (o, _) => o.vocalDb < 2
-        ? 0
-        : o.vocalDb < 5.5
-        ? 1
-        : 2,
+    (o, _) => _voiceOf(o.vocalDb),
     const [0, 4, 1],
   ),
   SimpleQuestion(
+    'melodies',
+    'Add new melodies?',
+    'keyboard',
+    [
+      SimpleChoice(
+        'No',
+        'stop',
+        'Just your song and the kicks.',
+        (o, _) => o.remixParts = false,
+      ),
+      SimpleChoice(
+        'Yes!',
+        'sparkles',
+        'New synth tunes that fit the song, and chops of its own voice.',
+        (o, _) => o.remixParts = true,
+      ),
+    ],
+    (o, _) => o.remixParts ? 1 : 0,
+    const [2, 3],
+    songOnly: _always,
+  ),
+  SimpleQuestion(
+    'where',
     'Where do the kicks play?',
     'target',
     [
       SimpleChoice(
         'Only the drops',
+        'target',
         'Just the biggest moments.',
         (o, _) => o.amount = KickAmount.drops,
       ),
       SimpleChoice(
         'All loud parts',
+        'speaker',
         'The drops and the other loud parts.',
         (o, _) => o.amount = KickAmount.auto,
       ),
       SimpleChoice(
-        'Almost everywhere',
+        'Everywhere',
+        'surround',
         'Kicks through most of the song.',
         (o, _) => o.amount = KickAmount.whole,
       ),
     ],
     (o, _) => o.amount.index,
     const [1, 4, 2],
+    more: true,
+    songOnly: _always,
+  ),
+  SimpleQuestion(
+    'drums',
+    'Extra drums?',
+    'maracas',
+    [
+      SimpleChoice(
+        'No',
+        'stop',
+        'Only kicks.',
+        (o, _) => o.perc = Percussion.off,
+      ),
+      SimpleChoice(
+        'Yes!',
+        'maracas',
+        'Claps, hats or snares that fit the style.',
+        (o, b) => o.perc = b.perc == Percussion.off ? Percussion.style : b.perc,
+      ),
+    ],
+    (o, _) => o.perc == Percussion.off ? 0 : 1,
+    const [1, 6],
+    more: true,
+  ),
+  SimpleQuestion(
+    'end',
+    'How does it end?',
+    'warning',
+    [
+      for (final (e, label, icon, help) in const [
+        (Ending.natural, 'Normal', 'play', 'The song just plays out.'),
+        (Ending.fade, 'Fade away', 'cloud', 'It gets quieter and quieter.'),
+        (
+          Ending.lastKick,
+          'One big kick',
+          'hammer',
+          'The music stops and one last kick rings.',
+        ),
+        (
+          Ending.tapeStop,
+          'Power cut',
+          'power',
+          'Everything slows down until it stands still.',
+        ),
+      ])
+        SimpleChoice(label, icon, help, (o, _) => o.ending = e),
+    ],
+    (o, _) => o.ending.index,
+    const [3, 1, 2, 1],
+    more: true,
+    songOnly: _always,
+  ),
+  SimpleQuestion(
+    'dj',
+    'Made for DJs?',
+    'vinyl',
+    [
+      SimpleChoice(
+        'No',
+        'headphones',
+        'Made for listening.',
+        (o, _) => o.djMode = false,
+      ),
+      SimpleChoice(
+        'Yes!',
+        'vinyl',
+        'Tidy 8-bar parts, with kicks at the start and end to mix with.',
+        (o, _) => o.djMode = true,
+      ),
+    ],
+    (o, _) => o.djMode ? 1 : 0,
+    const [1, 0],
+    more: true,
+    songOnly: _always,
   ),
 ];
 
-/// "Surprise me": a random answer to every question and a random kick
-/// melody. Never the same set as before.
-void surpriseMe(ZaagOptions o, ZaagOptions base, math.Random random) {
+/// The question called [id].
+SimpleQuestion simpleQuestion(String id) =>
+    simpleQuestions.firstWhere((q) => q.id == id);
+
+/// A whole set of answers with one press.
+class SimpleMood {
+  final String label;
+  final String icon;
+  final String help;
+
+  /// The answers, by question (see [SimpleQuestion.id]); the others stay.
+  final Map<String, int> answers;
+  const SimpleMood(this.label, this.icon, this.help, this.answers);
+
+  void apply(ZaagOptions o, ZaagOptions base) {
+    for (final e in _working(o, base)) {
+      simpleQuestion(e.key).choices[e.value].apply(o, base);
+    }
+  }
+
+  /// Whether the options are this mood's now.
+  bool on(ZaagOptions o, ZaagOptions base) => _working(
+    o,
+    base,
+  ).every((e) => simpleQuestion(e.key).selected(o, base) == e.value);
+
+  /// (An answer that can do nothing: the style's own speed, or the long
+  /// kicks the tune or style is made of.)
+  Iterable<MapEntry<String, int>> _working(ZaagOptions o, ZaagOptions base) => [
+    for (final e in answers.entries)
+      simpleQuestion(e.key).choices[e.value].works(o, base)
+          ? e
+          : MapEntry(e.key, e.key == 'long' ? 2 : 1),
+  ];
+}
+
+const simpleMoods = <SimpleMood>[
+  SimpleMood('Sweet', 'heart', 'Soft kicks, lots of singing.', {
+    'power': 0,
+    'speed': 1,
+    'crazy': 0,
+    'long': 1,
+    'tone': 1,
+    'voice': 2,
+    'melodies': 1,
+  }),
+  SimpleMood('Party', 'smile', 'A bit of everything. Always works.', {
+    'power': 1,
+    'speed': 1,
+    'crazy': 1,
+    'long': 2,
+    'tone': 0,
+    'voice': 1,
+    'melodies': 0,
+  }),
+  SimpleMood('Rave', 'rocket', 'Faster and louder, with new melodies.', {
+    'power': 2,
+    'speed': 2,
+    'crazy': 1,
+    'long': 2,
+    'tone': 0,
+    'voice': 1,
+    'melodies': 1,
+  }),
+  SimpleMood('Monster', 'skull', 'Full power, and never the same twice.', {
+    'power': 3,
+    'speed': 1,
+    'crazy': 2,
+    'long': 2,
+    'tone': 0,
+    'voice': 0,
+    'melodies': 0,
+  }),
+  SimpleMood('Late night', 'moon', 'Slow, dark and heavy.', {
+    'power': 2,
+    'speed': 0,
+    'crazy': 0,
+    'long': 2,
+    'tone': 1,
+    'voice': 1,
+    'melodies': 0,
+  }),
+  SimpleMood('Next door', 'home', 'A party behind the wall.', {
+    'power': 1,
+    'speed': 1,
+    'crazy': 0,
+    'long': 0,
+    'tone': 2,
+    'voice': 0,
+    'melodies': 0,
+  }),
+];
+
+/// How wild the settings are, 0 to 1: what the party meter shows.
+double partyLevel(ZaagOptions o, ZaagOptions base) {
+  double at(String id, List<double> v) =>
+      v[simpleQuestion(id).selected(o, base)];
+  final x =
+      at('power', const [0, 0.35, 0.7, 1]) * 0.3 +
+      at('crazy', const [0, 0.5, 1]) * 0.25 +
+      at('long', const [0, 0.5, 1]) * 0.15 +
+      at('speed', const [0, 0.5, 1, 0.4]) * 0.15 +
+      at('tone', const [1, 0.5, 0]) * 0.1 +
+      at('melodies', const [0, 1]) * 0.05;
+  return x.clamp(0.0, 1.0);
+}
+
+/// The meter's word and picture at [level].
+(String, String) partyWords(double level) => switch (level) {
+  < 0.2 => ('Sleepy', 'moon'),
+  < 0.42 => ('Chilled', 'sun'),
+  < 0.64 => ('Party!', 'smile'),
+  < 0.84 => ('On fire!', 'flame'),
+  _ => ('Monster!!', 'skull'),
+};
+
+/// "Surprise me": a random answer to every question. Never the same set as
+/// before. [more]: the "More to play with" questions too (off while they are
+/// hidden: nobody would see what changed).
+void surpriseMe(
+  ZaagOptions o,
+  ZaagOptions base,
+  math.Random random, {
+  bool more = true,
+}) {
   int draw(List<double> w) {
     var x = random.nextDouble() * w.fold(0.0, (a, b) => a + b);
     for (var i = 0; i < w.length; i++) {
@@ -267,15 +619,14 @@ void surpriseMe(ZaagOptions o, ZaagOptions base, math.Random random) {
     return w.lastIndexWhere((v) => v > 0);
   }
 
-  List<int> now() => [
-    o.melody.index,
-    for (final q in simpleQuestions) q.selected(o, base),
-  ];
+  List<int> now() => [for (final q in simpleQuestions) q.selected(o, base)];
   final before = now();
   for (var tries = 0; tries < 20; tries++) {
-    o.melody = KickMelody.values[draw(const [2, 3, 2])];
     for (final q in simpleQuestions) {
-      q.choices[draw(q.dice)].apply(o, base);
+      // (Made for DJs is a need, not a taste: it stays.)
+      if (q.id == 'dj' || q.more && !more) continue;
+      final c = q.choices[draw(q.dice)];
+      if (c.works(o, base)) c.apply(o, base);
     }
     final after = now();
     if ([

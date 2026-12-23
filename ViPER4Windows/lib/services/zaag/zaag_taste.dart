@@ -1,0 +1,761 @@
+// A taste of the kicks as the options are now, without a song: a short loop
+// (two bars of the kick tempo, one of a slow one) to play at once when a
+// setting is changed. The kicks are the ones the render makes for these
+// options (the same voices, tuning, filters and long kicks), over a soft
+// chord and a hummed voice that stand in for the song: they duck, step back
+// and come forward as the song would. Nothing is read from a file.
+
+import 'dart:async';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'zaag_growl_bass.dart';
+import 'zaag_high.dart';
+import 'zaag_hit_preview.dart' show placeHit, resample;
+import 'zaag_kick_v3.dart';
+import 'zaag_latin_v2.dart';
+import 'zaag_long_kick.dart';
+import 'zaag_perc.dart';
+import 'zaag_render.dart';
+import 'zaag_style_voice.dart';
+
+/// A loop to play over and over.
+class Taste {
+  /// Stereo at 48 kHz; its end runs into its start without a click.
+  final Float32List pcm;
+  final double seconds;
+
+  /// The kick tempo it plays.
+  final double bpm;
+  const Taste(this.pcm, this.seconds, this.bpm);
+}
+
+/// The kicks are made at the render's rate.
+const _sr = 44100;
+
+/// A kick at level 0 peaks here: a kick turned up has room to get louder
+/// before the top is rounded off (from [_knee] on, never over [_top]).
+const _kickPeak = 0.34, _knee = 0.55, _top = 0.88;
+
+/// The level of the chord, and of the voice with "Vocals" at 0.
+const _chordLevel = 0.055, _voiceLevel = 0.05;
+
+/// The root of the loop: A minor.
+const _root = 9;
+
+/// The taste of [o], made in the background. [base]: the options of the
+/// style picked, as it comes (a kick level the style itself sets is how it
+/// should sound, not a louder kick). [seed]: another variation of the kick.
+/// [songBpm]: the song's tempo, for "keep the song's speed" (without it that
+/// plays at the kick tempo). [run] does the work (an isolate of its own
+/// unless given).
+Future<Taste> makeTaste(
+  ZaagOptions o, {
+  required ZaagOptions base,
+  int seed = 0,
+  double? songBpm,
+  Future<R> Function<R>(FutureOr<R> Function())? run,
+}) async {
+  final key = '$seed ${tasteKey(o, base, songBpm: songBpm)}';
+  final had = _tastes.remove(key);
+  if (had != null) return _tastes[key] = had;
+  final job = _job(
+    ZaagOptions.fromJson(o.toJson()),
+    _TastePlan(o, base, seed: seed, songBpm: songBpm),
+    Map.of(_sounds),
+  );
+  final (taste, made) = await (run == null ? Isolate.run(job) : run(job));
+  // (The oldest go first.)
+  _sounds.addAll(made);
+  while (_sounds.length > 40) {
+    _sounds.remove(_sounds.keys.first);
+  }
+  _tastes[key] = taste;
+  while (_tastes.length > 12) {
+    _tastes.remove(_tastes.keys.first);
+  }
+  return taste;
+}
+
+/// The last tastes made, and the single sounds they were made of: a change
+/// of level or rhythm doesn't make the kicks again.
+final _tastes = <String, Taste>{};
+final _sounds = <String, Float32List>{};
+
+/// Drops everything kept: the next taste is made from nothing.
+void forgetTastes() {
+  _tastes.clear();
+  _sounds.clear();
+}
+
+/// The same for two sets of options whose tastes sound the same.
+String tasteKey(ZaagOptions o, ZaagOptions base, {double? songBpm}) =>
+    _TastePlan(o, base, songBpm: songBpm).key;
+
+// (On its own, so the isolate gets these three and nothing around them.)
+(Taste, Map<String, Float32List>) Function() _job(
+  ZaagOptions o,
+  _TastePlan plan,
+  Map<String, Float32List> sounds,
+) =>
+    () => _Taster(o, plan, sounds).make();
+
+/// What of the options a taste plays: its tempo, kicks and levels.
+class _TastePlan {
+  /// Kick beats: two bars, or one where two would take over 4 seconds.
+  final int beats;
+
+  /// Frames at [_sr]: whole at 48 kHz too.
+  final int frames;
+
+  /// The style's kick, in the variation that plays.
+  final SynthBank bank;
+  final List<KickHit> hits;
+
+  /// Kicks, voice, percussion and everything together, dB.
+  final double kickDb, voiceDb, percDb, driveDb;
+  final Percussion perc;
+
+  /// Everything above, and what makes the kick's sound, in words.
+  final String key;
+
+  double get seconds => frames / _sr;
+  double get beat => seconds / beats;
+
+  _TastePlan._(
+    this.beats,
+    this.frames,
+    this.bank,
+    this.hits,
+    this.kickDb,
+    this.voiceDb,
+    this.percDb,
+    this.driveDb,
+    this.perc,
+    this.key,
+  );
+
+  factory _TastePlan(
+    ZaagOptions o,
+    ZaagOptions base, {
+    int seed = 0,
+    double? songBpm,
+  }) {
+    var bpm = o.targetBpm;
+    if (o.feel == TempoFeel.keep && songBpm != null && songBpm > 0) {
+      bpm = tempoPlanFor(songBpm, o).kickBpm(songBpm);
+    }
+    bpm = bpm.isFinite ? bpm.clamp(40.0, 320.0).toDouble() : 200;
+    final beats = bpm >= 120 ? 8 : 4;
+    final frames = 147 * (beats * 60 / bpm * _sr / 147).round();
+    final beat = frames / _sr / beats;
+    final long = _longOf(o);
+    final dull = o.tone.lowPassHz > 0 && o.tone.lowPassHz < kHighLeastLp;
+    final high =
+        long == _Long.none ||
+            dull ||
+            // (At phrase ends: most long kicks hold their own sound.)
+            const {HighZaag.off, HighZaag.ends}.contains(o.highNotes) &&
+                o.style != kHighStyle
+        ? HighTone.none
+        : const [HighTone.ring, HighTone.cry, HighTone.open][seed.abs() % 3];
+    final hits = _hits(o, beats, beat, long, high, seed);
+    final perc = o.percKit;
+    final kickDb = o.kickDb - base.kickDb + o.power.db;
+    final bank = synthBankFor(
+      kickVoiceOf(o, o.kickEngine, o.kickSound),
+      o.latinVoice,
+      seed.abs() % 3,
+      family: o.kickKind.name,
+      bpm: beats * 60 * _sr / frames,
+    );
+    return _TastePlan._(
+      beats,
+      frames,
+      bank,
+      hits,
+      kickDb,
+      o.vocalDb,
+      o.percDb,
+      o.power.drive,
+      perc,
+      [
+        beats,
+        frames,
+        kickDb.toStringAsFixed(2),
+        o.power.name,
+        o.vocalDb.toStringAsFixed(2),
+        if (perc != Percussion.off) ...[perc.name, o.percDb.toStringAsFixed(2)],
+        o.sidechain.toStringAsFixed(3),
+        o.pump.name,
+        // The kick's sound.
+        bank.name,
+        if (bank.growl != null) ...[o.growlEngine.name, o.growlBass.name],
+        o.kickEngine.name,
+        o.kickSound.name,
+        o.kickFinish.name,
+        o.kickVowel.name,
+        o.screech,
+        o.kickSub,
+        if (long != _Long.none) o.longSound.name,
+        // The rhythm.
+        for (final h in hits)
+          [
+            h.t.toStringAsFixed(4),
+            h.gain.toStringAsFixed(2),
+            h.maxLen.toStringAsFixed(4),
+            h.duck.toStringAsFixed(3),
+            h.step,
+            h.lp.round(),
+            h.skip,
+            h.gateFade.toStringAsFixed(4),
+            if (h.hold != null) h.hold!.high.name,
+          ].join(','),
+      ].join(' '),
+    );
+  }
+}
+
+/// How much of the loop a long kick takes.
+enum _Long { none, some, whole }
+
+_Long _longOf(ZaagOptions o) => switch (o.longKicks) {
+  LongKicks.off => _Long.none,
+  LongKicks.always => _Long.whole,
+  LongKicks.auto => switch (AutoLong.of(o)) {
+    AutoLong.drops || AutoLong.high => _Long.whole,
+    _ => _Long.some,
+  },
+};
+
+/// The kicks of the loop: the pattern, a long kick in the second bar and the
+/// fill at the end, each as the planner shapes it.
+List<KickHit> _hits(
+  ZaagOptions o,
+  int beats,
+  double beat,
+  _Long long,
+  HighTone high,
+  int seed,
+) {
+  final slow = beats == 4;
+  final tone = o.tone.lowPassHz;
+  final latin = o.fills == Fills.phrase;
+  // The second bar plays a third lower (F), if the kicks follow the chords.
+  int stepAt(double b) => !slow && o.followChords && b >= 4 ? -4 : 0;
+
+  // The fill: where it starts, and its kicks (beat, level, most it rings).
+  // (A lot of it leaves a long kick that should last its time: else it is as
+  // short as one that comes now and then.)
+  final fill = switch (o.fills) {
+    Fills.off => const <(double, double, double)>[],
+    Fills.some => const [(-0.5, 0.7, 0.0), (-0.25, 0.85, 0.0)],
+    Fills.lots when slow || long == _Long.whole => const [
+      (-1.0, 0.8, 0.0),
+      (-0.75, 0.75, 0.0),
+      (-0.5, 0.85, 0.0),
+      (-0.25, 0.95, 0.0),
+    ],
+    Fills.lots => const [
+      (-2.0, 1.0, 0.3),
+      (-1.5, 0.85, 0.3),
+      (-1.0, 0.8, 0.0),
+      (-0.75, 0.75, 0.0),
+      (-0.5, 0.85, 0.0),
+      (-0.25, 0.95, 0.0),
+    ],
+    Fills.phrase => const [
+      (-1.0, 1.0, 0.28),
+      (-0.5, 0.9, 0.15),
+      (-0.25, 0.9, 0.15),
+    ],
+  };
+  final fillAt = beats + (fill.isEmpty ? 0.0 : fill.first.$1);
+  final holdAt = slow ? 1.0 : 4.0;
+  final holdTo = switch (long) {
+    _Long.none => holdAt,
+    _Long.some => math.min(fillAt, holdAt + (slow ? 1.5 : 2)),
+    _Long.whole => fillAt,
+  };
+
+  final plain = <KickHit>[];
+  void add(
+    double b,
+    double gain, {
+    double most = 0,
+    double? duck,
+    double? lp,
+    double skip = 0,
+  }) => plain.add(
+    KickHit(
+      b * beat,
+      gain,
+      most * beat,
+      duck ?? o.sidechain,
+      step: stepAt(b),
+      lp: lp ?? tone,
+      skip: skip,
+      low: long != _Long.none,
+    ),
+  );
+
+  final rolls = o.pattern == KickPattern.roll;
+  for (var bar = 0; bar < beats ~/ 4; bar++) {
+    final cell = grooveCell(
+      o.groove,
+      o.pattern,
+      bar: bar,
+      kickBar: bar,
+      m: 1,
+      anchor: false,
+      phrase: 0,
+      start: seed.abs(),
+    );
+    for (final s
+        in rolls ? o.pattern.sixteenths : cell ?? o.pattern.sixteenths) {
+      final b = 4.0 * bar + s / 4;
+      if (b >= fillAt - 1e-6) continue;
+      if (b > holdAt - 1e-6 && b < holdTo - 1e-6) continue;
+      // Rolling: the kick's dark tone between the beats, not ducking.
+      final between = rolls && s % 4 != 0;
+      add(
+        b,
+        rolls ? const [1.0, 0.55, 0.8, 0.9][s % 4] : 1,
+        duck: !rolls
+            ? null
+            : between
+            ? 0
+            : o.sidechain * 0.6,
+        lp: between ? (tone > 0 ? math.min(tone, 1800.0) : 1800.0) : null,
+        skip: between ? 0.08 : 0,
+      );
+    }
+  }
+  for (final (b, gain, most) in fill) {
+    add(beats + b, gain, most: most, duck: o.sidechain * 0.78);
+  }
+  if (holdTo > holdAt) {
+    plain.add(
+      KickHit(
+        holdAt * beat,
+        1,
+        0,
+        o.sidechain,
+        step: stepAt(holdAt),
+        lp: tone,
+        low: true,
+        hold: KickHold(holdTo - holdAt, beatSec: beat, high: high),
+      ),
+    );
+  }
+  plain.sort((x, y) => x.t.compareTo(y.t));
+
+  // How long each rings.
+  final style = o.style == kHighStyle ? o.style : arrangeStyle(o.style);
+  return [
+    for (final (i, h) in plain.indexed)
+      () {
+        final next = i + 1 < plain.length ? plain[i + 1].t : beats * beat;
+        final room = next - h.t;
+        if (h.hold != null) return h.withLen(h.hold!.len, fade: kHoldFade);
+        var len = h.maxLen > 0 ? math.min(h.maxLen, room) : room;
+        if (latin) {
+          len = math.min(len, room - math.min(kGateLead, room / 2));
+          return h.withLen(len, fade: kEarlyGateFade);
+        }
+        if (o.shortKicks == ShortKicks.tight) {
+          len = math.min(len, tightLen(style, room, beat));
+          return h.withLen(len, fade: math.min(0.03, 0.3 * len));
+        }
+        return h.withLen(
+          len,
+          fade: chokeFadeFrames(null, (len * _sr).round(), _sr) / _sr,
+        );
+      }(),
+  ];
+}
+
+class _Taster {
+  _Taster(this.o, this.plan, this.sounds);
+  final ZaagOptions o;
+  final _TastePlan plan;
+
+  /// The sounds made before, by what they are.
+  final Map<String, Float32List> sounds;
+  final _made = <String, Float32List>{};
+
+  Float32List _keep(String key, Float32List Function() make) =>
+      sounds[key] ?? _made.putIfAbsent(key, make);
+
+  (Taste, Map<String, Float32List>) make() {
+    final frames = plan.frames;
+    final kicks = _kicks();
+    final duck = _duck();
+    final hold = _holding();
+    final out = Float32List(2 * frames);
+    final kickGain = _db(plan.kickDb) * _kickPeak / 0.89;
+    // The song: ducked, and back for as long as a long kick holds. The voice
+    // ducks less the further it is up front (as in renderZaag).
+    final depth = math.min(1.0, o.sidechain / 0.55);
+    final holdLow = o.power.holdLow * depth,
+        holdHigh = o.power.holdHigh * depth;
+    final light = o.vocalDb > 0 ? math.max(0.3, 1 - o.vocalDb / 9) : 1.0;
+    final chord = _chord(), voice = _voice();
+    final voiceGain = _voiceLevel * _db(plan.voiceDb);
+    for (var i = 0; i < frames; i++) {
+      final low = math.min(duck[i], 1 - holdLow * hold[i]);
+      final high = math.min(1 - (1 - duck[i]) * light, 1 - holdHigh * hold[i]);
+      final v = voice[i] * voiceGain * high;
+      for (var c = 0; c < 2; c++) {
+        final j = 2 * i + c;
+        out[j] = chord[j] * _chordLevel * low + v + kicks[j] * kickGain;
+      }
+    }
+    _addPerc(out, kicks, kickGain, duck, light);
+    final drive = _db(plan.driveDb);
+    // One frame more, the first again: the loop's end leads into its start.
+    final loop = Float32List(2 * (frames + 1));
+    for (var i = 0; i < loop.length; i++) {
+      loop[i] = _soft(out[i % out.length] * drive);
+    }
+    final pcm = Float32List.sublistView(
+      resample(loop, _sr, 48000),
+      0,
+      2 * (frames ~/ 147) * 160,
+    );
+    return (
+      Taste(
+        Float32List.fromList(pcm),
+        plan.seconds,
+        plan.beats * 60 / plan.seconds,
+      ),
+      _made,
+    );
+  }
+
+  static double _db(double db) => math.pow(10, db / 20).toDouble();
+
+  /// Left as it is up to [_knee], rounded off towards [_top] over it.
+  static double _soft(double x) {
+    final a = x.abs();
+    if (a <= _knee) return x;
+    final e = math.exp(-2 * (a - _knee) / (_top - _knee));
+    return x.sign * (_knee + (_top - _knee) * (1 - e) / (1 + e));
+  }
+
+  // ---------------------------------------------------------- the kicks
+
+  Float32List _kicks() {
+    final out = Float32List(2 * plan.frames);
+    for (final h in plan.hits) {
+      placeHit(out, (h.t * _sr).round(), _kick(h), h, h.maxLen, _sr);
+    }
+    return out;
+  }
+
+  /// The kick [h] plays, as the render makes it (see kickFor in
+  /// zaag_service.dart).
+  Float32List _kick(KickHit h) {
+    final beat = plan.beat;
+    final bank = plan.bank;
+    final note = (_root + h.step) % 12;
+    final semis = kickSemis(
+      kickPc: kSynthKickPc,
+      notePc: note,
+      pitchShift: 0,
+      h: h,
+      homePc: _root,
+    );
+    final engine = o.kickEngine.forStyle(bank.voice.name, o.kickSound);
+    final growl = bank.growl != null;
+    final shape = growl && o.growlEngine == GrowlEngine.v2 && h.hold == null
+        ? growlShape(
+            t: h.t,
+            maxLen: h.maxLen,
+            gate: h.gate,
+            beat: beat,
+            beats: const [],
+            downbeat: 0,
+            beatSec: beat,
+          )
+        : -1;
+    final id =
+        '${bank.name} $semis $beat $shape ${engine.name} ${o.kickSound.name} '
+        '${o.screech} ${o.kickFinish.name} ${o.kickVowel.name}';
+    var kick = _keep(
+      id,
+      () => shape >= 0
+          ? growlStrike(bank, semis, beat, _sr, shape)
+          : !growl && engine.third
+          ? strikeV3(
+              bank.voice.name,
+              hz: bank.hz(semis),
+              beat: beat,
+              sr: _sr,
+              bank: bank.local,
+              sound: o.kickSound,
+              screech: o.screech,
+              rev: engine.rev,
+              finish: o.kickFinish,
+              vowel: o.kickVowel,
+            )
+          : bank.strike(semis, beat, _sr),
+    );
+    if (shape >= 0 && o.growlBass == GrowlBass.higher) {
+      final frames = ((h.skip + h.maxLen) * _sr).round(), dry = kick;
+      kick = _keep(
+        '$id bass $frames',
+        () => withGrowlBass(
+          dry,
+          _sr,
+          hz: bank.hz(semis),
+          beat: beat,
+          frames: frames,
+        ),
+      );
+    } else if (o.kickSub) {
+      final dry = kick;
+      kick = _keep('$id sub', () => kickSubLayer(dry, _sr));
+    }
+    if (h.hold == null) return kick;
+    final struck = kick;
+    return _keep(
+      '$id ${o.kickSub} held ${h.maxLen} ${h.hold!.high.name} '
+      '${o.longSound.name}',
+      () => HoldCache().of(
+        struck,
+        _sr,
+        h,
+        holdHz(
+          kickPc: kSynthKickPc,
+          semis: semis,
+          notePc: note.toDouble(),
+          cents: 0,
+        ),
+        sound: holdSound(KickSource.synth, o.longSound),
+        held: growl || !engine.third
+            ? null
+            : (hz, frames, _) => holdV3(
+                bank.voice.name,
+                hz: hz,
+                beat: beat,
+                frames: frames,
+                sr: _sr,
+                sound: o.kickSound,
+                rev: engine.rev,
+                bank: bank.local,
+              ),
+      ),
+    );
+  }
+
+  // -------------------------------------------------- how the song moves
+
+  /// The song's level under the kicks, per frame (see duck in renderZaag);
+  /// the kicks of the loop before and after count too.
+  Float32List _duck() {
+    final frames = plan.frames;
+    final g = Float32List(frames)..fillRange(0, frames, 1);
+    final held = o.pump == Pump.hold;
+    final full = held ? plan.beat * kHoldDuck : 0.0;
+    final end = plan.beat * (held ? kHoldRelease : 0.8);
+    const pre = 0.003;
+    for (final h in plan.hits) {
+      if (h.duck <= 0) continue;
+      final at = (h.t * _sr).round();
+      for (var i = -(pre * _sr).round(); i < end * _sr; i++) {
+        final d = i / _sr;
+        final x = 1 - (d - full) / (end - full);
+        final env = d < 0
+            ? (d + pre) / pre
+            : d < full
+            ? 1.0
+            : held
+            ? x
+            : x * x;
+        final j = (at + i) % frames;
+        g[j] = math.min(g[j], math.max(0.0, 1 - h.duck * env));
+      }
+    }
+    return g;
+  }
+
+  /// 0..1 per frame: how much a long kick holds.
+  Float32List _holding() {
+    final frames = plan.frames;
+    final g = Float32List(frames);
+    const pre = 0.003, out = 0.06;
+    for (final h in plan.hits) {
+      if (h.hold == null) continue;
+      final at = (h.t * _sr).round();
+      for (var i = -(pre * _sr).round(); i < (h.maxLen + out) * _sr; i++) {
+        final d = i / _sr;
+        g[(at + i) % frames] = d < 0
+            ? (d + pre) / pre
+            : d < h.maxLen
+            ? 1
+            : 1 - (d - h.maxLen) / out;
+      }
+    }
+    return g;
+  }
+
+  // ------------------------------------------------------- the soft song
+
+  /// One turn of a tone whose overtone [h] has level [amp].
+  static Float64List _wave(int most, double Function(int h) amp) {
+    const size = 1024;
+    final x = Float64List(size + 1);
+    var sum = 0.0;
+    for (var h = 1; h <= most; h++) {
+      final a = amp(h);
+      sum += a * a;
+      for (var i = 0; i < size; i++) {
+        x[i] += a * math.sin(2 * math.pi * h * i / size);
+      }
+    }
+    // (All of them one RMS.)
+    final g = 1 / math.sqrt(sum / 2);
+    for (var i = 0; i < size; i++) {
+      x[i] *= g;
+    }
+    x[size] = x[0];
+    return x;
+  }
+
+  static double _at(Float64List wave, double turns) {
+    final p = (turns - turns.floorToDouble()) * (wave.length - 1);
+    final i = p.floor();
+    return wave[i] + (wave[i + 1] - wave[i]) * (p - i);
+  }
+
+  /// In over [rise] seconds and out over [fall], from nothing to nothing.
+  static double _swell(double t, double len, double rise, double fall) {
+    final x = math.min(1.0, math.min(t / rise, (len - t) / fall));
+    return x <= 0 ? 0 : x * x * (3 - 2 * x);
+  }
+
+  /// The chord: A minor, then F in a loop of two bars. Stereo, RMS about 1.
+  Float32List _chord() => _keep('chord ${plan.beats} ${plan.frames}', () {
+    final out = Float32List(2 * plan.frames);
+    final wave = _wave(8, (h) => 1 / math.pow(h, 1.7));
+    final chords = [
+      const [110.0, 164.81, 220.0, 261.63],
+      if (plan.beats == 8) const [130.81, 174.61, 220.0, 261.63],
+    ];
+    final n = plan.frames ~/ chords.length;
+    for (final (k, notes) in chords.indexed) {
+      for (final hz in notes) {
+        for (var i = 0; i < n; i++) {
+          final t = i / _sr;
+          final g = 0.5 * _swell(t, n / _sr, 0.03, 0.05);
+          // (The sides a little apart: wide and soft.)
+          out[2 * (k * n + i)] += g * _at(wave, t * hz * 0.9988);
+          out[2 * (k * n + i) + 1] += g * _at(wave, t * hz * 1.0012);
+        }
+      }
+    }
+    return out;
+  });
+
+  /// The voice: a hummed "ah", a note every two beats. RMS about 1.
+  Float32List _voice() => _keep('voice ${plan.beats} ${plan.frames}', () {
+    final out = Float32List(plan.frames);
+    final notes = [
+      329.63,
+      261.63,
+      if (plan.beats == 8) ...const [349.23, 261.63],
+    ];
+    final n = plan.frames ~/ notes.length;
+    for (final (k, hz) in notes.indexed) {
+      // An open vowel: its rings stay put while the note moves.
+      double ring(double f, double at, double wide) =>
+          1 / (1 + math.pow((f - at) / wide, 2));
+      final wave = _wave(12, (h) {
+        final f = h * hz;
+        return (ring(f, 760, 130) +
+                0.55 * ring(f, 1180, 160) +
+                0.16 * ring(f, 2700, 300) +
+                0.1) /
+            math.pow(h, 0.6);
+      });
+      for (var i = 0; i < n; i++) {
+        final t = i / _sr;
+        out[k * n + i] = _swell(t, n / _sr, 0.05, 0.11) * _at(wave, t * hz);
+      }
+    }
+    return out;
+  });
+
+  // ------------------------------------------------------ the percussion
+
+  /// The kit's claps and hats (or the dembow snare), set against the kick as
+  /// the render does. (The recorded kits play their synthesized voices.)
+  void _addPerc(
+    Float32List out,
+    Float32List kicks,
+    double kickGain,
+    Float32List duck,
+    double light,
+  ) {
+    if (plan.perc == Percussion.off) return;
+    final kit = percKits[plan.perc];
+    final onKicks = <PercHit>[], between = <PercHit>[];
+    void play(List<int> steps, PercVoice voice, double gain) {
+      final at = [
+        for (var bar = 0; bar < plan.beats ~/ 4; bar++)
+          for (final s in steps) (4 * bar + s / 4) * plan.beat,
+      ];
+      for (final (i, t) in at.indexed) {
+        (voice.withKicks ? onKicks : between).add(
+          PercHit(
+            t,
+            gain,
+            voice,
+            variant: i % 2,
+            maxLen: (i + 1 < at.length ? at[i + 1] : plan.seconds) - t,
+          ),
+        );
+      }
+    }
+
+    if (kit == null) {
+      play(dembowSteps, PercVoice.snare, 1);
+      if (plan.perc == Percussion.full) {
+        play(const [2, 6, 10, 14], PercVoice.shaker, 0.25);
+      }
+    } else {
+      play(kBackBeat, kit.back, kBackGain);
+      play(kit.hatSteps, kit.hat, kit.hatGain);
+      if (kit.ghostSteps.isNotEmpty) {
+        play(kit.ghostSteps, PercVoice.closedHat, 0.32);
+      }
+    }
+    final sound = percKit(sr: _sr);
+    Float32List of(PercHit h) =>
+        _keep('perc ${h.voice.name} ${h.variant & 1}', () => sound(h));
+    // The first kick's first 60 ms, 15 dB over a plain snare's.
+    var p = 0.0;
+    final n = (0.06 * _sr).round();
+    for (var i = 0; i < 2 * n; i++) {
+      p += kicks[i] * kicks[i];
+    }
+    final kick60 =
+        10 * math.log(p / (2 * n) * kickGain * kickGain + 1e-12) / math.ln10;
+    final snare60 = percHitDb(of(const PercHit(0, 1, PercVoice.snare)), _sr);
+    final gain = _db(kick60 - 15 + plan.percDb - snare60);
+    // (With room for what rings past the end: it goes on at the start.)
+    final frames = plan.frames, room = frames + _sr ~/ 4;
+    for (final (list, ducks) in [(onKicks, false), (between, true)]) {
+      if (list.isEmpty) continue;
+      final track = buildPercTrack(list, of, room, _sr);
+      for (var i = 0; i < room; i++) {
+        final j = i % frames;
+        final g = gain * (ducks ? 1 - (1 - duck[j]) * light : 1);
+        out[2 * j] += track[2 * i] * g;
+        out[2 * j + 1] += track[2 * i + 1] * g;
+      }
+    }
+  }
+}

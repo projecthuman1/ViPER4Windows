@@ -27,6 +27,8 @@ void main() {
     z.userStyles = [];
     z.userStyle = '';
     z.result = null;
+    z.tuneAdvanced = true;
+    z.tuneOpen = {'drums'};
   });
 
   Future<void> pumpPage(WidgetTester t, double width) async {
@@ -59,7 +61,7 @@ void main() {
     testWidgets('groove and kick ratio in Fine-tune at $width px', (t) async {
       final z = ZaagService.instance;
       await pumpPage(t, width);
-      await t.tap(find.text('Advanced fine tuning'));
+      await t.tap(find.text('Open all'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text('Groove'), findsOneWidget);
@@ -79,28 +81,23 @@ void main() {
   }
 
   for (final width in [560.0, 1700.0]) {
-    testWidgets('Percussion sits on the Style card under the styles, not in '
-        'Fine-tune, at $width px', (t) async {
+    testWidgets('Percussion under Make it yours at $width px', (t) async {
       final z = ZaagService.instance;
       z.applyPreset(presetNamed('Hardstyle')!);
       await pumpPage(t, width);
       expect(t.takeException(), isNull);
-      Finder inFineTune(Finder f) =>
-          find.ancestor(of: f, matching: find.byType(Expander));
       expect(find.text('Percussion'), findsOneWidget);
-      expect(inFineTune(find.text('Percussion')), findsNothing);
       expect(find.text(Percussion.style.label), findsOneWidget);
       expect(find.text('Perc level'), findsOneWidget);
-      expect(inFineTune(find.text('Perc level')), findsNothing);
       expect(
         find.textContaining('This style plays the Hardstyle kit.'),
         findsOneWidget,
       );
-      // Under the style picker, above the style mixer.
+      // Under the style picker.
       final y = t.getTopLeft(find.text('Percussion')).dy;
       expect(y, greaterThan(t.getTopLeft(find.text('Hardstyle').first).dy));
-      // Fine-tune open: no copy there, still no overflow.
-      await t.tap(find.text('Advanced fine tuning'));
+      // Everything open: no copy there, still no overflow.
+      await t.tap(find.text('Open all'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text('Percussion'), findsOneWidget);
@@ -217,7 +214,8 @@ void main() {
   testWidgets('save as my style, then it is the highlighted one', (t) async {
     final z = ZaagService.instance
       ..userStyles = []
-      ..userStyle = '';
+      ..userStyle = ''
+      ..tuneAdvanced = false;
     z.options = ZaagOptions();
     presetNamed('Terror')!.apply(z.options);
     await pumpPage(t, 560);

@@ -24,6 +24,8 @@ void main() {
       ..settingsPath = '${d.path}/zaag.json'
       ..libraryDir = '${d.path}/library'
       ..builtInDir = '${d.path}/builtin';
+    // (Now, not when a test first shows the page.)
+    ZaagService.instance.load(force: true);
   });
 
   test('presets set every option', () {
@@ -93,6 +95,9 @@ void main() {
   // 560 = a small window with the side menu open; 1700 = full HD.
   for (final width in [560.0, 1700.0]) {
     testWidgets('Zaagify page fits at $width px', (t) async {
+      ZaagService.instance
+        ..tuneAdvanced = false
+        ..tuneOpen = {};
       t.view.physicalSize = Size(width, 5200); // the whole page, no scroll
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
@@ -118,7 +123,9 @@ void main() {
         expect(b.onPressed, isNull);
       }
       // Open the fine-tune options: still no overflow.
-      await t.tap(find.text('Advanced fine tuning'));
+      await t.tap(find.text('Advanced'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Open all'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text('Kick tempo'), findsOneWidget);
@@ -136,14 +143,19 @@ void main() {
     final before = z.options;
     addTearDown(() => z.options = before);
     z.options = ZaagOptions(randomize: Randomize.some);
-    t.view.physicalSize = const Size(560, 5200);
+    z
+      ..tuneAdvanced = false
+      ..tuneOpen = {};
+    t.view.physicalSize = const Size(560, 6400);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(
       FluentApp(theme: FluentThemeData.dark(), home: const ZaagPage()),
     );
     await t.pump();
-    await t.tap(find.text('Advanced fine tuning'));
+    await t.tap(find.text('Advanced'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Open all'));
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
     expect(find.text('Arrangement'), findsOneWidget);
@@ -231,7 +243,7 @@ void main() {
 
     // Follow the song has no structure to arrange: every row is off, a
     // line says why and the summary leaves them out.
-    const why = 'These need a Structure other than Follow the song.';
+    const why = 'Needs a Structure other than Follow the song.';
     expect(find.text(why), findsNothing);
     z.update((o) => o.randomize = Randomize.some);
     z.update((o) => o.structure = Structure.off);
@@ -531,6 +543,7 @@ void main() {
       z.editsNote = null;
       z.error = null;
       z.editorCollapsed = false;
+      z.editorEasy = false;
       z.result = _fakeResult(z.options);
     });
     tearDown(() {
