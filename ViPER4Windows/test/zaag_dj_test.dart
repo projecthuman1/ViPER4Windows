@@ -11,6 +11,10 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_sfx_place.dart';
 
 /// A song of [bars] bars at 150 BPM, its phrases starting on [phraseBar],
 /// the hook on [hook] bars.
@@ -388,6 +392,354 @@ void main() {
       expect(again.hits.length, plan.hits.length);
     });
   });
+  group('the mixable bars and the song between them', () {
+    // [song] (its bars' loudness) with the bars to mix over DJ mode adds.
+    (Analysis, DjEdges) framed(List<double> song, double bpm) {
+      final n = song.length;
+      final a = Analysis(
+        bpm: bpm,
+        beats: [for (var i = 0; i <= 4 * n; i++) i * 60 / bpm],
+        downbeat: 0,
+        key: const SongKey(9, true, 0.9),
+        barDb: song,
+        barRoots: [
+          for (var b = 0; b < n; b++) const [9, 5, 0, 7][b % 4],
+        ],
+        duration: n * 240 / bpm,
+      );
+      const sr = 100;
+      final x = Float32List(2 * (a.duration * sr).ceil());
+      final f = djExtend(x, sr, a, p: 16);
+      return (f.a, f.edges);
+    }
+
+    ZaagPlan planOf(
+      String style,
+      (Analysis, DjEdges) s,
+      int take, {
+      Structure? structure,
+      HighZaag high = HighZaag.lots,
+      ZaagEdits? edits,
+    }) {
+      final preset = ZaagOptions();
+      presetNamed(style)!.apply(preset);
+      // As the app comes: drop moves, step-up and all.
+      final o =
+          ZaagOptions.fromJson({
+              ...preset.toJson(),
+              ...withV36({}).cast<String, dynamic>(),
+            })
+            ..highZaag = high
+            ..djMode = true;
+      if (structure != null) o.structure = structure;
+      return planKicks(
+        s.$1,
+        tempoPlanFor(s.$1.bpm, o).kickRatio,
+        o,
+        take: take,
+        mix: o.switchUp ? switchUpStyles(o, take) : const [],
+        styleLib: presetLibrary(),
+        dj: s.$2,
+        edits: edits,
+      );
+    }
+
+    final loud = List.filled(24, -12.0), quiet = List.filled(8, -30.0);
+
+    test('kicks from the intro through the song into the outro: the song '
+        'keeps its high notes', () {
+      // (Tempos whose bars don't add up exactly in seconds too.)
+      for (final bpm in [92.0, 128.0, 133.7, 150.0]) {
+        final s = framed([...loud, ...loud], bpm);
+        for (final p in zaagPresets) {
+          for (var t = 0; t < 3; t++) {
+            final plan = planOf(p.name, s, t, structure: Structure.off);
+            final why = '${p.name} at $bpm, take $t';
+            expect(plan.kickSections, hasLength(2), reason: why);
+            final sung = [
+              for (final h in plan.hits)
+                if (h.hold != null && h.hold!.high != HighTone.none)
+                  (h.t * bpm / 240 + 1e-3).floor(),
+            ];
+            expect(sung, isNotEmpty, reason: why);
+            expect(sung.any(s.$2.edge), isFalse, reason: why);
+          }
+        }
+      }
+    });
+
+    test('plain kicks in all of them, however the song goes on', () {
+      // (Long zaag is long kicks, Tekk bounce its bounce.)
+      const own = {'Long zaag', 'Tekk bounce'};
+      for (final mid in [
+        [...loud, ...loud],
+        [...loud, ...quiet, ...loud],
+        [...quiet, ...loud, ...quiet, ...loud, ...quiet],
+      ]) {
+        final s = framed(mid, 128);
+        const barSec = 240 / 128;
+        for (final p in zaagPresets) {
+          if (own.contains(p.name)) continue;
+          for (var t = 0; t < 4; t++) {
+            final plan = planOf(
+              p.name,
+              s,
+              t,
+              high: t.isOdd ? HighZaag.off : HighZaag.lots,
+            );
+            for (var bar = 0; bar < s.$2.outroTo - 1; bar++) {
+              // (The intro's last bar leads into the song.)
+              if (!s.$2.edge(bar) || bar == 15) continue;
+              final at = [
+                for (final h in plan.hits)
+                  if (h.t >= bar * barSec - 2e-3 &&
+                      h.t < (bar + 1) * barSec - 2e-3)
+                    h,
+              ];
+              final why = '${p.name}, take $t, bar $bar of $mid';
+              final beats = {for (final h in at) (h.t / barSec - bar) * 4};
+              for (var q = 0; q < 4; q++) {
+                expect(
+                  beats.any((b) => (b - q).abs() < 0.01),
+                  isTrue,
+                  reason: '$why beat $q: $beats',
+                );
+              }
+              for (final h in at) {
+                expect(
+                  ((h.t / barSec * 8) - (h.t / barSec * 8).round()).abs(),
+                  lessThan(0.02),
+                  reason: why,
+                );
+                expect(h.hold, isNull, reason: why);
+                expect(h.hp, 0, reason: why);
+                expect(h.shift, 0, reason: why);
+              }
+              expect(
+                plan.pauses.any(
+                  (x) =>
+                      x.start < (bar + 1) * barSec - 0.01 &&
+                      x.end > bar * barSec + 0.01,
+                ),
+                isFalse,
+                reason: why,
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('nothing builds into the outro: the song plays on into it', () {
+      var into = 0;
+      for (final bpm in [96.0, 150.0, 175.0]) {
+        // (Loud up to its end: the last drop runs into the outro, which is
+        // a little louder.)
+        final up = [for (final x in loud.take(16)) x + 2.0];
+        final s = framed([...quiet, ...loud, ...quiet, ...loud, ...up], bpm);
+        final out = s.$1.barStart(s.$2.outroFrom), bar = 240 / bpm;
+        for (final p in zaagPresets) {
+          for (var t = 0; t < 4; t++) {
+            final plan = planOf(p.name, s, t);
+            final why = '${p.name} at $bpm, take $t';
+            if (!plan.kickSections.any((x) => (x.end - out).abs() < 0.01)) {
+              continue; // (a break before it)
+            }
+            into++;
+            expect(
+              plan.pauses.any(
+                (x) =>
+                    x.cutMusic && x.start < out + bar && x.end > out - bar / 2,
+              ),
+              isFalse,
+              reason: why,
+            );
+            expect(
+              plan.hits.any(
+                (h) => h.t > out - bar - 2e-3 && h.t < out - bar / 2,
+              ),
+              isTrue,
+              reason: why,
+            );
+          }
+        }
+      }
+      expect(into, greaterThan(100));
+    });
+
+    test('a plain intro leaves the take\'s long kicks as they are', () {
+      // (The take draws them by its first part: the intro is still Latin.)
+      final s = framed([...quiet, ...loud, ...quiet, ...loud, ...quiet], 128);
+      for (final style in ['Latin zaag', 'Zaag bounce']) {
+        var has = 0;
+        for (var t = 1; t <= 60; t++) {
+          final p = planOf(style, s, t, high: HighZaag.off);
+          if (p.longKicks.isNotEmpty) has++;
+        }
+        expect(has, greaterThan(22), reason: style);
+      }
+    });
+
+    test('a pattern the user picks for the intro plays there', () {
+      final s = framed([...quiet, ...loud, ...quiet, ...loud, ...quiet], 128);
+      final p = planOf(
+        'Hardstyle',
+        s,
+        1,
+        edits: ZaagEdits(
+          input: 'song',
+          blocks: s.$1.bars ~/ 4,
+          parts: {
+            for (var b = 0; b < 4; b++)
+              b: const BlockEdit(pattern: KickPattern.halfTime),
+          },
+        ),
+      );
+      final bar = 4 * s.$1.beatSec;
+      List<int> beats(int b) => [
+        for (final h in p.hits)
+          if (h.t > b * bar - 2e-3 && h.t < (b + 1) * bar - 2e-3)
+            ((h.t / bar - b) * 4).round(),
+      ];
+      expect(beats(2), [0, 2]);
+      expect(beats(s.$2.outroFrom + 2), [0, 1, 2, 3]);
+    });
+
+    test('a rolling pattern picked for the intro keeps its soft 16ths', () {
+      final s = framed([...quiet, ...loud, ...quiet, ...loud, ...quiet], 128);
+      final p = planOf(
+        'Hardstyle',
+        s,
+        1,
+        edits: ZaagEdits(
+          input: 'song',
+          blocks: s.$1.bars ~/ 4,
+          parts: {
+            for (var b = 0; b < 4; b++)
+              b: const BlockEdit(pattern: KickPattern.roll),
+          },
+        ),
+      );
+      final bar = 4 * s.$1.beatSec;
+      final at = [
+        for (final h in p.hits)
+          if (h.t > 2 * bar - 2e-3 && h.t < 3 * bar - 2e-3) h,
+      ];
+      expect(at, hasLength(greaterThan(8)));
+      expect(at.where((h) => h.skip > 0), hasLength(at.length - 4));
+    });
+
+    test('what the user picks for the last drop\'s kicks stays out of the '
+        'outro it runs on into', () {
+      final s = framed([...quiet, ...loud, ...quiet, ...loud, ...loud], 128);
+      final base = planOf('Hardstyle', s, 1);
+      // (The editor shows both as one part and writes to all of it.)
+      final part = partsOf(base.blockOn).lastWhere((p) => p.kicks);
+      final out = s.$2.outroFrom;
+      expect(4 * part.from, lessThan(out));
+      expect(4 * part.to, greaterThan(out));
+      final bar = 4 * s.$1.beatSec;
+      List<String> hits(ZaagPlan p, int from, int to) => [
+        for (final h in p.hits)
+          if (h.t > from * bar - 2e-3 && h.t < to * bar - 2e-3)
+            '${h.t} ${h.step} ${h.rise} ${h.hold?.beats} ${h.gain}',
+      ];
+      for (final (e, changes) in [
+        (const BlockEdit(pattern: KickPattern.halfTime), true),
+        (const BlockEdit(pattern: KickPattern.roll), true),
+        (const BlockEdit(longKicks: LongKicks.always), false),
+        (const BlockEdit(groove: Groove.syncopated), true),
+        (const BlockEdit(stopCount: 4), false),
+      ]) {
+        final p = planOf(
+          'Hardstyle',
+          s,
+          1,
+          edits: ZaagEdits(
+            input: 'song',
+            blocks: s.$1.bars ~/ 4,
+            parts: {for (var b = part.from; b < part.to; b++) b: e},
+          ),
+        );
+        final to = s.$2.outroTo - 1;
+        expect(hits(p, out, to), hits(base, out, to), reason: '${e.toJson()}');
+        expect(
+          p.pauses.any((x) => x.start > out * bar && x.end < to * bar),
+          isFalse,
+          reason: '${e.toJson()}',
+        );
+        if (changes) {
+          expect(
+            hits(p, 4 * part.from, out),
+            isNot(hits(base, 4 * part.from, out)),
+            reason: '${e.toJson()}',
+          );
+        }
+      }
+    });
+
+    test('a last loud part after a break keeps its build, and the drop '
+        'before it stays the last', () {
+      final s = framed([
+        ...quiet,
+        ...loud,
+        ...quiet,
+        ...quiet,
+        ...loud,
+        ...quiet,
+        ...quiet,
+        ...List.filled(14, -12.0),
+      ], 150);
+      final out = s.$1.barStart(s.$2.outroFrom);
+      for (final style in ['Hardstyle', 'Uptempo', 'Terror']) {
+        final p = planOf(style, s, 0);
+        final parts = p.scriptParts;
+        expect(p.kickSections.last.start, closeTo(out, 0.01), reason: style);
+        expect(p.buildDrops.last, closeTo(out, 0.01), reason: style);
+        expect(p.buildKinds.last, isNot(BuildStyle.none), reason: style);
+        expect(parts.last.isLastDrop, isFalse, reason: style);
+        expect(parts[parts.length - 2].isLastDrop, isTrue, reason: style);
+        // (It starts plain.)
+        expect(p.openers.any((o) => o.start > out - 0.01), isFalse);
+      }
+    });
+
+    test('sound effects do not take the outro for a drop', () {
+      final s = framed([...quiet, ...loud, ...quiet, ...loud, ...loud], 128);
+      final p = planOf('Hardstyle', s, 1);
+      final out = s.$1.barStart(s.$2.outroFrom);
+      expect(p.kickSections.any((x) => (x.start - out).abs() < 0.01), isTrue);
+      expect(sfxDrops(p).any((d) => (d - out).abs() < 0.01), isFalse);
+      expect(sfxDrops(p), isNotEmpty);
+    });
+
+    test('a part keeps to its own edits, not the next part\'s', () {
+      // (A break before the outro: a part of its own.)
+      final s = framed([...loud, ...loud, ...loud, ...quiet, ...loud], 128);
+      final out = s.$2.outroFrom ~/ 4; // its first block
+      ZaagEdits edit(BlockEdit e) => ZaagEdits(
+        input: 'song',
+        blocks: s.$1.bars ~/ 4,
+        parts: {for (var b = out; b < out + 4; b++) b: e},
+      );
+      final from = s.$1.barStart(4 * out) - 1e-3;
+      List<String> before(ZaagPlan p) => [
+        for (final h in p.hits)
+          if (h.t < from) '${h.t} ${h.step} ${h.rise} ${h.hold?.beats}',
+      ];
+      final plain = planOf('Uptempo', s, 1, structure: Structure.off);
+      final edited = planOf(
+        'Uptempo',
+        s,
+        1,
+        structure: Structure.off,
+        edits: edit(const BlockEdit(longKicks: LongKicks.off)),
+      );
+      expect(before(edited), before(plain));
+      expect(plain.longKicks, isNotEmpty);
+    });
+  });
+
   group('DJ transitions', () {
     const sr = 8000;
     const beat = 0.4, bar = 1.6;
@@ -428,7 +780,10 @@ void main() {
       expect(e1, closeTo(0.5 * 0.2 / math.sqrt2, 0.02));
       expect(e2, closeTo(e1 / 2, e1 * 0.1));
       expect(e3, closeTo(e1 / 4, e1 * 0.1));
-      expect(rms(x, 8 * bar + 3 * beat + 0.02, 8 * bar + 4 * beat), lessThan(1e-6));
+      expect(
+        rms(x, 8 * bar + 3 * beat + 0.02, 8 * bar + 4 * beat),
+        lessThan(1e-6),
+      );
     });
 
     test('the low end comes back over the break\'s first two bars', () {

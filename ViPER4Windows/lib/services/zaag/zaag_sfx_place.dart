@@ -269,10 +269,12 @@ double sfxEndCap(ZaagPlan plan, Analysis a, ZaagOptions o) {
 }
 
 /// The drops of [plan]: each kick part's start that is not the song's
-/// start.
+/// start, nor DJ mode's outro that the last drop runs on into.
 List<double> sfxDrops(ZaagPlan plan) => [
-  for (final s in plan.kickSections)
-    if (s.start > 0.5 * plan.barSec) s.start,
+  for (final (i, s) in plan.kickSections.indexed)
+    if (s.start > 0.5 * plan.barSec &&
+        (i == 0 || s.start - plan.kickSections[i - 1].end > 0.05))
+      s.start,
 ];
 
 int _mix(int h, int v) {

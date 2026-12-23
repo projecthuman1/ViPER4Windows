@@ -512,9 +512,16 @@ class ZaagEditorController extends ChangeNotifier {
         for (var i = p.from; i < p.to; i++) i,
     };
     flashId++;
+    // (DJ mode's mixable bars play plain kicks: nothing new there.)
+    final bars = [
+      for (final p in runs)
+        for (var b = 4 * p.from; b < 4 * p.to; b++) b,
+    ];
+    final names = runs.map((p) => p.label).join(', ');
     _say(
-      '${runs.map((p) => p.label).join(', ')}: new riffs and fills. '
-      'Remake to hear them.',
+      _mixable(bars).length == bars.length
+          ? '$names: DJ mode keeps the kicks plain here, to mix over.'
+          : '$names: new riffs and fills. Remake to hear them.',
     );
     notifyListeners();
   }

@@ -5452,6 +5452,10 @@ ZaagPlan planKicks(
 
   final sections = <Section>[];
   final drops = <double>[];
+  // (DJ mode's mixable outro is a kick part of its own; the intro runs on
+  // into a drop that starts the song.)
+  bool edgeLine(int k) => dj != null && 4 * k == dj.outroFrom;
+  double? outroDrop;
   var i = 0;
   while (i < on.length) {
     if (!on[i]) {
@@ -5459,9 +5463,6 @@ ZaagPlan planKicks(
       continue;
     }
     var j = i;
-    // (DJ mode's mixable outro is a kick part of its own; the intro runs
-    // on into a drop that starts the song.)
-    bool edgeLine(int k) => dj != null && 4 * k == dj.outroFrom;
     while (j < on.length && on[j] && (j == i || !edgeLine(j))) {
       j++;
     }
@@ -5470,7 +5471,12 @@ ZaagPlan planKicks(
     // fill a whole 4-bar block are included).
     final e = j >= on.length ? a.duration : blockEnd(j - 1);
     sections.add(Section(s, math.min(e, a.duration)));
-    if (i > 0) drops.add(s);
+    // (An outro the song's last drop runs on into is no drop: nothing builds
+    // into it. After a break it is one, but never the song's last.)
+    if (i > 0 && !(edgeLine(i) && on[i - 1])) {
+      drops.add(s);
+      if (edgeLine(i)) outroDrop = s;
+    }
     i = j;
   }
 
@@ -5819,6 +5825,13 @@ ZaagPlan planKicks(
     return n == 0 ? o : mix[n - 1];
   }
 
+  // A style's plain kicks (DJ mode's mixable bars): straight, no fills (a
+  // groove it has stays).
+  ZaagOptions plainStyle(ZaagOptions so) => ZaagOptions.fromJson(so.toJson())
+    ..pattern = KickPattern.straight
+    ..fills = Fills.off
+    ..variation = Variation.subtle;
+
   // Each kick part's sound: its style (the mix's turn, or the one picked
   // for it in the editor, with the editor's pattern, fills and groove on
   // top), its kick ratio and level, and the editor's run-level changes.
@@ -5828,8 +5841,21 @@ ZaagPlan planKicks(
       () {
         final sec = sections[si];
         final first = blockAt(starts, sec.start + 1e-3);
-        final last = blockAt(starts, sec.end - 1e-3);
-        final r = runEdit(e, first, math.max(first, last) + 1);
+        // (Well before its end: a part ends on the start of the next block,
+        // and [blockAt] takes a time just short of one for it.)
+        final last = math.max(first, blockAt(starts, sec.end - 0.05));
+        var r = runEdit(e, first, last + 1);
+        // The editor shows an outro the last drop runs on into as one part
+        // with it: what the user picks for that drop's kicks stays in the
+        // song.
+        if (first > 0 && edgeLine(first) && on[first - 1]) {
+          r = r.copyWith(
+            pattern: null,
+            groove: null,
+            stopCount: null,
+            longKicks: r.longKicks == LongKicks.always ? null : r.longKicks,
+          );
+        }
         var so = styleOf(si);
         if (r.style case final name?) {
           if (name == o.style) {
@@ -5862,19 +5888,21 @@ ZaagPlan planKicks(
           so = ZaagOptions.fromJson(so.toJson())..djMode = true;
         }
         // The mixable intro and outro: the style's plain kicks, no fills,
-        // no riffs, no stops.
+        // no riffs, no stops. (Not a part that runs on through the song from
+        // one into the other: only its own bars there are, see [edgeBar].)
         final edge =
             dj != null &&
-            dj.edge(4 * first) &&
-            dj.edge(4 * math.max<int>(first, last) + 3);
+            [
+              for (var bar = 4 * first; bar < 4 * last + 4; bar++) bar,
+            ].every(dj.edge);
+        // (A pattern the user picked for it in the editor counts.)
+        final own = so;
         if (edge) {
-          so = ZaagOptions.fromJson(so.toJson())
-            ..pattern = KickPattern.straight
-            ..fills = Fills.off
-            ..variation = Variation.subtle;
+          so = plainStyle(so)..pattern = r.pattern ?? KickPattern.straight;
         }
         return (
           o: so,
+          own: own,
           k: sameTempo ? kpb : (so.targetBpm / a.bpm >= 1.5 ? 2.0 : 1.0),
           // The style's level against the main's. The editor's per-part
           // level is not in the hits: renderZaag puts it on the part's span
@@ -5904,6 +5932,11 @@ ZaagPlan planKicks(
   }
   final hits = <KickHit>[];
   final mutes = <Section>[]; // breath fills
+  // The drops of the song itself (DJ mode's outro is not its last one).
+  final songDrops = [
+    for (final d in drops)
+      if (d != outroDrop) d,
+  ];
   final sweeps = <Section>[]; // filter builds into drops (Structure.off)
   final pauses = <Pause>[];
   final filters = <FilterRamp>[];
@@ -5972,7 +6005,7 @@ ZaagPlan planKicks(
         }
         final isDrop = drops.contains(sec.start);
         final dropIdx = drops.indexOf(sec.start);
-        final isLast = drops.length >= 2 && sec.start == drops.last;
+        final isLast = songDrops.length >= 2 && sec.start == songDrops.last;
         final first = si == 0;
         final db = blockAt(starts, sec.start + 1e-3);
         final prevEnd = si > 0 ? sections[si - 1].end : 0.0;
@@ -6354,7 +6387,7 @@ ZaagPlan planKicks(
         }
       }
       final rollBeats = 4.0 * rollBars;
-      final isLast = drops.length >= 2 && sec.start == drops.last;
+      final isLast = songDrops.length >= 2 && sec.start == songDrops.last;
       // Drops in the middle of the song take turns between climbing notes
       // and a half-time build, so not every build is the same roll; the
       // first and last drops roll. Rolling kicks keep their rolls (their
@@ -6989,7 +7022,11 @@ ZaagPlan planKicks(
       final askedMuted =
           scriptParts[si].edit.open == DropOpen.mutedBass ||
           mainO.opener == DropOpen.mutedBass;
-      openK = switch (ps.open) {
+      // (DJ mode's mixable bars start plain, unless the user picks a start.)
+      final open = run.edge && r.open == DropOpen.auto
+          ? DropOpen.full
+          : ps.open;
+      openK = switch (open) {
         DropOpen.auto =>
           si == 0 && fits && (askedMuted || !brightStyle(mainO))
               ? DropOpen.mutedBass
@@ -7001,7 +7038,7 @@ ZaagPlan planKicks(
               ? DropOpen.halfTime
               : DropOpen.full,
         DropOpen.filtered ||
-        DropOpen.kickSolo => partBars >= 8 ? ps.open : DropOpen.full,
+        DropOpen.kickSolo => partBars >= 8 ? open : DropOpen.full,
         DropOpen.full => DropOpen.full,
       };
       openBars = openerBars(openK, barSec);
@@ -7270,10 +7307,21 @@ ZaagPlan planKicks(
         beatTime(b0 + bar * 4.0 + 4) >= sec.end - kb * 0.5;
     // The script's stops replace the grid's for this part.
     final scriptStops = ps.stops;
+    // A bar of DJ mode's mixable intro or outro: no stops, fills or riffs.
+    bool edgeBar(int bar) =>
+        run.edge || (dj != null && dj.edge(4 * run.first + bar));
+    // Where the part runs on from the intro into the song, those bars play
+    // the kicks of an intro of its own.
+    final plainO = run.edge || dj == null ? o : plainStyle(o);
     // A 4-bar half-time breakdown in the middle of the drop (not on the
-    // rolling pattern).
+    // rolling pattern, nor in the mixable bars).
     final bd = ps.breakdownAt ?? -1;
-    final breakdown = !rolling && bd >= 0 && bd + 4 <= partBars;
+    final breakdown =
+        !rolling &&
+        bd >= 0 &&
+        bd + 4 <= partBars &&
+        !edgeBar(bd) &&
+        !edgeBar(bd + 3);
     bool inBreakdown(int bar) => breakdown && bar >= bd && bar < bd + 4;
     // On the Latin chops program the breakdown is a chop break instead:
     // two bars of staccato kicks over the song (high-passed as under any
@@ -7361,9 +7409,6 @@ ZaagPlan planKicks(
     // (A chop hole only covers beats 2-3: the bar still gets its fill, and
     // the fill's kicks inside the hole drop out, so it comes in after the
     // hole.)
-    // A bar of DJ mode's mixable intro or outro: no stops, fills or riffs.
-    bool edgeBar(int bar) =>
-        run.edge || (dj != null && dj.edge(4 * run.first + bar));
     bool isStop(int bar) =>
         !edgeBar(bar) &&
         mainO.pauses != Pauses.off &&
@@ -7449,7 +7494,11 @@ ZaagPlan planKicks(
         ? latinBarPlan(
             partLen,
             latinSeed(baseSeed, run.first, r.reroll),
-            skip: (bar) => halfOpen(bar) || inBreakdown(bar) || isStop(bar),
+            skip: (bar) =>
+                halfOpen(bar) ||
+                inBreakdown(bar) ||
+                isStop(bar) ||
+                edgeBar(bar),
             endChop: endChop,
           )
         : const <LatinBar>[];
@@ -7461,6 +7510,9 @@ ZaagPlan planKicks(
     for (var bar = 0; inPart(bar); bar++) {
       final barBeat = b0 + bar * 4;
       final lastBar = isLastBar(bar);
+      final edge = edgeBar(bar);
+      final o = edge ? plainO : run.o;
+      final rolls = o.pattern == KickPattern.roll;
       if (chopBreak && inBreakdown(bar)) {
         // A chop bar plays its own kicks. Its fill still takes its turn
         // and its riff is drawn, so the later ones keep theirs.
@@ -7472,7 +7524,7 @@ ZaagPlan planKicks(
       // The bar's riff, roll pairs and pickups: one figure (see
       // [liftFigure]).
       final figureFrom = hits.length;
-      var base = grooveFor(bar);
+      var base = edge ? kickPositions(o.pattern, bar, perBar) : grooveFor(bar);
       // Half-time bars (an opening or a breakdown): no riffs, no fills.
       final halfBar = halfOpen(bar) || inBreakdown(bar);
       if (halfBar) base = kickPositions(KickPattern.halfTime, bar, perBar);
@@ -7506,7 +7558,7 @@ ZaagPlan planKicks(
       }
       // Rolling keeps every 16th (the cell picks the whole kicks); other
       // patterns play the cell instead of the bar's kicks.
-      if (cells != null && !rolling) {
+      if (cells != null && !rolls) {
         base = [
           for (var j = 0; j < m; j++)
             if (cells[j] case final cell?)
@@ -7706,16 +7758,12 @@ ZaagPlan planKicks(
       // (Neither with a tune of their own: the line is the tune.)
       // (DJ mode: riffs only in a phrase's last bar.)
       final riff =
-          halfBar ||
-              latin ||
-              tune != null ||
-              (o.djMode && bar % 8 != 7) ||
-              edgeBar(bar)
+          halfBar || latin || tune != null || (o.djMode && bar % 8 != 7) || edge
           ? null
           : drawn;
       // (Low motion still draws, so the fills after it stay the same.)
       final ownPair = rolling ? pairFor(bar) : pairs[0];
-      final rollPair = rolling && melody == KickMelody.low ? pairs[1] : ownPair;
+      final rollPair = rolls && melody == KickMelody.low ? pairs[1] : ownPair;
       final barGain = inBreakdown(bar) ? 0.9 : 1.0;
       // Sustain a common tone over two bars when both support it. Work
       // relative to the original chord so the editor's pitch stays additive.
@@ -7791,7 +7839,7 @@ ZaagPlan planKicks(
         final s16 = ((p * perBar) % 1 * 4).round() % 4;
         final onGrid =
             ((p * 4 * perBar) - (p * 4 * perBar).round()).abs() < 1e-6;
-        final rollNote = rolling && onGrid && !extraRise.containsKey(p);
+        final rollNote = rolls && onGrid && !extraRise.containsKey(p);
         // The groove cell over this 16th: a kick of the cell is a whole
         // kick; one off the kick beat plays a little softer.
         final j = cells == null ? 0 : (p * m + 1e-9).floor().clamp(0, m - 1);
@@ -7804,7 +7852,7 @@ ZaagPlan planKicks(
         // its click, not ducking. A hit after a gap keeps its whole kick.
         final prev = p - 1 / (4 * perBar);
         final between =
-            rolling &&
+            rolls &&
             onGrid &&
             (cell == null ? s16 != 0 : !inCell) &&
             pos.any((q) => (q - prev).abs() < 1e-9);
@@ -7835,18 +7883,19 @@ ZaagPlan planKicks(
         final accent = onBeat && slot == 0;
         final pickup = touch == _Touch.pickup;
         final light = o.variation == Variation.subtle;
-        if (phrase && tune != null && !rolling) {
+        if (phrase && tune != null && !rolls) {
           rise = 0;
-        } else if (phrase && o.followChords && !rolling && o.djMode) {
+        } else if (phrase && o.followChords && !rolls && o.djMode) {
           // DJ mode: the kicks answer only at the end of a phrase's halves,
           // one kick on the fourth beat of its fourth bar, up to two on
           // that of its eighth; the rest of the phrase stays on the chord.
           final at = bar % 8;
           final reply =
+              !edge &&
               (pickup || touch == null) &&
               ((at == 3 && (p - .75).abs() < 1e-6) || (at == 7 && p >= .75));
           rise = reply ? answer : anchor;
-        } else if (phrase && o.followChords && !rolling) {
+        } else if (phrase && o.followChords && !rolls) {
           final reply =
               pickup ||
               (touch == null &&
@@ -7878,7 +7927,7 @@ ZaagPlan planKicks(
         final cap = touch != null || beforeTouch
             ? kb * (touch == _Touch.chop ? .30 : .39)
             : phrase &&
-                  !rolling &&
+                  !rolls &&
                   !latin &&
                   !light &&
                   o.pattern == KickPattern.straight
@@ -7904,7 +7953,7 @@ ZaagPlan planKicks(
                       ? 0.92
                       : inCell
                       ? 1.0
-                      : rolling && onGrid
+                      : rolls && onGrid
                       ? rollGains[s16]
                       : barGain)) *
               level *
@@ -7920,7 +7969,7 @@ ZaagPlan planKicks(
                   : ghost
                   ? 0.25
                   : 1.0) *
-              (!rolling
+              (!rolls
                   ? (offCell ? o.sidechain * 0.8 : o.sidechain)
                   : (between ? 0 : o.sidechain * 0.6)),
           bank: mapBank(bank),
@@ -7956,7 +8005,7 @@ ZaagPlan planKicks(
               : lk?.gate[p] ?? kMaxRing,
           gateFade: cap > 0
               ? .018
-              : !latin || (rolling && !(lk?.gain.containsKey(p) ?? false))
+              : !latin || (rolls && !(lk?.gain.containsKey(p) ?? false))
               ? kChokeFade
               : lk != null && lk.hard.contains(p)
               ? kHardGateFade
@@ -8045,13 +8094,19 @@ ZaagPlan planKicks(
         beatTime(barBeat + 4.0),
         cutMusic: music,
       );
+      // DJ mode's mixable bars have none (but for the ones the user asked
+      // for).
+      bool edgeBar(int bar) =>
+          dj != null &&
+          runs[si].edit.stopCount == null &&
+          dj.edge(4 * runs[si].first + bar);
       var bars = 0; // inner bars (all but the last)
       for (var r = 0; ; r++) {
         final barBeat = b0 + r * 4;
         if (beatTime(barBeat.toDouble()) >= sec.end - kbS * 0.5) break;
         if (beatTime(barBeat + 4.0) >= sec.end - kbS * 0.5) break; // last bar
         bars = r + 1;
-        if (latin) continue;
+        if (latin || edgeBar(r)) continue;
         if (chops) {
           if ((r + 1) % 8 != 0) continue;
           gridStops[si]++;
@@ -8077,7 +8132,7 @@ ZaagPlan planKicks(
       if (scriptStops != null && !latin) {
         final perBar = (4 * kS).round();
         for (final r in scriptStops.keys.toList()..sort()) {
-          if (r < 0 || r >= bars) continue;
+          if (r < 0 || r >= bars || edgeBar(r)) continue;
           final barBeat = b0 + r * 4;
           switch (scriptStops[r]!) {
             case StopKind.beat:
@@ -8157,6 +8212,8 @@ ZaagPlan planKicks(
             j >= 1 &&
             j < n &&
             (blockStart(j) - sec.end).abs() < 0.05 &&
+            // (Not into DJ mode's outro: the song plays on through it.)
+            !(edgeLine(j) && on[j]) &&
             blockDb[j] - blockDb[j - 1] >= 3;
         addPause(
           Pause(
@@ -8245,6 +8302,11 @@ ZaagPlan planKicks(
           final po = run.o;
           final b0 = beatIndex(sections[si].start);
           final bars = scriptParts[si].bars;
+          // DJ mode's mixable bars.
+          final edge = {
+            for (var bar = 0; bar < bars; bar++)
+              if (run.edge || (dj != null && dj.edge(4 * run.first + bar))) bar,
+          };
           // (In DJ mode's mixable bars too: they keep their own kicks, see
           // [LongPart.edge].)
           final sings = po.style == kHighStyle;
@@ -8299,10 +8361,12 @@ ZaagPlan planKicks(
             k: run.k,
             level: run.level,
             o: (
-              group: styleGroupOf(o, po),
+              // (The style's own: a mixable intro plays it plain, and the
+              // take draws its long kicks by its first part.)
+              group: styleGroupOf(o, run.own),
               dembow:
-                  po.pattern == KickPattern.dembow ||
-                  po.pattern == KickPattern.bounce,
+                  run.own.pattern == KickPattern.dembow ||
+                  run.own.pattern == KickPattern.bounce,
               sidechain: po.sidechain,
               lp: po.tone.lowPassHz,
               whole: po.kickKind == KickKind.long,
@@ -8311,7 +8375,15 @@ ZaagPlan planKicks(
             planned: flavor ?? mode,
             first: run.first,
             reroll: run.edit.reroll,
-            keep: {...keepBars[si], ...shut},
+            keep: {
+              ...keepBars[si],
+              ...shut,
+              // (A style made of long kicks holds them there too, and so
+              // does a part the user asked them for.)
+              if (po.kickKind != KickKind.long &&
+                  run.edit.longKicks != LongKicks.always)
+                ...edge,
+            },
             ends: {
               for (final bar in endBars[si])
                 if (!shut.contains(bar) &&
@@ -8323,10 +8395,7 @@ ZaagPlan planKicks(
                     ))
                   bar,
             },
-            edge: {
-              for (var bar = 0; bar < bars; bar++)
-                if (dj != null && dj.edge(4 * run.first + bar)) bar,
-            },
+            edge: edge,
             high: run.edge ? HighZaag.off : mainO.highZaag,
             chops: run.edge ? KickChops.off : mainO.kickChops,
             sings: sings,
@@ -8362,10 +8431,11 @@ ZaagPlan planKicks(
       pauses: pauses,
       filters: filters,
       sections: sections,
-      drops: drops,
+      drops: songDrops,
       beatTime: beatTime,
       beatIndex: beatIndex,
       songEnd: endTime ?? a.duration,
+      edge: dj == null ? null : (pos) => dj.edge(barOfBeat(pos)),
       seed: baseSeed,
       minor: a.key.minor,
       chordAt: (t) => chordStep(barOfBeat(beatIndex(t).toDouble())),
@@ -8412,7 +8482,7 @@ ZaagPlan planKicks(
       shaped.add(hits[h].t);
       // (They step up from drop to drop like the kicks around them.)
       final level = structured
-          ? stepUpLevel(mainO.stepUp, drops, hits[h].t)
+          ? stepUpLevel(mainO.stepUp, songDrops, hits[h].t)
           : 0;
       if (level > 0) hits[h] = hits[h].steppedUp(level);
     }
@@ -12715,7 +12785,8 @@ bool _holds(KickHit h) => h.hold != null && h.hold!.end != HoldEnd.stutter;
 /// [stepUp] marks the hits that step up ([KickHit.stepUp]). Nothing here
 /// slides a pitch; no move adds a full silence. The kicks in [figures] are
 /// phrased already (see zaag_figures.dart): the moves inside a part (A3 to
-/// A6) leave them as they are.
+/// A6) leave them as they are. [edge]: whether the bar at a song beat is one
+/// of DJ mode's mixable bars, which A3 to A5 leave plain.
 void applyDropMoves({
   required DropMoves moves,
   required StepUp stepUp,
@@ -12734,7 +12805,9 @@ void applyDropMoves({
   List<Section> builds = const [],
   double Function(int step, double t)? fit,
   List<Section> figures = const [],
+  bool Function(double pos)? edge,
 }) {
+  bool mixable(int beat) => edge?.call(beat.toDouble()) ?? false;
   bool phrased(double s, double e) =>
       figures.any((f) => f.start < e - 1e-3 && s < f.end - 1e-3);
   final family = _moveFamily(style);
@@ -12845,7 +12918,7 @@ void applyDropMoves({
       for (var r = 0; r + 1 < bars; r++) {
         final bar = b0 + 4 * r;
         final end = beatTime(bar + 4.0);
-        if (phrased(beatTime(bar.toDouble()), end)) continue;
+        if (mixable(bar) || phrased(beatTime(bar.toDouble()), end)) continue;
         if (r % 8 == 3) {
           if (family == _MoveFamily.tonal) {
             final at = beatTime(bar + 3.5);
@@ -12885,7 +12958,9 @@ void applyDropMoves({
           for (var g = 0; 8 * g + 8 < 4 * bars; g++) {
             final s = beatTime(b0 + 8.0 * g + 7),
                 e = beatTime(b0 + 8.0 * g + 8);
-            if (!stopped(s, e) && !phrased(s, e)) stopKicks(s, e);
+            if (!mixable(b0 + 8 * g + 7) && !stopped(s, e) && !phrased(s, e)) {
+              stopKicks(s, e);
+            }
           }
         }
       }
@@ -12894,6 +12969,7 @@ void applyDropMoves({
           (family == _MoveFamily.long || family == _MoveFamily.zaag)) {
         for (var r = bars - 4; r < bars; r++) {
           final bar = b0 + 4 * r;
+          if (mixable(bar)) continue;
           final adds = family == _MoveFamily.long
               ? const [0.5, 1.5, 2.5, 3.5]
               : const [0.75, 1.5, 2.25];

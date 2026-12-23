@@ -460,7 +460,10 @@ Analysis joinAnalysis(
     i = j;
   }
   int snapUp(int bar) => math.min(a.bars, (bar + 7) ~/ 8 * 8);
-  if (runs.isEmpty) return (from: 0, to: snapUp(math.min(a.bars, 64)));
+  if (runs.isEmpty) {
+    final to = snapUp(math.min(a.bars, 64));
+    return (from: 0, to: lead && a.bars >= 4 ? to ~/ 4 * 4 : to);
+  }
   double hook((int, int) r) {
     if (a.barHook.length < 4 * r.$2) return 0;
     var s = 0.0;
@@ -479,7 +482,9 @@ Analysis joinAnalysis(
   if (k < 0) k = 0;
   final last = math.min(runs.length - 1, k + drops - 1);
   final to = snapUp(4 * runs[last].$2);
-  if (lead) return (from: 0, to: to);
+  // (Whole 4-bar blocks, also where the song ends between two: the second
+  // song's kick parts and the outro sit on that grid.)
+  if (lead) return (from: 0, to: a.bars >= 4 ? to ~/ 4 * 4 : to);
   // The break before it: from the kick part before (or 16 bars back at
   // most), down to a phrase line.
   final d = 4 * runs[k].$1;

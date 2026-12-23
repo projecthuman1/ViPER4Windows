@@ -1625,8 +1625,10 @@ List<Section> _holdPart(
         void put(double at, double len) {
           final pos = from + at / p.k;
           final in0 = barOfBeat(pos + 1e-6);
+          // (No high note in DJ mode's mixable bars.)
+          final plain = p.edge.contains(start + (at / perBar + 1e-6).floor());
           final (high, ring) =
-              sing?.call(
+              (plain ? null : sing)?.call(
                 start + (at / perBar + 1e-6).floor(),
                 chordAt(in0),
                 in0,

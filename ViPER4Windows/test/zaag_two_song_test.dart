@@ -137,6 +137,20 @@ void main() {
       expect(b.from % 8, 0);
       expect(b.from, 8); // 16 bars before its drop, on a phrase line
       expect(b.to, 40);
+      // A song that ends between two 4-bar blocks: the first song's cut
+      // stays on them, so the second song's kicks land on its own bars.
+      for (final bars in [45, 46, 47]) {
+        final (_, a) = song(bars, 60, const SongKey(9, true, 1));
+        final cut = twoSongCut(a, blocks(11, {4, 5, 6, 7, 9, 10}), lead: true);
+        expect(cut.to, 32);
+        final two = twoSongCut(
+          a,
+          blocks(11, {4, 5, 6, 7, 9, 10}),
+          lead: true,
+          drops: 2,
+        );
+        expect(two, (from: 0, to: 44));
+      }
     });
 
     test('the bridge has one low end, and B comes in on its own bar', () {
