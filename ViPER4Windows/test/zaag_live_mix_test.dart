@@ -9,6 +9,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_live_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
@@ -204,6 +205,136 @@ void main() {
       expect(plan.hits, isNotEmpty);
       expect(onHit / nOn, greaterThan(20 * off / nOff));
       expect(_rms(bed, 0, n), lessThan(_rms(full, 0, n)));
+    });
+
+    test('plays the song as loud as the edit does', () {
+      const bpm = 160.0, beat = 60 / bpm;
+      final barDb = [
+        ...List.filled(8, -30.0),
+        ...List.filled(16, -12.0),
+        ...List.filled(8, -28.0),
+      ];
+      final a = Analysis(
+        bpm: bpm,
+        beats: [for (var i = 0; i < barDb.length * 4 + 1; i++) i * beat],
+        downbeat: 0,
+        key: const SongKey(9, true, 0.8),
+        barDb: barDb,
+        duration: barDb.length * 4 * beat,
+      );
+      final o = ZaagOptions();
+      presetNamed('Uptempo')!.apply(o);
+      o.ending = Ending.natural;
+      final plan = planKicks(a, 1, o, take: 1);
+      final n = (a.duration * zaagSampleRate).round();
+      final kick = Float32List((0.3 * zaagSampleRate).round() * 2);
+      for (var i = 0; i < kick.length ~/ 2; i++) {
+        kick[2 * i] = kick[2 * i + 1] =
+            math.exp(-6 * i / zaagSampleRate) *
+            math.sin(2 * math.pi * 55 * i / zaagSampleRate);
+      }
+      Float32List render({required bool bed}) {
+        final r = math.Random(3);
+        final x = Float32List(n * 2);
+        for (var i = 0; i < x.length; i++) {
+          x[i] = 0.15 * (2 * r.nextDouble() - 1);
+        }
+        renderZaag(x, zaagSampleRate, plan, (_) => kick, o, bed: bed);
+        return x;
+      }
+
+      double db(Float32List x, double from, double to) =>
+          20 *
+          math.log(
+            _rms(
+              x,
+              (from * zaagSampleRate).round(),
+              (to * zaagSampleRate).round(),
+            ),
+          ) /
+          math.ln10;
+      final full = render(bed: false), bed = render(bed: true);
+      // Before the first kick and after the last.
+      for (final (from, to) in [(1.0, 5.5), (39.0, 46.0)]) {
+        expect(plan.hits.where((h) => h.t > from - 1 && h.t < to), isEmpty);
+        expect(db(bed, from, to), closeTo(db(full, from, to), 0.1));
+      }
+    });
+
+    test('no kick is left in it, in a build that is lifted either', () {
+      // A dembow snare the kicks dip under (bright drops), and builds that
+      // sag.
+      const sr = zaagSampleRate, beat = 0.6;
+      final barDb = [
+        ...List.filled(8, -22.0),
+        ...List.filled(12, -12.0),
+        ...List.filled(8, -20.0),
+        ...List.filled(12, -12.0),
+        ...List.filled(4, -26.0),
+      ];
+      final a = Analysis(
+        bpm: 60 / beat,
+        beats: [for (var i = 0; i < barDb.length * 4 + 1; i++) i * beat],
+        downbeat: 0,
+        key: const SongKey(9, true, 0.8),
+        barDb: barDb,
+        duration: barDb.length * 4 * beat,
+      );
+      final o = ZaagOptions();
+      presetNamed('Slowtempo')!.apply(o);
+      final plan = planKicks(a, tempoPlanFor(a.bpm, o).kickRatio, o, take: 1);
+      final kick = Float32List((0.2 * sr).round() * 2);
+      for (var i = 0; i < kick.length ~/ 2; i++) {
+        kick[2 * i] = kick[2 * i + 1] =
+            math.exp(-12 * i / sr) * math.sin(2 * math.pi * 55 * i / sr);
+      }
+      Float32List render(bool bed) {
+        final x = Float32List((a.duration * sr).round() * 2);
+        final hiss = math.Random(5);
+        for (var i = 0; i < x.length ~/ 2; i++) {
+          final t = i / sr;
+          final db = barDb[math.min(barDb.length - 1, t ~/ (4 * beat))];
+          var v = db > -13 ? 0.1 * (2 * hiss.nextDouble() - 1) : 0.0;
+          for (final hz in const [220.0, 261.6, 329.6]) {
+            for (var h = 1; h < 5; h++) {
+              v += 0.05 / h * math.sin(2 * math.pi * hz * h * t + hz);
+            }
+          }
+          x[2 * i] = x[2 * i + 1] = math.pow(10, (db + 12) / 20) * v;
+        }
+        renderZaag(
+          x,
+          sr,
+          plan,
+          (_) => kick,
+          o,
+          percFor: percKit(sr: sr),
+          bed: bed,
+        );
+        return x;
+      }
+
+      // How much of the kick is in [x] at [t] (its first 100 ms).
+      double left(Float32List x, double t) {
+        final from = (t * sr).round();
+        var dot = 0.0, own = 0.0;
+        for (var i = 0; i < (0.1 * sr).round(); i++) {
+          dot += kick[2 * i] * x[2 * (from + i)];
+          own += kick[2 * i] * kick[2 * i];
+        }
+        return dot.abs() / own;
+      }
+
+      final full = render(false), bed = render(true);
+      final inBuild = [
+        for (final h in plan.hits)
+          if (plan.builds.any((b) => h.t >= b.start && h.t < b.end)) h.t,
+      ];
+      expect(inBuild.length, greaterThan(8));
+      for (final t in inBuild) {
+        expect(left(full, t), greaterThan(0.005), reason: '$t');
+        expect(left(bed, t), lessThan(0.05 * left(full, t)), reason: '$t');
+      }
     });
 
     test('has its own file per edit, kept with the result', () {

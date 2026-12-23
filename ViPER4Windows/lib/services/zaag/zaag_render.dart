@@ -9902,7 +9902,8 @@ RenderStats renderZaag(
   // --- end Sound FX ---
   // The same mix without the kicks themselves (everything else as with
   // them: the song ducked, filtered and levelled, the percussion, the
-  // master): what the editor plays its live kicks over.
+  // master): what the editor plays its live kicks over. The kicks are in it
+  // up to the limiter, so every level is the edit's.
   bool bed = false,
 }) {
   final frames = music.length ~/ 2;
@@ -11070,11 +11071,11 @@ RenderStats renderZaag(
   // or down moves by just that and the other parts stay as they were.
   applyPartKickDb(kickTrack, sr, plan.partKickDb);
   if (!chopStyle) makeDrumRoom(music, kickTrack, sr, plan.kickSections);
-  if (!bed) {
-    for (var i = 0; i < music.length; i++) {
-      music[i] += kickTrack[i] * kickGain;
-    }
+  for (var i = 0; i < music.length; i++) {
+    music[i] += kickTrack[i] * kickGain;
   }
+  // (With [bed]: the kicks as they are in the mix.)
+  var inMix = kickTrack;
 
   // 3b. The percussion layer, after the kicks are set (nothing above heard
   //     it): a plain snare's first 60 ms sit 15 dB under a kick hit's (plus
@@ -11278,17 +11279,26 @@ RenderStats renderZaag(
       }
       // The dip under the drops' snares that need it (over the drop and a
       // little after: its last snares ring on).
+      if (bed && dip.isNotEmpty) inMix = Float32List.fromList(kickTrack);
       for (final e in dip.entries) {
         final a = math.max(0, ((e.key.start - 0.05) * sr).floor());
         final b = math.min(frames, ((e.key.end + 0.2) * sr).ceil());
         if (b <= a) continue;
-        snareDip(Float32List.sublistView(music, 2 * a, 2 * b), sr, [
+        final times = [
           for (final h in percHits)
             if (h.voice == PercVoice.snare &&
                 h.t >= e.key.start &&
                 h.t < e.key.end)
               h.t - a / sr,
-        ], e.value);
+        ];
+        for (final x in [music, if (bed) inMix]) {
+          snareDip(
+            Float32List.sublistView(x, 2 * a, 2 * b),
+            sr,
+            times,
+            e.value,
+          );
+        }
       }
     }
     // A kit's voices that play with the kicks (the backbeat, its fills and
@@ -11572,7 +11582,7 @@ RenderStats renderZaag(
           m = 1 + g[at] * r;
         }
         if (m == 1) continue;
-        final kg = bed ? 0.0 : kickGain * (m - 1);
+        final kg = kickGain * (m - 1);
         music[2 * i] = music[2 * i] * m - kickTrack[2 * i] * kg;
         music[2 * i + 1] = music[2 * i + 1] * m - kickTrack[2 * i + 1] * kg;
         // The percussion keeps its level too.
@@ -11804,6 +11814,7 @@ RenderStats renderZaag(
     plan,
     headroom: ceiling / master,
     kicks: kickTrack,
+    inMix: identical(inMix, kickTrack) ? null : inMix,
     perc: percTrack,
   );
   // --- Sound FX (zaag_sfx) ---
@@ -11823,6 +11834,13 @@ RenderStats renderZaag(
     );
   }
   // --- end Sound FX ---
+
+  // The editor's own kicks play in place of these.
+  if (bed) {
+    for (var i = 0; i < 2 * frames; i++) {
+      music[i] -= inMix[i] * kickGain;
+    }
+  }
 
   final gains = Float32List(frames);
   final maxRed = _limit(music, sr, master, ceiling, gains: gains);
@@ -12053,14 +12071,16 @@ const kBuildLimitDb = 2.0;
 /// master gain). The gap keeps the lift the build ended with; the drop
 /// gets none. The dives and the bass-cut builds ([BuildStyle.cutsBass])
 /// fall on purpose: left alone. [kicks] and [perc] (the kick and
-/// percussion tracks as they sit in [music]) get the same gain. Returns
-/// the largest lift per build, dB.
+/// percussion tracks as they sit in [music]) get the same gain, and so does
+/// [inMix] (the kicks once more, where a snare dipped them in [music]).
+/// Returns the largest lift per build, dB.
 List<double> liftBuilds(
   Float32List music,
   int sr,
   ZaagPlan plan, {
   required double headroom,
   Float32List? kicks,
+  Float32List? inMix,
   Float32List? perc,
 }) {
   final frames = music.length ~/ 2;
@@ -12174,7 +12194,7 @@ List<double> liftBuilds(
       if (f1 - i < fade) d *= (f1 - i) / fade;
       if (d <= 0) continue;
       final g = math.pow(10, d / 20).toDouble();
-      for (final buf in [music, ?kicks, ?perc]) {
+      for (final buf in [music, ?kicks, ?inMix, ?perc]) {
         buf[2 * i] *= g;
         buf[2 * i + 1] *= g;
       }
