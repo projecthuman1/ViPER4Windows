@@ -13,7 +13,7 @@ import 'zaag_render.dart';
 String hitKey(KickHit h) =>
     '${h.t.toStringAsFixed(4)} ${h.gain.toStringAsFixed(3)} '
     '${h.maxLen.toStringAsFixed(4)} ${h.bank} ${h.step} ${h.rise} '
-    '${h.shift} ${h.hp.round()} ${h.lp.round()} '
+    '${h.shift} ${h.hp.round()} ${h.lp.round()} ${h.stepUp} '
     '${h.skip.toStringAsFixed(3)} ${h.gate.toStringAsFixed(3)} '
     '${h.gateFade.toStringAsFixed(3)} ${h.lift ? 1 : 0} '
     '${h.hold == null ? '' : h.hold!.toJson()}';

@@ -222,6 +222,57 @@ void main() {
       }
     });
 
+    test('kept as it is, every kick sounds as before: in the later drops, '
+        'and the one the edit ends on', () {
+      var up = 0, landed = 0;
+      for (final style in ['Uptempo', 'Rawstyle', 'Frenchcore']) {
+        final o = preset(style)
+          ..randomize = Randomize.some
+          ..dropMoves = DropMoves.on
+          ..stepUp = StepUp.beforeDrops
+          ..landing = Landing.home;
+        // Loud to its end, so the edit ends on a kick.
+        final s = Analysis(
+          bpm: a.bpm,
+          beats: a.beats.sublist(0, 96 * 4 + 1),
+          downbeat: 0,
+          key: a.key,
+          barDb: a.barDb.sublist(0, 96),
+          barRoots: a.barRoots.sublist(0, 96),
+          duration: a.beats[96 * 4],
+        );
+        for (var take = 1; take <= 3; take++) {
+          ZaagPlan plan([ZaagEdits? e]) =>
+              planKicks(s, 1, o, take: take, edits: e);
+          final p = plan();
+          var ke = const KickEdits();
+          for (final k in planKicksOf(p, s)) {
+            ke = ke.put(
+              KickEdit(
+                k.pos,
+                snap: KickSnap.of(k.planned),
+                semi: k.planned.shift,
+                mark: KickMark.keep,
+              ),
+            );
+          }
+          final q = plan(ZaagEdits.empty('song', s.bars ~/ 4).withKicks(ke));
+          String all(ZaagPlan p) => [
+            for (final h in p.hits)
+              '${_hit(h)}|${h.stepUp}|${h.hold?.toJson()}',
+          ].join('\n');
+          expect(all(q), all(p), reason: '$style $take');
+          up += p.hits.where((h) => h.stepUp > 0).length;
+          if (p.endTime != null &&
+              p.hits.any((h) => h.t >= p.endTime! - 0.005)) {
+            landed++;
+          }
+        }
+      }
+      expect(up, greaterThan(100));
+      expect(landed, greaterThan(0));
+    });
+
     test('marks alone change nothing that is heard', () {
       final e = edits0.withKicks(
         const KickEdits().put(KickEdit(inDrop[1].pos, mark: KickMark.bad)),

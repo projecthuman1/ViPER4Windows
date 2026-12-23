@@ -477,7 +477,7 @@ class KickEdits {
 /// planner's own, and every kick with a sound of its own plays it where
 /// the user put it. Only where kicks play: in a block with kicks ([on]) or
 /// a bar the planner put kicks in (a build); never at or after [endTime]
-/// or outside the song.
+/// (but for the kick the edit ends on) or outside the song.
 void applyKickEdits(
   List<KickHit> hits,
   KickEdits k,
@@ -489,6 +489,7 @@ void applyKickEdits(
   bool blockOn(int b) => b >= 0 && b < on.length && on[b];
   final posOf = [for (final h in hits) kickPosOf(a, h.t)];
   final barHas = {for (final p in posOf) (p / 4).floor()};
+  final planned = {for (final p in posOf) tickOf(p)};
   final drop = <int>{};
   for (final e in k.hits.values) {
     if (e.deleted || e.snap != null) drop.add(e.tick);
@@ -509,7 +510,9 @@ void applyKickEdits(
     if (!blockOn(e.block) && !barHas.contains(e.bar)) continue;
     final t = kickTimeOf(a, e.pos);
     if (t < 0 || t >= a.duration) continue;
-    if (endTime != null && t >= endTime - 0.005) continue;
+    if (endTime != null && t >= endTime - 0.005 && !planned.contains(e.tick)) {
+      continue;
+    }
     kept.add(s.hit(t, shift: e.semi, beatSec: a.beatSec));
   }
   hits

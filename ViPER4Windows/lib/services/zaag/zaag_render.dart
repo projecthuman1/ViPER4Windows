@@ -8295,10 +8295,15 @@ ZaagPlan planKicks(
   if (ke != null && !ke.isEmpty) {
     final before = Set<KickHit>.identity()..addAll(hits);
     applyKickEdits(hits, ke, a, on: on, endTime: endTime);
-    shaped.addAll([
-      for (final h in hits)
-        if (!before.contains(h)) h.t,
-    ]);
+    for (var h = 0; h < hits.length; h++) {
+      if (before.contains(hits[h])) continue;
+      shaped.add(hits[h].t);
+      // (They step up from drop to drop like the kicks around them.)
+      final level = structured
+          ? stepUpLevel(mainO.stepUp, drops, hits[h].t)
+          : 0;
+      if (level > 0) hits[h] = hits[h].steppedUp(level);
+    }
   }
   // No kicks start inside a pause (the drop kick at its end stays).
   hits.removeWhere(
@@ -13047,14 +13052,19 @@ void applyStepUp({
   hits.sort((x, y) => x.t.compareTo(y.t));
   // The sound steps up from drop to drop.
   for (var h = 0; h < hits.length; h++) {
-    final t = hits[h].t;
-    final level = drops.length >= 2 && t >= drops.last - 1e-3
-        ? 2
-        : stepUp == StepUp.beforeDrops &&
-              drops.length >= 3 &&
-              t >= drops[1] - 1e-3
-        ? 1
-        : 0;
+    final level = stepUpLevel(stepUp, drops, hits[h].t);
     if (level > 0) hits[h] = hits[h].steppedUp(level);
   }
 }
+
+/// How far up the sound of a kick at [t] steps (see [KickHit.stepUp]) in a
+/// song with these [drops]: 2 from the last one on, 1 from the second of
+/// three or more.
+int stepUpLevel(StepUp stepUp, List<double> drops, double t) =>
+    stepUp == StepUp.off || drops.length < 2
+    ? 0
+    : t >= drops.last - 1e-3
+    ? 2
+    : stepUp == StepUp.beforeDrops && drops.length >= 3 && t >= drops[1] - 1e-3
+    ? 1
+    : 0;
