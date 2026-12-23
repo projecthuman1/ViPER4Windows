@@ -3,6 +3,9 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -11,13 +14,13 @@ import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'zaag_plan_checks.dart';
 
 /// A song on G Eb Ab D, read as Eb major: it comes home to G. [tail]: it
-/// plays on after its last loud part.
-Analysis _song({bool tail = false}) {
+/// plays on after its last loud part, [last] bars long.
+Analysis _song({bool tail = false, int last = 16}) {
   final db = [
     ...List.filled(8, -26.0),
     ...List.filled(16, -10.0),
     ...List.filled(8, -20.0),
-    ...List.filled(16, -10.0),
+    ...List.filled(last, -10.0),
     if (tail) ...List.filled(8, -26.0),
   ];
   const roots = [7, 3, 8, 2];
@@ -111,6 +114,47 @@ void main() {
       }
     }
     expect(ranOut, greaterThan(0));
+  });
+
+  test('it lands in the octave of the last whole kick, and a chopped bar is no '
+      'long kick', () {
+    var low = 0, chopped = 0;
+    for (var take = 1; take <= 24; take++) {
+      final p = planFor(
+        _song(),
+        _o('Latin zaag')
+          ..ending = Ending.natural
+          ..longKicks = LongKicks.always
+          ..highZaag = HighZaag.lots,
+        take: take,
+      );
+      final t = p.land!.t, land = p.hits.last;
+      expect(land.t, closeTo(t, 1e-6));
+      final like = p.hits.lastWhere(
+        (h) => h.t < t - 0.01 && h.hold == null && h.gate <= 0 && h.hp == 0,
+      );
+      expect(land.low, like.low, reason: 'take $take');
+      if (land.low) low++;
+
+      // (The part ends two bars or three after a chopped one.)
+      final q = planFor(
+        _song(last: take.isEven ? 15 : 14),
+        _o('Uptempo')
+          ..ending = Ending.natural
+          ..longKicks = LongKicks.off
+          ..kickChops = KickChops.lots,
+        take: take,
+      );
+      final end = q.land!.t;
+      Iterable<KickHit> held(double from) =>
+          q.hits.where((h) => h.hold != null && h.t > from && h.t < end - 0.01);
+      if (held(end - 3 * q.barSec).isEmpty) continue;
+      // The figure of the short kicks, though a kick stuttered before it.
+      chopped++;
+      expect(held(end - q.barSec - 0.01), isEmpty, reason: 'take $take');
+    }
+    expect(low, greaterThan(5));
+    expect(chopped, greaterThan(1));
   });
 
   test('a song that plays on keeps its own end', () {

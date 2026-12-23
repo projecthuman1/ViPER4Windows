@@ -10,6 +10,7 @@ import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_golden_test.dart' show goldenSongs, goldenPlan;
 import 'zaag_plan_checks.dart';
@@ -757,6 +758,7 @@ void main() {
       'Hard': 'hard',
       'Raw uptempo': 'hard',
       'Long zaag': 'uptempo',
+      'High zaag': 'uptempo',
       'Frenchcore': 'uptempo',
       'Hardstyle': 'hardstyle',
       'Rawstyle': 'hardstyle',
@@ -1731,11 +1733,12 @@ void main() {
             // (The Latin chops kicks vary every take, even at Off: their
             // count is the one note such a style always gets.)
             expect(
-              planNotes(
-                plan,
-                s.value,
-                preset(p.name),
-              ).where((n) => !n.startsWith('Kicks: latin chops, ')),
+              planNotes(plan, s.value, preset(p.name)).where(
+                (n) =>
+                    !n.startsWith('Kicks: latin chops, ') &&
+                    // (Nor are the high zaag's long kicks drawn.)
+                    !(p.name == kHighStyle && n.contains('long kicks')),
+              ),
               isEmpty,
               reason: '${s.key}|${p.name}|$t',
             );

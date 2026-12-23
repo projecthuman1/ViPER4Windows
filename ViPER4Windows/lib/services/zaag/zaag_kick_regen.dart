@@ -11,9 +11,11 @@
 import 'dart:math' as math;
 
 import 'zaag_analysis.dart';
+import 'zaag_high.dart' show HighTone;
 import 'zaag_kick_edits.dart';
 import 'zaag_key.dart' show majorSteps, minorSteps;
-import 'zaag_long_kick.dart' show kMaxHoldBeats;
+import 'zaag_long_kick.dart' show kLongestHoldBeats, kRingOnFit;
+import 'zaag_melody.dart' show kickFit;
 import 'zaag_render.dart' show KickHit, ZaagPlan;
 
 /// A kick of a plan as the editor reads it.
@@ -45,7 +47,7 @@ List<PlanKick> planKicksOf(ZaagPlan p, Analysis a) {
 /// Whether a long kick of a bar before [bar] rings into it ([byBar]: a
 /// plan's kicks): a bar of its own that plays, with no kick in it.
 bool ringsInto(Map<int, List<PlanKick>> byBar, int bar) {
-  for (var b = bar - 1; b >= bar - kMaxHoldBeats ~/ 4; b--) {
+  for (var b = bar - 1; b >= bar - kLongestHoldBeats ~/ 4; b--) {
     final ks = byBar[b];
     if (ks == null || ks.isEmpty) continue;
     final h = ks.last.planned.hold;
@@ -168,6 +170,24 @@ List<_Fig> _figOf(List<PlanKick> ks, int bar) => [
     _Fig(k.pos - 4 * bar, KickSnap.of(k.planned), k.planned.shift),
 ];
 
+/// The long kick that rings on into [bar] from a bar before it ([byBar]: a
+/// plan's kicks), as one struck there, and how long it rings on (to the
+/// bar's first kick); null where none does.
+(_Fig, double)? _rungOver(Map<int, List<PlanKick>> byBar, int bar) {
+  for (var b = bar - 1; b >= bar - kLongestHoldBeats ~/ 4; b--) {
+    final ks = byBar[b];
+    if (ks == null || ks.isEmpty) continue;
+    final k = ks.last, h = k.planned.hold;
+    if (h == null) return null;
+    final own = byBar[bar]?.firstOrNull?.pos ?? double.infinity;
+    final left = math.min(k.pos + h.beats, own) - 4 * bar;
+    return left < 0.45
+        ? null
+        : (_Fig(0, KickSnap.of(k.planned), k.planned.shift), left);
+  }
+  return null;
+}
+
 String _sig(List<_Fig> f) => [
   for (final x in f)
     '${x.tick}:${x.rel}:${x.snap.bank}'
@@ -192,7 +212,8 @@ class RegenResult {
 ///
 /// [guides]: the kicks to follow (default: the locked ones in [bars], else
 /// every locked one in the song). [exact]: copy the guides' bars instead
-/// (repeated over each run of [bars], moved to each bar's note).
+/// (repeated over each run of [bars], moved to each bar's note). [plain]:
+/// the bars nothing is copied to (DJ mode's mixable intro and outro).
 RegenResult regenerateKicks({
   required Analysis a,
   required ZaagPlan plan,
@@ -202,6 +223,7 @@ RegenResult regenerateKicks({
   bool exact = false,
   int seed = 0,
   List<PlanKick>? guides,
+  Set<int> plain = const {},
 }) {
   final rnd = math.Random(seed);
   final now = planKicksOf(plan, a);
@@ -248,16 +270,21 @@ RegenResult regenerateKicks({
   }
   final guideBars = {for (final x in g) x.bar}.toList()..sort();
   final guidePcs = [for (final x in g) _pc(a.key.root + x.rel)];
-  // The guides' bars as figures (rhythm and, for exact, what is copied).
-  final guideFigs = <int, List<_Fig>>{
-    for (final b in guideBars)
-      if ((byBar[b] ?? const []).isNotEmpty) b: _figOf(byBar[b]!, b),
-  };
+  // The guides' bars as figures (rhythm and, for exact, what is copied),
+  // with the bars their long kicks ring on over: nothing is struck there.
+  final guideFigs = <int, List<_Fig>>{};
+  for (final b in guideBars) {
+    if ((byBar[b] ?? const []).isEmpty) continue;
+    guideFigs[b] = _figOf(byBar[b]!, b);
+    for (var c = b + 1; !byBar.containsKey(c) && ringsInto(byBar, c); c++) {
+      guideFigs[c] = const [];
+    }
+  }
   final phrase = guideFigs.keys.take(8).toList();
-  final guideDensity = guideFigs.isEmpty
+  final struck = guideFigs.values.where((f) => f.isNotEmpty);
+  final guideDensity = struck.isEmpty
       ? 0.0
-      : guideFigs.values.map((f) => f.length).reduce((x, y) => x + y) /
-            guideFigs.length;
+      : struck.map((f) => f.length).reduce((x, y) => x + y) / struck.length;
 
   // The key to keep to in a bar.
   final keyCache = <String, Set<int>>{};
@@ -305,17 +332,63 @@ RegenResult regenerateKicks({
         : b;
   }
 
-  // A long kick stops where the song moves to another note.
-  KickSnap fitted(_Fig x, int b) {
+  // What each bar gets.
+  final picks = <int, List<_Fig>>{};
+  // Where the kicks rest (beats from the song's first bar).
+  final rests = [
+    for (final p in plan.pauses)
+      if (p.cutKicks) (kickPosOf(a, p.start), kickPosOf(a, p.end)),
+  ];
+  // A long kick stops where the kicks rest or the song moves to another
+  // note, and is struck again after that, up to the next kick there (one
+  // that sings high rings on over the notes it fits, as the planner has it:
+  // see [kRingOnFit]). (Places in beats from bar [b].)
+  List<_Fig> fitted(_Fig x, int b) {
     final h = x.snap.hold;
-    if (h == null) return x.snap;
-    final notes = plan.barNotes;
-    for (var c = b + 1; 4.0 * (c - b) < x.at + h.beats - 0.01; c++) {
-      if (c < notes.length && notes[c] != notes[b]) {
-        return x.snap.withHold(h.copyWith(beats: 4.0 * (c - b) - x.at));
+    if (h == null) return [x];
+    final notes = plan.barNotes, sings = h.high != HighTone.none;
+    final from = 4.0 * b + x.at, to = from + h.beats;
+    var stop = to, on = to;
+    for (var c = b + 1; 4.0 * c < to - 0.01; c++) {
+      if (c >= notes.length || notes[c] == notes[b]) continue;
+      if (sings && kickFit(a, c, _pc(a.key.root + x.rel)) >= kRingOnFit) {
+        continue;
+      }
+      stop = on = 4.0 * c;
+      break;
+    }
+    for (final (s, e) in rests) {
+      if (s > from + 0.01 && s < stop - 0.01) {
+        stop = s;
+        on = e;
       }
     }
-    return x.snap;
+    if (stop > to - 0.01) return [x];
+    // (A rest cuts it short by itself: it stays as long as it is, for where
+    // it is copied to next.)
+    final now = on > stop
+        ? x
+        : _Fig(x.at, x.snap.withHold(h.copyWith(beats: stop - from)), x.semi);
+    final c = ((on + 0.01) / 4).floor(), at = on - 4.0 * c;
+    final left = [
+      to - on,
+      for (final f in picks[c] ?? const <_Fig>[])
+        if (f.at > at - 0.01) f.at - at,
+    ].reduce(math.min);
+    if (left < 0.45 || !target.contains(c)) return [now];
+    final step = math.max(b, c) < notes.length ? notes[c] - notes[b] : 0;
+    final again = _Fig(
+      at,
+      x.snap
+          .withStep(foldStep(x.snap.step + step))
+          .withHold(left < 1.5 ? null : h.copyWith(beats: left, at: 0)),
+      x.semi,
+    );
+    return [
+      now,
+      for (final f in fitted(again, c))
+        _Fig(4.0 * (c - b) + f.at, f.snap, f.semi),
+    ];
   }
 
   var next = edits;
@@ -328,17 +401,65 @@ RegenResult regenerateKicks({
   final owned = {...edits.owned, ...target};
   var changed = 0, fixed = 0;
 
-  // The guides' figure moved to bar [b]'s note (null: no guides, or [b]
-  // is one of their bars).
-  List<_Fig>? copiedFor(int b, int? step) {
-    if (phrase.isEmpty || phrase.contains(b)) return null;
-    final gb = phrase[(b - runStart[b]!) % phrase.length];
-    final gs = barStep(byBar[gb]!);
-    final d = step == null || gs == null ? 0 : step - gs;
-    return [
-      for (final f in guideFigs[gb]!)
-        _Fig(f.at, f.snap.withStep(foldStep(f.snap.step + d)), f.semi),
+  // The note of bar [b]: the one the song is on, where a kick plays it (the
+  // bar may end on more kicks that lead to the next note) or a long kick
+  // rings on over all of it; else its kicks'.
+  int? noteOf(int b) {
+    final kicks = byBar[b] ?? const <PlanKick>[];
+    final song = b < plan.barNotes.length
+        ? foldStep(plan.barNotes[b] - a.key.root)
+        : null;
+    return kicks.isEmpty ||
+            kicks.any(
+              (k) => k.planned.rise == 0 && foldStep(k.planned.step) == song,
+            )
+        ? song
+        : barStep(kicks);
+  }
+
+  // The guides' figure moved to bar [b]'s note, with the long kick that
+  // rings on into it (null: no guides, or [b] is one of their bars). Where a
+  // stop takes kicks out of it, those of the bar it answers play: the song
+  // goes on where it is copied to.
+  (List<_Fig>, (_Fig, double)?)? copiedFor(int b, int? step) {
+    if (phrase.isEmpty || phrase.contains(b) || plain.contains(b)) return null;
+    (List<_Fig>, (_Fig, double)?) from(int gb) {
+      final gs = noteOf(gb);
+      final d = step == null || gs == null ? 0 : step - gs;
+      _Fig moved(_Fig f) =>
+          _Fig(f.at, f.snap.withStep(foldStep(f.snap.step + d)), f.semi);
+      final over = _rungOver(byBar, gb);
+      return (
+        [for (final f in guideFigs[gb]!) moved(f)],
+        over == null ? null : (moved(over.$1), over.$2),
+      );
+    }
+
+    // The stops in bar [g] (beats from its start).
+    List<(double, double)> stops(int g) => [
+      for (final (s, e) in rests)
+        if (s < 4 * g + 3.99 && e > 4 * g + 0.01) (s - 4 * g, e - 4 * g),
     ];
+    final gb = phrase[(b - runStart[b]!) % phrase.length];
+    final (figs, over) = from(gb);
+    for (final (s, e) in stops(gb)) {
+      // (Not where a long one from before it rings on.)
+      final at = math.max(0.0, s) + 0.01;
+      if ((over?.$2 ?? 0) > at ||
+          figs.any((f) => f.at < at && f.at + (f.snap.hold?.beats ?? 0) > at)) {
+        continue;
+      }
+      final answers = [4, 8, 2, 1]
+          .map((back) => gb - back)
+          .where((g) => (guideFigs[g] ?? const []).isNotEmpty)
+          .where((g) => stops(g).isEmpty)
+          .firstOrNull;
+      if (answers == null) continue;
+      figs.addAll(
+        from(answers).$1.where((f) => f.at > s - 0.01 && f.at < e - 0.01),
+      );
+    }
+    return (figs..sort((x, y) => x.at.compareTo(y.at)), over);
   }
 
   // How well figure [f] fits bar [b] (higher is better).
@@ -385,16 +506,21 @@ RegenResult regenerateKicks({
   for (final b in sorted) {
     (groups[b ~/ 4] ??= []).add(b);
   }
+  final fits = <int, ({int? step, Set<int> ok})>{};
+  // The long kicks the picked bars count on from before them.
+  final overs = <int, (_Fig, double)?>{};
   for (final group in groups.values) {
     final info = {
       for (final b in group)
         b: () {
           final cur = byBar[b] ?? const <PlanKick>[];
-          final step = barStep(cur);
+          final step = noteOf(b);
           final curFig = _figOf(cur, b);
+          final ok = allowed(b, step);
+          fits[b] = (step: step, ok: ok);
           return (
             step: step,
-            ok: allowed(b, step),
+            ok: ok,
             cur: curFig,
             sig: _sig(curFig),
             len: cur.length,
@@ -402,30 +528,46 @@ RegenResult regenerateKicks({
           );
         }(),
     };
+    // The guides' figure, else what the bar has now.
+    (List<_Fig>, (_Fig, double)?) guided(int b) =>
+        info[b]!.copied ?? (info[b]!.cur, _rungOver(byBar, b));
     final Map<int, List<_Fig>> chosen;
     if (exact) {
-      chosen = {for (final b in group) b: info[b]!.copied ?? info[b]!.cur};
+      chosen = {for (final b in group) b: guided(b).$1};
+      for (final b in group) {
+        overs[b] = guided(b).$2;
+      }
     } else {
-      final sources = <(Map<int, List<_Fig>?>, double)>[
-        ({for (final b in group) b: info[b]!.cur}, 0),
-        for (final m in ideaBars)
-          (
-            {
-              for (final b in group)
-                b: m[b] != null
-                    ? _figOf(m[b]!, b)
-                    : ringsInto(m, b)
-                    ? const <_Fig>[]
-                    : null,
-            },
-            0,
-          ),
-        if (phrase.isNotEmpty)
-          ({for (final b in group) b: info[b]!.copied ?? info[b]!.cur}, -0.4),
-      ];
+      final sources =
+          <(Map<int, List<_Fig>?>, double, (_Fig, double)? Function(int b))>[
+            (
+              {for (final b in group) b: info[b]!.cur},
+              0,
+              (b) => _rungOver(byBar, b),
+            ),
+            for (final m in ideaBars)
+              (
+                {
+                  for (final b in group)
+                    b: m[b] != null
+                        ? _figOf(m[b]!, b)
+                        : ringsInto(m, b)
+                        ? const <_Fig>[]
+                        : null,
+                },
+                0,
+                (b) => _rungOver(m, b),
+              ),
+            if (phrase.isNotEmpty)
+              (
+                {for (final b in group) b: guided(b).$1},
+                -0.4,
+                (b) => guided(b).$2,
+              ),
+          ];
       var best = sources.first.$1;
       var bestS = double.negativeInfinity;
-      for (final (figs, prior) in sources) {
+      for (final (figs, prior, over) in sources) {
         var s = rnd.nextDouble() * 0.35 * group.length;
         for (final b in group) {
           final i = info[b]!;
@@ -434,23 +576,28 @@ RegenResult regenerateKicks({
         if (s > bestS) {
           bestS = s;
           best = figs;
+          for (final b in group) {
+            overs[b] = figs[b] == null ? _rungOver(byBar, b) : over(b);
+          }
         }
       }
       // Notes off the key move to the nearest one in it (a semitone or
       // two); the bar's note always fits.
+      _Fig inKey(_Fig x, int b) => info[b]!.ok.contains(_pc(a.key.root + x.rel))
+          ? x
+          : _Fig(
+              x.at,
+              x.snap,
+              x.semi + _nearestIn(info[b]!.ok, a.key.root, x.rel),
+            );
       chosen = {
         for (final b in group)
-          b: [
-            for (final x in best[b] ?? info[b]!.cur)
-              info[b]!.ok.contains(_pc(a.key.root + x.rel))
-                  ? x
-                  : _Fig(
-                      x.at,
-                      x.snap,
-                      x.semi + _nearestIn(info[b]!.ok, a.key.root, x.rel),
-                    ),
-          ],
+          b: [for (final x in best[b] ?? info[b]!.cur) inKey(x, b)],
       };
+      for (final b in group) {
+        final over = overs[b];
+        if (over != null) overs[b] = (inKey(over.$1, b), over.$2);
+      }
     }
     for (final b in group) {
       final i = info[b]!;
@@ -477,14 +624,64 @@ RegenResult regenerateKicks({
         }
       }
       if (_sig(pick) != i.sig) changed++;
-      for (final x in pick) {
-        final pos = 4 * b + x.at;
-        if (fixedNear(tickOf(pos))) continue;
-        next = next.put(
-          KickEdit(pos, snap: fitted(x, b), semi: x.semi, gen: true),
-        );
+      picks[b] = pick;
+    }
+  }
+  void put(_Fig x, int b) {
+    for (final f in fitted(x, b)) {
+      final pos = 4 * b + f.at, t = tickOf(pos);
+      if (fixedNear(t)) continue;
+      // (Nor is a bad kick's note where a long one is struck again.)
+      final was = badRel[t], fit = fits[(pos / 4 + 1e-6).floor()];
+      final semi = was != null && fit != null && _pc(f.rel) == _pc(was)
+          ? f.semi + _otherNote(fit.ok, a.key.root, f.rel, fit.step)
+          : f.semi;
+      next = next.put(KickEdit(pos, snap: f.snap, semi: semi, gen: true));
+    }
+  }
+
+  for (final b in sorted) {
+    for (final x in picks[b] ?? const <_Fig>[]) {
+      put(x, b);
+    }
+  }
+  // A bar that counts on a long kick from before it, where none rings on
+  // into it now: struck again on its first beat.
+  for (final b in sorted) {
+    final (x, left) = overs[b] ?? (null, 0.0);
+    if (x == null) continue;
+    // (How far the last kick before the bar rings on into it, and where its
+    // own first one is.)
+    var at = double.negativeInfinity, rings = 0.0, first = 4.0;
+    void see(double pos, KickSnap? s, KickHit? h) {
+      if (pos > 4 * b - 0.01) {
+        first = math.min(first, pos - 4 * b);
+      } else if (pos > at) {
+        at = pos;
+        rings = pos + ((s?.hold ?? h?.hold)?.beats ?? 0) - 4 * b;
       }
     }
+
+    for (final e in next.hits.values) {
+      if (target.contains(e.bar) && !e.deleted) see(e.pos, e.snap, null);
+    }
+    for (final e in byBar.entries) {
+      if (target.contains(e.key)) continue;
+      for (final k in e.value) {
+        see(k.pos, null, k.planned);
+      }
+    }
+    final long = first < 4 ? math.min(left, first) : left;
+    if (long < 0.45 || rings > math.min(long, 4) - 0.45) continue;
+    final h = x.snap.hold!;
+    put(
+      _Fig(
+        0,
+        x.snap.withHold(long < 1.5 ? null : h.copyWith(beats: long)),
+        x.semi,
+      ),
+      b,
+    );
   }
   return RegenResult(next.withOwned(owned), sorted.length, changed, fixed);
 }

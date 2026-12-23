@@ -6,6 +6,9 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
+import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
@@ -349,6 +352,63 @@ void main() {
         identical(mixRefFor(z.options), mixRefFor(_preset('Terror'))),
         isTrue,
       );
+    });
+
+    test('a style saved before there were high notes and chops leaves them '
+        'as they are set now', () {
+      const newer = {'highZaag', 'kickChops', 'holdMix'};
+      final old = _preset('Terror').toJson()
+        ..removeWhere((k, _) => newer.contains(k));
+      final u = UserStyle.fromJson({'name': 'Old', 'options': old})!;
+      // (Also once it is written again.)
+      final again = UserStyle.fromJson(u.toJson())!;
+      z.userStyles = [again];
+      for (final (high, chops, mix) in [
+        (HighZaag.lots, KickChops.off, HoldMix.classic),
+        (HighZaag.some, KickChops.lots, HoldMix.steady),
+      ]) {
+        z.options = _preset('Hard')
+          ..highZaag = high
+          ..kickChops = chops
+          ..holdMix = mix;
+        z.applyUserStyle(again);
+        expect(z.options.style, 'Terror');
+        expect(
+          (z.options.highZaag, z.options.kickChops, z.options.holdMix),
+          (high, chops, mix),
+        );
+        expect(z.styleState.modified, isFalse);
+      }
+      // One that says what it wants gets that.
+      final mine = UserStyle.fromJson({
+        'name': 'Mine',
+        'options': {
+          ...old,
+          'highZaag': 'off',
+          'kickChops': 'lots',
+          'holdMix': 'classic',
+        },
+      })!;
+      z.userStyles = [mine];
+      z.applyUserStyle(mine);
+      expect(
+        (z.options.highZaag, z.options.kickChops, z.options.holdMix),
+        (HighZaag.off, KickChops.lots, HoldMix.classic),
+      );
+    });
+
+    test('a saved style has its own kick vowel, also the usual one', () {
+      for (final v in KickVowel.values) {
+        z.options = _preset('Terror')..kickVowel = v;
+        z.userStyles = [];
+        expect(z.saveUserStyle('Mine'), isNull);
+        for (final now in KickVowel.values) {
+          z.options = _preset('Hard')..kickVowel = now;
+          z.applyUserStyle(z.userStyles.single);
+          expect(z.options.kickVowel, v, reason: '${v.name} over ${now.name}');
+          expect(z.styleState.modified, isFalse);
+        }
+      }
     });
 
     test('a built-in style that is gone is dropped from a saved mix', () {

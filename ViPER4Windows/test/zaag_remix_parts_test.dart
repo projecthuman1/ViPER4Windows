@@ -7,6 +7,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart' show RemixSound;
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -330,6 +332,74 @@ void main() {
           now.length,
           reason: '$style: a note twice',
         );
+      }
+    });
+
+    test('the added melody waits where a long kick sings high', () {
+      for (final (style, kind) in const [
+        ('Long zaag', RemixKind.lead),
+        ('Terror', RemixKind.stab),
+        ('Latin zaag', RemixKind.dembow),
+      ]) {
+        for (final w in MelodyWriting.values) {
+          ZaagPlan made(HighZaag high, int take) {
+            final o = ZaagOptions();
+            presetNamed(style)!.apply(o);
+            o
+              ..longKicks = LongKicks.always
+              ..highZaag = high;
+            return planKicks(
+              a,
+              tempoPlanFor(a.bpm, o).kickRatio,
+              o,
+              take: take,
+            );
+          }
+
+          Set<int> bars(ZaagPlan plan) => {
+            for (final h in planRemixParts(
+              song,
+              _sr,
+              a,
+              plan,
+              style,
+              seed: 3,
+              writing: w,
+            )!.hits)
+              if (h.kind == kind) h.bar,
+          };
+          final why = '$style ${w.name}';
+          var waits = 0, plays = 0;
+          for (var take = 1; take <= 4; take++) {
+            final plan = made(HighZaag.some, take);
+            // The bars a long kick sings in (from a beat on).
+            final sung = <int>{
+              for (final h in plan.hits)
+                if (h.hold != null &&
+                    h.hold!.high != HighTone.none &&
+                    h.maxLen > _beat - 0.01)
+                  for (
+                    var b = ((h.t + 0.05) / (4 * _beat)).floor();
+                    b * 4 * _beat < h.t + h.maxLen - 0.05;
+                    b++
+                  )
+                    if (plan.kickSections.any(
+                      (s) =>
+                          b * 4 * _beat >= s.start - 0.05 &&
+                          b * 4 * _beat < s.end - 0.05,
+                    ))
+                      b,
+            };
+            expect(sung, isNotEmpty, reason: '$why take $take');
+            final own = bars(plan);
+            expect(own.intersection(sung), isEmpty, reason: '$why take $take');
+            // Elsewhere it plays on, and everywhere with no high kick.
+            plays += own.length;
+            waits += bars(made(HighZaag.off, take)).intersection(sung).length;
+          }
+          expect(plays, greaterThan(0), reason: why);
+          expect(waits, greaterThan(0), reason: why);
+        }
       }
     });
 

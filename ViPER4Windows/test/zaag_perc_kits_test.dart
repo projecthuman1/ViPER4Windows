@@ -880,6 +880,7 @@ void main() {
         'Hard': Percussion.uptempo,
         'Raw uptempo': Percussion.uptempo,
         'Long zaag': Percussion.uptempo,
+        'High zaag': Percussion.uptempo,
         'Frenchcore': Percussion.frenchcore,
         'Hardstyle': Percussion.hardstyle,
         'Rawstyle': Percussion.hardstyle,
@@ -1194,6 +1195,10 @@ void main() {
         'melodyWriting': 'written',
         'landing': 'home',
         'shortKicks': 'tight',
+        // (Later still.)
+        'highZaag': 'some',
+        'kickChops': 'some',
+        'holdMix': 'steady',
         'screech': false,
         'melody': 'song',
         'power': 'front',

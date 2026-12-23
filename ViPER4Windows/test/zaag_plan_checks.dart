@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
@@ -138,6 +139,12 @@ String planKey(ZaagPlan p) {
     // The Latin chops program's fades (only where a plan has them, so the
     // keys of every other plan stay as they were).
     if (h.gateFade != kChokeFade) b.write('|f${r(h.gateFade, 1e-4)}');
+    // (And so with the phrases around the high long kicks.)
+    if (h.low) b.write('|low');
+    final hold = h.hold;
+    if (hold != null && hold.high != HighTone.none) {
+      b.write('|${hold.high.name}${r(hold.at, 0.01)}');
+    }
     b.write('\n');
   }
   b.write('pauses');

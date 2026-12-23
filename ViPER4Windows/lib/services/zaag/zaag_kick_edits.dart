@@ -93,7 +93,7 @@ const kKickFx = [
 class KickSnap {
   final int bank, step, rise;
   final double gain, duck, cap, hp, lp, skip, gate, gateFade;
-  final bool lift;
+  final bool lift, low; // (see [KickHit.lift], [KickHit.low])
 
   /// A long kick's hold (its length in beats; [cap] is the planner's
   /// seconds), null for any other kick.
@@ -111,6 +111,7 @@ class KickSnap {
     this.gate = 0,
     this.gateFade = kChokeFade,
     this.lift = false,
+    this.low = false,
     this.hold,
   });
 
@@ -128,6 +129,7 @@ class KickSnap {
     gate: h.gate,
     gateFade: h.gateFade,
     lift: h.lift,
+    low: h.low,
     hold: h.hold,
   );
 
@@ -148,13 +150,15 @@ class KickSnap {
     gate: gate,
     gateFade: gateFade,
     lift: lift,
+    low: low,
     hold: _holdAt(beatSec),
   );
 
   KickHold? _holdAt(double? beatSec) => hold?.copyWith(beatSec: beatSec);
 
   /// This kick as a long one ([h]), or (null) as an ordinary one that
-  /// rings until the next.
+  /// rings until the next. (A long one that plays without its low end, a
+  /// synth on its own, stays one.)
   KickSnap withHold(KickHold? h) => KickSnap(
     bank: bank,
     step: step,
@@ -162,11 +166,12 @@ class KickSnap {
     gain: gain,
     duck: duck,
     cap: h?.len ?? 0,
-    hp: h == null ? hp : 0,
+    hp: h == null || hold != null ? hp : 0,
     lp: lp,
     skip: h == null ? skip : 0,
     gateFade: h == null ? kChokeFade : kHoldFade,
     lift: lift,
+    low: low,
     hold: h,
   );
 
@@ -184,6 +189,7 @@ class KickSnap {
     gate: gate,
     gateFade: gateFade,
     lift: lift,
+    low: low,
     hold: hold,
   );
 
@@ -201,6 +207,7 @@ class KickSnap {
     gate: gate,
     gateFade: gateFade,
     lift: lift,
+    low: low,
     hold: hold,
   );
 
@@ -217,6 +224,7 @@ class KickSnap {
     gate: gate,
     gateFade: gateFade,
     lift: lift,
+    low: low,
     hold: hold,
   );
 
@@ -234,6 +242,7 @@ class KickSnap {
     gate: gate,
     gateFade: 0.008,
     lift: lift,
+    low: low,
   );
 
   /// Semitones from the song's root to the note it plays (without the
@@ -252,7 +261,7 @@ class KickSnap {
     skip,
     gate,
     gateFade,
-    lift ? 1 : 0,
+    (lift ? 1 : 0) + (low ? 2 : 0),
     // (Only on a long kick: the others read and write as before.)
     ...?hold?.toJson(),
   ];
@@ -278,8 +287,9 @@ class KickSnap {
       skip: math.max(0, d(8)),
       gate: math.max(0, d(9)),
       gateFade: math.max(0, d(10)),
-      lift: n(11) != 0,
-      hold: j.length >= 16 ? KickHold.fromJson(j.sublist(12, 16)) : null,
+      lift: n(11).isOdd,
+      low: n(11) & 2 != 0,
+      hold: j.length >= 16 ? KickHold.fromJson(j.sublist(12)) : null,
     );
   }
 }

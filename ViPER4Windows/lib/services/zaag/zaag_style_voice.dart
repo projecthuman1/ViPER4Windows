@@ -159,6 +159,25 @@ const styleVoices = <StyleVoice>[
     .52,
     .10,
   ),
+  // (Its voice in the engines before the one that makes it, see
+  // zaag_high.dart: Long zaag's, a little brighter.)
+  StyleVoice(
+    'High zaag',
+    160,
+    false,
+    1.35,
+    1.62,
+    1.55,
+    1.05,
+    .55,
+    1950,
+    1.0,
+    1.1,
+    17000,
+    1.1,
+    .55,
+    .10,
+  ),
   StyleVoice(
     'Frenchcore',
     200,
@@ -726,13 +745,19 @@ const kMainGrowlEngine = GrowlEngine.v2;
 /// the Latin styles share.
 const kLatinStyle = 'Latin zaag';
 
-/// The style [style] is arranged and mixed as: Latin Growl is Latin zaag
-/// with another kick.
 /// The style whose kick [LatinVoice.long] plays.
 const kLongStyle = 'Long zaag';
 
-String arrangeStyle(String style) =>
-    style == latinGrowl.name ? kLatinStyle : style;
+/// The style made of the high zaag (see zaag_high.dart).
+const kHighStyle = 'High zaag';
+
+/// The style [style] is arranged and mixed as: Latin Growl is Latin zaag
+/// with another kick, High zaag is Long zaag with one.
+String arrangeStyle(String style) => style == latinGrowl.name
+    ? kLatinStyle
+    : style == kHighStyle
+    ? kLongStyle
+    : style;
 
 /// Bank [i] of the synthesized pool of a part in [style]: the style's
 /// voice in its variation [i], or for the Latin styles with a growl picked
@@ -754,7 +779,10 @@ SynthBank synthBankFor(
       latin == LatinVoice.rotate ? i % 3 : latin.index - 1,
     );
   }
-  return SynthBank(styleVoice(key, family: family, bpm: bpm), i);
+  return SynthBank(
+    styleVoice(style == kHighStyle ? style : key, family: family, bpm: bpm),
+    i,
+  );
 }
 
 /// What a long kick is made of when the kicks come from [source]: a

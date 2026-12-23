@@ -312,11 +312,15 @@ void main() {
           final was = _ms(
             strikeV3(v.name, hz: hz, beat: _beat, rev: kP4Rev),
           ).$1;
-          expect(
-            hit,
-            greaterThan(part(was, 800, 2500, 0.01, 0.04) + 6),
-            reason: why,
-          );
+          // (The high zaag is another kick, not P4 with more of a hit: see
+          // zaag_high_test.dart.)
+          if (v.name != kHighStyle) {
+            expect(
+              hit,
+              greaterThan(part(was, 800, 2500, 0.01, 0.04) + 6),
+              reason: why,
+            );
+          }
           expect(
             hit,
             greaterThan(part(m, 800, 2500, 0.15, 0.24) - 1),

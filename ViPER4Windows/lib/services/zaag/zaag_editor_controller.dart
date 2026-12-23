@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'zaag_analysis.dart';
 import 'zaag_dj.dart';
 import 'zaag_edits.dart';
+import 'zaag_high.dart';
 import 'zaag_kick_regen.dart';
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart' show RemixSound, SynthTone;
@@ -1334,7 +1335,9 @@ class ZaagEditorController extends ChangeNotifier {
       if (e?.added == true) 'added by you',
       if (e?.from != null) 'moved',
       if (e?.gen == true) 'new from Regenerate',
-      if (k.hit.hold != null) 'long, ${beatsLabel(lengthOf(k))}',
+      if (k.hit.hold case final hold?)
+        '${hold.high != HighTone.none ? 'high' : 'long'}, '
+            '${beatsLabel(lengthOf(k))}',
       if ((e?.semi ?? 0) != 0) '${e!.semi > 0 ? '+' : ''}${e.semi} st',
     ];
     return '${noteName(k)} · ${whereOf(k.pos)}'
@@ -1438,11 +1441,17 @@ class ZaagEditorController extends ChangeNotifier {
     var pos = kickPosOf(a, t);
     if (!free) pos = (pos / sixteenth).round() * sixteenth;
     final bar = (pos / 4).floor();
-    var inBar = _byBar[bar] ?? const <PlanKick>[];
+    // (Not a synth on its own over a resting beat: no kick to go by.)
+    List<PlanKick> whole(int bar) => [
+      for (final k in _byBar[bar] ?? const <PlanKick>[])
+        if (k.planned.hp <= 0 || k.planned.duck > 0) k,
+    ];
+    var inBar = whole(bar);
     // (Under a long kick: like the kicks of the bar it started in.)
     for (var b = bar - 1; inBar.isEmpty && b >= 0 && ringsInto(_byBar, bar);) {
-      inBar = _byBar[b--] ?? const [];
+      inBar = whole(b--);
     }
+    if (inBar.isEmpty) inBar = _byBar[bar] ?? const [];
     if (inBar.isEmpty) {
       _say('No kicks in this bar: make it a drop first (K on the part).');
       notifyListeners();
@@ -1469,6 +1478,7 @@ class ZaagEditorController extends ChangeNotifier {
       duck: snap.duck,
       lp: snap.lp,
       gateFade: src.planned.hold == null ? snap.gateFade : kChokeFade,
+      low: snap.low,
     );
     final next = edits.kicks.put(
       KickEdit(pos, mark: KickMark.keep, snap: base, semi: semi, added: true),
@@ -1850,14 +1860,14 @@ class ZaagEditorController extends ChangeNotifier {
   }
 
   /// The long kicks that do not stop dead (they fade out or dive at their
-  /// end): in the selected blocks, or in the whole song without a
-  /// selection.
+  /// end; not the ones that stutter out): in the selected blocks, or in the
+  /// whole song without a selection.
   List<PlanKick> get fadingHolds {
     final s = selection;
     return [
       for (final k in kicks)
-        if (k.hit.hold != null &&
-            k.hit.hold!.end != HoldEnd.cut &&
+        if ((k.hit.hold?.end == HoldEnd.fade ||
+                k.hit.hold?.end == HoldEnd.dive) &&
             (s == null || (k.block >= s.$1 && k.block < s.$2)))
           k,
     ];
@@ -1891,8 +1901,9 @@ class ZaagEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The selected long kicks with another [growl] or [end].
-  void setHold({HoldGrowl? growl, HoldEnd? end}) {
+  /// The selected long kicks with another [growl], [end] or synth in them
+  /// ([high], on the note nearest to its home).
+  void setHold({HoldGrowl? growl, HoldEnd? end, HighTone? high}) {
     var next = edits.kicks;
     for (final k in selectedKicks) {
       final e = next.at(k.tick);
@@ -1902,7 +1913,14 @@ class ZaagEditorController extends ChangeNotifier {
       next = next.put(
         (e ?? KickEdit(k.pos)).copyWith(
           mark: KickMark.keep,
-          snap: snap.withHold(h.copyWith(growl: growl, end: end)),
+          snap: snap.withHold(
+            h.copyWith(
+              growl: growl,
+              end: end,
+              high: high,
+              at: high == null || high == h.high ? null : 0,
+            ),
+          ),
           semi: k.planned.shift,
           gen: false,
         ),
@@ -2058,7 +2076,7 @@ class ZaagEditorController extends ChangeNotifier {
         k.bar,
         // The bars a long kick rings on over are its part's too.
         if (k.planned.hold != null)
-          for (var b = k.bar + 1; b <= k.bar + kMaxHoldBeats ~/ 4; b++)
+          for (var b = k.bar + 1; b <= k.bar + kLongestHoldBeats ~/ 4; b++)
             if (_plays(b)) b,
       },
     };
@@ -2134,6 +2152,15 @@ class ZaagEditorController extends ChangeNotifier {
     return out;
   }
 
+  /// Those of [bars] that are in DJ mode's mixable intro or outro.
+  Set<int> _mixable(Iterable<int> bars) {
+    final dj = DjEdges.fromJson(result?.analysis?['djEdges']);
+    return {
+      for (final b in bars)
+        if (dj != null && dj.edge(b)) b,
+    };
+  }
+
   /// New kicks for a section ([song]: the whole song; else see
   /// [regenBars]) that keep the kept kicks and follow them; one Undo step.
   void regenerate({bool song = false, int? fallback}) {
@@ -2143,8 +2170,22 @@ class ZaagEditorController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final guides = edits.kicks.hits.values.where((e) => e.guide).length;
-    final exact = followExactly && guides > 0;
+    final keep = [
+      for (final e in edits.kicks.hits.values)
+        if (e.guide) e.bar,
+    ];
+    final guides = keep.length;
+    // DJ mode's intro and outro stay plain: nothing is copied there but, asked
+    // for them alone, bars without a high note or a chop.
+    var edge = _mixable(bars);
+    final plain = !kicks.any(
+      (k) =>
+          keep.contains(k.bar) &&
+          (choppedKick(k.hit) ||
+              (k.hit.hold?.high ?? HighTone.none) != HighTone.none),
+    );
+    if (plain && edge.length == bars.length) edge = const {};
+    final exact = followExactly && guides > 0 && edge.length < bars.length;
     final r = regenerateKicks(
       a: a,
       plan: plan,
@@ -2153,6 +2194,7 @@ class ZaagEditorController extends ChangeNotifier {
       bars: bars,
       exact: exact,
       seed: _regenRandom.nextInt(1 << 30),
+      plain: edge,
     );
     final title = barsTitle(bars);
     _flashBars(bars);
@@ -2258,17 +2300,26 @@ class ZaagEditorController extends ChangeNotifier {
     for (final p in parts) {
       if (!p.kicks || srcParts.contains(p)) continue;
       for (var bar = 4 * p.from; bar < 4 * p.to; bar++) {
-        if (kicks.any((k) => k.bar == bar)) targets.add(bar);
+        // (And the bars a long kick rings on over.)
+        if (kicks.any((k) => k.bar == bar) || ringsInto(_byBar, bar)) {
+          targets.add(bar);
+        }
       }
     }
+    targets.removeAll(_mixable(targets));
     if (targets.isEmpty) {
       _say('There is no other drop to copy to.');
       notifyListeners();
       return;
     }
+    // (A drop's part starts or ends with them in DJ mode: they are not its
+    // own kicks, unless they are all there is.)
+    final edge = _mixable(src);
     final guides = [
       for (final k in kicks)
-        if (src.contains(k.bar)) k,
+        if (src.contains(k.bar) &&
+            (edge.length == src.length || !edge.contains(k.bar)))
+          k,
     ];
     final r = regenerateKicks(
       a: a,

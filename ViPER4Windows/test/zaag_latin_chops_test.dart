@@ -1028,7 +1028,9 @@ void main() {
           for (final h in p.hits) {
             expect(h.gate, 0);
             // (A kick that holds for beats ends softer.)
-            if (pr.name != 'Long zaag') expect(h.gateFade, kChokeFade);
+            if (h.hold == null && pr.name != 'Long zaag') {
+              expect(h.gateFade, kChokeFade);
+            }
           }
         }
       }

@@ -94,13 +94,18 @@ ZaagPlan goldenPlan(
   );
 }
 
+/// What [p]'s plans are filed under: the style they are arranged as, but
+/// for the high zaag, whose long kicks come in figures of its own.
+String _filed(ZaagPreset p) =>
+    p.name == kHighStyle ? p.name : arrangeStyle(p.name);
+
 void main() {
   test('every preset plans the same as recorded', () {
     final got = <String, String>{
       for (final s in goldenSongs.entries)
         for (final p in zaagPresets)
           for (var t = 0; t <= 3; t++)
-            '${s.key}|${arrangeStyle(p.name)}|$t': fnv64(
+            '${s.key}|${_filed(p)}|$t': fnv64(
               planKey(goldenPlan(s.value, p, t)),
             ),
     };
@@ -130,7 +135,7 @@ void main() {
         for (final p in zaagPresets)
           for (final r in [Randomize.some, Randomize.lots])
             for (var t = 1; t <= 3; t++)
-              '${s.key}|${arrangeStyle(p.name)}|${r.name}|$t': fnv64(
+              '${s.key}|${_filed(p)}|${r.name}|$t': fnv64(
                 planKey(
                   goldenPlan(
                     s.value,
@@ -169,7 +174,7 @@ void main() {
       for (final p in zaagPresets) {
         for (final r in [Randomize.some, Randomize.lots]) {
           for (var t = 0; t <= 3; t++) {
-            final why = '${s.key}|${arrangeStyle(p.name)}|${r.name}|$t';
+            final why = '${s.key}|${_filed(p)}|${r.name}|$t';
             final auto = goldenPlan(s.value, p, t, randomize: r);
             final off = goldenPlan(
               s.value,
@@ -184,7 +189,10 @@ void main() {
               continue;
             }
             with_++;
-            expect(t, greaterThan(0), reason: '$why: take 0 rolls no dice');
+            // (The high zaag is made of long kicks, whatever the dice say.)
+            if (p.name != kHighStyle) {
+              expect(t, greaterThan(0), reason: '$why: take 0 rolls no dice');
+            }
             // (The kick before a span may ring up to its first one.)
             List<String> rest(ZaagPlan x) => [
               for (final h in x.hits)
@@ -215,7 +223,7 @@ void main() {
         final first = goldenPlan(s.value, p, 0);
         expect(first.script.isNone, isTrue);
         for (var t = 1; t <= 3; t++) {
-          final why = '${s.key}|${arrangeStyle(p.name)}|$t';
+          final why = '${s.key}|${_filed(p)}|$t';
           final plan = goldenPlan(s.value, p, t);
           expect(plan.script.isNone, isTrue, reason: why);
           expect(plan.blockOn, first.blockOn, reason: why);
@@ -247,6 +255,10 @@ const _golden = <String, String>{
   'G|Long zaag|1': 'ab84ca945752ca13',
   'G|Long zaag|2': 'f5d37aa75c7d10b3',
   'G|Long zaag|3': '875dd5ef087045d2',
+  'G|High zaag|0': '72acb333dae42492',
+  'G|High zaag|1': '5e65b90d640cb4c2',
+  'G|High zaag|2': 'a8af5fb06ebed66d',
+  'G|High zaag|3': '39967b5b58c81e2b',
   'G|Frenchcore|0': 'f9c15a5aad434b67',
   'G|Frenchcore|1': '18303769245f0748',
   'G|Frenchcore|2': 'ea97dedec44472c6',
@@ -335,6 +347,10 @@ const _golden = <String, String>{
   'E|Long zaag|1': '2a26192f4acc4e3c',
   'E|Long zaag|2': '993eda400a65c144',
   'E|Long zaag|3': 'fea0a3263c2b424f',
+  'E|High zaag|0': '17925fd896cb35c3',
+  'E|High zaag|1': '8d69abf092025456',
+  'E|High zaag|2': '4ed73d09a93d8db1',
+  'E|High zaag|3': '63d6c473d0f08803',
   'E|Frenchcore|0': 'd66fa5047d75d740',
   'E|Frenchcore|1': '173052aa8a08cad7',
   'E|Frenchcore|2': '626b051eca6ae8ab',
@@ -423,6 +439,10 @@ const _golden = <String, String>{
   'R|Long zaag|1': '07665480f7bea580',
   'R|Long zaag|2': 'a9d856dce596686f',
   'R|Long zaag|3': '2cdce75e266b5d7d',
+  'R|High zaag|0': '6039743dc98c60bc',
+  'R|High zaag|1': '49a1f7abcf590040',
+  'R|High zaag|2': '4119f21cfd24ff3b',
+  'R|High zaag|3': '00950b24300b7d71',
   'R|Frenchcore|0': '064b0eca813fd671',
   'R|Frenchcore|1': '03e3bf670fa4c010',
   'R|Frenchcore|2': '4a56124faf0fc685',
@@ -524,6 +544,12 @@ const _goldenRandom = <String, String>{
   'G|Long zaag|lots|1': '9ca983d363512b58',
   'G|Long zaag|lots|2': '74c76f2ec6fcb336',
   'G|Long zaag|lots|3': 'ff1f564a938b48a3',
+  'G|High zaag|some|1': '3c4dc768f4f63aae',
+  'G|High zaag|some|2': '1dcfc4663dc75c0a',
+  'G|High zaag|some|3': '8de01285360e5fff',
+  'G|High zaag|lots|1': 'ad9ca8cd6c767893',
+  'G|High zaag|lots|2': 'bf5ea146314a63a9',
+  'G|High zaag|lots|3': '19a5e64a2194432b',
   'G|Frenchcore|some|1': 'dd16be0d26037295',
   'G|Frenchcore|some|2': '451dc91cc8f8decc',
   'G|Frenchcore|some|3': 'ccc7ab05d7e672f4',
@@ -656,6 +682,12 @@ const _goldenRandom = <String, String>{
   'E|Long zaag|lots|1': '9b9d147e183502c9',
   'E|Long zaag|lots|2': '50c0ca0bfe57f718',
   'E|Long zaag|lots|3': '26b1643e839a89d6',
+  'E|High zaag|some|1': 'e4266de5e5fc4cb9',
+  'E|High zaag|some|2': '20eb5ee4b2498f82',
+  'E|High zaag|some|3': 'fca7bf7e284d28af',
+  'E|High zaag|lots|1': '368938e6e966fcf2',
+  'E|High zaag|lots|2': '685150f3d33fe034',
+  'E|High zaag|lots|3': '0941dbff4b0301d6',
   'E|Frenchcore|some|1': 'd68806c78391ae1b',
   'E|Frenchcore|some|2': '626b051eca6ae8ab',
   'E|Frenchcore|some|3': '84202001c7be714d',
@@ -788,6 +820,12 @@ const _goldenRandom = <String, String>{
   'R|Long zaag|lots|1': '5fd04e9c43afc1b7',
   'R|Long zaag|lots|2': '60ff46d7ef6f7be3',
   'R|Long zaag|lots|3': 'b50886a92c4161ed',
+  'R|High zaag|some|1': '7f65bdc89a244e7e',
+  'R|High zaag|some|2': '35c056e87d0af0bf',
+  'R|High zaag|some|3': '6e9bbe7702cf8904',
+  'R|High zaag|lots|1': '3a3543ff1e6263cd',
+  'R|High zaag|lots|2': '394c53004692d846',
+  'R|High zaag|lots|3': '3be410e6af8aaac1',
   'R|Frenchcore|some|1': '7c1808b704ee74b5',
   'R|Frenchcore|some|2': '9a2c4c3b7b49bc1d',
   'R|Frenchcore|some|3': '679f7a2202ac50f4',

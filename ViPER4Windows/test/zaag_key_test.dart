@@ -15,6 +15,7 @@ import 'package:viper4windows/services/zaag/zaag_key.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_plan_checks.dart';
 
@@ -445,6 +446,9 @@ void main() {
         legacy(a).toJson()..['barTopPcs'] = a.barTopPcs,
       );
       for (final p in zaagPresets) {
+        // (How long a high long kick rings on over the next chord goes by
+        // the bass as well.)
+        if (p.name == kHighStyle) continue;
         for (var t = 0; t <= 1; t++) {
           final o = preset(p.name);
           final now = planFor(a, o, take: t), was = planFor(old, o, take: t);

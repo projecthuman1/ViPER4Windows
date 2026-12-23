@@ -7,11 +7,13 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_live_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 const _sr = 48000;
 
@@ -207,7 +209,7 @@ void main() {
       expect(_rms(bed, 0, n), lessThan(_rms(full, 0, n)));
     });
 
-    test('plays the song as loud as the edit does', () {
+    test('plays the song as loud as the edit does, under a long kick too', () {
       const bpm = 160.0, beat = 60 / bpm;
       final barDb = [
         ...List.filled(8, -30.0),
@@ -223,7 +225,7 @@ void main() {
         duration: barDb.length * 4 * beat,
       );
       final o = ZaagOptions();
-      presetNamed('Uptempo')!.apply(o);
+      presetNamed(kHighStyle)!.apply(o);
       o.ending = Ending.natural;
       final plan = planKicks(a, 1, o, take: 1);
       final n = (a.duration * zaagSampleRate).round();
@@ -233,13 +235,20 @@ void main() {
             math.exp(-6 * i / zaagSampleRate) *
             math.sin(2 * math.pi * 55 * i / zaagSampleRate);
       }
-      Float32List render({required bool bed}) {
+      Float32List render({required bool bed, HoldMix mix = HoldMix.steady}) {
         final r = math.Random(3);
         final x = Float32List(n * 2);
         for (var i = 0; i < x.length; i++) {
           x[i] = 0.15 * (2 * r.nextDouble() - 1);
         }
-        renderZaag(x, zaagSampleRate, plan, (_) => kick, o, bed: bed);
+        renderZaag(
+          x,
+          zaagSampleRate,
+          plan,
+          (_) => kick,
+          o..holdMix = mix,
+          bed: bed,
+        );
         return x;
       }
 
@@ -259,6 +268,17 @@ void main() {
         expect(plan.hits.where((h) => h.t > from - 1 && h.t < to), isEmpty);
         expect(db(bed, from, to), closeTo(db(full, from, to), 0.1));
       }
+      // Under the long kicks: nothing of the song goes over them, so it is
+      // not turned down.
+      final classic = render(bed: true, mix: HoldMix.classic);
+      var holds = 0;
+      for (final h in plan.hits) {
+        if (h.hold == null || h.maxLen < 0.8) continue;
+        holds++;
+        final from = h.t + 0.1, to = h.t + h.maxLen - 0.1;
+        expect(db(bed, from, to), closeTo(db(classic, from, to), 0.3));
+      }
+      expect(holds, greaterThan(5));
     });
 
     test('no kick is left in it, in a build that is lifted either', () {

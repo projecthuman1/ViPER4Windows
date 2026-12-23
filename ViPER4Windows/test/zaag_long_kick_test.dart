@@ -18,6 +18,7 @@ import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_golden_test.dart' show goldenPlan, goldenSongs;
 
@@ -278,7 +279,8 @@ void main() {
   group('the figures', () {
     test('every style answers two bars of its kicks with two held', () {
       for (final p in zaagPresets) {
-        if (p.name == 'Long zaag') continue;
+        // (These two hold them all the way.)
+        if (p.name == 'Long zaag' || p.name == kHighStyle) continue;
         final a = goldenSongs['E']!;
         for (var t = 1; t <= 3; t++) {
           final plan = goldenPlan(
@@ -421,7 +423,10 @@ void main() {
                   .fold(0.0, (n, l) => n + l.end - l.start);
               expect(
                 long,
-                lessThan((p.name == 'Long zaag' ? 1 : 0.7) * (x.end - x.start)),
+                lessThanOrEqualTo(
+                  (p.name == 'Long zaag' || p.name == kHighStyle ? 1 : 0.7) *
+                      (x.end - x.start),
+                ),
                 reason: '${s.key}|${p.name}|$t',
               );
             }
@@ -553,8 +558,14 @@ void main() {
       final j = KickSnap.of(h.withHold(const KickHold(2))).toJson();
       expect(KickSnap.fromJson([...j.take(12), -1, 1, 0, 0])!.hold, isNull);
       final odd = KickSnap.fromJson([...j.take(12), 99, 1, 77, 9])!.hold!;
-      expect(odd.beats, kMaxHoldBeats);
+      expect(odd.beats, kLongestHoldBeats);
       expect(odd.growl, HoldGrowl.values.first);
+      // As long as the planner makes them.
+      final far = KickSnap.of(h.withHold(const KickHold(15.75)));
+      expect(
+        KickSnap.fromJson(jsonDecode(jsonEncode(far.toJson())))!.hold,
+        far.hold,
+      );
     });
   });
 

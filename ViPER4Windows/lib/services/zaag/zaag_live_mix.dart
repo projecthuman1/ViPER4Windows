@@ -15,7 +15,7 @@ String hitKey(KickHit h) =>
     '${h.maxLen.toStringAsFixed(4)} ${h.bank} ${h.step} ${h.rise} '
     '${h.shift} ${h.hp.round()} ${h.lp.round()} ${h.stepUp} '
     '${h.skip.toStringAsFixed(3)} ${h.gate.toStringAsFixed(3)} '
-    '${h.gateFade.toStringAsFixed(3)} ${h.lift ? 1 : 0} '
+    '${h.gateFade.toStringAsFixed(3)} ${h.lift ? 1 : 0}${h.low ? 1 : 0} '
     '${h.hold == null ? '' : h.hold!.toJson()}';
 
 /// Per bar, what the kicks that sound in it are: the keys of the hits that

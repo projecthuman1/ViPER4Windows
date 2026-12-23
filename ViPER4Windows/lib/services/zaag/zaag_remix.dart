@@ -23,6 +23,7 @@ import 'dart:typed_data';
 
 import 'zaag_tune.dart';
 import 'zaag_analysis.dart';
+import 'zaag_high.dart' show HighTone;
 import 'zaag_key.dart';
 import 'zaag_melody.dart' show RemixPatch, RemixSound, SynthTone;
 import 'zaag_render.dart';
@@ -1188,9 +1189,26 @@ RemixParts? planRemixParts(
     return out;
   }
 
+  // The two bars a long kick sings high in (see [HighTone]): its synth is
+  // the melody there, and the added one waits.
+  int pairOf(int b) => dropNo[b] * 100000 + dropBar[b] ~/ 2;
+  final singing = <int>{
+    for (final h in plan.hits)
+      if (h.hold != null &&
+          h.hold!.high != HighTone.none &&
+          h.maxLen > beatSec - 0.01)
+        for (var b = 0; b < bars; b++)
+          if (part[b] == 2 &&
+              h.t < at(b + 1, 0) - 0.05 &&
+              h.t + h.maxLen > at(b, 0) + 0.05)
+            pairOf(b),
+  };
+  bool kicksSing(int b) => part[b] == 2 && singing.contains(pairOf(b));
+
   // (The lead and the stabs wait for a drop's second half or a later drop:
   // the first bars belong to the kicks.)
-  bool lateBar(int b) => part[b] == 2 && (dropNo[b] > 0 || dropBar[b] >= 8);
+  bool lateBar(int b) =>
+      part[b] == 2 && (dropNo[b] > 0 || dropBar[b] >= 8) && !kicksSing(b);
   final stabs = recipe.synths.contains(RemixKind.stab);
   final dembow = recipe.synths.contains(RemixKind.dembow);
   final tune = !written
@@ -1204,7 +1222,7 @@ RemixParts? planRemixParts(
           low: 64,
         )
       : dembow
-      ? tuneIn((b) => part[b] == 2, tuneStyle(style), low: 64)
+      ? tuneIn((b) => part[b] == 2 && !kicksSing(b), tuneStyle(style), low: 64)
       : const <int, List<TuneNote>>{};
   final sung = chops.vowel;
   final vowelNote = sung == null
@@ -1427,7 +1445,7 @@ RemixParts? planRemixParts(
           }
         }
       }
-      if (dembow && !written) {
+      if (dembow && !written && !kicksSing(b)) {
         var i = 0;
         for (final x in const [0.0, 0.75, 1.5, 2.0, 2.75, 3.5]) {
           if (k.isEven && i.isOdd) {

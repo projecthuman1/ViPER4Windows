@@ -10,6 +10,9 @@ import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
@@ -2647,7 +2650,10 @@ class ZaagService extends ChangeNotifier {
     ..stepUp = StepUp.beforeDrops
     ..melodyWriting = MelodyWriting.written
     ..landing = Landing.home
-    ..shortKicks = ShortKicks.tight;
+    ..shortKicks = ShortKicks.tight
+    ..highZaag = HighZaag.some
+    ..kickChops = KickChops.some
+    ..holdMix = HoldMix.steady;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
 
@@ -3132,6 +3138,7 @@ class ZaagService extends ChangeNotifier {
       final finish = o.kickFinish, moves = o.dropMoves, up = o.stepUp;
       final writing = o.melodyWriting, landing = o.landing;
       final shortKicks = o.shortKicks;
+      final high = o.highZaag, chops = o.kickChops, mix = o.holdMix;
       final vowel = o.kickVowel;
       p.apply(o);
       o.melody = melody;
@@ -3146,6 +3153,9 @@ class ZaagService extends ChangeNotifier {
       o.melodyWriting = writing;
       o.landing = landing;
       o.shortKicks = shortKicks;
+      o.highZaag = high;
+      o.kickChops = chops;
+      o.holdMix = mix;
       o.screech = screech;
     });
   }
@@ -3231,11 +3241,20 @@ class ZaagService extends ChangeNotifier {
     return null;
   }
 
-  /// Sets every option and the mix to [u]'s and picks it. Mixed-in styles
+  /// Sets every option and the mix to [u]'s and picks it (an option that
+  /// goes with every style and is newer than [u] stays as it is, see
+  /// [kAppWideOptions]). Mixed-in styles
   /// that are no longer built in are left out.
   void applyUserStyle(UserStyle u) {
     u.styleMix = _presetsOnly(u.styleMix);
-    options = u.zaagOptions;
+    final now = options.toJson();
+    options = ZaagOptions.fromJson({
+      for (final k in kAppWideOptions)
+        // (A style that doesn't name a kick vowel was saved with the usual
+        // one: only another one is written.)
+        if (k != 'kickVowel') k: now[k],
+      ...u.options,
+    });
     styleMix = [...u.styleMix];
     userStyle = u.name;
     save();
@@ -3710,7 +3729,24 @@ List<ZaagOptions> switchUpStyles(ZaagOptions main, int take) {
   // One of the 6 orders, by take.
   final r = take % 6;
   final first = parts.removeAt(r ~/ 2);
-  return [first, ...(r.isOdd ? parts.reversed : parts)];
+  return [
+    // The high zaag right after the main's own, on every other take (a lot
+    // of it: on every one).
+    if (main.highZaag == HighZaag.lots ||
+        main.highZaag == HighZaag.some && take.isOdd)
+      part(
+        (o) => o
+          ..style = kHighStyle
+          ..kicks = KickKind.long
+          ..pattern = KickPattern.straight
+          ..tone = KickTone.open
+          ..sidechain = 0.75
+          ..fills = Fills.off
+          ..longKicks = LongKicks.always,
+      ),
+    first,
+    ...(r.isOdd ? parts.reversed : parts),
+  ];
 }
 
 /// [range]: the kick tempos the style still sounds right at (see
@@ -3888,6 +3924,21 @@ final zaagPresets = <ZaagPreset>[
       bpm: 160,
       range: (145, 175),
       sidechain: 0.75,
+      kicks: KickKind.long,
+      longKicks: LongKicks.always,
+      power: KickPower.front,
+    ),
+  ),
+  ZaagPreset(
+    kHighStyle,
+    '160 BPM: a plain kick, then a long one with a bright synth fused into '
+    'it that sings high over the drop, and chopped kicks into the next '
+    'phrase.',
+    _style(
+      bpm: 160,
+      range: (145, 175),
+      sidechain: 0.75,
+      fills: Fills.off,
       kicks: KickKind.long,
       longKicks: LongKicks.always,
       power: KickPower.front,
@@ -4169,8 +4220,12 @@ class UserStyle {
     return UserStyle(
       name,
       ZaagOptions.fromJson(
-        withLongKicks(withStylePerc(options, current: _percCurrent(j))),
-      ).toJson(),
+          withLongKicks(withStylePerc(options, current: _percCurrent(j))),
+        ).toJson()
+        // (What it never said about the options every style shares.)
+        ..removeWhere(
+          (k, _) => kAppWideOptions.contains(k) && !options.containsKey(k),
+        ),
       _presetsOnly(j['styleMix']),
     );
   }
@@ -4215,9 +4270,10 @@ Map withStylePerc(Map options, {required bool current}) {
 
 /// Settings [options] from before v3.6 with its sound, the default since:
 /// the Studio kick finish, the drop moves and the step-up; and the written
-/// tune, the landing and the tight short kicks. (Saved edits
-/// and takes keep [ZaagOptions.fromJson]'s Classic and Off, so they play
-/// as they did; a choice saved since stays.)
+/// tune, the landing, the tight short kicks, the high long kicks, the kick
+/// chops and the steady long kicks. (Saved edits and takes keep
+/// [ZaagOptions.fromJson]'s Classic and Off, so they play as they did; a
+/// choice saved since stays.)
 Map withV36(Map options) => {
   ...options,
   if (!options.containsKey('kickFinish')) 'kickFinish': KickFinish.studio.name,
@@ -4227,6 +4283,9 @@ Map withV36(Map options) => {
     'melodyWriting': MelodyWriting.written.name,
   if (!options.containsKey('landing')) 'landing': Landing.home.name,
   if (!options.containsKey('shortKicks')) 'shortKicks': ShortKicks.tight.name,
+  if (!options.containsKey('highZaag')) 'highZaag': HighZaag.some.name,
+  if (!options.containsKey('kickChops')) 'kickChops': KickChops.some.name,
+  if (!options.containsKey('holdMix')) 'holdMix': HoldMix.steady.name,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -4298,6 +4357,9 @@ const kAppWideOptions = {
   'melodyWriting',
   'landing',
   'shortKicks',
+  'highZaag',
+  'kickChops',
+  'holdMix',
 };
 
 bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
@@ -4380,6 +4442,9 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'remixSound': (o) => 'Melody sound: ${o.remixSound.label}',
   'landing': (o) => 'Landing: ${o.landing.label}',
   'shortKicks': (o) => 'Short kicks: ${o.shortKicks.label}',
+  'highZaag': (o) => 'High notes: ${o.highZaag.label}',
+  'kickChops': (o) => 'Kick chops: ${o.kickChops.label}',
+  'holdMix': (o) => 'Long kick mix: ${o.holdMix.label}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'synthTone': (o) => 'Synth sound: ${o.synthTone.label}',
   'vocalDb': (o) =>

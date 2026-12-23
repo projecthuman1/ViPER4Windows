@@ -321,9 +321,10 @@ class ZaagHitPreview {
         if (h.t >= from - 1e-6 && h.t < to) h,
     ];
     if (inside.isEmpty || to <= from) return null;
+    final sides = rollSides(inside);
     final out = Float32List(2 * ((to - from + 0.5) * sr).ceil());
     var any = false;
-    for (final h in inside) {
+    for (final (i, h) in inside.indexed) {
       final kick = await _tuned(
         r,
         a,
@@ -335,7 +336,15 @@ class ZaagHitPreview {
         h.maxLen > 0 ? h.maxLen : 1.0,
         math.max(4.0, h.hold?.len ?? 0),
       );
-      placeHit(out, ((h.t - from) * sr).round(), kick, h, len, sr);
+      placeHit(
+        out,
+        ((h.t - from) * sr).round(),
+        kick,
+        h,
+        len,
+        sr,
+        side: sides[i],
+      );
       any = true;
     }
     if (!any) return null;
@@ -357,7 +366,8 @@ class ZaagHitPreview {
   }) async {
     if (to <= from) return Float32List(0);
     final out = Float32List(2 * ((to - from) * sr).ceil());
-    for (final h in hits) {
+    final sides = rollSides(hits);
+    for (final (i, h) in hits.indexed) {
       if (h.t >= to) continue;
       final len = math.min(
         h.maxLen > 0 ? h.maxLen : 1.0,
@@ -371,7 +381,15 @@ class ZaagHitPreview {
         sub: subSpans.any((s) => h.t >= s.start && h.t < s.end),
       );
       if (kick == null) return null;
-      placeHit(out, ((h.t - from) * sr).round(), kick, h, len, sr);
+      placeHit(
+        out,
+        ((h.t - from) * sr).round(),
+        kick,
+        h,
+        len,
+        sr,
+        side: sides[i],
+      );
     }
     return resample(out, sr, outRate);
   }
@@ -392,16 +410,20 @@ class ZaagHitPreview {
 /// Adds hit [h] of [kick] (stereo) into [out] (stereo) at frame [s0],
 /// ringing [len] seconds: its start into the kick, level, high- and
 /// low-pass and fades, as the render plays a hit (without its fit to the
-/// song's notes, which needs the song).
+/// song's notes, which needs the song). [side]: the one it leans to (see
+/// [rollSides]).
 void placeHit(
   Float32List out,
   int s0,
   Float32List kick,
   KickHit h,
   double len,
-  int sr,
-) {
+  int sr, {
+  int side = 0,
+}) {
   final frames = out.length ~/ 2;
+  final quiet = side == 0 ? -1 : (side < 0 ? 1 : 0);
+  final lean = quiet < 0 ? null : QuietSide(sr);
   final fade = math.max(1, (h.gateFade * sr).round());
   final skip = math.min((h.skip * sr).round(), kick.length ~/ 2);
   final kFrames = kick.length ~/ 2 - skip;
@@ -436,6 +458,7 @@ void placeHit(
         ly[2 + c] += la * (ly[c] - ly[2 + c]);
         v = ly[2 + c];
       }
+      if (c == quiet) v = lean!.run(v);
       if (at >= 0) out[2 * at + c] += v * g;
     }
   }

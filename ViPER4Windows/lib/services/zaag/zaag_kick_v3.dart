@@ -11,6 +11,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'zaag_high.dart';
 import 'zaag_kick_p4.dart';
 import 'zaag_style_voice.dart';
 
@@ -204,6 +205,7 @@ _Family _familyOf(String style, KickSound3 sound) => switch (sound) {
   KickSound3.piep || KickSound3.helicopter => _Family.zaag,
   KickSound3.style => switch (style) {
     'Long zaag' ||
+    'High zaag' ||
     'Latin zaag' ||
     'Latin Growl' ||
     'Latin growl' ||
@@ -965,6 +967,7 @@ final kick3Styles35 = <String, Map<String, double>>{
     'relMs': 25,
   },
   'Long zaag': _voice35,
+  'High zaag': _voice35,
   'Latin zaag': _voice35,
   // Only in this engine.
   'piep': {..._up35, 'piepDb': 18, 'piepMs': 60},
@@ -1061,6 +1064,7 @@ final kick3Styles = <String, Map<String, double>>{
   'Hard': {..._uptempo, 's1Db': 36, 'b1Hz': 900},
   'Raw uptempo': {..._uptempo, 's1Db': 36, 'b1Hz': 750},
   'Long zaag': _mild,
+  'High zaag': _mild,
   'Frenchcore': _french,
   'Hardstyle': _hardstyle,
   'Rawstyle': _raw,
@@ -1605,7 +1609,16 @@ Float32List? holdV3(
   KickSound3 sound = KickSound3.style,
   int rev = 0,
   int bank = 0,
-}) => (rev == kP4Rev || rev == kP42Rev) && sound == KickSound3.style
+}) => rev == kP42Rev && sound == KickSound3.style && style == kHighStyle
+    ? strikeHigh(
+        HighTone.none,
+        hz: hz,
+        beat: beat,
+        sec: frames / sr,
+        sr: sr,
+        synthDb: _highDb(bank),
+      )
+    : (rev == kP4Rev || rev == kP42Rev) && sound == KickSound3.style
     ? strikeP4(
         hz: hz,
         beat: beat,
@@ -1615,6 +1628,14 @@ Float32List? holdV3(
         held: true,
       )
     : null;
+
+/// How much edge High zaag's kick of [bank] has against the middle one, dB:
+/// as made, darker, brighter; a step-up adds some, and each take of a kick
+/// is a little different.
+double _highDb(int bank, {int take = 0, int stepUp = 0}) =>
+    const [0.0, -3.0, 2.5][bank % 3] +
+    const [0.0, 0.5, -0.5, 0.25][take % 4] +
+    1.5 * stepUp;
 
 P4Shape _p4Shape(String style, double beat, int bank) =>
     P4Shape.of(styleVoice(style, bpm: 60 / beat).settings(bank % 3));
@@ -1639,6 +1660,20 @@ Float32List strikeV3(
 }) {
   // P4 makes the style's own kick; the other kinds are Version 3.5's.
   if (rev == kP4Rev || rev == kP42Rev) {
+    if (rev == kP42Rev && sound == KickSound3.style && style == kHighStyle) {
+      return strikeHigh(
+        HighTone.none,
+        hz: hz,
+        beat: beat,
+        sec: beat * styleVoice(style, bpm: 60 / beat).ring,
+        sr: sr,
+        synthDb: _highDb(
+          bank,
+          take: finish == KickFinish.classic ? 0 : take % kKickTakes,
+          stepUp: stepUp,
+        ),
+      );
+    }
     if (sound == KickSound3.style) {
       return strikeP4(
         hz: hz,

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 const _sr = 44100;
 
@@ -87,7 +88,7 @@ void main() {
 
   test('the other styles never pick them', () {
     for (final p in zaagPresets) {
-      if (p.name == 'Long zaag') continue;
+      if (p.name == 'Long zaag' || p.name == kHighStyle) continue;
       final o = ZaagOptions();
       p.apply(o);
       expect(o.kickKind, isNot(KickKind.long), reason: p.name);

@@ -17,6 +17,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_hit_preview.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_regen.dart';
 import 'package:viper4windows/services/zaag/zaag_live_mix.dart';
@@ -2083,12 +2084,39 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                         HoldEnd.cut => 'Stops dead',
                         HoldEnd.fade => 'Fades out',
                         HoldEnd.dive => 'Dives',
+                        HoldEnd.stutter => 'Stutters out',
                       }),
                     ),
                 ],
                 onChanged: (e) {
                   if (e == null) return;
                   c.setHold(end: e);
+                  _hearSelected();
+                },
+              ),
+            ),
+          ),
+        if (sel.any((k) => k.hit.hold != null))
+          Tooltip(
+            message: 'A bright synth that sings in the picked long kick',
+            child: SizedBox(
+              width: 150,
+              child: ComboBox<HighTone>(
+                key: const ValueKey('zaag-kick-high'),
+                isExpanded: true,
+                value: sel.firstWhere((k) => k.hit.hold != null).hit.hold!.high,
+                items: [
+                  for (final t in HighTone.values)
+                    ComboBoxItem(
+                      value: t,
+                      child: Text(
+                        t == HighTone.none ? 'No high note' : t.label,
+                      ),
+                    ),
+                ],
+                onChanged: (t) {
+                  if (t == null) return;
+                  c.setHold(high: t);
                   _hearSelected();
                 },
               ),
@@ -3758,6 +3786,13 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                           'End: ${e.label.toLowerCase()}',
                           holds.every((h) => h.end == e),
                           () => c.setHold(end: e),
+                        ),
+                      const MenuFlyoutSeparator(),
+                      for (final t in HighTone.values)
+                        pick(
+                          'High note: ${t.label.toLowerCase()}',
+                          holds.every((h) => h.high == t),
+                          () => c.setHold(high: t),
                         ),
                     ],
                   ),

@@ -154,7 +154,7 @@ final simpleQuestions = <SimpleQuestion>[
       ),
       SimpleChoice(
         'Sometimes',
-        'Some versions get them, others don\'t.',
+        'The app picks which versions and drops get them.',
         (o, _) => o.longKicks = LongKicks.auto,
       ),
       SimpleChoice(

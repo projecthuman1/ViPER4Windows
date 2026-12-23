@@ -8,6 +8,9 @@ import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
@@ -157,6 +160,7 @@ String styleIcon(String name) =>
       'Hard': 'hammer',
       'Raw uptempo': 'flame',
       'Long zaag': 'saw',
+      'High zaag': 'wave',
       'Frenchcore': 'rocket',
       'Hardstyle': 'megaphone',
       'Rawstyle': 'bomb',
@@ -1393,21 +1397,19 @@ class _ZaagPageState extends State<ZaagPage> {
         'Long kicks',
         o.longKicks,
         LongKicks.values,
-        (l) => l == LongKicks.auto
-            ? (o.randomize == Randomize.off || o.structure == Structure.off
-                  ? 'Auto (none: Randomize is off)'
-                  : 'Auto (on some takes)')
-            : l.label,
+        (l) => l != LongKicks.auto
+            ? l.label
+            : 'Auto (${AutoLong.of(o, _z.styleMix).label})',
         busy ? null : (v) => _z.update((o) => o.longKicks = v),
       ),
-      const Padding(
-        padding: EdgeInsets.only(left: 112, bottom: 8),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
         child: Text(
           'Kicks that hold one long note: two bars of the style\'s kicks, '
           'then two held, through a drop (Long zaag holds nearly all of '
-          'it). Auto lets Randomize put them in some takes; Always puts '
-          'them in every drop. In the editor any kick can be made longer.',
-          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          'it). ${AutoLong.help(o, _z.styleMix)} In the editor any kick can '
+          'be made longer.',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ),
       _comboRow<LongSound>(
@@ -1422,7 +1424,61 @@ class _ZaagPageState extends State<ZaagPage> {
         child: Text(
           '${o.longSound.help} The four synthesized sounds are made for '
           'each kick\'s own note, length and tempo: one punch at the '
-          'start, then a growl that opens on every kick beat.',
+          'start, then a growl that opens on every kick beat.'
+          '${o.style == kHighStyle
+              ? ' $kHighStyle\'s long kicks that sing have a sound of '
+                    'their own: this is for its others.'
+              : o.highZaag != HighZaag.off && o.tone != KickTone.muffled
+              ? ' Long kicks that sing high (see High notes) have a sound '
+                    'of their own.'
+              : ''}',
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<HoldMix>(
+        'Long kick mix',
+        o.holdMix,
+        HoldMix.values,
+        (m) => m.label,
+        busy ? null : (v) => _z.update((o) => o.holdMix = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          o.holdMix.help,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<HighZaag>(
+        'High notes',
+        o.highZaag,
+        HighZaag.values,
+        (h) => h.label,
+        busy ? null : (v) => _z.update((o) => o.highZaag = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          o.style == kHighStyle
+              ? '$kHighStyle always holds its long kicks high. This is for '
+                    'the other styles, and for the ones you mix in.'
+              : o.highZaag != HighZaag.off && o.tone == KickTone.muffled
+              ? 'Muffled kicks hold no high notes.'
+              : o.highZaag.help,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ),
+      _comboRow<KickChops>(
+        'Kick chops',
+        o.kickChops,
+        KickChops.values,
+        (h) => h.label,
+        busy ? null : (v) => _z.update((o) => o.kickChops = v),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 112, bottom: 8),
+        child: Text(
+          o.kickChops.help,
           style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ),

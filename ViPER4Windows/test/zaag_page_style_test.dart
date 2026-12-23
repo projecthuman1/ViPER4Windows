@@ -116,7 +116,14 @@ void main() {
         z.update((o) => o.perc = p);
         await t.pumpAndSettle();
         expect(t.takeException(), isNull, reason: p.name);
-        expect(find.text(p.label), findsOneWidget, reason: p.name);
+        expect(
+          find.descendant(
+            of: find.byType(ComboBox<Percussion>),
+            matching: find.text(p.label),
+          ),
+          findsOneWidget,
+          reason: p.name,
+        );
       }
       await t.ensureVisible(find.byType(ComboBox<Percussion>));
       await t.tap(find.byType(ComboBox<Percussion>));

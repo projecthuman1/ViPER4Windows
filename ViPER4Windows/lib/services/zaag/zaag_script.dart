@@ -83,6 +83,10 @@ abstract final class DiceTag {
       longPart = 35; // its long kicks (see planLongKicks)
   // Long kicks: whether the take has any (0), in which drop at least (1).
   static const longTake = 34;
+  // The figures long kicks are played in (see zaag_figures.dart): per part,
+  // which one sings high and its phrases; its chops; and for the take,
+  // which part sings at least (0).
+  static const highPart = 36, chopPart = 37, highTake = 38, chopKind = 39;
 }
 
 /// The structure dice of one take. Off (take 0 or Randomize.off) never
