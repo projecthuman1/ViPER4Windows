@@ -12,6 +12,7 @@ import 'package:viper4windows/services/zaag/zaag_hit_preview.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -183,6 +184,37 @@ void main() {
         expect(up!.length, pcm.length);
       },
     );
+
+    test('a kick far under the song\'s own note: up an octave, as in the '
+        'edit', () async {
+      double at(Float32List x, double hz) {
+        const sr = ZaagHitPreview.outRate;
+        var re = 0.0, im = 0.0;
+        final from = (0.12 * sr).round(), n = (0.25 * sr).round();
+        for (var i = 0; i < n; i++) {
+          final w = 0.5 - 0.5 * math.cos(2 * math.pi * i / n);
+          final v = w * (x[2 * (from + i)] + x[2 * (from + i) + 1]);
+          re += v * math.cos(2 * math.pi * hz * i / sr);
+          im += v * math.sin(2 * math.pi * hz * i / sr);
+        }
+        return math.sqrt(re * re + im * im);
+      }
+
+      // The song is on A: D is played on D2, not on D1 (a synthesized kick,
+      // then one of the library).
+      const d = KickHit(1, 1, 0.4, 0.5, step: 5);
+      for (final banks in [
+        [SynthBank(styleVoice('Uptempo'), 0).name],
+        ['Kick 01 A'],
+      ]) {
+        final pcm = (await preview().hit(result(banks: banks), a, d))!;
+        expect(
+          at(pcm, 73.42),
+          greaterThan(3 * at(pcm, 36.71)),
+          reason: banks.first,
+        );
+      }
+    });
 
     test('a kick no longer in the library: nothing', () async {
       final p = preview();

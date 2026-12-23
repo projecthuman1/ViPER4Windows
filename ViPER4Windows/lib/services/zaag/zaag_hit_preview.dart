@@ -111,6 +111,7 @@ class ZaagHitPreview {
             notePc: note,
             pitchShift: r.songSemitones,
             h: h,
+            homePc: root,
           ) +
           r.kickCents / 100;
       // (A growl of the second engine in its hit's shape, as the render
@@ -234,7 +235,13 @@ class ZaagHitPreview {
     final root = (a.key.root - r.songSemitones.round()) % 12;
     final note = (root + h.step + 12) % 12;
     var semis =
-        kickSemis(kickPc: pc, notePc: note, pitchShift: r.songSemitones, h: h) +
+        kickSemis(
+          kickPc: pc,
+          notePc: note,
+          pitchShift: r.songSemitones,
+          h: h,
+          homePc: root,
+        ) +
         r.kickCents / 100;
     final planned = semis;
     if (pc != null && pc + semis <= kRiffTailSemis) {
