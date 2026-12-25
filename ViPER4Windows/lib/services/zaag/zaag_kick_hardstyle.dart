@@ -4339,8 +4339,8 @@ final List<KickFlavor> hardstyleFlavors = [
             0.25 * _share(f.bassClarity) +
             0.12 * _share(f.vocals) +
             (f.minor ? 0.1 : 0)),
-    strike: _of(const [_tokBright, _tokLow, _tokHard], 36.5),
-    lowest: 36.5,
+    strike: _of(const [_tokBright, _tokLow, _tokHard], 36.7),
+    lowest: 36.7,
     variations: 3,
     mix: const KickMixRule(
       leadDb: 5.5,
@@ -4430,8 +4430,8 @@ final List<KickFlavor> hardstyleFlavors = [
             0.32 * _share(f.energy) +
             0.12 * _share(1 - f.bassClarity) +
             0.08 * _share(f.vocals)),
-    strike: _of(const [_punchLoud, _punchRound, _punchStep], 36.5),
-    lowest: 36.5,
+    strike: _of(const [_punchLoud, _punchRound, _punchStep], 36.7),
+    lowest: 36.7,
     variations: 3,
     mix: const KickMixRule(
       leadDb: 7.5,
@@ -4517,8 +4517,8 @@ final List<KickFlavor> hardstyleFlavors = [
             0.3 * _share(1 - f.energy) +
             0.2 * _share(f.vocals) +
             (f.minor ? 0 : 0.12)),
-    strike: _of(const [_classicBass, _classicHat], 41),
-    lowest: 41,
+    strike: _of(const [_classicBass, _classicHat], 41.2),
+    lowest: 41.2,
     variations: 2,
     mix: const KickMixRule(
       leadDb: 4,
@@ -4574,8 +4574,8 @@ final List<KickFlavor> hardstyleFlavors = [
             0.18 * _share(1 - f.vocals) +
             0.12 * _share(f.bassClarity) +
             (f.minor ? 0 : 0.06)),
-    strike: _of(const [_squareMain, _squareStep, _squareDeep], 36.5),
-    lowest: 36.5,
+    strike: _of(const [_squareMain, _squareStep, _squareDeep], 36.7),
+    lowest: 36.7,
     variations: 3,
     mix: const KickMixRule(
       leadDb: 6,
@@ -4638,8 +4638,8 @@ final List<KickFlavor> hardstyleFlavors = [
             0.3 * _share(1 - f.vocals) +
             0.16 * _share(f.energy) +
             0.1 * _share(1 - f.brightness)),
-    strike: _of(const [_toneMain, _toneBell, _toneSwell], 36.5),
-    lowest: 36.5,
+    strike: _of(const [_toneMain, _toneBell, _toneSwell], 36.7),
+    lowest: 36.7,
     variations: 3,
     mix: const KickMixRule(
       leadDb: 9,
@@ -4700,8 +4700,8 @@ final List<KickFlavor> hardstyleFlavors = [
             0.3 * _share(f.energy) +
             0.24 * _share(f.brightness) +
             0.12 * _share(1 - f.vocals)),
-    strike: _of(const [_doubleBright, _doubleWalk, _doubleLow], 36.5),
-    lowest: 36.5,
+    strike: _of(const [_doubleBright, _doubleWalk, _doubleLow], 36.7),
+    lowest: 36.7,
     variations: 3,
     mix: const KickMixRule(
       leadDb: 9.5,
@@ -4772,8 +4772,8 @@ final List<KickFlavor> hardstyleFlavors = [
             0.12 * _share(1 - f.vocals) +
             (f.minor ? 0.08 : 0) +
             0.12 * _near(f.kickBpm, 168, 215, 10)),
-    strike: _of(const [_buzzMain, _buzzThirds, _buzzHigh], 36.5),
-    lowest: 36.5,
+    strike: _of(const [_buzzMain, _buzzThirds, _buzzHigh], 36.7),
+    lowest: 36.7,
     variations: 3,
     mix: const KickMixRule(
       leadDb: 9.5,

@@ -132,9 +132,12 @@ class BeatStrike {
 /// its start, is a whole kick too: the next hit cuts it anywhere.
 typedef StrikeFn = Float32List Function(BeatStrike s);
 
-/// [hz] in the octave that starts at [lowest].
+/// [hz] in the octave that starts at [lowest], which is a note: one that is
+/// a little flat, as the songs are that are not tuned to 440 Hz, is still
+/// that note and not the one an octave up.
 double foldHome(double hz, {required double lowest}) {
   if (!hz.isFinite || hz <= 0) return lowest;
+  lowest *= 0.9715; // (half a semitone)
   while (hz >= lowest * 2) {
     hz /= 2;
   }

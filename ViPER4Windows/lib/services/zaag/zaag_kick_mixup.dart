@@ -1628,11 +1628,11 @@ final _noiseHeadLow = _other(_noiseHead, formantBy: 0.72, highs: -4);
 
 /// The lowest note of the home octave: from C#1 up to C2, where a square is
 /// felt and still has a pitch.
-const _lowest = 34.0;
+const _lowest = 34.65;
 
 /// The lowest middle of the rough swell: it swings an octave to both sides,
 /// so its middle is kept lower than a note would be.
-const _swellLowest = 29.2;
+const _swellLowest = 30.87;
 
 double _note(BeatStrike s) =>
     foldHome(s.homeHz, lowest: _lowest) * math.exp(s.interval * math.ln2 / 12);

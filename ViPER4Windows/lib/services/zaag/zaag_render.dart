@@ -71,8 +71,7 @@ enum TempoFeel {
       'The song keeps its speed; kicks go on every beat or half beat.',
     TempoFeel.faster =>
       'The song gets a lot faster, to keep up with hard kicks: up to about '
-          'one and a half times, and up to $kFastSemitones semitones higher '
-          'with it.',
+          'one and a half times. It keeps its pitch, so the kicks stay deep.',
   };
 }
 
@@ -1709,7 +1708,7 @@ double stretchDamageDb(double r) {
 /// Cost of moving the kick tempo off the style's target, per unit of
 /// |ln(kick / target)|. It is steeper than the damage table past a 10 %
 /// stretch (about 8.3), so a song that needs a big stretch anyway keeps the
-/// style's tempo (Claim it stays at 160 on Terror).
+/// style's tempo (a 128 BPM song at 160 stays there).
 const kickFlexCost = 18.0;
 
 /// Extra cost of slowing a song down, per unit of |ln speed|: it drains the
@@ -1720,9 +1719,9 @@ const slowDownCost = 13.5;
 /// (only for speed-ups past [maxAtempo]).
 const semitoneCost = 1.0;
 
-/// The time-stretch that sounds fine: Claim it on Terror is stretched by
-/// 1.25, and past that the damage grows on most songs. Plans inside these
-/// limits win over any plan outside them.
+/// The time-stretch that sounds fine ([TempoFeel.faster] goes further, for
+/// the sake of its speed): 128 BPM to 160 is 1.25, and past that the damage
+/// grows on most songs. Plans inside these limits win over any outside them.
 const maxAtempo = 1.255;
 const minAtempo = 0.8;
 
@@ -1733,16 +1732,16 @@ const maxSplitSemitones = 2;
 /// [TempoFeel.faster]: a slow song under hard kicks loses the style, however
 /// clean it stays. So a speed-up under [kFastSpeedUp] (at a kick tempo of
 /// [kFastTarget], in step with it at others) costs [fastPushCost] per unit
-/// of |ln|, more than any stretch within the limits; the pitch may rise by up to [kFastSemitones] semitones, for half the price (it is part
-/// of that sound); and the most it speeds up is [kFastReach] at a kick tempo
-/// of [kFastTarget], less under it and more over it, up to [kFastMax].
-const kFastSpeedUp = 1.2, fastPushCost = 100.0, fastSemitoneCost = 0.5;
+/// of |ln|, more than any stretch. All of it is a stretch, past [maxAtempo]
+/// too: if the song rose with the speed, its kicks would rise with it, and a
+/// hard kick has to stay deep. The most it speeds up is [kFastReach] at a
+/// kick tempo of [kFastTarget], less under it and more over it, up to
+/// [kFastMax].
+const kFastSpeedUp = 1.2, fastPushCost = 100.0, kFastTarget = 190.0;
+const kFastReach = 1.49, kFastMax = 1.6;
 
 /// (Steeper than [kickFlexCost]: a song that reaches the tempo goes there.)
 const fastFlexCost = 30.0;
-const kFastSemitones = 3, kFastTarget = 190.0;
-final kFastReach = maxAtempo * math.pow(2, kFastSemitones / 12);
-const kFastMax = 1.6;
 
 /// What a speed of [s] costs in [TempoFeel.faster] for being too slow at a
 /// kick tempo of about [target].
@@ -1775,7 +1774,7 @@ TempoPlan tempoPlanFor(double songBpm, ZaagOptions o) => chooseTempo(
 
 /// The extra cost of three kicks per two song beats over one or two: a
 /// triplet feel changes the song more than a time-stretch of the same
-/// cost. High enough that Claim it on Terror (x1 at 1.25, about 6.2) stays
+/// cost. High enough that a 128 BPM song at 160 (x1 at 1.25, about 6.2) stays
 /// classic: 3:2 at its own speed costs 18 ln(192/160) + 4 = 7.3.
 const ratioCost = 4.0;
 
@@ -1814,6 +1813,9 @@ TempoPlan chooseTempo(
     hi = target * 1.06;
   }
   if (pitchWithSpeed) ratio = TempoRatio.classic;
+  // (Speed it up keeps the song's pitch, whatever plans it in the end.)
+  final faster = feel == TempoFeel.faster && !pitchWithSpeed;
+  final semis = faster ? 0 : maxSplitSemitones;
   if (feel == TempoFeel.faster) {
     // (Sped up already rises to the kick tempo; three kicks on two beats
     // has a search of its own.)
@@ -1858,16 +1860,32 @@ TempoPlan chooseTempo(
       ? 1.7
       : 2.0;
   if (ratio == TempoRatio.triplet) {
-    return _searchTempo(songBpm, target, const [1.5], lo, hi, sMin, sMax)?.$1 ??
-        TempoPlan(
-          (target / (songBpm * 1.5)).clamp(
-            far ? kFarSpeedMin : 0.5,
-            far ? kFarSpeedMax : 2.0,
-          ),
-          1,
-          0,
-          6,
-        );
+    for (final most in faster ? const [kFastReach, kFastMax] : [sMax]) {
+      final p = _searchTempo(
+        songBpm,
+        target,
+        const [1.5],
+        lo,
+        hi,
+        sMin,
+        most,
+        semis: semis,
+      );
+      if (p != null) return p.$1;
+    }
+    return TempoPlan(
+      (target / (songBpm * 1.5)).clamp(
+        far ? kFarSpeedMin : 0.5,
+        faster
+            ? kFastMax
+            : far
+            ? kFarSpeedMax
+            : 2.0,
+      ),
+      1,
+      0,
+      6,
+    );
   }
   final found = _searchTempo(
     songBpm,
@@ -1877,6 +1895,7 @@ TempoPlan chooseTempo(
     hi,
     sMin,
     sMax,
+    semis: semis,
   );
   if (ratio == TempoRatio.related) {
     // 3:2 only at the song's own speed: no stretch, no pitch change.
@@ -1937,19 +1956,29 @@ TempoPlan chooseTempo(
     final out = <(TempoPlan, double)>[];
     for (final f in feels) {
       for (final r in ratios) {
-        final p = chooseTempo(
-          bpm,
-          kick,
-          feel: f,
-          minBpm: kick,
-          maxBpm: kick,
-          pitchWithSpeed: o.pitchWithSpeed,
-          ratio: r,
-        );
+        // (Speed it up: only a stretch, up to where it goes on one song.)
+        final stretch = faster && !o.pitchWithSpeed;
+        final per = r == TempoRatio.triplet
+            ? 6
+            : f == TempoFeel.half
+            ? 8
+            : 4;
+        final p = stretch
+            ? TempoPlan(4 * kick / (bpm * per), per == 8 ? 2 : 1, 0, per)
+            : chooseTempo(
+                bpm,
+                kick,
+                feel: f,
+                minBpm: kick,
+                maxBpm: kick,
+                pitchWithSpeed: o.pitchWithSpeed,
+                ratio: r,
+              );
         if ((p.kickBpm(bpm) - kick).abs() > 0.02) continue;
         if (o.pitchWithSpeed) {
           if (p.semitones.abs() > maxPitchUp + 1e-9) continue;
-        } else if (p.atempo < minAtempo - 1e-9 || p.atempo > maxAtempo + 1e-9) {
+        } else if (p.atempo < minAtempo - 1e-9 ||
+            p.atempo > (stretch ? kFastReach : maxAtempo) + 1e-9) {
           continue;
         }
         final s = p.speed;
@@ -2046,8 +2075,9 @@ enum KeyMatch { same, relative, neighbour, none }
   double lo,
   double hi,
   double sMin,
-  double sMax,
-) {
+  double sMax, {
+  int semis = maxSplitSemitones,
+}) {
   final far = !kKickBpmRange.isNormal(target);
   TempoPlan? best;
   var bestCost = double.infinity;
@@ -2056,7 +2086,7 @@ enum KeyMatch { same, relative, neighbour, none }
       if (!limited && (s < sMin || s > sMax)) return;
       final flex = kickFlexCost * math.log(kick / target).abs();
       final slow = s < 1 ? slowDownCost * math.log(s).abs() : 0.0;
-      for (var n = 0; n <= maxSplitSemitones; n++) {
+      for (var n = 0; n <= semis; n++) {
         // Semitones only take some of a big speed-up (one the stretch alone
         // can't do within [maxAtempo]) off the stretch: by the damage
         // table even a 1.15 speed-up would "gain" from +2 semitones and a
@@ -2104,40 +2134,30 @@ enum KeyMatch { same, relative, neighbour, none }
 
 /// The plan of [TempoFeel.faster]: one or two kicks per song beat, whichever
 /// lets the song speed up in [lo]..[hi] for the least (see [kFastSpeedUp]).
-/// A range out of reach that way gets a harder stretch (up to [kFarAtempo]),
-/// and one out of reach even then the kick tempo nearest to [target]. Null
-/// when the song would have to slow down.
+/// A range out of reach that way may take it to [kFastMax], and one out of
+/// reach even then gets the kick tempo nearest to [target]. Null when the
+/// song would have to slow down.
 TempoPlan? _fasterTempo(double songBpm, double target, double lo, double hi) {
   TempoPlan? best;
   var bestCost = double.infinity;
-  void consider(double s, int k, double most) {
+  void consider(double s, int k) {
     if (s < 1 - 1e-9) return;
-    final flex = fastFlexCost * math.log(songBpm * s * k / target).abs();
-    for (var n = 0; n <= kFastSemitones; n++) {
-      if (n > 0 && s <= maxAtempo) break;
-      final r = s / math.pow(2, n / 12);
-      if (r > most + 1e-9 || r < 1 - 1e-9) continue;
-      final cost =
-          stretchDamageDb(r) +
-          fastSemitoneCost * n +
-          flex +
-          _fastPush(s, target);
-      if (cost < bestCost - 1e-9) {
-        bestCost = cost;
-        best = TempoPlan(s, k, n.toDouble());
-      }
+    final cost =
+        stretchDamageDb(s) +
+        fastFlexCost * math.log(songBpm * s * k / target).abs() +
+        _fastPush(s, target);
+    if (cost < bestCost - 1e-9) {
+      bestCost = cost;
+      best = TempoPlan(s, k);
     }
   }
 
-  final reach = kFastReach * target / kFastTarget;
-  for (final (most, top) in [
-    (maxAtempo, reach.clamp(1.0, kFastMax)),
-    (kFarAtempo, kFastMax),
-  ]) {
+  final reach = (kFastReach * target / kFastTarget).clamp(1.0, kFastMax);
+  for (final top in [reach, kFastMax]) {
     for (final k in const [1, 2]) {
       final own = songBpm * k;
       // (A song a little over the range stays as fast as it is.)
-      if (own >= lo - 1e-9 && own <= hi * 1.06 + 1e-9) consider(1, k, most);
+      if (own >= lo - 1e-9 && own <= hi * 1.06 + 1e-9) consider(1, k);
       final steps = ((hi - lo) * 2).floor();
       for (final kick in {
         target,
@@ -2146,7 +2166,7 @@ TempoPlan? _fasterTempo(double songBpm, double target, double lo, double hi) {
         for (var i = 0; i <= steps; i++) (lo * 2).ceilToDouble() / 2 + i * 0.5,
       }) {
         if (kick < lo - 1e-9 || kick > hi + 1e-9) continue;
-        if (kick / own <= top + 1e-9) consider(kick / own, k, most);
+        if (kick / own <= top + 1e-9) consider(kick / own, k);
       }
     }
     if (best != null) return best;
@@ -2154,11 +2174,11 @@ TempoPlan? _fasterTempo(double songBpm, double target, double lo, double hi) {
   // Slower than the slowest kicks by itself, or faster than the fastest.
   if (songBpm > hi) return null;
   double off(double kick) => math.log(kick / target).abs();
-  final one = songBpm * kFastMax, two = songBpm * 2;
-  if (off(two) < off(one)) {
-    consider((target / two).clamp(1.0, kFastMax), 2, kFarAtempo);
+  final two = songBpm * 2;
+  if (off(two) < off(songBpm * kFastMax)) {
+    consider((target / two).clamp(1.0, kFastMax), 2);
   } else {
-    consider(kFastMax, 1, kFarAtempo);
+    consider(kFastMax, 1);
   }
   return best;
 }
@@ -6357,12 +6377,15 @@ ZaagPlan planKicks(
           own: own,
           kick: kick,
           turn: turn,
-          // (A style that speeds the song up: two where they fit its range.)
+          // (A style that speeds the song up: two unless they are further over
+          // its range than one is under it. In a song sped up for the main
+          // style: whichever lands nearer to the part's own tempo.)
           k: sameTempo
               ? kpb
               : (so.feel == TempoFeel.faster
-                    ? 2 * a.bpm <= so.maxBpm
-                    : so.targetBpm / a.bpm >= 1.5)
+                    ? 2 * a.bpm * a.bpm <= so.minBpm * so.maxBpm
+                    : so.targetBpm / a.bpm >=
+                          (o.feel == TempoFeel.faster ? math.sqrt2 : 1.5))
               ? 2.0
               : 1.0,
           // The style's level against the main's. The editor's per-part

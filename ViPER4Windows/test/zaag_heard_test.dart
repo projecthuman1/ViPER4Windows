@@ -49,10 +49,20 @@ void main() {
       final all = lines.join('\n');
       expect(all, contains('${tp.speed.toStringAsFixed(2)}×'));
       expect(all, contains('${tp.kickBpm(128).round()} BPM'));
-      expect(all, contains('3 semitones higher'));
-      expect(all, contains('time-stretch'));
+      expect(all, contains('time-stretched'));
       // The kicks are at the style's tempo: nothing to explain there.
       expect(all, isNot(contains('instead of')));
+    });
+
+    test('only a song that sped up is told so', () {
+      final o = _preset('Terror');
+      String told(double bpm) =>
+          explainTempo(_fromPlan(bpm, tempoPlanFor(bpm, o), o)).join('\n');
+      expect(told(100), contains('sped up as far'));
+      // (Its kicks are over the target: the range is why.)
+      expect(told(190), contains('inside the style\'s range'));
+      expect(told(208), isNot(contains('sped up as far')));
+      expect(told(240), isNot(contains('sped up as far')));
     });
 
     test('kicks moved off the style\'s tempo say what that saved', () {

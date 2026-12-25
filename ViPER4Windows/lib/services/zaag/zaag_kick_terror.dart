@@ -1104,6 +1104,9 @@ Float32List _even(Float32List x, int sr, double sec) {
   return x;
 }
 
+/// The kick beat these kicks are set for, seconds (160 BPM).
+const _paceBeat = 0.375;
+
 /// One terror kick: [tone] on the note of [s], in the octave from [lowest] Hz.
 Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
   s.check();
@@ -1116,9 +1119,12 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
   // as the way to the next hit or longer, and no low end comes between two of
   // them: the run is one held screech that starts anew with every hit.
   final run = s.cut == KickCut.sixth || s.cut == KickCut.eighth;
+  // Where the kicks come faster than at 160 BPM all of it is quicker with them:
+  // each kick is as much of a low note, and as little of a fall, as there.
+  final quick = (_paceBeat / s.beat).clamp(1.0, 1.6).toDouble();
   final pace = run
       ? 1 / (cutMs / 50).clamp(1.0, 1.35)
-      : math.pow(80 / cutMs, 3).clamp(1.0, 1.7).toDouble();
+      : math.max(quick, math.pow(80 / cutMs, 3).clamp(1.0, 1.7).toDouble());
   final msPerStep = _step * 1000 / sr * pace;
   final up = s.stepUp.clamp(0, 2).toDouble();
   final take = s.take & 3;
@@ -1392,7 +1398,7 @@ final List<KickFlavor> terrorFlavors = [
       0.58 +
           0.28 * (f.energy - 0.5) +
           0.1 * (f.brightness - 0.5) +
-          0.08 * _near(f.kickBpm, 140, 170, 25) +
+          0.08 * _near(f.kickBpm, 140, 205, 25) +
           0.08 * _onNote(f.homeHz, 38.9, 54),
     ),
     strike: (s) =>
@@ -1474,7 +1480,7 @@ final List<KickFlavor> terrorFlavors = [
       0.58 +
           0.3 * (0.5 - f.energy) +
           0.2 * (f.bassClarity - 0.5) +
-          0.08 * _near(f.kickBpm, 135, 165, 25) +
+          0.08 * _near(f.kickBpm, 135, 205, 25) +
           0.08 * _onNote(f.homeHz, 36.7, 48.2),
     ),
     strike: (s) =>
@@ -1556,7 +1562,7 @@ final List<KickFlavor> terrorFlavors = [
       0.57 +
           0.3 * (f.brightness - 0.5) +
           0.22 * (0.5 - f.vocals) +
-          0.08 * _near(f.kickBpm, 130, 158, 25) +
+          0.08 * _near(f.kickBpm, 130, 205, 25) +
           0.08 * _onNote(f.homeHz, 38.9, 48),
     ),
     strike: (s) => _strike(
@@ -1642,11 +1648,11 @@ final List<KickFlavor> terrorFlavors = [
           0.3 * (f.bassClarity - 0.5) +
           0.2 * (0.5 - f.brightness) +
           (f.minor ? 0.03 : 0) +
-          0.08 * _near(f.kickBpm, 140, 170, 25) +
-          0.08 * _onNote(f.homeHz, 41.2, 60.6),
+          0.08 * _near(f.kickBpm, 140, 205, 25) +
+          0.08 * _onNote(f.homeHz, 38.9, 60.6),
     ),
-    strike: (s) => _strike(s, _pick(s, const [_pulse, _pulseGrowl]), 41.2),
-    lowest: 41.2,
+    strike: (s) => _strike(s, _pick(s, const [_pulse, _pulseGrowl]), 38.9),
+    lowest: 38.9,
     variations: 2,
     len: _len,
     mix: _mix(9),
@@ -1724,15 +1730,15 @@ final List<KickFlavor> terrorFlavors = [
     help: 'A wall of noise, cut off hard by a clean, heavy low tone.',
     bpm: (140, 220),
     fit: (f) => _score(
-      0.45 +
+      0.49 +
           0.28 * (f.energy - 0.5) +
-          0.18 * _near(f.kickBpm, 168, 205, 25) +
+          0.12 * _near(f.kickBpm, 160, 205, 25) +
           0.12 * (0.5 - f.bassClarity) +
-          0.08 * _onNote(f.homeHz, 41.2, 60),
+          0.08 * _onNote(f.homeHz, 38.9, 60),
     ),
     strike: (s) =>
-        _strike(s, _pick(s, const [_gate, _gateTone, _gateDark]), 41.2),
-    lowest: 41.2,
+        _strike(s, _pick(s, const [_gate, _gateTone, _gateDark]), 38.9),
+    lowest: 38.9,
     variations: 3,
     len: _len,
     mix: _mix(12),
@@ -1806,18 +1812,18 @@ final List<KickFlavor> terrorFlavors = [
     help: 'A bright click into one long drop onto the note.',
     bpm: (140, 220),
     fit: (f) => _score(
-      0.41 +
-          0.14 * _near(f.kickBpm, 165, 195, 25) +
+      0.44 +
+          0.11 * _near(f.kickBpm, 160, 205, 25) +
           0.2 * (0.5 - f.vocals) +
           0.15 * (0.5 - f.bassClarity) +
-          0.06 * _onNote(f.homeHz, 41.2, 63),
+          0.06 * _onNote(f.homeHz, 38.9, 63),
     ),
     strike: (s) => _strike(
       s,
       _pick(s, const [_fall, _fallBright, _fallNoise, _fallDirt]),
-      41.2,
+      38.9,
     ),
-    lowest: 41.2,
+    lowest: 38.9,
     variations: 4,
     len: _len,
     mix: _mix(9),

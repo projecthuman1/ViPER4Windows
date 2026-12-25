@@ -139,7 +139,9 @@ void main() {
             final t = tempoPlanFor(song, o);
             final why = '${p.name} ${feel.name} $song -> $target';
             expect(t.speed, inInclusiveRange(0.74, 1.7), reason: why);
-            expect(t.atempo, inInclusiveRange(0.74, 1.35), reason: why);
+            // (Speed it up keeps the pitch: all of it is a stretch.)
+            final most = feel == TempoFeel.faster ? kFastMax : 1.35;
+            expect(t.atempo, inInclusiveRange(0.74, most), reason: why);
             expect(t.semitones.abs(), lessThanOrEqualTo(5.01), reason: why);
           }
         }

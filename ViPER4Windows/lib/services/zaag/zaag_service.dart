@@ -586,7 +586,11 @@ List<String> explainTempo(ZaagResult r) {
           stretchDamageDb(atTarget) -
           (stretched ? stretchDamageDb(r.atempo) : 0);
       lines.add(
-        o.feel == TempoFeel.faster
+        // (Speed it up, as far as it goes: see [kFastReach].)
+        o.feel == TempoFeel.faster &&
+                kick < target &&
+                r.speed >
+                    math.min(kFastReach * target / kFastTarget, kFastMax) - 0.02
             ? '$off: that is what suits a song of this speed, sped up as far '
                   'as it still sounds like itself.'
             : saved >= 0.1

@@ -114,10 +114,16 @@ void main() {
           var possible = false;
           for (final kick in [o.minBpm, o.targetBpm, o.maxBpm]) {
             final s = kick / (bpm * 1.5);
-            for (var n = 0; n <= maxSplitSemitones; n++) {
+            // (Speed it up never raises the song.)
+            final most = o.feel == TempoFeel.faster ? 0 : maxSplitSemitones;
+            for (var n = 0; n <= most; n++) {
               final r = s / math.pow(2, n / 12);
               if (r >= minAtempo && r <= maxAtempo) possible = true;
             }
+          }
+          if (o.feel == TempoFeel.faster) {
+            expect(p.semitones, 0, reason: why);
+            expect(p.speed, lessThanOrEqualTo(kFastMax + 1e-9), reason: why);
           }
           if (possible) {
             expect(

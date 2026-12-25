@@ -56,7 +56,8 @@ void main() {
       final p = tempoPlanFor(128, terror);
       expect(p.kickBpm(128), 190);
       expect(p.kicksPerBeat, 1);
-      expect(p.semitones, 3);
+      // (The kicks follow the song's key: they stay as deep as they were.)
+      expect(p.semitones, 0);
       for (var bpm = 60.0; bpm <= 200; bpm += 0.5) {
         final p = tempoPlanFor(bpm, terror);
         final why = '$bpm: $p';
@@ -65,8 +66,7 @@ void main() {
           expect(p.speed, greaterThan(1.25), reason: why);
         }
         if (bpm <= 170) expect(p.speed, greaterThan(1.09), reason: why);
-        expect(p.atempo, inInclusiveRange(1 - 1e-9, maxAtempo + 1e-9));
-        expect(p.semitones, inInclusiveRange(0, kFastSemitones));
+        expect(p.semitones, 0, reason: why);
         expect(p.speed, lessThanOrEqualTo(kFastReach + 1e-9), reason: why);
         expect(p.kickBpm(bpm), inInclusiveRange(140, 205.01), reason: why);
       }
@@ -82,7 +82,6 @@ void main() {
       // Out of reach: as near as it gets, and still not slower.
       final far = tempoPlanFor(128, style('Terror')..setKickTempo(240));
       expect(far.speed, inInclusiveRange(1, kFastMax));
-      expect(far.atempo, lessThanOrEqualTo(kFarAtempo + 1e-9));
       // A song far over the kicks still comes down to them.
       final slow = tempoPlanFor(150, style('Terror')..setKickTempo(120));
       expect(slow.speed, lessThan(1));
@@ -126,6 +125,7 @@ void main() {
             final why = '${p.name} ${ratio.name} $bpm: $t';
             // (What an explicit choice may do to a song.)
             expect(t.speed, inInclusiveRange(0.5, 2), reason: why);
+            if (!o.pitchWithSpeed) expect(t.semitones, 0, reason: why);
             if (ratio == TempoRatio.triplet && !o.pitchWithSpeed) {
               expect(t.perBar, 6, reason: why);
             }
@@ -145,11 +145,22 @@ void main() {
     });
 
     test('two songs still meet on one tempo', () {
+      for (var a = 95.0; a <= 170; a += 5) {
+        for (var b = a; b <= 170; b += 5) {
+          final j = twoSongTempo(a, b, terror);
+          if (j == null) continue;
+          for (final p in [j.a, j.b]) {
+            expect(p.semitones, 0, reason: '$a + $b: $p');
+            expect(p.speed, inInclusiveRange(minAtempo, kFastReach + 1e-9));
+          }
+          expect(j.a.kickBpm(a), closeTo(j.bpm, 0.02));
+          expect(j.b.kickBpm(b), closeTo(j.bpm, 0.02));
+        }
+      }
       final j = twoSongTempo(128, 132, terror)!;
       expect(j.bpm, inInclusiveRange(140, 205));
       expect(j.a.speed, greaterThan(1.2));
       expect(j.b.speed, greaterThan(1.2));
-      expect(j.a.semitones, lessThanOrEqualTo(maxSplitSemitones));
     });
   });
 

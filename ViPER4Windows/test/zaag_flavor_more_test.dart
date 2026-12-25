@@ -39,6 +39,59 @@ void main() {
       ..load(force: true);
   });
 
+  test('a terror part keeps its two kicks a beat where the song doubles', () {
+    for (final bpm in [96.0, 100.0, 104.0, 106.0, 110.0, 118.0]) {
+      for (final style in ['Uptempo', 'Hard', 'Frenchcore']) {
+        final o = fresh(style), a = song(bpm), base = planOf(o, on: a);
+        final s = base.kickSections.first;
+        final from = (s.start / (4 * a.beatSec) / 4).round();
+        final to = (s.end / (4 * a.beatSec) / 4).round();
+        final p = planOf(
+          o,
+          on: a,
+          edits: ZaagEdits(
+            input: 's',
+            blocks: a.bars ~/ 4,
+            parts: {
+              for (var b = from; b < to; b++)
+                b: const BlockEdit(style: 'Terror'),
+            },
+          ),
+        );
+        final n = p.hits.where((h) => h.t >= s.start && h.t < s.end).length;
+        expect(
+          n / ((s.end - s.start) / (4 * a.beatSec)),
+          greaterThan(10),
+          reason: 'Terror in $style at $bpm BPM',
+        );
+      }
+    }
+  });
+
+  test(
+    'hardstyle parts are not at half speed in a song sped up for terror',
+    () {
+      for (final bpm in [98.0, 100.0, 102.5]) {
+        final o = fresh('Terror'), a = song(bpm), base = planOf(o, on: a);
+        final s = base.kickSections.first;
+        final p = planOf(
+          o,
+          on: a,
+          edits: ZaagEdits(
+            input: 's',
+            blocks: a.bars ~/ 4,
+            parts: {
+              for (var b = 0; b < a.bars ~/ 4; b++)
+                b: const BlockEdit(style: 'Hardstyle'),
+            },
+          ),
+        );
+        final n = p.hits.where((h) => h.t >= s.start && h.t < s.end).length;
+        expect(n / ((s.end - s.start) / (4 * a.beatSec)), greaterThan(6));
+      }
+    },
+  );
+
   test('random settings and edits never break a plan', () {
     final r = math.Random(7);
     T pick<T>(List<T> l) => l[r.nextInt(l.length)];
