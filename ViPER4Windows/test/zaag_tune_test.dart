@@ -64,6 +64,28 @@ void main() {
     expect(tuneChord(a, 3, 7).tones, [7, 11, 2]);
   });
 
+  test('a chord of one note outside the range still gets a tune', () {
+    final own = tuneStyle('Uptempo');
+    for (var kick = 0; kick < 12; kick++) {
+      for (final scale in [
+        <int>{8, 3, 10, 0},
+        <int>{kick},
+      ]) {
+        for (var seed = 1; seed <= 6; seed++) {
+          final t = writeTune(
+            a: a,
+            parts: const [(0, 8)],
+            style: TuneStyle(own.call, own.reply, range: 9),
+            low: 46,
+            seed: seed,
+            chord: (b, beat) => TuneChord(kick, false, [kick], scale, kick),
+          );
+          expect(t, isNotEmpty);
+        }
+      }
+    }
+  });
+
   test('a third the bar speaks against is left out', () {
     // E in A minor whose bars ring G#: neither third may be played.
     final s = _song(

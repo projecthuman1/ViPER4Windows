@@ -375,12 +375,16 @@ List<TuneNote> writeTune({
       for (var m = low; m <= high; m++)
         if (chord(first, 0).scale.contains(m % 12)) m,
     ];
+    // (A short range may hold none of the chord's notes: any will do here,
+    // [near] finds the chord's when it is said.)
+    if (notes.isEmpty) notes.add(low);
     final r1 = style.call[rnd.nextInt(style.call.length)];
     final r2 = style.reply[rnd.nextInt(style.reply.length)];
     final starts = [
       for (var i = 0; i < notes.length; i++)
         if (chord(first, 0).has(notes[i])) i,
     ];
+    if (starts.isEmpty) starts.addAll(List.generate(notes.length, (i) => i));
     var at = starts[rnd.nextInt(starts.length)];
     var leapt = 0;
     final line = <int>[];
