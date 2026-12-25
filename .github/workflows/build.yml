@@ -47,6 +47,10 @@ jobs:
         shell: pwsh
         run: ./tools/fetch-ffmpeg.ps1
 
+      - name: Fetch ONNX Runtime (for Cleanify Studio)
+        shell: pwsh
+        run: ./tools/fetch-onnxruntime.ps1
+
       - name: Test app
         working-directory: ViPER4Windows
         run: |
