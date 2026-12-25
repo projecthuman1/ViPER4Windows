@@ -162,6 +162,15 @@ class ZaagLiveMix {
     out.setRange(a, b, render, a);
   }
 
+  /// The bed as samples.
+  Float32List bedSamples() {
+    final out = Float32List(_bed.length);
+    for (var i = 0; i < out.length; i++) {
+      out[i] = _bedAt(i);
+    }
+    return out;
+  }
+
   /// [from, to) seconds play the bed with [kicks] over it ([kicks]: stereo
   /// at [sr] from [from] on, or null for none), faded into the render at
   /// both ends.

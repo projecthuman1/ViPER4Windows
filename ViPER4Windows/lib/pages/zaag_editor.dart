@@ -8,6 +8,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -33,6 +34,7 @@ import 'package:viper4windows/services/zaag/zaag_piano.dart';
 import 'package:viper4windows/services/zaag/zaag_piano_sound.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_voice.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/ui_kit.dart';
 
@@ -351,8 +353,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   List<String> _liveBase = const [];
   List<String> _liveShown = const [];
   LongPump? _livePump; // the pump the render was made with
+  SongVoice? _liveVoice; // the singing in the bed (found when first needed)
   int _liveGen = 0;
   bool _liveBusy = false;
+  Completer<void>? _liveSync; // done when the running sync is
   Timer? _liveTimer;
 
   ZaagService get z => widget.service;
@@ -565,7 +569,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (!await _ensureRender()) return;
     await _wantLive();
     _liveTimer?.cancel();
-    await _syncLive();
+    await _syncLiveNow();
     if (!mounted || player.playing || z.busy || _piano.busy) return;
     final t = c.blockStart(from.clamp(0, c.blocks - 1));
     playhead.value = t;
@@ -749,6 +753,68 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     return out;
   }
 
+  /// [keys] with what [plan]'s parts do to the singing in each bar.
+  List<String> _withVoice(List<String> keys, ZaagPlan plan) {
+    if (plan.voiceParts.isEmpty) return keys;
+    final a = c.a;
+    return [
+      for (var b = 0; b < keys.length; b++)
+        () {
+          final t0 = a.barStart(b);
+          final t1 = b + 1 < a.bars ? a.barStart(b + 1) : a.duration;
+          final v = [
+            for (final s in plan.voiceParts)
+              if (s.start < t1 - 1e-3 && s.end > t0 + 1e-3)
+                '${s.db}${s.pump?.name ?? ''}',
+          ];
+          return v.isEmpty ? keys[b] : '${keys[b]}|s$v';
+        }(),
+    ];
+  }
+
+  /// Finds the singing in [live]'s bed, once.
+  Future<void> _findLiveVoice(ZaagLiveMix live) async {
+    if (_liveVoice != null) return;
+    final gen = _liveGen;
+    final bed = live.bedSamples();
+    SongVoice voice;
+    try {
+      voice = await _voiceIn(bed);
+    } catch (_) {
+      voice = SongVoice.none;
+    }
+    if (gen == _liveGen) _liveVoice = voice;
+  }
+
+  // (On its own, so the isolate takes nothing of the page along.)
+  static Future<SongVoice> _voiceIn(Float32List bed) =>
+      Isolate.run(() => findVoice(bed));
+
+  /// [extra] with what the singing gains or loses over [from, to) seconds,
+  /// at [now]'s levels instead of the render's ([was]).
+  Float32List? _voiceOver(
+    double from,
+    double to,
+    VoiceLift? now,
+    VoiceLift? was,
+    Float32List? extra,
+  ) {
+    final voice = _liveVoice;
+    if (voice == null || voice.isEmpty) return extra;
+    const sr = ZaagPlayer.sr;
+    final f0 = (from * sr).round();
+    final out = extra ?? Float32List(2 * ((to * sr).round() - f0));
+    liftVoice(
+      out,
+      sr,
+      voice,
+      (t, sung) =>
+          voiceGain(now?.levelAt(t, sung) ?? 1, was?.levelAt(t, sung) ?? 1),
+      from: f0,
+    );
+    return out;
+  }
+
   /// [keys] with the melody [notes] in each bar (only when the live file
   /// leaves the melody out: else it can't follow a change).
   List<String> _withMelody(List<String> keys, List<MelodyNote> notes) {
@@ -874,8 +940,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       } else {
         live = ZaagLiveMix(pcm, bed)..calibrate(_leveled(layer, plan, 0)!);
         _livePump = LongPump.of(plan);
+        _liveVoice = null;
         _liveBase = _withMelody(
-          _withPump(_barKeys(plan), _livePump),
+          _withVoice(_withPump(_barKeys(plan), _livePump), plan),
           c.renderedMelody,
         );
         _liveShown = [..._liveBase];
@@ -905,6 +972,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     _liveTimer = Timer(const Duration(milliseconds: 60), _syncLive);
   }
 
+  /// The live mix with every change so far: after a sync that still runs.
+  Future<void> _syncLiveNow() async {
+    while (_liveBusy && mounted) {
+      await _liveSync?.future;
+    }
+    _liveTimer?.cancel();
+    await _syncLive();
+  }
+
   Future<void> _syncLive() async {
     final live = _live, r = c.result;
     if (live == null || r == null || !_liveReady || !mounted) return;
@@ -916,6 +992,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       return;
     }
     _liveBusy = true;
+    final sync = _liveSync = Completer<void>();
     final gen = _liveGen;
     try {
       final a = c.a;
@@ -924,13 +1001,24 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       final plan = c.plan;
       final pump = LongPump.of(plan);
       final was = _livePump;
-      final now = _withMelody(_withPump(_barKeys(plan), pump), c.melody);
+      final now = _withMelody(
+        _withVoice(_withPump(_barKeys(plan), pump), plan),
+        c.melody,
+      );
+      final voiceNow = c.voiceLiftOf(plan);
+      final voiceWas = c.voiceLiftOf(c.rendered);
+      final runs = changedRuns(_liveShown, now);
+      if (runs.isNotEmpty &&
+          ((voiceNow?.moves ?? false) || (voiceWas?.moves ?? false))) {
+        await _findLiveVoice(live);
+        if (!mounted || gen != _liveGen) return;
+      }
       // The song under the kicks, where the pump is not as rendered.
       final bedGain = pump == null && was == null
           ? null
           : (double t) => ((pump?.gainAt(t) ?? 1) / (was?.gainAt(t) ?? 1))
                 .clamp(0.0, 2.0);
-      for (final run in changedRuns(_liveShown, now)) {
+      for (final run in runs) {
         final t0 = a.barStart(run.$1);
         final t1 = run.$2 < a.bars ? a.barStart(run.$2) : a.duration;
         var asRendered = true;
@@ -954,7 +1042,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             t1,
             _leveled(layer, plan, t0),
             bedGain: bedGain,
-            extra: _melodyOver(t0, t1),
+            extra: _voiceOver(t0, t1, voiceNow, voiceWas, _melodyOver(t0, t1)),
           );
         }
         for (var b = run.$1; b < run.$2; b++) {
@@ -967,6 +1055,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       // The next change tries again.
     } finally {
       _liveBusy = false;
+      sync.complete();
     }
   }
 
@@ -995,8 +1084,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     });
     String? saved;
     try {
-      _liveTimer?.cancel();
-      await _syncLive();
+      await _syncLiveNow();
       final out = liveExportFor(r.output);
       final ext = out.substring(out.lastIndexOf('.'));
       final part = '$out.part$ext';
@@ -1892,7 +1980,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (!await _ensureRender()) return;
     await _wantLive();
     _liveTimer?.cancel();
-    await _syncLive();
+    await _syncLiveNow();
     if (!mounted || player.playing) return;
     await _playSelection();
   }
@@ -1951,15 +2039,16 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       T value,
       List<T> values,
       String Function(T) label,
-      void Function(T) set,
-    ) {
+      void Function(T) set, {
+      String? id,
+    }) {
       void step(int d) {
         final i = math.max(0, values.indexOf(value));
         final v = values[(i + d + values.length) % values.length];
         _quick(() => set(v));
       }
 
-      final key = 'zaag-quick-${name.split(' ').last.toLowerCase()}';
+      final key = 'zaag-quick-${id ?? name.split(' ').last.toLowerCase()}';
       return Tooltip(
         message: tip,
         child: Row(
@@ -2161,6 +2250,61 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                       ),
                     ],
                   ),
+                ),
+                Tooltip(
+                  message:
+                      'How loud the singing is over the kicks of this part '
+                      '(1 dB a press, from 9 dB quieter to 9 dB louder). '
+                      'Zaagify finds the singing by itself.',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Vocals',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Button(
+                        key: const ValueKey('zaag-quick-vocals-quieter'),
+                        onPressed: run.vocalDb > -9
+                            ? () => _quick(() => c.nudgePartVocalDb(-1))
+                            : null,
+                        child: const Text('Quieter'),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          '${run.vocalDb > 0 ? '+' : ''}${run.vocalDb} dB',
+                          key: const ValueKey('zaag-quick-vocals-db'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      Button(
+                        key: const ValueKey('zaag-quick-vocals-louder'),
+                        onPressed: run.vocalDb < 9
+                            ? () => _quick(() => c.nudgePartVocalDb(1))
+                            : null,
+                        child: const Text('Louder'),
+                      ),
+                    ],
+                  ),
+                ),
+                swap<int>(
+                  'Vocal pump',
+                  'The singing goes up and down with the beat: down with '
+                      'each kick, up before the next. "Same as the rest" goes by '
+                      'the setting on the page; Off keeps this part steady.',
+                  run.vocalPump?.index ?? -1,
+                  [-1, for (final v in VocalPump.values) v.index],
+                  (i) => i < 0 ? 'Same as the rest' : VocalPump.values[i].label,
+                  (i) => c.setPartVocalPump(i < 0 ? null : VocalPump.values[i]),
+                  id: 'vocal-pump',
                 ),
                 if (all)
                   Tooltip(
@@ -3669,6 +3813,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         run.groove != null ||
         run.perc != null ||
         run.longKicks != null ||
+        run.vocalDb != 0 ||
+        run.vocalPump != null ||
         db != 0;
     return [
       _section('SOUND OF THIS DROP'),

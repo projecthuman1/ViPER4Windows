@@ -478,6 +478,33 @@ final simpleQuestions = <SimpleQuestion>[
     const [0, 4, 1],
   ),
   SimpleQuestion(
+    'voicepump',
+    'Should the singing pump?',
+    'wave',
+    [
+      SimpleChoice(
+        'No',
+        'stop',
+        'The singing stays steady.',
+        (o, _) => o.vocalPump = VocalPump.off,
+      ),
+      SimpleChoice(
+        'A little',
+        'wave',
+        'It goes up and down with the beat.',
+        (o, _) => o.vocalPump = VocalPump.light,
+      ),
+      SimpleChoice(
+        'A lot',
+        'bolt',
+        'It jumps with every kick.',
+        (o, _) => o.vocalPump = VocalPump.strong,
+      ),
+    ],
+    (o, _) => o.vocalPump.index,
+    const [6, 1, 0],
+  ),
+  SimpleQuestion(
     'melodies',
     'Add new melodies?',
     'keyboard',

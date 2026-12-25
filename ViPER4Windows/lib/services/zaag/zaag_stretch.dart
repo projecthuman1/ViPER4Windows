@@ -459,6 +459,9 @@ List<double> _onsets(Float32List stereo, int sr) {
   return out;
 }
 
+/// [_Fft], for the other parts of Zaagify.
+typedef FastFft = _Fft;
+
 /// In-place complex FFT, [n] a power of two: bit-reversed order, a radix-2
 /// stage if log2 n is odd, then radix-4 stages (two radix-2 stages in one
 /// pass); twiddles per stage in a row.

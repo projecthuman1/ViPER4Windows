@@ -39,6 +39,7 @@ import 'package:viper4windows/services/zaag/zaag_sfx_job.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
 // --- end Sound FX ---
 import 'package:viper4windows/services/zaag/zaag_stretch.dart';
+import 'package:viper4windows/services/zaag/zaag_voice.dart';
 
 const _log = AppLogger('Zaag');
 const zaagSampleRate = 44100;
@@ -1949,6 +1950,14 @@ Future<ZaagResult> runZaagify({
     );
   }
   final bedMusic = bed == null ? null : Float32List.fromList(music);
+  // The singing, to play it over the kicks (a quarter of a second's work,
+  // and the mix never fails for it), without the melodies that come next.
+  SongVoice? voice;
+  if (plan.hits.isNotEmpty && VoiceLift.of(plan, o) != null) {
+    try {
+      voice = findVoice(music);
+    } catch (_) {}
+  }
   if (melodyTrack != null) {
     for (var i = 0; i < music.length; i++) {
       music[i] += melodyTrack[i];
@@ -1998,6 +2007,7 @@ Future<ZaagResult> runZaagify({
     // --- Sound FX (zaag_sfx) ---
     sfx: sfxRun?.layer,
     // --- end Sound FX ---
+    voice: voice,
   );
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) bankOf(h)};
@@ -2061,6 +2071,7 @@ Future<ZaagResult> runZaagify({
         sfx: sfxRun?.layer,
         // --- end Sound FX ---
         bed: true,
+        voice: voice,
       );
       if (levelFix != 1) {
         for (var i = 0; i < bedMusic.length; i++) {
@@ -4122,6 +4133,8 @@ void Function(ZaagOptions) _style({
       ..ending = ending
       ..variation = variation
       ..vocalDb = vocalDb
+      ..vocalAhead = 3
+      ..vocalPump = VocalPump.off
       ..kicks = kicks
       ..structure = structure
       ..pauses = pauses
@@ -4881,6 +4894,10 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'synthTone': (o) => 'Synth sound: ${o.synthTone.label}',
   'vocalDb': (o) =>
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
+  'vocalAhead': (o) => o.vocalAhead == 0
+      ? 'Voice boost: off'
+      : 'Voice boost ${_signedDb(o.vocalAhead)}',
+  'vocalPump': (o) => 'Vocal pump: ${o.vocalPump.label}',
   'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',
   'sidechain': (o) => 'Ducking ${(o.sidechain * 100).round()}%',
   'pump': (o) => 'Ducking shape: ${o.pump.label}',

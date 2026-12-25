@@ -1031,6 +1031,36 @@ void main() {
       await done(t);
     });
 
+    testWidgets('vocals: quieter, louder and the pump, next to the kicks', (
+      t,
+    ) async {
+      await pump(t);
+      final kicks = t.getCenter(by('zaag-quick-louder'));
+      final vocals = t.getCenter(by('zaag-quick-vocals-louder'));
+      expect(vocals.dy, greaterThanOrEqualTo(kicks.dy - 1));
+      BlockEdit now() => z.edits == null
+          ? const BlockEdit()
+          : runEdit(z.edits, 0, z.edits!.blocks);
+      for (var i = 0; i < 3; i++) {
+        await t.tap(by('zaag-quick-vocals-louder'));
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(now().vocalDb, 3);
+      expect(now().kickDb, 0);
+      expect(find.text('+3 dB'), findsOneWidget);
+      await t.tap(by('zaag-quick-vocals-quieter'));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(now().vocalDb, 2);
+      await t.tap(by('zaag-quick-vocal-pump-prev'));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(now().vocalPump, VocalPump.strong);
+      // (Never in the page's settings.)
+      expect(z.options.vocalPump, VocalPump.off);
+      expect(z.options.vocalAhead, 3);
+      await player.pause();
+      await done(t);
+    });
+
     testWidgets('versions are kept, gone back to and thrown away', (t) async {
       await pump(t);
       final now = z.edits ?? ZaagEdits.empty(z.result!.input, 26);

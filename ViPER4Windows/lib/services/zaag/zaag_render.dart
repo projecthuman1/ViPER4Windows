@@ -36,6 +36,7 @@ import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
+import 'package:viper4windows/services/zaag/zaag_voice.dart';
 // --- Sound FX (zaag_sfx) ---
 import 'package:viper4windows/services/zaag/zaag_sfx_mix.dart';
 
@@ -841,6 +842,20 @@ enum Pump {
   const Pump(this.label);
 }
 
+/// The singing going up and down with the beat while the kicks play (see
+/// [VoiceLift]): down with each kick, up before the next.
+enum VocalPump {
+  off('Off', 0, 0),
+  light('Light', 5, 2),
+  strong('Strong', 11, 4);
+
+  final String label;
+
+  /// How far down on the beat and how far up before the next, dB.
+  final double down, up;
+  const VocalPump(this.label, this.down, this.up);
+}
+
 /// How much of the stage the kicks take: one choice for their level, how
 /// far the song steps back while a long kick holds, and how much of the
 /// kick's growl gives way to the voice.
@@ -1030,6 +1045,15 @@ class ZaagOptions {
   /// Lift of the song's voice range under the kicks, dB (0 = off, under 0
   /// further back than in the song).
   double vocalDb;
+
+  /// How far the singing itself goes over that under the kicks, dB (0 =
+  /// off). It is found in the song (see findVoice) and goes up after the
+  /// kicks are set, so they stay as they are. See [voiceAhead].
+  double vocalAhead;
+  VocalPump vocalPump;
+
+  /// [vocalAhead], where the voice comes forward at all.
+  double get voiceAhead => vocalDb > 0 ? vocalAhead : 0;
 
   /// Which kicks play; [KickKind.auto] picks by [targetBpm].
   KickKind kicks;
@@ -1303,6 +1327,8 @@ class ZaagOptions {
     this.ending = Ending.natural,
     this.variation = Variation.lively,
     this.vocalDb = 4,
+    this.vocalAhead = 3,
+    this.vocalPump = VocalPump.off,
     this.kicks = KickKind.auto,
     this.structure = Structure.built,
     this.pauses = Pauses.some,
@@ -1381,6 +1407,8 @@ class ZaagOptions {
     'ending': ending.name,
     'variation': variation.name,
     'vocalDb': vocalDb,
+    'vocalAhead': vocalAhead,
+    'vocalPump': vocalPump.name,
     'kicks': kicks.name,
     'structure': structure.name,
     'pauses': pauses.name,
@@ -1483,6 +1511,14 @@ class ZaagOptions {
     vocalDb: kVocalDbRange.clamp(
       (j['vocalDb'] as num?)?.toDouble() ?? 4,
       wide: true,
+    ),
+    vocalAhead: kVocalAheadRange.clamp(
+      (j['vocalAhead'] as num?)?.toDouble() ?? 3,
+      wide: true,
+    ),
+    vocalPump: VocalPump.values.firstWhere(
+      (v) => v.name == j['vocalPump'],
+      orElse: () => VocalPump.off,
     ),
     kicks: KickKind.values.firstWhere(
       (v) => v.name == j['kicks'],
@@ -3639,6 +3675,10 @@ class ZaagPlan {
   /// as [subSpans]. Not in the golden plan key.
   final List<Section> pumpSpans;
 
+  /// The parts whose singing the editor changed: how much louder, and
+  /// whether it pumps (null: as the edit has it). See [VoiceLift].
+  final List<({double start, double end, int db, VocalPump? pump})> voiceParts;
+
   /// Per song bar, the note (pitch class) the kicks follow there, as the
   /// plan chose it (the chord root, or the safe note of [safeNote], which
   /// never holds a root across one of this plan's sections), and whether
@@ -3725,6 +3765,7 @@ class ZaagPlan {
     this.subSpans = const [],
     this.holdSpans = const [],
     this.pumpSpans = const [],
+    this.voiceParts = const [],
     this.barNotes = const [],
     this.barLoose = const [],
     this.planned = const [],
@@ -3733,6 +3774,198 @@ class ZaagPlan {
     this.flavors = const {},
     this.picks = const {},
   });
+}
+
+/// [parts] in order, those that touch and sing the same as one (DJ mode cuts
+/// its last drop where the outro starts).
+List<({double start, double end, int db, VocalPump? pump})> voicePartsOf(
+  List<({double start, double end, int db, VocalPump? pump})> parts,
+) {
+  final out = <({double start, double end, int db, VocalPump? pump})>[];
+  for (final p in parts) {
+    final last = out.lastOrNull;
+    if (last != null &&
+        (p.start - last.end).abs() < 1e-3 &&
+        last.db == p.db &&
+        last.pump == p.pump) {
+      out.last = (start: last.start, end: p.end, db: p.db, pump: p.pump);
+    } else {
+      out.add(p);
+    }
+  }
+  return out;
+}
+
+/// How loud the singing plays over the kicks: so much further forward
+/// ([ZaagOptions.voiceAhead]) where someone sings, what the editor adds in a
+/// part ([ZaagPlan.voiceParts]), and up and down with the beat
+/// ([VocalPump]).
+class VoiceLift {
+  VoiceLift._(this._ahead, this._pump, this._parts, this._times, this._beat);
+
+  final double _ahead;
+  final VocalPump _pump;
+  final List<({double start, double end, int db, VocalPump? pump})> _parts;
+
+  /// The beats of the kick parts, seconds, in order.
+  final List<double> _times;
+  final double _beat;
+
+  /// The level of [plan]'s singing with [o], or null when it is the song's.
+  static VoiceLift? of(ZaagPlan plan, ZaagOptions o) {
+    final parts = plan.voiceParts;
+    if (o.voiceAhead == 0 && o.vocalPump == VocalPump.off && parts.isEmpty) {
+      return null;
+    }
+    final beat = plan.kickBeat;
+    final times = <double>[];
+    if (beat > 0.05 &&
+        (o.vocalPump != VocalPump.off || parts.any((p) => p.pump != null))) {
+      // The beats of each kick part from its first kick on, each where a kick
+      // plays it: neither what is off the beat nor a long kick moves them.
+      for (final s in plan.kickSections) {
+        final on = [
+          for (final h in plan.hits)
+            if (h.duck > 0 && h.t >= s.start - 0.02 && h.t < s.end - 1e-3) h.t,
+        ]..sort();
+        if (on.isEmpty) continue;
+        var k = 0;
+        for (var t = s.start; t < s.end - 0.5 * beat; t += beat) {
+          while (k + 1 < on.length &&
+              (on[k + 1] - t).abs() < (on[k] - t).abs()) {
+            k++;
+          }
+          if ((on[k] - t).abs() < 0.12 * beat) t = on[k];
+          if (t < on.first - 1e-3) continue;
+          times.add(t);
+        }
+      }
+    }
+    return VoiceLift._(o.voiceAhead, o.vocalPump, parts, times, beat);
+  }
+
+  /// Whether it is more than the same step forward all along: a part of its
+  /// own, or a pump.
+  bool get moves => _parts.isNotEmpty || _times.isNotEmpty;
+
+  ({double start, double end, int db, VocalPump? pump})? _partAt(double t) {
+    for (final p in _parts) {
+      // (Its pump leads in before its first beat.)
+      if (t >= p.start - _pre && t < p.end) return p;
+    }
+    return null;
+  }
+
+  static const _pre = 0.012;
+
+  static const _out = 0.05;
+
+  /// What [pump] does at [t], dB: down on each beat, up before the next, and
+  /// in and out of it without a jump where the beats start and end.
+  double _pumpDb(double t, VocalPump pump) {
+    var lo = 0, hi = _times.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (_times[mid] - _pre <= t) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo == 0) return 0;
+    final from = _times[lo - 1];
+    bool joined(int k) =>
+        k > 0 && k < _times.length && _times[k] - _times[k - 1] < 1.5 * _beat;
+    if (t < from) {
+      // Down over the last moment before the beat.
+      final x = (from - t) / _pre;
+      return joined(lo - 1)
+          ? -pump.down + (pump.down + pump.up) * x
+          : -pump.down * (1 - x);
+    }
+    final next = joined(lo) ? _times[lo] : from + _beat;
+    if (t >= next) return 0;
+    final x = math.min(1.0, (t - from) / (0.85 * (next - from)));
+    final db = -pump.down + (pump.down + pump.up) * x * x * (3 - 2 * x);
+    return joined(lo) ? db : db * math.min(1.0, (next - t) / _out);
+  }
+
+  /// The singing's level at [t] seconds (1 = as it is in the song), [sung]:
+  /// how sure it is that someone sings there.
+  double levelAt(double t, double sung) {
+    final p = _partAt(t);
+    final x = ((sung - kSungFrom) / (kSungTo - kSungFrom)).clamp(0.0, 1.0);
+    final sure = x * x * (3 - 2 * x);
+    var db = _ahead * sure;
+    if (p != null) {
+      // (What is asked for by hand plays however sure it is; in and out over
+      // 20 ms at the ends of the part.)
+      db +=
+          p.db *
+          math.min((t - p.start) / 0.02, (p.end - t) / 0.02).clamp(0.0, 1.0);
+    }
+    final pump = p?.pump ?? _pump;
+    if (pump != VocalPump.off) {
+      db += _pumpDb(t, pump) * sure;
+    }
+    return db == 0 ? 1 : math.pow(10, db / 20).toDouble();
+  }
+}
+
+/// A high-pass up to here leaves a voice in the song, Hz.
+const kVoiceOpenHz = 320.0;
+
+/// Between these a voice counts as more and more surely one
+/// ([SongVoice.sungAt]).
+const kSungFrom = 0.25, kSungTo = 0.6;
+
+/// How much of a voice [findVoice] gets hold of, at its own level: what is
+/// added or taken away goes by it.
+const kVoiceHeld = 0.6;
+
+/// What the voice [findVoice] made of a mix is played with on top of it for
+/// the singing to be at [level] (1 = as it is in the song). [was]: the level
+/// it has in that mix already; the louder, the more of it the voice holds.
+double voiceGain(double level, [double was = 1]) => math.max(
+  -1.0,
+  (level - was) / kVoiceHeld / math.max(0.22, 1 + (was - 1) / kVoiceHeld),
+);
+
+/// Plays the singing of [music] (interleaved, [sr]) louder or softer: with
+/// [gain] (see [voiceGain]) by time and by how sure the singing is. [voice]: what
+/// [findVoice] made of it, its frame 0 at frame [from] of the voice;
+/// [weight]: how much of it plays per frame (null: all) and [less]: how much
+/// of it is there to take away, where that is not the same.
+void liftVoice(
+  Float32List music,
+  int sr,
+  SongVoice voice,
+  double Function(double t, double sung) gain, {
+  int from = 0,
+  Float32List? weight,
+  Float32List? less,
+}) {
+  if (voice.isEmpty) return;
+  const step = 32;
+  final n = music.length ~/ 2;
+  double at(int i) => gain(i / sr, voice.sungAt(i));
+  var g0 = at(from);
+  for (var i = 0; i < n; i += step) {
+    final g1 = at(from + i + step);
+    if (g0 != 0 || g1 != 0) {
+      final end = math.min(n, i + step);
+      for (var j = i; j < end; j++) {
+        final g = g0 + (g1 - g0) * ((j - i) / step);
+        final by = g < 0 ? less ?? weight : weight;
+        final w = by == null ? 1.0 : by[j];
+        if (w == 0) continue;
+        final v = voice.at(from + j) * g * w;
+        music[2 * j] += v;
+        music[2 * j + 1] += v;
+      }
+    }
+    g0 = g1;
+  }
 }
 
 /// Puts the editor's per-part kick levels ([ZaagPlan.partKickDb]) on the
@@ -9800,6 +10033,16 @@ ZaagPlan planKicks(
                 : double.infinity,
           ),
     ],
+    voiceParts: voicePartsOf([
+      for (var si = 0; si < sections.length; si++)
+        if (runs[si].edit.vocalDb != 0 || runs[si].edit.vocalPump != null)
+          (
+            start: sections[si].start,
+            end: sections[si].end,
+            db: runs[si].edit.vocalDb,
+            pump: runs[si].edit.vocalPump,
+          ),
+    ]),
     barNotes: [
       for (var b = 0; b < a.bars; b++)
         tune != null
@@ -11144,6 +11387,9 @@ RenderStats renderZaag(
   // master): what the editor plays its live kicks over. The kicks are in it
   // up to the limiter, so every level is the edit's.
   bool bed = false,
+  // The song's singing, for playing it over the kicks ([VoiceLift]); null:
+  // it stays as it is.
+  SongVoice? voice,
 }) {
   final frames = music.length ~/ 2;
   // The percussion layer: does the song already play a dembow snare in the
@@ -11606,6 +11852,12 @@ RenderStats renderZaag(
   // (A voice turned down goes back only after the kicks are set: they would be
   // cut to make room for it.)
   final back = vocalLift < 0 ? Float32List(frames) : null;
+  // The singing over the kicks: how much of it plays per frame (as the song
+  // does there, but not ducked), added once the kicks are set.
+  final ahead = voice == null || voice.isEmpty ? null : VoiceLift.of(plan, o);
+  final aheadEnv = ahead == null ? null : Float32List(frames);
+  final aheadDuck = ahead == null ? null : Float32List(frames);
+  var aheadOpen = 1.0;
   final highDuck = o.vocalDb > 0 ? math.max(0.3, 1 - o.vocalDb / 9) : 1.0;
   // Under the held duck ([Pump.hold], [ZaagPlan.holdSpans]) the song's top
   // ducks as deep as its low end: the reference's whole song breathes with
@@ -11751,6 +12003,20 @@ RenderStats renderZaag(
     if (freeSpans.isNotEmpty) wb *= 1 - freeBass(t);
     final hpR = hpRamps.isEmpty ? null : active(hpRamps, t);
     final lpR = lpRamps.isEmpty ? null : active(lpRamps, t);
+    // (Not next to a song that plays through a filter, but one that only
+    // takes its bass; in and out over 25 ms.)
+    if (aheadEnv != null) {
+      final open =
+          lpR == null &&
+          fc <= 0 &&
+          (hpR == null || hpR.hzAt(t) <= kVoiceOpenHz);
+      aheadOpen = open
+          ? math.min(1.0, aheadOpen + 40 / sr)
+          : math.max(0.0, aheadOpen - 40 / sr);
+      final v = w * (1 + vocalLift) * aheadOpen;
+      aheadEnv[i] = base * v;
+      aheadDuck![i] = gHigh * v;
+    }
     double hpA = 0, hpMix = 0, lpA = 0, lpMix = 0;
     if (hpR != null) {
       final rc = 1 / (2 * math.pi * math.min(hpR.hzAt(t), 0.45 * sr));
@@ -12313,6 +12579,16 @@ RenderStats renderZaag(
       music[2 * i] += back[i];
       music[2 * i + 1] += back[i];
     }
+  }
+  if (ahead != null) {
+    liftVoice(
+      music,
+      sr,
+      voice!,
+      (t, sung) => voiceGain(ahead.levelAt(t, sung)),
+      weight: aheadEnv,
+      less: aheadDuck,
+    );
   }
   // Voice range of the song against the kicks' (dB), for the stats.
   final vocalVsKick =

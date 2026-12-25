@@ -31,6 +31,9 @@ const kKickDbRange = ZaagRange(-9, 6, wideMin: -20, wideMax: 15);
 /// further back than it is in the song.
 const kVocalDbRange = ZaagRange(0, 9, wideMin: -12, wideMax: 15);
 
+/// How far the singing goes over the kicks, dB (ZaagOptions.vocalAhead).
+const kVocalAheadRange = ZaagRange(0, 9, wideMax: 15);
+
 /// The percussion's level, dB (ZaagOptions.percDb). Over the normal range its
 /// body gets louder, not its peaks.
 const kPercDbRange = ZaagRange(-12, 6, wideMin: -24, wideMax: 12);

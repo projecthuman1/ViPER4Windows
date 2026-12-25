@@ -627,6 +627,11 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Ducking'), findsOneWidget);
     expect(find.text('Groove'), findsNothing);
+    await t.enterText(find.byType(TextBox), 'vocals');
+    await t.pumpAndSettle();
+    for (final name in ['Vocals', 'Voice boost', 'Vocal pump']) {
+      expect(find.text(name), findsOneWidget, reason: name);
+    }
     await t.enterText(find.byType(TextBox), 'zzz');
     await t.pumpAndSettle();
     expect(find.text('No setting is called that.'), findsOneWidget);

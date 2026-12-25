@@ -105,6 +105,8 @@ void main() {
       'ending': (o) => o.ending = Ending.fade,
       'variation': (o) => o.variation = Variation.wild,
       'vocalDb': (o) => o.vocalDb = 7,
+      'vocalAhead': (o) => o.vocalAhead = 6,
+      'vocalPump': (o) => o.vocalPump = VocalPump.strong,
       'kicks': (o) => o.kicks = KickKind.tekk,
       'structure': (o) => o.structure = Structure.tight,
       'pauses': (o) => o.pauses = Pauses.chops,

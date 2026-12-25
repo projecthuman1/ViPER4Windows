@@ -956,6 +956,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
     String help = '',
     String? keyName,
     bool on = true,
+    String words = '',
   }) => _Row(
     label,
     icon,
@@ -977,7 +978,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
     ),
     help: help,
     keys: [?keyName],
-    words: values.map(text).join(' '),
+    words: '${values.map(text).join(' ')} $words',
   );
 
   _Row _check(
@@ -1038,6 +1039,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
     required double fine,
     String help = '',
     List<String> keys = const [],
+    String words = '',
   }) {
     final out = value < range.min - 1e-6 || value > range.max + 1e-6;
     final wide = _z.tuneWide || out || _dragged == label;
@@ -1081,6 +1083,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
         ],
       ),
       help: help,
+      words: words,
       keys: keys,
     );
   }
@@ -1200,6 +1203,35 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               'vocal range, keeps it out of the ducking and makes room for '
               'it in the kick.${_z.tuneWide ? ' Below 0 it moves back.' : ''}',
           keys: const ['vocalDb'],
+        ),
+        _slider(
+          'Voice boost',
+          'megaphone',
+          o.vocalAhead,
+          kVocalAheadRange,
+          o.vocalDb > 0 ? _db(o.vocalAhead, 'off') : 'off',
+          (o, v) => o.vocalAhead = v,
+          step: 1,
+          fine: 0.5,
+          help:
+              'Zaagify finds where someone sings and plays that voice louder '
+              'while the kicks play. The kicks stay as they are.'
+              '${o.vocalDb > 0 ? '' : ' Needs Vocals above 0.'}',
+          keys: const ['vocalAhead'],
+          words: 'vocals singer louder',
+        ),
+        _combo<VocalPump>(
+          'Vocal pump',
+          'wave',
+          o.vocalPump,
+          VocalPump.values,
+          (v) => v.label,
+          (o, v) => o.vocalPump = v,
+          help:
+              'The singing goes up and down with the beat: down with each '
+              'kick, up before the next.',
+          keyName: 'vocalPump',
+          words: 'vocals voice singer sidechain',
         ),
         _slider(
           'Ducking',

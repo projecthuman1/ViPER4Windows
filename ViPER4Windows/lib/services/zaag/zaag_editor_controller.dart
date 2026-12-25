@@ -165,6 +165,16 @@ class ZaagEditorController extends ChangeNotifier {
     return edits.settingsOf(o);
   }
 
+  /// The singing's level over the kicks of [p] (the render's plan, or the
+  /// one with the changes), with the settings the render was made with.
+  VoiceLift? voiceLiftOf(ZaagPlan p) {
+    final ro = result?.options;
+    return VoiceLift.of(
+      p,
+      ro == null ? previewOptions() : ZaagOptions.fromJson(ro),
+    );
+  }
+
   String _keyOf() => jsonEncode([
     service.options.toJson(),
     for (final m in service.sectionStyles) m.toJson(),
@@ -548,7 +558,6 @@ class ZaagEditorController extends ChangeNotifier {
   void setPartLongKicks(LongKicks? l) =>
       _perRun((b, _) => b.copyWith(longKicks: l));
 
-  /// The selected drops' kicks louder or softer by [d] dB.
   /// The kind of kick (sound profile) the selected drops play, or every
   /// drop of the song with [song]; null: their style's own again. The
   /// rhythm stays as it is.
@@ -573,6 +582,16 @@ class ZaagEditorController extends ChangeNotifier {
   /// The song pumps under the long kicks of the selected drops, or not.
   void setPartPump(bool on) => _perRun((b, _) => b.copyWith(pump: on));
 
+  /// The singing of the selected drops louder or softer by [d] dB.
+  void nudgePartVocalDb(int d) =>
+      _perRun((b, r) => b.copyWith(vocalDb: (r.vocalDb + d).clamp(-9, 9)));
+
+  /// The singing of the selected drops goes up and down with the beat, or
+  /// not (null: as the edit has it).
+  void setPartVocalPump(VocalPump? v) =>
+      _perRun((b, _) => b.copyWith(vocalPump: v));
+
+  /// The selected drops' kicks louder or softer by [d] dB.
   void nudgePartKickDb(int d) =>
       _perRun((b, r) => b.copyWith(kickDb: (r.kickDb + d).clamp(-9, 6)));
 
@@ -588,6 +607,8 @@ class ZaagEditorController extends ChangeNotifier {
       perc: null,
       longKicks: null,
       pump: false,
+      vocalDb: 0,
+      vocalPump: null,
       sound: null,
       flavor: null,
     ),
@@ -838,6 +859,8 @@ class ZaagEditorController extends ChangeNotifier {
     fills: r.fills,
     groove: r.groove,
     kickDb: r.kickDb,
+    vocalDb: r.vocalDb,
+    vocalPump: r.vocalPump,
     build: r.build,
     reroll: r.reroll,
     open: r.open,

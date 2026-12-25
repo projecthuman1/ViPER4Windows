@@ -219,7 +219,7 @@ class _TastePlan {
       banks,
       hits,
       kickDb,
-      o.vocalDb,
+      o.vocalDb + o.voiceAhead,
       percDb,
       o.power.drive,
       perc,
@@ -229,6 +229,8 @@ class _TastePlan {
         kickDb.toStringAsFixed(2),
         o.power.name,
         o.vocalDb.toStringAsFixed(2),
+        o.voiceAhead.toStringAsFixed(2),
+        o.vocalPump.name,
         if (perc != Percussion.off) ...[perc.name, percDb.toStringAsFixed(2)],
         o.sidechain.toStringAsFixed(3),
         o.pump.name,
@@ -602,10 +604,18 @@ class _Taster {
     final light = o.vocalDb > 0 ? math.max(0.3, 1 - o.vocalDb / 9) : 1.0;
     final chord = _chord(), voice = _voice();
     final voiceGain = _voiceLevel * _db(plan.voiceDb);
+    // The singing's pump: down on the beat, up before the next.
+    final pump = o.vocalPump, beatLen = frames / plan.beats;
+    double pumped(int i) {
+      if (pump == VocalPump.off) return 1;
+      final x = math.min(1.0, (i / beatLen) % 1 / 0.85);
+      return _db(-pump.down + (pump.down + pump.up) * x * x * (3 - 2 * x));
+    }
+
     for (var i = 0; i < frames; i++) {
       final low = math.min(duck[i], 1 - holdLow * hold[i]);
       final high = math.min(1 - (1 - duck[i]) * light, 1 - holdHigh * hold[i]);
-      final v = voice[i] * voiceGain * high;
+      final v = voice[i] * voiceGain * high * pumped(i);
       for (var c = 0; c < 2; c++) {
         final j = 2 * i + c;
         out[j] = chord[j] * _chordLevel * low + v + kicks[j] * kickGain;

@@ -77,6 +77,13 @@ class BlockEdit {
   /// while one holds (see LongPump).
   final bool pump;
 
+  /// The singing over this part's kicks, dB on top of the edit's (-9..9).
+  final int vocalDb;
+
+  /// The singing of this part goes up and down with the beat, or not (null =
+  /// as the edit has it).
+  final VocalPump? vocalPump;
+
   /// The kind of kick this part plays (its sound profile), whatever its
   /// style's own is; the rhythm stays the style's. null = the style's.
   final KickKind? sound;
@@ -102,6 +109,8 @@ class BlockEdit {
     this.perc,
     this.longKicks,
     this.pump = false,
+    this.vocalDb = 0,
+    this.vocalPump,
     this.sound,
     this.flavor,
   });
@@ -122,6 +131,8 @@ class BlockEdit {
       perc == null &&
       longKicks == null &&
       !pump &&
+      vocalDb == 0 &&
+      vocalPump == null &&
       sound == null &&
       flavor == null;
 
@@ -141,6 +152,8 @@ class BlockEdit {
     Object? perc = _keep,
     Object? longKicks = _keep,
     bool? pump,
+    int? vocalDb,
+    Object? vocalPump = _keep,
     Object? sound = _keep,
     Object? flavor = _keep,
   }) => BlockEdit(
@@ -161,6 +174,10 @@ class BlockEdit {
         ? this.longKicks
         : longKicks as LongKicks?,
     pump: pump ?? this.pump,
+    vocalDb: vocalDb ?? this.vocalDb,
+    vocalPump: identical(vocalPump, _keep)
+        ? this.vocalPump
+        : vocalPump as VocalPump?,
     sound: identical(sound, _keep) ? this.sound : sound as KickKind?,
     flavor: identical(flavor, _keep) ? this.flavor : flavor as String?,
   );
@@ -181,6 +198,8 @@ class BlockEdit {
     if (perc != null) 'pc': perc!.name,
     if (longKicks != null) 'lk': longKicks!.name,
     if (pump) 'pm': true,
+    if (vocalDb != 0) 'vd': vocalDb,
+    if (vocalPump != null) 'vp': vocalPump!.name,
     if (sound != null) 'sk': sound!.name,
     if (flavor != null) 'fl': flavor,
   };
@@ -215,6 +234,8 @@ class BlockEdit {
       perc: named(Percussion.values, j['pc']),
       longKicks: named(LongKicks.values, j['lk']),
       pump: j['pm'] == true,
+      vocalDb: ((j['vd'] as num?)?.toInt() ?? 0).clamp(-9, 9),
+      vocalPump: named(VocalPump.values, j['vp']),
       sound: named(
         KickKind.values.where((k) => k != KickKind.auto).toList(),
         j['sk'],
@@ -226,7 +247,7 @@ class BlockEdit {
 
 /// Per field, the first non-default run-level value (style, pattern,
 /// fills, groove, kick level, build, reroll, opening, stop count,
-/// percussion, long kicks, sound, flavor) in blocks [from, to). The block-level fields (kicks, pitch,
+/// percussion, long kicks, singing, sound, flavor) in blocks [from, to). The block-level fields (kicks, pitch,
 /// stop) are left at their defaults.
 BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   if (e == null) return const BlockEdit();
@@ -239,6 +260,8 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   LongKicks? longKicks;
   var kickDb = 0, reroll = 0;
   var pump = false;
+  var vocalDb = 0;
+  VocalPump? vocalPump;
   KickKind? sound;
   String? flavor;
   var build = BuildStyle.auto;
@@ -254,6 +277,8 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     perc ??= b.perc;
     longKicks ??= b.longKicks;
     pump = pump || b.pump;
+    if (vocalDb == 0) vocalDb = b.vocalDb;
+    vocalPump ??= b.vocalPump;
     sound ??= b.sound;
     flavor ??= b.flavor;
     if (kickDb == 0) kickDb = b.kickDb;
@@ -274,6 +299,8 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     perc: perc,
     longKicks: longKicks,
     pump: pump,
+    vocalDb: vocalDb,
+    vocalPump: vocalPump,
     sound: sound,
     flavor: flavor,
   );

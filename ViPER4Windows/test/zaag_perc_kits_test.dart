@@ -1206,6 +1206,8 @@ void main() {
         'highZaag': 'auto',
         'kickChops': 'some',
         'holdMix': 'steady',
+        'vocalAhead': 3.0,
+        'vocalPump': 'off',
         'screech': false,
         'melody': 'song',
         'power': 'front',
