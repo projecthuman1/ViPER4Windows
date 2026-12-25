@@ -37,7 +37,7 @@ This edition adds a lot on top of that:
 bar. The app closes, updates and opens again by itself.
 
 ## A look inside
-
+https://www.youtube.com/watch?v=Xlun8SlVJRY
 | Zaagify: turn any song into a hard kick edit | Cleanify: clean up and sharpen a song |
 | --- | --- |
 | ![Zaagify](docs/images/zaagify.jpg) | ![Cleanify](docs/images/cleanify.jpg) |
