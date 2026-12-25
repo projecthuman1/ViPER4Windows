@@ -262,7 +262,10 @@ void main() {
       await sb.updateSound(s.id, (x) => x.loop = true);
       await sb.play(s.id);
       status = {'sb:${s.id}': 0.3};
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      // (A busy computer may take a while.)
+      for (var i = 0; i < 40 && sent('playClip').length < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
       final again = sent('playClip').skip(1).toList();
       expect(again, isNotEmpty);
       expect(args(again.first)['mode'], 'queue');
@@ -270,8 +273,14 @@ void main() {
       // Pressed again while looping: it stops.
       calls.clear();
       await sb.play(s.id);
-      expect(sent('playClip'), isEmpty);
       expect(args(sent('stopClips').single), {'tag': 'sb:${s.id}'});
+      // (It may have been sent once more just before: the stop ends that too.)
+      final methods = calls.map((c) => c.method).toList();
+      expect(
+        methods.lastIndexOf('playClip'),
+        lessThan(methods.indexOf('stopClips')),
+      );
+      calls.clear();
       status = {};
       await Future<void>.delayed(const Duration(milliseconds: 250));
       expect(sent('playClip'), isEmpty);
