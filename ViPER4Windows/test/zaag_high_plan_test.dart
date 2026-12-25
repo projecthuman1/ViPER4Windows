@@ -25,6 +25,7 @@ import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
 import 'zaag_golden_test.dart' show goldenSongs;
+import 'zaag_plan_checks.dart' show beforeFast;
 
 /// The plan of [style] on [a], as the app makes it.
 ZaagPlan _plan(
@@ -38,9 +39,11 @@ ZaagPlan _plan(
   ZaagEdits? edits,
   DjEdges? dj,
   KickEngine engine = kMainKickEngine,
+  bool slow = false,
 }) {
   final o = ZaagOptions();
   presetNamed(style)!.apply(o);
+  if (slow) beforeFast(o);
   o
     ..kickEngine = engine
     ..randomize = randomize
@@ -354,8 +357,10 @@ void main() {
           high: HighZaag.off,
           chops: KickChops.lots,
           longKicks: LongKicks.off,
-          // (A flavor's own rhythms have hardly any.)
+          // (A flavor's own rhythms have hardly any, and one kick a beat
+          // leaves little room for them.)
           engine: KickEngine.p43,
+          slow: true,
         );
         double? before;
         var on = 0;

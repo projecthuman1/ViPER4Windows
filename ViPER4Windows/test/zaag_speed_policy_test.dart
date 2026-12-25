@@ -11,6 +11,8 @@ import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_simple.dart';
 
+import 'zaag_plan_checks.dart' show beforeFast;
+
 ZaagOptions style(String name) {
   final o = ZaagOptions();
   zaagPresets.firstWhere((p) => p.name == name).apply(o);
@@ -89,26 +91,24 @@ void main() {
 
     test('Slower and Faster move the song, not only the number', () {
       final speed = simpleQuestions.firstWhere((q) => q.id == 'speed');
-      for (final bpm in [
-        80.0,
-        90.0,
-        100.0,
-        110.0,
-        128.0,
-        140.0,
-        150.0,
-        160.0,
-      ]) {
-        final at = [
-          for (final i in [0, 1, 2])
-            () {
-              final o = style('Terror');
-              speed.choices[i].apply(o, style('Terror'));
-              return tempoPlanFor(bpm, o).speed;
-            }(),
-        ];
-        expect(at[0], lessThan(at[1]), reason: '$bpm: $at');
-        expect(at[2], greaterThanOrEqualTo(at[1]), reason: '$bpm: $at');
+      for (var bpm = 70.0; bpm <= 170; bpm += 1) {
+        for (final name in ['Terror', 'Uptempo', 'Raw uptempo']) {
+          final at = [
+            for (final i in [0, 1, 2])
+              () {
+                final o = style(name);
+                speed.choices[i].apply(o, style(name));
+                return tempoPlanFor(bpm, o);
+              }(),
+          ];
+          final why = '$name at $bpm: $at';
+          // (A song with two kicks a beat may get one: slower kicks then.)
+          if (at[1].kicksPerBeat == at[0].kicksPerBeat) {
+            expect(at[0].speed, lessThan(at[1].speed), reason: why);
+          }
+          expect(at[0].kickBpm(bpm), lessThan(at[1].kickBpm(bpm)), reason: why);
+          expect(at[2].speed, greaterThanOrEqualTo(at[1].speed), reason: why);
+        }
       }
     });
 
@@ -134,14 +134,80 @@ void main() {
       }
     });
 
+    test('uptempo speeds songs up too, and never slows one down', () {
+      for (final (name, before) in [
+        ('Uptempo', (200.0, 190.0, 220.0)),
+        ('Raw uptempo', (205.0, 195.0, 225.0)),
+      ]) {
+        final o = style(name), top = o.maxBpm * 1.06;
+        for (var bpm = 60.0; bpm <= 220; bpm += 0.5) {
+          final p = tempoPlanFor(bpm, o), why = '$name at $bpm: $p';
+          expect(p.semitones, 0, reason: why);
+          expect(
+            p.speed,
+            inInclusiveRange(1, bpm < 65 ? kFastMax : kFastReach + 1e-9),
+            reason: why,
+          );
+          expect(
+            p.kickBpm(bpm),
+            inInclusiveRange(o.minBpm - 0.01, top + 0.01),
+            reason: why,
+          );
+          // (The rest already has its double kicks at that tempo.)
+          if (bpm >= 115 && bpm <= 150) {
+            expect(p.speed, greaterThan(1.3), reason: why);
+          }
+        }
+        expect(tempoPlanFor(128, o).kickBpm(128), closeTo(190, 1.5));
+
+        // Settings that never touched the tempo move over.
+        final was = style(name)
+          ..targetBpm = before.$1
+          ..minBpm = before.$2
+          ..maxBpm = before.$3
+          ..feel = TempoFeel.auto;
+        expect(tempoPlanFor(128, was).speed, lessThan(0.9));
+        final now = ZaagOptions.fromJson(withFastTempo(was.toJson()));
+        expect(presetMatches(presetNamed(name)!, now), isTrue);
+        // (Songs only a doubled tempo makes so fast.)
+        for (final bpm in [224.0, 240.0, 255.0]) {
+          final p = tempoPlanFor(bpm, o);
+          expect(p.kickBpm(bpm), closeTo(o.maxBpm, 0.01), reason: '$p');
+        }
+        final triple = {...was.toJson(), 'ratio': TempoRatio.related.name};
+        expect(withFastTempo(triple), same(triple));
+        final mine = (was..setKickTempo(200)).toJson();
+        expect(withFastTempo(mine), same(mine));
+      }
+    });
+
     test('settings from before get the new tempo, a changed one stays', () {
       final was = slowTerror().toJson();
-      final now = ZaagOptions.fromJson(withFastTerror(was));
+      final now = ZaagOptions.fromJson(withFastTempo(was));
       expect(presetMatches(presetNamed('Terror')!, now), isTrue);
       final mine = (slowTerror()..setKickTempo(160)).toJson();
-      expect(withFastTerror(mine), same(mine));
+      expect(withFastTempo(mine), same(mine));
       final hard = style('Hard').toJson();
-      expect(withFastTerror(hard), same(hard));
+      expect(withFastTempo(hard), same(hard));
+    });
+
+    test('settings of no style speed songs up too', () {
+      final plain = ZaagOptions();
+      expect(tempoPlanFor(128, plain).speed, lessThan(0.9));
+      final now = ZaagOptions.fromJson(withFastTempo(plain.toJson()));
+      expect(tempoPlanFor(128, now).speed, greaterThan(1.4));
+      expect(now.style, '');
+    });
+
+    test('two songs uptempo could join before still join', () {
+      final now = style('Uptempo');
+      final was = beforeFast(style('Uptempo'));
+      for (var a = 76.0; a <= 136; a += 3) {
+        for (var b = a; b <= 180; b += 3) {
+          if (twoSongTempo(a, b, was) == null) continue;
+          expect(twoSongTempo(a, b, now), isNotNull, reason: '$a + $b');
+        }
+      }
     });
 
     test('two songs still meet on one tempo', () {
@@ -425,7 +491,7 @@ void main() {
       expect((t.minBpm, t.maxBpm), (140, 205));
       final old = style('Oldschool hardcore');
       expect((old.minBpm, old.maxBpm), (165, 200));
-      expect(style('Uptempo').maxBpm, 220);
+      expect(style('Uptempo').maxBpm, 210);
       t.setKickTempo(170);
       expect(t.targetBpm, 170);
       expect(t.minBpm, closeTo(159.8, 1e-9));

@@ -284,7 +284,7 @@ void main() {
       // Uptempo on the golden G song (128 BPM): 8 kicks per bar, 16-bar
       // drops.
       final g = goldenSongs['G']!;
-      final up = before44(preset('Uptempo'));
+      final up = beforeFast(before44(preset('Uptempo')));
 
       final ga = scaledFor(g, up);
       final p0 = planFor(g, up);

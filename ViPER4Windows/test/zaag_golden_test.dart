@@ -82,9 +82,11 @@ ZaagPlan goldenPlan(
   Randomize randomize = Randomize.off,
   LongKicks longKicks = LongKicks.auto,
   KickEngine? engine,
+  bool asRecorded = false,
 }) {
   final o = ZaagOptions();
   p.apply(o);
+  if (asRecorded) beforeFast(o);
   if (engine != null) o.kickEngine = engine;
   o
     ..randomize = randomize
@@ -120,7 +122,15 @@ void main() {
         for (final p in _older)
           for (var t = 0; t <= 3; t++)
             '${s.key}|${_filed(p)}|$t': fnv64(
-              planKey(goldenPlan(s.value, p, t, engine: _engineFor(p))),
+              planKey(
+                goldenPlan(
+                  s.value,
+                  p,
+                  t,
+                  engine: _engineFor(p),
+                  asRecorded: true,
+                ),
+              ),
             ),
     };
     if (Platform.environment['ZAAG_GOLDEN_UPDATE'] == '1') {
@@ -185,6 +195,7 @@ void main() {
                     randomize: r,
                     longKicks: LongKicks.off,
                     engine: _engineFor(p),
+                    asRecorded: true,
                   ),
                 ),
               ),
@@ -262,11 +273,12 @@ void main() {
   test('Off keeps the planner\'s structure on every take', () {
     for (final s in goldenSongs.entries) {
       for (final p in zaagPresets) {
-        final first = goldenPlan(s.value, p, 0);
+        final old = !ownKicks.containsKey(p.name);
+        final first = goldenPlan(s.value, p, 0, asRecorded: old);
         expect(first.script.isNone, isTrue);
         for (var t = 1; t <= 3; t++) {
           final why = '${s.key}|${_filed(p)}|$t';
-          final plan = goldenPlan(s.value, p, t);
+          final plan = goldenPlan(s.value, p, t, asRecorded: old);
           expect(plan.script.isNone, isTrue, reason: why);
           expect(plan.blockOn, first.blockOn, reason: why);
           expect(
@@ -286,10 +298,10 @@ const _goldenFlavors = <String, String>{
   'G|Terror|1': '93b20d3a0f32b26d',
   'G|Terror|2': '9a16dc04381d6c79',
   'G|Terror|3': '23c10d73b0b946f1',
-  'G|Uptempo|0': 'e47c41d38a6fded3',
-  'G|Uptempo|1': '33b62c1da6b8784f',
-  'G|Uptempo|2': 'cc0f3cd1c947ce20',
-  'G|Uptempo|3': 'a64ccb61efd2084c',
+  'G|Uptempo|0': '59c3b8712b04b894',
+  'G|Uptempo|1': 'a548f210d096c9dc',
+  'G|Uptempo|2': '1a779c37b1f331bd',
+  'G|Uptempo|3': 'fdfd4d3a6a4d3b67',
   'G|Hardstyle|0': '5987da04ba02b34c',
   'G|Hardstyle|1': '4be78ed7bbedeb77',
   'G|Hardstyle|2': '03a4a6addaa11a03',
@@ -318,10 +330,10 @@ const _goldenFlavors = <String, String>{
   'R|Terror|1': '2c2211409e225442',
   'R|Terror|2': '0cc012de98fe5aaf',
   'R|Terror|3': '579cc482d0944b2a',
-  'R|Uptempo|0': '584885c6c4e8e839',
-  'R|Uptempo|1': 'd2eff3b5d7eca543',
-  'R|Uptempo|2': '9d4c86ff5a649c75',
-  'R|Uptempo|3': '3041ec298e5bf4cd',
+  'R|Uptempo|0': '499121cc5ce2292e',
+  'R|Uptempo|1': '3ece44ffa1d665cf',
+  'R|Uptempo|2': 'c64fae420ac68581',
+  'R|Uptempo|3': '27b91833af21946b',
   'R|Hardstyle|0': '1fa02451ca1f8e04',
   'R|Hardstyle|1': '4c2268e8ee9900d3',
   'R|Hardstyle|2': '41871ff591dc9b4a',

@@ -29,7 +29,8 @@ void main() {
             if (j == null) continue;
             expect(j.bpm, inInclusiveRange(o.minBpm - 1e-9, o.maxBpm + 1e-9));
             for (final (p, bpm) in [(j.a, x), (j.b, y)]) {
-              expect(p.atempo, inInclusiveRange(minAtempo, maxAtempo));
+              final most = o.feel == TempoFeel.faster ? kFastReach : maxAtempo;
+              expect(p.atempo, inInclusiveRange(minAtempo, most));
               expect(p.kickBpm(bpm), closeTo(j.bpm, 0.02));
             }
             expect(j.a.perBar, j.b.perBar);

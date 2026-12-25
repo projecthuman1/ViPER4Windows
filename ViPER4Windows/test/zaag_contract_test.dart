@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart' show ownKicks;
 import 'package:viper4windows/services/zaag/zaag_limits.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -1050,7 +1051,12 @@ void main() {
               reason: '$why part $si',
             );
             expect(
-              bars.every((b) => b >= 0 && b < sp.bars - 1),
+              // (A kick of its own may have a fill with a hole in the last.)
+              bars.every(
+                (b) =>
+                    b >= 0 &&
+                    b < sp.bars - (ownKicks.containsKey(p.name) ? 0 : 1),
+              ),
               isTrue,
               reason: '$why part $si',
             );

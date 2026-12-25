@@ -1730,23 +1730,34 @@ const minAtempo = 0.8;
 const maxSplitSemitones = 2;
 
 /// [TempoFeel.faster]: a slow song under hard kicks loses the style, however
-/// clean it stays. So a speed-up under [kFastSpeedUp] (at a kick tempo of
-/// [kFastTarget], in step with it at others) costs [fastPushCost] per unit
+/// clean it stays. So a speed-up under [kFastSpeedUp] (at a kick tempo the
+/// fast styles have, [kFastTempos], in step with it at others) costs [fastPushCost] per unit
 /// of |ln|, more than any stretch. All of it is a stretch, past [maxAtempo]
 /// too: if the song rose with the speed, its kicks would rise with it, and a
-/// hard kick has to stay deep. The most it speeds up is [kFastReach] at a
-/// kick tempo of [kFastTarget], less under it and more over it, up to
-/// [kFastMax].
-const kFastSpeedUp = 1.2, fastPushCost = 100.0, kFastTarget = 190.0;
+/// hard kick has to stay deep. The most it speeds up is [kFastReach] at
+/// [kFastTempos], less under them and more over them, up to [kFastMax].
+const kFastSpeedUp = 1.2, fastPushCost = 100.0;
+const kFastTempos = (190.0, 200.0);
 const kFastReach = 1.49, kFastMax = 1.6;
 
 /// (Steeper than [kickFlexCost]: a song that reaches the tempo goes there.)
 const fastFlexCost = 30.0;
 
+/// How much more or less than there a kick tempo of [target] asks of a song:
+/// 1 in [kFastTempos].
+double _fastStep(double target) =>
+    target >= kFastTempos.$1 && target <= kFastTempos.$2
+    ? 1
+    : target / kFastTempos.$1;
+
+/// The most [TempoFeel.faster] speeds a song up for kicks at [target].
+double fastReachAt(double target) =>
+    (kFastReach * _fastStep(target)).clamp(1.0, kFastMax);
+
 /// What a speed of [s] costs in [TempoFeel.faster] for being too slow at a
 /// kick tempo of about [target].
 double _fastPush(double s, double target) {
-  final want = kFastSpeedUp * target / kFastTarget;
+  final want = kFastSpeedUp * _fastStep(target);
   return s >= want ? 0 : fastPushCost * math.log(want / s);
 }
 
@@ -1945,6 +1956,10 @@ TempoPlan chooseTempo(
     hi = target * 1.06;
   }
   final faster = o.feel == TempoFeel.faster;
+  // (As for one song: a little over the range where that is their own speed,
+  // or where nothing else joins them.)
+  final top = hi;
+  if (faster && !o.pitchWithSpeed) hi *= 1.06;
   final feels = o.feel == TempoFeel.auto || faster
       ? const [TempoFeel.full, TempoFeel.half]
       : [o.feel];
@@ -1996,6 +2011,7 @@ TempoPlan chooseTempo(
 
   ({double bpm, TempoPlan a, TempoPlan b})? best;
   var bestCost = double.infinity;
+  var joins = false;
   final steps = ((hi - lo) / 0.05).floor();
   for (var i = 0; i <= steps; i++) {
     final kick = i == steps ? hi : lo + i * 0.05;
@@ -2004,10 +2020,14 @@ TempoPlan chooseTempo(
     for (final (a, ca) in pa) {
       for (final (b, cb) in pb) {
         if (a.perBar != b.perBar) continue;
+        if (kick > top + 1e-9 && joins && math.max(a.speed, b.speed) > 1.0005) {
+          continue;
+        }
         final c = ca + cb + flex;
         if (c < bestCost - 1e-9) {
           bestCost = c;
           best = (bpm: kick, a: a, b: b);
+          joins = joins || kick <= top + 1e-9;
         }
       }
     }
@@ -2135,8 +2155,9 @@ enum KeyMatch { same, relative, neighbour, none }
 /// The plan of [TempoFeel.faster]: one or two kicks per song beat, whichever
 /// lets the song speed up in [lo]..[hi] for the least (see [kFastSpeedUp]).
 /// A range out of reach that way may take it to [kFastMax], and one out of
-/// reach even then gets the kick tempo nearest to [target]. Null when the
-/// song would have to slow down.
+/// reach even then gets the kick tempo nearest to [target]. (A song a little
+/// too fast for two kicks a beat comes down to them instead: far less than
+/// such a stretch.) Null when the song would have to slow down a lot.
 TempoPlan? _fasterTempo(double songBpm, double target, double lo, double hi) {
   TempoPlan? best;
   var bestCost = double.infinity;
@@ -2152,8 +2173,7 @@ TempoPlan? _fasterTempo(double songBpm, double target, double lo, double hi) {
     }
   }
 
-  final reach = (kFastReach * target / kFastTarget).clamp(1.0, kFastMax);
-  for (final top in [reach, kFastMax]) {
+  for (final top in [fastReachAt(target), kFastMax]) {
     for (final k in const [1, 2]) {
       final own = songBpm * k;
       // (A song a little over the range stays as fast as it is.)
@@ -2170,9 +2190,15 @@ TempoPlan? _fasterTempo(double songBpm, double target, double lo, double hi) {
       }
     }
     if (best != null) return best;
+    final two = hi / (songBpm * 2);
+    if (two < 1 && two > 0.87) return TempoPlan(two, 2);
   }
-  // Slower than the slowest kicks by itself, or faster than the fastest.
-  if (songBpm > hi) return null;
+  // Slower than the slowest kicks by itself, or faster than the fastest (then
+  // only down to those).
+  if (songBpm > hi) {
+    final s = hi / songBpm;
+    return s < minAtempo ? null : TempoPlan(s, 1);
+  }
   double off(double kick) => math.log(kick / target).abs();
   final two = songBpm * 2;
   if (off(two) < off(songBpm * kFastMax)) {

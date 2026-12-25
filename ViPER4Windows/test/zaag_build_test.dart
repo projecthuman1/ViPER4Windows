@@ -99,6 +99,7 @@ void main() {
                     engine: ownKicks.containsKey(p.name)
                         ? KickEngine.p43
                         : null,
+                    asRecorded: true,
                   ),
                 ),
               ),

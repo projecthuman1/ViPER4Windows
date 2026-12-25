@@ -28,6 +28,22 @@ ZaagOptions preset(String name, {Randomize randomize = Randomize.off}) {
 /// is what a test of those is about.
 ZaagOptions before44(ZaagOptions o) => o..kickEngine = KickEngine.p43;
 
+/// [o] at the kick tempo of before the song sped up for the style: a test of
+/// two kicks a beat on a 128 BPM song, or of plans recorded then.
+ZaagOptions beforeFast(ZaagOptions o) {
+  final (bpm, lo, hi) = switch (o.style) {
+    'Uptempo' => (200.0, 190.0, 220.0),
+    'Raw uptempo' => (205.0, 195.0, 225.0),
+    _ => (o.targetBpm, o.minBpm, o.maxBpm),
+  };
+  if (bpm == o.targetBpm && lo == o.minBpm && hi == o.maxBpm) return o;
+  return o
+    ..targetBpm = bpm
+    ..minBpm = lo
+    ..maxBpm = hi
+    ..feel = TempoFeel.auto;
+}
+
 /// A style on the Latin chops program, set as the spec's "Latin zaag"
 /// preset will be (110 BPM straight slow kicks, Latin chops, the dembow
 /// snare, subtle, a last-kick ending), at [randomize].

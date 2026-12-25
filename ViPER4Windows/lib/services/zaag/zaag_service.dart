@@ -589,8 +589,7 @@ List<String> explainTempo(ZaagResult r) {
         // (Speed it up, as far as it goes: see [kFastReach].)
         o.feel == TempoFeel.faster &&
                 kick < target &&
-                r.speed >
-                    math.min(kFastReach * target / kFastTarget, kFastMax) - 0.02
+                r.speed > fastReachAt(target) - 0.02
             ? '$off: that is what suits a song of this speed, sped up as far '
                   'as it still sounds like itself.'
             : saved >= 0.1
@@ -2908,8 +2907,11 @@ class ZaagService extends ChangeNotifier {
     if (_loaded && !force) return;
     _loaded = true;
     try {
-      // (Someone new begins with the easy view.)
-      if (!_file.existsSync()) editorEasy = true;
+      // (Someone new begins with the easy view, and with a style: the first.)
+      if (!_file.existsSync()) {
+        editorEasy = true;
+        if (options.style.isEmpty) options = ZaagOptions.fromJson(_asItComes);
+      }
       if (_file.existsSync()) {
         final j =
             jsonDecode(_file.readAsStringSync().replaceFirst('﻿', '')) as Map;
@@ -2922,7 +2924,7 @@ class ZaagService extends ChangeNotifier {
               withStylePerc(
                 withTekkGroove(
                   withHighNotes(
-                    withFastTerror(j['options'] as Map? ?? const {}),
+                    withFastTempo(j['options'] as Map? ?? const {}),
                     current: _highCurrent(j),
                   ),
                   current: _tekkCurrent(j),
@@ -4116,11 +4118,11 @@ void Function(ZaagOptions) _latinStyle(LatinVoice voice) => _style(
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
     'Uptempo',
-    '200 BPM: a quiet filtered intro that builds up, then drops with a '
-        'heavy uptempo kick that suits the song and its own fills every 8 '
-        'bars. Other drops may get another kick, and every new take picks '
-        'another one.',
-    _style(bpm: 200, range: (190, 220)),
+    '200 BPM: the song sped up to match, a quiet filtered intro that builds '
+        'up, then drops with a heavy uptempo kick that suits the song and its '
+        'own fills every 8 bars. Other drops may get another kick, and every '
+        'new take picks another one.',
+    _style(bpm: 200, range: (165, 210), feel: TempoFeel.faster),
   ),
   ZaagPreset(
     'Zaagphoric',
@@ -4155,12 +4157,14 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Raw uptempo',
-    '205 BPM uptempo: double kicks at the end of every bar, quick 16-bar '
-        'drops and short breaks, lots of stops, kicks switching every 8 bars; '
-        'the music cuts out on one last kick at the end.',
+    '200 BPM uptempo, the song sped up to match: double kicks at the end of '
+        'every bar, quick 16-bar drops and short breaks, lots of stops, kicks '
+        'switching every 8 bars; the music cuts out on one last kick at the '
+        'end.',
     _style(
-      bpm: 205,
-      range: (195, 225),
+      bpm: 200,
+      range: (165, 210),
+      feel: TempoFeel.faster,
       amount: KickAmount.whole,
       pattern: KickPattern.gallop,
       kickDb: 1,
@@ -4491,10 +4495,7 @@ class UserStyle {
           withLongKicks(
             withStylePerc(
               withTekkGroove(
-                withHighNotes(
-                  withFastTerror(options),
-                  current: _highCurrent(j),
-                ),
+                withHighNotes(withFastTempo(options), current: _highCurrent(j)),
                 current: _tekkCurrent(j),
               ),
               current: _percCurrent(j),
@@ -4594,18 +4595,37 @@ Map withStylePerc(Map options, {required bool current}) {
   return options;
 }
 
-/// [options] (settings or a saved style) of Terror with the tempo it came
-/// with before the song sped up for it, untouched: the one it has now. (A
-/// tempo set by hand has another range. Saved edits and takes keep theirs.)
-Map withFastTerror(Map options) {
-  if (options['style'] != 'Terror' ||
-      options['targetBpm'] != 160 ||
-      options['minBpm'] != 150 ||
-      options['maxBpm'] != 200 ||
-      options['feel'] != TempoFeel.auto.name) {
+/// The kick tempo and its range of the styles that speed the song up, from
+/// before they did.
+const _tempoBefore = {
+  'Terror': (160, 150, 200),
+  'Uptempo': (200, 190, 220),
+  'Raw uptempo': (205, 195, 225),
+  '': (200, 188, 212),
+};
+
+/// [options] (settings or a saved style) of a style that speeds the song up,
+/// with the tempo it came with before ([_tempoBefore]), untouched: the one it
+/// has now. (A tempo set by hand has another range. Saved edits and takes keep
+/// theirs.)
+Map withFastTempo(Map options) {
+  // (No style: how the app came before one was picked, a plain 200 BPM.)
+  final style = options['style'] ?? '', was = _tempoBefore[style];
+  bool at(String key, int bpm) =>
+      options[key] is num && ((options[key] as num) - bpm).abs() < 1e-6;
+  if (was == null ||
+      !at('targetBpm', was.$1) ||
+      !at('minBpm', was.$2) ||
+      !at('maxBpm', was.$3) ||
+      options['feel'] != TempoFeel.auto.name ||
+      options['pitchWithSpeed'] == true ||
+      (options['ratio'] ?? TempoRatio.classic.name) !=
+          TempoRatio.classic.name) {
     return options;
   }
-  final now = _presetOptions(presetNamed('Terror')!);
+  final now = _presetOptions(
+    style == '' ? zaagPresets.first : presetNamed(style as String)!,
+  );
   return {
     ...options,
     'targetBpm': now.targetBpm,
