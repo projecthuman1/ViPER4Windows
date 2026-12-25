@@ -56,8 +56,7 @@ bar. The app closes, updates and opens again by itself.
 
 - **Zaagify** turns any song into a hard kick edit.
   - Pick a style: Uptempo, Hardstyle, Frenchcore, Terror, Mix up (a new kick sound
-    every 8 bars), Long zaag, Latin zaag,
-    Latin Growl and more. You can also mix styles.
+    every 8 bars), Long zaag, Latin zaag, Latin Growl and more. You can also mix styles.
   - It finds the tempo and key, adds kicks that follow the song's chords, builds, drops,
     fills and percussion, and masters the result.
   - *Make it yours*: *Simple* is big picture buttons (how loud, how fast, how crazy).
@@ -66,6 +65,8 @@ bar. The app closes, updates and opens again by itself.
     modes (follow the song, own melody, low motion).
   - Use your own kick samples, save your own styles, and change single kicks and parts
     afterwards in the editor.
+  - Play your own notes on a keyboard in the editor, and one button builds the song
+    from them.
 - **Cleanify** cleans up a song and makes it sharp. It is made for AI-generated songs
   and safe on any other.
   - It tunes an off-key song, tames harsh vocals, restores soft kicks and attacks, and
