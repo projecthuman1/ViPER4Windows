@@ -155,6 +155,14 @@ void _tempo(ZaagOptions o, ZaagOptions base, double factor) {
   }
   final bpm = (base.targetBpm * factor / 5).round() * 5.0;
   o.setKickTempo(bpm.clamp(90.0, 240.0));
+  // (A style that speeds the song up as far as it can take needs the room it
+  // has: within 6 % many a song could not speed up at all.)
+  if (o.feel == TempoFeel.faster) {
+    final f = o.targetBpm / base.targetBpm;
+    o
+      ..minBpm = base.minBpm * math.min(1, f)
+      ..maxBpm = base.maxBpm * f;
+  }
 }
 
 int _speedOf(ZaagOptions o, ZaagOptions base) {

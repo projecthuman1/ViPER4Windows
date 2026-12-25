@@ -368,7 +368,7 @@ void main() {
     expect(o.pattern, KickPattern.roll);
     expect(o.kickKind, KickKind.zaag);
     expect(o.pauses, Pauses.chops);
-    expect(o.targetBpm, 160);
+    expect(o.targetBpm, 190);
     // Every preset sets the new options too (no leftovers).
     final dirty = ZaagOptions(tone: KickTone.muffled, switchUp: true);
     zaagPresets.firstWhere((p) => p.name == 'Uptempo').apply(dirty);

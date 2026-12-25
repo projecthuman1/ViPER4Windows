@@ -553,7 +553,9 @@ List<String> explainTempo(ZaagResult r) {
       'The song is ${r.speed > 1 ? 'sped up' : 'slowed down'} '
       '${_times(r.speed)}: $semis ${st > 0 ? 'higher' : 'lower'} by '
       'resampling, and a ${_times(r.atempo)} time-stretch for the rest '
-      '(less damage than stretching all of it).',
+      '(less damage than stretching all of it). It goes from ${_bpm(song)} to '
+      '${_bpm(song * r.speed)} BPM, the kicks play at ${_bpm(kick)} BPM '
+      '(${r.ratioLabel}).',
     );
   } else {
     lines.add(
@@ -584,7 +586,10 @@ List<String> explainTempo(ZaagResult r) {
           stretchDamageDb(atTarget) -
           (stretched ? stretchDamageDb(r.atempo) : 0);
       lines.add(
-        saved >= 0.1
+        o.feel == TempoFeel.faster
+            ? '$off: that is what suits a song of this speed, sped up as far '
+                  'as it still sounds like itself.'
+            : saved >= 0.1
             ? '$off: that spares the song ${saved.toStringAsFixed(1)} dB of '
                   'time-stretch damage.'
             : '$off, inside the style\'s range of ${_bpm(o.minBpm)}-'
@@ -2913,7 +2918,7 @@ class ZaagService extends ChangeNotifier {
               withStylePerc(
                 withTekkGroove(
                   withHighNotes(
-                    j['options'] as Map? ?? const {},
+                    withFastTerror(j['options'] as Map? ?? const {}),
                     current: _highCurrent(j),
                   ),
                   current: _tekkCurrent(j),
@@ -4306,13 +4311,14 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Terror',
-    '160 BPM and up: a hard terror kick that suits the song, in its own '
-        'rhythm with fast rolls and short stops, dives and pickup kicks into '
-        'the drops, hard cuts. Other drops may get another kick, and every '
-        'new take picks another one.',
+    '190 BPM: the song sped up to match, with a hard terror kick that suits '
+        'it, in its own rhythm with fast rolls and short stops, dives and '
+        'pickup kicks into the drops, hard cuts. Other drops may get another '
+        'kick, and every new take picks another one.',
     _style(
-      bpm: 160,
-      range: (150, 200),
+      bpm: 190,
+      range: (140, 205),
+      feel: TempoFeel.faster,
       pattern: KickPattern.roll,
       kickDb: 1,
       sidechain: 0.7,
@@ -4481,7 +4487,10 @@ class UserStyle {
           withLongKicks(
             withStylePerc(
               withTekkGroove(
-                withHighNotes(options, current: _highCurrent(j)),
+                withHighNotes(
+                  withFastTerror(options),
+                  current: _highCurrent(j),
+                ),
                 current: _tekkCurrent(j),
               ),
               current: _percCurrent(j),
@@ -4579,6 +4588,27 @@ Map withStylePerc(Map options, {required bool current}) {
   }
   if (perc == null) return {...options, 'perc': Percussion.style.name};
   return options;
+}
+
+/// [options] (settings or a saved style) of Terror with the tempo it came
+/// with before the song sped up for it, untouched: the one it has now. (A
+/// tempo set by hand has another range. Saved edits and takes keep theirs.)
+Map withFastTerror(Map options) {
+  if (options['style'] != 'Terror' ||
+      options['targetBpm'] != 160 ||
+      options['minBpm'] != 150 ||
+      options['maxBpm'] != 200 ||
+      options['feel'] != TempoFeel.auto.name) {
+    return options;
+  }
+  final now = _presetOptions(presetNamed('Terror')!);
+  return {
+    ...options,
+    'targetBpm': now.targetBpm,
+    'minBpm': now.minBpm,
+    'maxBpm': now.maxBpm,
+    'feel': now.feel.name,
+  };
 }
 
 /// Settings [options] from before v3.6 with its sound, the default since:

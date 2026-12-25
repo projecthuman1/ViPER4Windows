@@ -10,6 +10,13 @@ import 'package:viper4windows/services/zaag/zaag_service.dart';
 
 import 'zaag_plan_checks.dart';
 
+/// Terror at the tempo it had before the song sped up for it.
+ZaagOptions slowTerror() => preset('Terror')
+  ..targetBpm = 160
+  ..minBpm = 150
+  ..maxBpm = 200
+  ..feel = TempoFeel.auto;
+
 void main() {
   group('tempo', () {
     test('every preset stays at one or two kicks per beat, or 3:2 at the '
@@ -51,14 +58,14 @@ void main() {
           expect(plan.perBar, 4 * plan.kicksPerBeat);
         }
       }
-      final claim = tempoPlanFor(128, preset('Terror'));
+      final claim = tempoPlanFor(128, slowTerror());
       expect(claim.kickBpm(128), 160);
       expect(claim.ratioLabel, 'x1');
       expect(claim.speed, 1.25);
     });
 
     test('related: Claim it on Terror still stretches (3:2 costs more)', () {
-      final o = preset('Terror')..ratio = TempoRatio.related;
+      final o = slowTerror()..ratio = TempoRatio.related;
       final p = tempoPlanFor(128, o);
       expect(p.perBar, 4);
       expect(p.speed, 1.25);

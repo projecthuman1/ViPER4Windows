@@ -175,7 +175,7 @@ void main() {
     expect(presetDiff(o, presetNamed('Terror')!), ['Kick tempo 170 BPM']);
     final r = _preset('Terror')..maxBpm = 190;
     expect(presetDiff(r, presetNamed('Terror')!), [
-      'Kick tempo range 150-190 BPM',
+      'Kick tempo range 140-190 BPM',
     ]);
   });
 

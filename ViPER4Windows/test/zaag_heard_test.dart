@@ -49,13 +49,16 @@ void main() {
       final all = lines.join('\n');
       expect(all, contains('${tp.speed.toStringAsFixed(2)}×'));
       expect(all, contains('${tp.kickBpm(128).round()} BPM'));
-      expect(all, contains('time-stretched'));
+      expect(all, contains('3 semitones higher'));
+      expect(all, contains('time-stretch'));
       // The kicks are at the style's tempo: nothing to explain there.
       expect(all, isNot(contains('instead of')));
     });
 
     test('kicks moved off the style\'s tempo say what that saved', () {
-      final o = _preset('Terror');
+      final o = _preset('Terror')
+        ..feel = TempoFeel.auto
+        ..setKickTempo(160);
       final r = _fakeResult(
         o,
         bpm: 128,

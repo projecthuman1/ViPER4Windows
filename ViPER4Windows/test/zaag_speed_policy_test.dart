@@ -9,6 +9,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_simple.dart';
 
 ZaagOptions style(String name) {
   final o = ZaagOptions();
@@ -17,6 +18,13 @@ ZaagOptions style(String name) {
 }
 
 double log2(double x) => math.log(x) / math.ln2;
+
+/// Terror at the tempo it had before the song sped up for it.
+ZaagOptions slowTerror() => style('Terror')
+  ..targetBpm = 160
+  ..minBpm = 150
+  ..maxBpm = 200
+  ..feel = TempoFeel.auto;
 
 /// Kick tempos the planner tries in [o]'s range (0.5 BPM steps and ends).
 List<double> rangeKicks(ZaagOptions o) => [
@@ -41,8 +49,112 @@ bool anyLimitedPlan(double bpm, ZaagOptions o) {
 }
 
 void main() {
-  group('reference and fixes on Terror', () {
+  group('Speed it up (Terror)', () {
     final terror = style('Terror');
+
+    test('a song at a normal tempo goes a lot faster, and never slower', () {
+      final p = tempoPlanFor(128, terror);
+      expect(p.kickBpm(128), 190);
+      expect(p.kicksPerBeat, 1);
+      expect(p.semitones, 3);
+      for (var bpm = 60.0; bpm <= 200; bpm += 0.5) {
+        final p = tempoPlanFor(bpm, terror);
+        final why = '$bpm: $p';
+        expect(p.speed, greaterThanOrEqualTo(1), reason: why);
+        if (bpm >= 95 && bpm <= 150) {
+          expect(p.speed, greaterThan(1.25), reason: why);
+        }
+        if (bpm <= 170) expect(p.speed, greaterThan(1.09), reason: why);
+        expect(p.atempo, inInclusiveRange(1 - 1e-9, maxAtempo + 1e-9));
+        expect(p.semitones, inInclusiveRange(0, kFastSemitones));
+        expect(p.speed, lessThanOrEqualTo(kFastReach + 1e-9), reason: why);
+        expect(p.kickBpm(bpm), inInclusiveRange(140, 205.01), reason: why);
+      }
+    });
+
+    test('a tempo set by hand is kept where the song can reach it', () {
+      final o = style('Terror')..setKickTempo(160);
+      for (var bpm = 100.0; bpm <= 165; bpm += 1) {
+        final p = tempoPlanFor(bpm, o);
+        expect(p.speed, greaterThanOrEqualTo(1), reason: '$bpm: $p');
+        expect(p.kickBpm(bpm), inInclusiveRange(150, 170.01), reason: '$p');
+      }
+      // Out of reach: as near as it gets, and still not slower.
+      final far = tempoPlanFor(128, style('Terror')..setKickTempo(240));
+      expect(far.speed, inInclusiveRange(1, kFastMax));
+      expect(far.atempo, lessThanOrEqualTo(kFarAtempo + 1e-9));
+      // A song far over the kicks still comes down to them.
+      final slow = tempoPlanFor(150, style('Terror')..setKickTempo(120));
+      expect(slow.speed, lessThan(1));
+    });
+
+    test('Slower and Faster move the song, not only the number', () {
+      final speed = simpleQuestions.firstWhere((q) => q.id == 'speed');
+      for (final bpm in [
+        80.0,
+        90.0,
+        100.0,
+        110.0,
+        128.0,
+        140.0,
+        150.0,
+        160.0,
+      ]) {
+        final at = [
+          for (final i in [0, 1, 2])
+            () {
+              final o = style('Terror');
+              speed.choices[i].apply(o, style('Terror'));
+              return tempoPlanFor(bpm, o).speed;
+            }(),
+        ];
+        expect(at[0], lessThan(at[1]), reason: '$bpm: $at');
+        expect(at[2], greaterThanOrEqualTo(at[1]), reason: '$bpm: $at');
+      }
+    });
+
+    test('works in any style, with 3:2 and with the pitch', () {
+      for (final p in zaagPresets) {
+        for (var bpm = 60.0; bpm <= 200; bpm += 5) {
+          for (final ratio in TempoRatio.values) {
+            final o = ZaagOptions();
+            p.apply(o);
+            o
+              ..feel = TempoFeel.faster
+              ..ratio = ratio;
+            final t = tempoPlanFor(bpm, o);
+            final why = '${p.name} ${ratio.name} $bpm: $t';
+            // (What an explicit choice may do to a song.)
+            expect(t.speed, inInclusiveRange(0.5, 2), reason: why);
+            if (ratio == TempoRatio.triplet && !o.pitchWithSpeed) {
+              expect(t.perBar, 6, reason: why);
+            }
+          }
+        }
+      }
+    });
+
+    test('settings from before get the new tempo, a changed one stays', () {
+      final was = slowTerror().toJson();
+      final now = ZaagOptions.fromJson(withFastTerror(was));
+      expect(presetMatches(presetNamed('Terror')!, now), isTrue);
+      final mine = (slowTerror()..setKickTempo(160)).toJson();
+      expect(withFastTerror(mine), same(mine));
+      final hard = style('Hard').toJson();
+      expect(withFastTerror(hard), same(hard));
+    });
+
+    test('two songs still meet on one tempo', () {
+      final j = twoSongTempo(128, 132, terror)!;
+      expect(j.bpm, inInclusiveRange(140, 205));
+      expect(j.a.speed, greaterThan(1.2));
+      expect(j.b.speed, greaterThan(1.2));
+      expect(j.a.semitones, lessThanOrEqualTo(maxSplitSemitones));
+    });
+  });
+
+  group('reference and fixes on Terror at 160 BPM', () {
+    final terror = slowTerror();
 
     test('Claim it (128 BPM) is unchanged: kick 160, x1, 1.25, 0 st', () {
       final p = tempoPlanFor(128, terror);
@@ -103,6 +215,8 @@ void main() {
       for (final preset in zaagPresets) {
         final o = ZaagOptions();
         preset.apply(o);
+        // (Has a group of its own.)
+        if (o.feel == TempoFeel.faster) continue;
         for (var bpm = 60.0; bpm <= 220; bpm += 0.5) {
           final p = tempoPlanFor(bpm, o);
           final why = '${preset.name} at $bpm: $p';
@@ -297,7 +411,7 @@ void main() {
   group('kick tempo range', () {
     test('styles set their range; a hand-set tempo gets +-6 %', () {
       final t = style('Terror');
-      expect((t.minBpm, t.maxBpm), (150, 200));
+      expect((t.minBpm, t.maxBpm), (140, 205));
       final old = style('Oldschool hardcore');
       expect((old.minBpm, old.maxBpm), (165, 200));
       expect(style('Uptempo').maxBpm, 220);
@@ -309,7 +423,8 @@ void main() {
 
     test('the range survives JSON; old or broken settings get +-6 %', () {
       final t = ZaagOptions.fromJson(style('Terror').toJson());
-      expect((t.minBpm, t.maxBpm), (150, 200));
+      expect((t.minBpm, t.maxBpm), (140, 205));
+      expect(t.feel, TempoFeel.faster);
       final old = ZaagOptions.fromJson({'targetBpm': 160});
       expect(old.minBpm, closeTo(150.4, 1e-9));
       expect(old.maxBpm, closeTo(169.6, 1e-9));
@@ -330,7 +445,7 @@ void main() {
         ..settingsPath = '${tmp.path}/zaag.json'
         ..libraryDir = '${tmp.path}/library'
         ..builtInDir = '${tmp.path}/builtin';
-      z.options = style('Terror');
+      z.options = slowTerror();
       z.edits = null;
       final beats = [for (var i = 0; i < 4 * 64 + 1; i++) i * 0.375];
       final a = Analysis(

@@ -2240,6 +2240,7 @@ String zaagSummary(ZaagService z, Iterable<BlockEdit> edited) {
     TempoFeel.half => 'song at half-time',
     TempoFeel.full => 'song sped up to kick tempo',
     TempoFeel.auto => 'song at full or half speed',
+    TempoFeel.faster => 'song sped up',
   };
   final extras = [
     // Tight's short drops and breaks are in the arrangement's words.
