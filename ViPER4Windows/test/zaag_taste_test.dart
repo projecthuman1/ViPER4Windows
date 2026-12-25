@@ -126,16 +126,18 @@ void main() {
   });
 
   test('more power and more level are louder', () async {
+    // (The kick is what counts here: the song stays behind it.)
+    void back(ZaagOptions o) => o.songPlace = SongPlace.behind;
     for (final name in const ['Uptempo', 'Hardstyle', 'Long zaag']) {
       var last = -99.0;
       for (final p in KickPower.values) {
-        final now = level(await taste(name, (o) => o.power = p));
+        final now = level(await taste(name, (o) => back(o..power = p)));
         expect(now, greaterThan(last + 0.2), reason: '$name ${p.name}');
         last = now;
       }
       last = -99;
       for (final db in const [-20.0, -9.0, -3.0, 0.0, 6.0, 15.0]) {
-        final t = await taste(name, (o) => o.kickDb += db);
+        final t = await taste(name, (o) => back(o..kickDb += db));
         final now = level(t);
         expect(now, greaterThan(last + 0.2), reason: '$name $db dB');
         expect(peak(t), lessThanOrEqualTo(0.9));
@@ -188,6 +190,8 @@ void main() {
           name,
           (o) => o
             ..longKicks = LongKicks.always
+            // (Its own level, not the singing's over it.)
+            ..songPlace = SongPlace.behind
             ..highZaag = high
             ..fills = Fills.off
             ..perc = Percussion.off,
@@ -212,6 +216,8 @@ void main() {
       'no long kicks': (o) => o.longKicks = LongKicks.off,
       'always long': (o) => o.longKicks = LongKicks.always,
       'high': (o) => o.highZaag = HighZaag.lots,
+      'song behind': (o) => o.songPlace = SongPlace.behind,
+      'song up front': (o) => o.songPlace = SongPlace.front,
       'no fills': (o) => o.fills = Fills.off,
       'lots of fills': (o) => o.fills = Fills.lots,
       'no percussion': (o) => o.perc = Percussion.off,

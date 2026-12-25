@@ -231,6 +231,7 @@ class _TastePlan {
         o.vocalDb.toStringAsFixed(2),
         o.voiceAhead.toStringAsFixed(2),
         o.vocalPump.name,
+        o.songPlace.name,
         if (perc != Percussion.off) ...[perc.name, percDb.toStringAsFixed(2)],
         o.sidechain.toStringAsFixed(3),
         o.pump.name,
@@ -603,7 +604,15 @@ class _Taster {
         holdHigh = o.power.holdHigh * depth;
     final light = o.vocalDb > 0 ? math.max(0.3, 1 - o.vocalDb / 9) : 1.0;
     final chord = _chord(), voice = _voice();
-    final voiceGain = _voiceLevel * _db(plan.voiceDb);
+    // (No song to measure here: a step per choice.)
+    final place = _db(switch (o.songPlace) {
+      SongPlace.behind => 0,
+      SongPlace.clear => 3,
+      SongPlace.front => 5.5,
+    });
+    // (As there: not the low end.)
+    final top = place == 1 ? null : _chord(kSongUpHz);
+    final voiceGain = _voiceLevel * _db(plan.voiceDb) * place;
     // The singing's pump: down on the beat, up before the next.
     final pump = o.vocalPump, beatLen = frames / plan.beats;
     double pumped(int i) {
@@ -618,7 +627,8 @@ class _Taster {
       final v = voice[i] * voiceGain * high * pumped(i);
       for (var c = 0; c < 2; c++) {
         final j = 2 * i + c;
-        out[j] = chord[j] * _chordLevel * low + v + kicks[j] * kickGain;
+        final song = chord[j] + (top == null ? 0 : top[j] * (place - 1));
+        out[j] = song * _chordLevel * low + v + kicks[j] * kickGain;
       }
     }
     _addPerc(out, kicks, kickGain, duck, light);
@@ -788,13 +798,18 @@ class _Taster {
   // ------------------------------------------------------- the soft song
 
   /// One turn of a tone whose overtone [h] has level [amp].
-  static Float64List _wave(int most, double Function(int h) amp) {
+  static Float64List _wave(
+    int most,
+    double Function(int h) amp, {
+    int from = 1, // only what is up from there, as loud as in all of it
+  }) {
     const size = 1024;
     final x = Float64List(size + 1);
     var sum = 0.0;
     for (var h = 1; h <= most; h++) {
       final a = amp(h);
       sum += a * a;
+      if (h < from) continue;
       for (var i = 0; i < size; i++) {
         x[i] += a * math.sin(2 * math.pi * h * i / size);
       }
@@ -821,27 +836,33 @@ class _Taster {
   }
 
   /// The chord: A minor, then F in a loop of two bars. Stereo, RMS about 1.
-  Float32List _chord() => _keep('chord ${plan.beats} ${plan.frames}', () {
-    final out = Float32List(2 * plan.frames);
-    final wave = _wave(8, (h) => 1 / math.pow(h, 1.7));
-    final chords = [
-      const [110.0, 164.81, 220.0, 261.63],
-      if (plan.beats == 8) const [130.81, 174.61, 220.0, 261.63],
-    ];
-    final n = plan.frames ~/ chords.length;
-    for (final (k, notes) in chords.indexed) {
-      for (final hz in notes) {
-        for (var i = 0; i < n; i++) {
-          final t = i / _sr;
-          final g = 0.5 * _swell(t, n / _sr, 0.03, 0.05);
-          // (The sides a little apart: wide and soft.)
-          out[2 * (k * n + i)] += g * _at(wave, t * hz * 0.9988);
-          out[2 * (k * n + i) + 1] += g * _at(wave, t * hz * 1.0012);
+  /// The chord, or only what of it is [over] so many Hz.
+  Float32List _chord([double over = 0]) =>
+      _keep('chord $over ${plan.beats} ${plan.frames}', () {
+        final out = Float32List(2 * plan.frames);
+        final chords = [
+          const [110.0, 164.81, 220.0, 261.63],
+          if (plan.beats == 8) const [130.81, 174.61, 220.0, 261.63],
+        ];
+        final n = plan.frames ~/ chords.length;
+        for (final (k, notes) in chords.indexed) {
+          for (final hz in notes) {
+            final wave = _wave(
+              8,
+              (h) => 1 / math.pow(h, 1.7),
+              from: math.max(1, (over / hz).ceil()),
+            );
+            for (var i = 0; i < n; i++) {
+              final t = i / _sr;
+              final g = 0.5 * _swell(t, n / _sr, 0.03, 0.05);
+              // (The sides a little apart: wide and soft.)
+              out[2 * (k * n + i)] += g * _at(wave, t * hz * 0.9988);
+              out[2 * (k * n + i) + 1] += g * _at(wave, t * hz * 1.0012);
+            }
+          }
         }
-      }
-    }
-    return out;
-  });
+        return out;
+      });
 
   /// The voice: a hummed "ah", a note every two beats. RMS about 1.
   Float32List _voice() => _keep('voice ${plan.beats} ${plan.frames}', () {

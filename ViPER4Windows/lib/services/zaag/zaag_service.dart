@@ -1990,6 +1990,37 @@ Future<ZaagResult> runZaagify({
       ? null
       : percKit(sr: zaagSampleRate, semitones: pitchShift - pitchShift.round());
   step('Mixing and mastering', 0.7);
+  // The same without the kicks, for the editor's live sound: mixed once more
+  // (the song's level, duck and master as in the edit). First, as it tells
+  // how far the song has to come up for its kicks: without the melodies, so
+  // that notes in one drop don't push the song back there. A failure only
+  // leaves the editor without it.
+  SongLift? songLift;
+  var bedMixed = false;
+  if (bedMusic != null) {
+    try {
+      songLift = renderZaag(
+        bedMusic,
+        zaagSampleRate,
+        plan,
+        kickFor,
+        o,
+        noteHz: holdNote,
+        heldKick: heldKick,
+        bassOf: ownBass,
+        adaptiveMix: adaptiveMix,
+        percFor: percOf,
+        // --- Sound FX (zaag_sfx) ---
+        sfx: sfxRun?.layer,
+        // --- end Sound FX ---
+        bed: true,
+        voice: voice,
+      ).songLift;
+      bedMixed = true;
+    } on ZaagJobError {
+      rethrow;
+    } catch (_) {}
+  }
   final stats = renderZaag(
     music,
     zaagSampleRate,
@@ -2008,6 +2039,7 @@ Future<ZaagResult> runZaagify({
     sfx: sfxRun?.layer,
     // --- end Sound FX ---
     voice: voice,
+    songLift: songLift,
   );
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) bankOf(h)};
@@ -2049,30 +2081,11 @@ Future<ZaagResult> runZaagify({
     await save();
   }
   if (replaceOutput) replaceWithPart(output);
-  // The same without the kicks, for the editor's live sound: mixed once
-  // more (the song's level, duck and master as in the edit), at the
-  // edit's level. A failure only leaves the editor without it.
+  // The live sound, at the edit's level.
   String? bedMade;
-  if (bed != null && bedMusic != null) {
+  if (bed != null && bedMusic != null && bedMixed) {
     step('Getting the editor\'s live sound ready', 0.96);
     try {
-      renderZaag(
-        bedMusic,
-        zaagSampleRate,
-        plan,
-        kickFor,
-        o,
-        noteHz: holdNote,
-        heldKick: heldKick,
-        bassOf: ownBass,
-        adaptiveMix: adaptiveMix,
-        percFor: percOf,
-        // --- Sound FX (zaag_sfx) ---
-        sfx: sfxRun?.layer,
-        // --- end Sound FX ---
-        bed: true,
-        voice: voice,
-      );
       if (levelFix != 1) {
         for (var i = 0; i < bedMusic.length; i++) {
           bedMusic[i] *= levelFix;
@@ -2557,6 +2570,11 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
     'seconds': r.seconds,
     'stats': {
       'musicGainDb': s.musicGainDb,
+      'songUpDb': s.songUpDb,
+      'songUps': [
+        for (final x in s.songUps) [x.start, x.end, x.db],
+      ],
+      'voiceUpDb': s.voiceUpDb,
       'masterGainDb': s.masterGainDb,
       'maxReductionDb': s.maxReductionDb,
       'outRmsDb': s.outRmsDb,
@@ -2679,6 +2697,13 @@ ZaagResult zaagResultFromMap(Map m) {
       kickTrackDb: d(s, 'kickTrackDb'),
       restSpanCorrDb: ds(s['restSpanCorrDb']),
       bankTrimDb: ds(s['bankTrimDb']),
+      songUpDb: (s['songUpDb'] as num?)?.toDouble() ?? 0,
+      voiceUpDb: (s['voiceUpDb'] as num?)?.toDouble() ?? 0,
+      songUps: [
+        for (final x in s['songUps'] as List? ?? const [])
+          if (ds(x) case [final a, final b, final db])
+            (start: a, end: b, db: db),
+      ],
     ),
     notes: [for (final x in m['notes'] as List? ?? const []) '$x'],
     kickTimes: ds(m['kickTimes']),
@@ -4135,6 +4160,7 @@ void Function(ZaagOptions) _style({
       ..vocalDb = vocalDb
       ..vocalAhead = 3
       ..vocalPump = VocalPump.off
+      ..songPlace = SongPlace.clear
       ..kicks = kicks
       ..structure = structure
       ..pauses = pauses
@@ -4898,6 +4924,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
       ? 'Voice boost: off'
       : 'Voice boost ${_signedDb(o.vocalAhead)}',
   'vocalPump': (o) => 'Vocal pump: ${o.vocalPump.label}',
+  'songPlace': (o) => 'Music in the drops: ${o.songPlace.label}',
   'kickDb': (o) => 'Kick level ${_signedDb(o.kickDb)}',
   'sidechain': (o) => 'Ducking ${(o.sidechain * 100).round()}%',
   'pump': (o) => 'Ducking shape: ${o.pump.label}',

@@ -1189,6 +1189,20 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               'the kick leads.',
           keys: const ['kickDb'],
         ),
+        _combo<SongPlace>(
+          'Music in the drops',
+          'note',
+          o.songPlace,
+          SongPlace.values,
+          (v) => v.label,
+          (o, v) => o.songPlace = v,
+          help:
+              'How far the song and its singing stand behind the kicks. '
+              'Clear: you hear all of it under them. Up front: nearly as '
+              'loud as the kicks. The bass stays with the kicks.',
+          keyName: 'songPlace',
+          words: 'song vocals voice singing louder quiet',
+        ),
         _slider(
           'Vocals',
           'mic',

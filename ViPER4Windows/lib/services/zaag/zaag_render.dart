@@ -856,6 +856,42 @@ enum VocalPump {
   const VocalPump(this.label, this.down, this.up);
 }
 
+/// Where the song stands while the kicks play. Kicks that sound right on
+/// their own can still bury it: the kick styles made from whole mixes put it
+/// 9 to 14 dB behind them, singing and all.
+enum SongPlace {
+  behind('Behind the kicks', null),
+  clear('Clear', 2.5),
+  front('Up front', 0.5);
+
+  final String label;
+
+  /// How far under the kicks the song may be over a drop, to the ear, dB: a
+  /// song further back than that comes up. Null: it stays where the kicks
+  /// leave it.
+  final double? under;
+  const SongPlace(this.label, this.under);
+}
+
+/// The most the song comes up for [SongPlace], dB, and the singing over it.
+const kSongUpMax = 13.0, kVoiceUpMax = 6.0;
+
+/// How much nearer to the kicks than the song the singing stands, dB: with
+/// [SongPlace.clear] just over them.
+const kVoiceNearer = 4.0;
+
+/// Only what is over this comes up, Hz: the low end stays the kicks'.
+const kSongUpHz = 250.0;
+
+/// How much further behind a long kick the song may stand, and how far apart
+/// the two may bring it up, dB.
+const kSongUnderHold = 1.5, kHoldUpApart = 2.0;
+
+/// The kicks are set against the song with its singing up by this much at
+/// most ([ZaagOptions.vocalDb]), dB: they would go up with all that is asked
+/// for over it, and nobody would hear a difference.
+const kVocalSetDb = 4.0;
+
 /// How much of the stage the kicks take: one choice for their level, how
 /// far the song steps back while a long kick holds, and how much of the
 /// kick's growl gives way to the voice.
@@ -1051,6 +1087,9 @@ class ZaagOptions {
   /// kicks are set, so they stay as they are. See [voiceAhead].
   double vocalAhead;
   VocalPump vocalPump;
+
+  /// Where the song stands while the kicks play.
+  SongPlace songPlace;
 
   /// [vocalAhead], where the voice comes forward at all.
   double get voiceAhead => vocalDb > 0 ? vocalAhead : 0;
@@ -1329,6 +1368,7 @@ class ZaagOptions {
     this.vocalDb = 4,
     this.vocalAhead = 3,
     this.vocalPump = VocalPump.off,
+    this.songPlace = SongPlace.clear,
     this.kicks = KickKind.auto,
     this.structure = Structure.built,
     this.pauses = Pauses.some,
@@ -1409,6 +1449,7 @@ class ZaagOptions {
     'vocalDb': vocalDb,
     'vocalAhead': vocalAhead,
     'vocalPump': vocalPump.name,
+    'songPlace': songPlace.name,
     'kicks': kicks.name,
     'structure': structure.name,
     'pauses': pauses.name,
@@ -1519,6 +1560,10 @@ class ZaagOptions {
     vocalPump: VocalPump.values.firstWhere(
       (v) => v.name == j['vocalPump'],
       orElse: () => VocalPump.off,
+    ),
+    songPlace: SongPlace.values.firstWhere(
+      (v) => v.name == j['songPlace'],
+      orElse: () => SongPlace.clear,
     ),
     kicks: KickKind.values.firstWhere(
       (v) => v.name == j['kicks'],
@@ -3812,7 +3857,8 @@ class VoiceLift {
   final double _beat;
 
   /// The level of [plan]'s singing with [o], or null when it is the song's.
-  static VoiceLift? of(ZaagPlan plan, ZaagOptions o) {
+  /// [more]: what the mix found it needs on top ([RenderStats.voiceUpDb]).
+  static VoiceLift? of(ZaagPlan plan, ZaagOptions o, {double more = 0}) {
     final parts = plan.voiceParts;
     if (o.voiceAhead == 0 && o.vocalPump == VocalPump.off && parts.isEmpty) {
       return null;
@@ -3841,7 +3887,20 @@ class VoiceLift {
         }
       }
     }
-    return VoiceLift._(o.voiceAhead, o.vocalPump, parts, times, beat);
+    return VoiceLift._(
+      // (In with the first steps of the boost and of the vocals: half a dB of
+      // either is no leap.)
+      o.voiceAhead == 0
+          ? 0
+          : o.voiceAhead +
+                more *
+                    math.min(1, o.voiceAhead / 3) *
+                    math.min(1, o.vocalDb / 3),
+      o.vocalPump,
+      parts,
+      times,
+      beat,
+    );
   }
 
   /// Whether it is more than the same step forward all along: a part of its
@@ -3969,7 +4028,7 @@ void liftVoice(
 }
 
 /// Puts the editor's per-part kick levels ([ZaagPlan.partKickDb]) on the
-/// interleaved stereo [track], with 5 ms ramps before each span's edges
+/// interleaved [track], with 5 ms ramps before each span's edges
 /// (each kick's attack stays whole).
 /// The pump under long kicks: while one holds, the song (its voice with
 /// it) ducks on every song beat and swells back before the next, like a
@@ -4042,9 +4101,10 @@ class LongPump {
 void applyPartKickDb(
   Float32List track,
   int sr,
-  List<({double start, double end, double db})> spans,
-) {
-  final frames = track.length ~/ 2;
+  List<({double start, double end, double db})> spans, {
+  int channels = 2,
+}) {
+  final frames = track.length ~/ channels;
   final ramp = math.max(1, (0.005 * sr).round());
   for (final s in spans) {
     final g = math.pow(10, s.db / 20).toDouble();
@@ -4053,8 +4113,9 @@ void applyPartKickDb(
       final up = ((i - (a - ramp)) / ramp).clamp(0.0, 1.0);
       final down = ((b - i) / ramp).clamp(0.0, 1.0);
       final x = 1 + (g - 1) * math.min(up, down);
-      track[2 * i] *= x;
-      track[2 * i + 1] *= x;
+      for (var c = 0; c < channels; c++) {
+        track[channels * i + c] *= x;
+      }
     }
   }
 }
@@ -10397,6 +10458,20 @@ class _Biquad {
     a2 = (1 - alpha) / a0;
   }
 
+  /// What is over [f] of a sound, to add more or less of it to that sound: it
+  /// moves neither what is an octave under [f] nor leaves a dip at [f] (a
+  /// high-pass alone turns the phase there; the sound without its low-pass
+  /// alone still has a good part of the bass).
+  _Biquad.over(double f, int sr) {
+    const share = 0.7;
+    final h = _Biquad.highpass(f, 0.707, sr), l = _Biquad.lowpass(f, 0.707, sr);
+    b0 = share * h.b0 + (1 - share) * (1 - l.b0);
+    b1 = share * h.b1 + (1 - share) * (l.a1 - l.b1);
+    b2 = share * h.b2 + (1 - share) * (l.a2 - l.b2);
+    a1 = l.a1;
+    a2 = l.a2;
+  }
+
   _Biquad.lowpass(double f, double q, int sr) {
     final w = 2 * math.pi * math.min(f, 0.45 * sr) / sr;
     final alpha = math.sin(w) / (2 * q);
@@ -10531,6 +10606,15 @@ double _bandDb(Float32List x, Iterable<Section> where, int sr) {
   return 10 * math.log(ss / n + 1e-12) / math.ln10;
 }
 
+/// How far [SongPlace] brought the song up, dB: in [all] parts, next to the
+/// [plain] kicks and under the [held] ones of each, and its singing. For
+/// making the same edit's live sound (or the edit after it) just so.
+class SongLift {
+  final double all, voice;
+  final List<double> plain, held;
+  const SongLift(this.all, this.plain, this.held, this.voice);
+}
+
 class RenderStats {
   final double musicGainDb;
   final double masterGainDb;
@@ -10645,6 +10729,31 @@ class RenderStats {
   /// parts (the first 50 ms of each clap or snare), dB (0 without).
   final double limOnPercDb;
 
+  /// How far the song came up in the drops for its place behind the kicks
+  /// ([SongPlace]), and the singing over that, dB.
+  final double songUpDb, voiceUpDb;
+
+  /// The same per kick part.
+  final List<({double start, double end, double db})> songUps;
+
+  /// All of it, as measured (not saved; null: nothing was).
+  final SongLift? songLift;
+
+  /// How much louder than on average over the kick parts what plays with the
+  /// song is at [t] seconds, as [songUps] have it (1: as loud).
+  double songUpAt(double t) {
+    if (songUps.isEmpty) return 1;
+    var sum = 0.0, len = 0.0;
+    var here = 1.0; // (outside them it did not come up)
+    for (final s in songUps) {
+      final p = math.pow(10, s.db / 10) * 1.0;
+      sum += p * (s.end - s.start);
+      len += s.end - s.start;
+      if (t >= s.start && t < s.end) here = p;
+    }
+    return sum <= 0 ? 1 : math.sqrt(here * len / sum);
+  }
+
   /// The long kicks over the song while they hold (from 0.2 s in),
   /// K-weighted, dB (0 without long kicks).
   final double holdVsMusicK;
@@ -10686,6 +10795,10 @@ class RenderStats {
     this.percVsKickLu = 0,
     this.percVsMixLu = 0,
     this.limOnPercDb = 0,
+    this.songUpDb = 0,
+    this.songUps = const [],
+    this.songLift,
+    this.voiceUpDb = 0,
     this.holdVsMusicK = 0,
   });
 }
@@ -11390,6 +11503,9 @@ RenderStats renderZaag(
   // The song's singing, for playing it over the kicks ([VoiceLift]); null:
   // it stays as it is.
   SongVoice? voice,
+  // How far the song comes up ([SongPlace]), as another render of it found;
+  // null: measured here.
+  SongLift? songLift,
 }) {
   final frames = music.length ~/ 2;
   // The percussion layer: does the song already play a dembow snare in the
@@ -11852,6 +11968,9 @@ RenderStats renderZaag(
   // (A voice turned down goes back only after the kicks are set: they would be
   // cut to make room for it.)
   final back = vocalLift < 0 ? Float32List(frames) : null;
+  // (And one turned further up than [kVocalSetDb] gets the rest of it then.)
+  final setLift = math.pow(10, kVocalSetDb / 20).toDouble() - 1;
+  final vox = o.vocalDb == kVocalSetDb ? null : Float32List(frames);
   // The singing over the kicks: how much of it plays per frame (as the song
   // does there, but not ducked), added once the kicks are set.
   final ahead = voice == null || voice.isEmpty ? null : VoiceLift.of(plan, o);
@@ -12080,7 +12199,8 @@ RenderStats renderZaag(
       refN += 2;
     }
     final band = vLp.run(0, vHp.run(0, (out[0] + out[1]) * 0.5));
-    final voice = band * vocalLift * w;
+    final voice = band * math.min(vocalLift, setLift) * w;
+    vox?[i] = band * w;
     if (back != null) {
       back[i] = voice;
       music[2 * i] = out[0];
@@ -12580,18 +12700,24 @@ RenderStats renderZaag(
       music[2 * i + 1] += back[i];
     }
   }
-  if (ahead != null) {
+  // The singing over the kicks, [more] dB further than asked for.
+  void singOver(double more) {
+    if (ahead == null) return;
+    final lift = VoiceLift.of(plan, o, more: more)!;
     liftVoice(
       music,
       sr,
       voice!,
-      (t, sung) => voiceGain(ahead.levelAt(t, sung)),
+      (t, sung) => voiceGain(lift.levelAt(t, sung)),
       weight: aheadEnv,
       less: aheadDuck,
     );
   }
+
+  final under = o.songPlace.under;
+  if (under == null) singOver(0);
   // Voice range of the song against the kicks' (dB), for the stats.
-  final vocalVsKick =
+  var vocalVsKick =
       (back == null ? musicBand : holdLoss + _bandDb(music, measured, sr)) -
       (kickBand + db(kickGain));
   final bassOn = onHits(0.06);
@@ -12775,8 +12901,246 @@ RenderStats renderZaag(
       for (final track in [music, kickTrack]) {
         applyPartKickDb(track, sr, [(start: s.start, end: s.end, db: up)]);
       }
+      // (What is still to come of its singing too.)
+      for (final track in [
+        vox,
+        if (under != null) ...[aheadEnv, aheadDuck],
+      ]) {
+        if (track == null) continue;
+        applyPartKickDb(track, sr, [
+          (start: s.start, end: s.end, db: up),
+        ], channels: 1);
+      }
     }
   }
+  // The song comes up to its place behind the kicks ([SongPlace]), each part
+  // by what it needs, over its low end only: what makes the kicks deep stays
+  // theirs. Then the singing, where it is still further back than that.
+  var songUpDb = 0.0, voiceUpDb = 0.0;
+  final songUps = <({double start, double end, double db})>[];
+  if (under != null && ref != null && enough) {
+    final to = -under - kickOffset;
+    final n = secOrder.length;
+    final found = songLift?.plain.length == n ? songLift : null;
+    (int, int) framesOf(Section s) => (
+      math.max(0, (s.start * sr).round()),
+      math.min(frames, (s.end * sr).round()),
+    );
+    // The song (as with [kVocalSetDb]: what is asked of the singing by hand
+    // comes on top) and the kicks, to the ear, per part: next to the plain
+    // kicks (0) and under the long ones (1). In one pass, once a [step].
+    const step = 64;
+    final song = [Float64List(n), Float64List(n)];
+    final kick = [Float64List(n), Float64List(n)];
+    final count = [Int32List(n), Int32List(n)];
+    final heldSpans = bodies(holdSpans);
+    // (A long kick opening up is neither.)
+    final long = [
+      for (final (a, b) in holdSpans) ((a * sr).round(), (b * sr).round()),
+    ];
+    bool within(List<(int, int)> spans, int i) =>
+        spans.any((s) => i >= s.$1 && i < s.$2);
+    final asSet = vox == null || vocalLift >= setLift
+        ? 0.0
+        : setLift - vocalLift;
+    for (var p = 0; found == null && p < n; p++) {
+      final (a, b) = framesOf(secOrder[p]);
+      final shelf = _kWeight(sr).first;
+      final over = _Biquad.highpass(kSongUpHz, 0.707, sr);
+      final kickK = _kWeight(sr);
+      for (var at = math.max(0, a - settle); at + step <= b; at += step) {
+        var s = 0.0, k = 0.0;
+        for (var i = at; i < at + step; i++) {
+          final more = asSet == 0 ? 0.0 : vox![i] * asSet;
+          for (var c = 0; c < 2; c++) {
+            final v = over.run(c, shelf.run(c, music[2 * i + c] + more));
+            s += v * v;
+          }
+          final v = kickK[1].run(
+            0,
+            kickK[0].run(0, 0.5 * (kickTrack[2 * i] + kickTrack[2 * i + 1])),
+          );
+          k += 2 * v * v;
+        }
+        if (at < a) continue;
+        final kind = within(heldSpans, at)
+            ? 1
+            : within(measuredSpans, at) && !within(long, at)
+            ? 0
+            : -1;
+        if (kind < 0) continue;
+        song[kind][p] += s;
+        kick[kind][p] += k;
+        count[kind][p] += step;
+      }
+    }
+    // How far it has to come up, dB (null: too little to tell by).
+    double? need(double song, double kick, int count, double to) => count < sr
+        ? null
+        : (to -
+                  10 *
+                      math.log(
+                        (song + 1e-9) / (kick * kickGain * kickGain + 1e-9),
+                      ) /
+                      math.ln10)
+              .clamp(0.0, kSongUpMax);
+    double sum(List<double> v) => v.fold(0.0, (x, y) => x + y);
+    int total(int kind) => count[kind].fold(0, (x, y) => x + y);
+    final all =
+        found?.all ??
+        need(sum(song[0]), sum(kick[0]), total(0), to) ??
+        need(sum(song[1]), sum(kick[1]), total(1), to - kSongUnderHold) ??
+        0;
+    songUpDb = all;
+    // (Under a long kick nearly as far as next to it: the song would pump.)
+    final plainDb =
+        found?.plain ??
+        [
+          for (var p = 0; p < n; p++)
+            need(song[0][p], kick[0][p], count[0][p], to) ??
+                // (Long kicks only: what they ask for.)
+                need(
+                  song[1][p],
+                  kick[1][p],
+                  count[1][p],
+                  to - kSongUnderHold,
+                ) ??
+                all,
+        ];
+    final heldDb =
+        found?.held ??
+        [
+          for (var p = 0; p < n; p++)
+            (need(song[1][p], kick[1][p], count[1][p], to - kSongUnderHold) ??
+                    plainDb[p])
+                .clamp(
+                  math.max(0.0, plainDb[p] - kHoldUpApart),
+                  plainDb[p] + kHoldUpApart,
+                ),
+        ];
+    for (var p = 0; p < n; p++) {
+      songUps.add((
+        start: secOrder[p].start,
+        end: secOrder[p].end,
+        db: plainDb[p],
+      ));
+    }
+    if (plainDb.any((v) => v > 0) || heldDb.any((v) => v > 0)) {
+      // One curve over the whole edit, dB per [step]: at once where kicks
+      // start and stop, a glide between long and short ones and where two
+      // parts touch. Under a last kick the music fades out from where it was.
+      final steps = frames ~/ step + 2;
+      final curve = Float32List(steps);
+      const touch = 0.02, edge = 0.012;
+      final fast = 1000.0 * step / sr, slow = 20.0 * step / sr;
+      holdSpan = 0;
+      var p = 0;
+      var now = 0.0;
+      for (var k = 0; k < steps; k++) {
+        final t = k * step / sr;
+        double endOf(int p) =>
+            p == n - 1 && cutT != null && secOrder[p].end >= cutT - 0.05
+            ? math.max(secOrder[p].end, cutT + cutLen)
+            : secOrder[p].end;
+        while (p < n && t >= endOf(p)) {
+          p++;
+        }
+        final here = p < n && t >= secOrder[p].start - 1e-6;
+        final want = !here
+            ? 0.0
+            : holdSpans.isNotEmpty && holding(t) > 0.5
+            ? heldDb[p]
+            : plainDb[p];
+        final starts =
+            here &&
+            t < secOrder[p].start + edge &&
+            (p == 0 || secOrder[p].start - secOrder[p - 1].end > touch);
+        // (Not down and up again in the moment between two that touch.)
+        if (!here && p > 0 && p < n) {
+          if (secOrder[p].start - secOrder[p - 1].end <= touch) {
+            curve[k] = now;
+            continue;
+          }
+        }
+        final most = !here || starts ? fast : slow;
+        now += (want - now).clamp(-most, most);
+        curve[k] = now;
+      }
+      final high = _Biquad.over(kSongUpHz, sr);
+      final lead = settle ~/ step;
+      var ahead0 = 0; // the next step that plays any of it
+      for (var k = 0; k + 1 < steps; k++) {
+        ahead0 = math.max(ahead0, k);
+        while (ahead0 < steps && curve[ahead0] == 0) {
+          ahead0++;
+        }
+        if (ahead0 - k > lead && (k == 0 || curve[k - 1] == 0)) continue;
+        final g0 = math.pow(10, curve[k] / 20) - 1.0;
+        final g1 = math.pow(10, curve[k + 1] / 20) - 1.0;
+        final from = k * step, end = math.min(frames, from + step);
+        for (var i = from; i < end; i++) {
+          final x = g0 + (g1 - g0) * ((i - from) / step);
+          for (var c = 0; c < 2; c++) {
+            final v = music[2 * i + c].toDouble();
+            music[2 * i + c] = v + high.run(c, v) * x;
+          }
+          if (x == 0) continue;
+          vox?[i] *= 1 + x;
+          aheadEnv?[i] *= 1 + x;
+          aheadDuck?[i] *= 1 + x;
+        }
+      }
+    }
+    if (found != null) {
+      voiceUpDb = found.voice;
+    } else if (ahead != null && o.voiceAhead > 0) {
+      // The singing against the kicks of the parts it sings in (at its own
+      // rate, a quarter).
+      const d = SongVoice.down;
+      final k = _kWeight(sr ~/ d);
+      // (The line holds [kVoiceHeld] of a voice.)
+      final asSet = (1 + setLift) / (1 + vocalLift) / kVoiceHeld;
+      var sung = 0.0;
+      var heard = 0;
+      for (final s in secOrder) {
+        final (a, b) = framesOf(s);
+        for (var i = (a + d - 1) ~/ d * d; i < b; i += d) {
+          var v = voice!.at(i) * aheadEnv![i] * asSet;
+          for (final f in k) {
+            v = f.run(0, v);
+          }
+          if (voice.sungAt(i) < kSungTo) continue;
+          sung += 2 * v * v;
+          heard++;
+        }
+      }
+      final frames = total(0) + total(1);
+      if (heard > sr ~/ d && frames > 0) {
+        final kicks = (sum(kick[0]) + sum(kick[1])) * kickGain * kickGain;
+        voiceUpDb =
+            (to +
+                    kVoiceNearer -
+                    10 *
+                        math.log(
+                          (sung / heard + 1e-12) / (kicks / frames + 1e-12),
+                        ) /
+                        math.ln10)
+                .clamp(0.0, kVoiceUpMax);
+      }
+    }
+    songLift = SongLift(all, plainDb, heldDb, voiceUpDb);
+  }
+  // What is asked of the singing over [kVocalSetDb].
+  if (vox != null && vocalLift > setLift) {
+    vocalVsKick -= _bandDb(music, measured, sr);
+    for (var i = 0; i < frames; i++) {
+      final v = vox[i] * (vocalLift - setLift);
+      music[2 * i] += v;
+      music[2 * i + 1] += v;
+    }
+    vocalVsKick += _bandDb(music, measured, sr);
+  }
+  if (under != null) singOver(voiceUpDb);
   // The editor's per-part kick levels go on only now: the level match and
   // the rules above measured the kicks without them, so a part turned up
   // or down moves by just that and the other parts stay as they were.
@@ -13198,7 +13562,12 @@ RenderStats renderZaag(
   var trialMaster = 0.0;
   var loudCutDb = 0.0;
   if (ref != null && enough) {
-    final allowed = math.max(1.0, ref.limitDb) + o.power.drive;
+    // (A song that came up adds to the peaks of the hits: a little more of it,
+    // or the whole edit would get quieter.)
+    final allowed =
+        math.max(1.0, ref.limitDb) +
+        o.power.drive +
+        math.min(0.8, 0.1 * (songUpDb + voiceUpDb));
     final loudest = kMasterMaxK + o.power.drive;
     final inKicks = Uint8List(frames);
     for (final s in sections) {
@@ -13774,6 +14143,10 @@ RenderStats renderZaag(
     percVsKickLu: percVsKickLu,
     percVsMixLu: percVsMixLu,
     limOnPercDb: limOnPerc,
+    songUpDb: songUpDb,
+    songUps: songUps,
+    songLift: songLift,
+    voiceUpDb: voiceUpDb,
   );
 }
 

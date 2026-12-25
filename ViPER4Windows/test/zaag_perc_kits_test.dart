@@ -1208,6 +1208,7 @@ void main() {
         'holdMix': 'steady',
         'vocalAhead': 3.0,
         'vocalPump': 'off',
+        'songPlace': 'clear',
         'screech': false,
         'melody': 'song',
         'power': 'front',

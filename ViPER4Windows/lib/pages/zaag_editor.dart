@@ -848,8 +848,16 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       style: c.melodyStyle,
       seed: c.melodySeed,
     );
-    for (var i = 0; i < track.length; i++) {
-      track[i] *= g;
+    // (Each part's as far up as the song is there.)
+    final stats = c.result?.stats;
+    double at(int i) =>
+        g * (stats?.songUpAt(from + (i ~/ 2) / ZaagPlayer.sr) ?? 1);
+    const step = 960;
+    for (var i = 0; i < track.length; i += step) {
+      final here = at(i), next = at(i + step);
+      for (var j = i; j < math.min(track.length, i + step); j++) {
+        track[j] *= here + (next - here) * ((j - i) ~/ 2) / (step ~/ 2);
+      }
     }
     return track;
   }

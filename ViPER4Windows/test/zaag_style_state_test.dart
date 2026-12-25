@@ -107,6 +107,7 @@ void main() {
       'vocalDb': (o) => o.vocalDb = 7,
       'vocalAhead': (o) => o.vocalAhead = 6,
       'vocalPump': (o) => o.vocalPump = VocalPump.strong,
+      'songPlace': (o) => o.songPlace = SongPlace.front,
       'kicks': (o) => o.kicks = KickKind.tekk,
       'structure': (o) => o.structure = Structure.tight,
       'pauses': (o) => o.pauses = Pauses.chops,

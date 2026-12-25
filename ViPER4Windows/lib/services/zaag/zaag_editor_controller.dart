@@ -172,6 +172,7 @@ class ZaagEditorController extends ChangeNotifier {
     return VoiceLift.of(
       p,
       ro == null ? previewOptions() : ZaagOptions.fromJson(ro),
+      more: result?.stats.voiceUpDb ?? 0,
     );
   }
 

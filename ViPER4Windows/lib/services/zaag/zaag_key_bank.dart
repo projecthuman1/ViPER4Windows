@@ -235,7 +235,11 @@ class KeyMelody {
           : takeSeed(c.a, c.result?.take ?? 0),
       level: gain == null || c.melodyRms <= 0
           ? null
-          : c.melodyRms * gain * math.pow(10, m.db / 20),
+          : c.melodyRms *
+                gain *
+                // (As far up as the song is there.)
+                (c.result?.stats.songUpAt(t) ?? 1) *
+                math.pow(10, m.db / 20),
     );
   }
 

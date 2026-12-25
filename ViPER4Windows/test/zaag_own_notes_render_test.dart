@@ -102,6 +102,9 @@ void main() {
             for (var b = 0; b + 1 < a.bars; b += 4)
               AddedNote(b + 1, a.barStart(b), 2 * a.beatSec, midi, take: 1),
           ],
+          // (Not so loud that the master's limiter turns them down, which the
+          // live sound can't know of.)
+          db: -8,
           // (No planned notes here, so this changes nothing.)
           ownBars: const {0},
         ),
@@ -133,7 +136,7 @@ void main() {
         beat: of('beat'),
       );
       for (var i = 0; i < live.length; i++) {
-        live[i] += of('gain') * track[i];
+        live[i] += of('gain') * made.stats.songUpAt((i ~/ 2) / _sr) * track[i];
       }
       final hz = remixHz(midi, of('cents'));
       final diffs = <double>[];
