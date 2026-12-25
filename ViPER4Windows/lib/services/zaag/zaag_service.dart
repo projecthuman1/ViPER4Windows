@@ -1236,6 +1236,9 @@ Future<ZaagResult> runZaagify({
   final ed = second == null && edits != null && edits.fits(input, a.bars ~/ 4)
       ? edits.at(a)
       : null;
+  // (Its own ending; the result keeps the settings as they were asked for.)
+  final settings = o;
+  if (ed != null) o = ed.settingsOf(o);
   final styleLib = presetLibrary();
 
   step('Tuning the kicks', 0.6);
@@ -2163,7 +2166,7 @@ Future<ZaagResult> runZaagify({
       // (Where the mixable intro and outro are, for the editor's plan.)
       if (djFrame != null) 'djEdges': djFrame.edges.toJson(),
     },
-    options: o.toJson(),
+    options: settings.toJson(),
     mix: [for (final m in mix) m.toJson()],
     banks: mainPool.length,
     otherBanks: {
@@ -2865,11 +2868,22 @@ class ZaagService extends ChangeNotifier {
       secondPicked == _madeSecond &&
       result != null;
 
-  /// Makes the edit of the chosen song; again for the same song: a new
-  /// take that keeps the editor's changes.
+  /// Makes the edit of the chosen song from scratch: a new take every time,
+  /// without the editor's changes (they are kept under its Versions).
   Future<void> zaagifyPicked() async {
     final song = picked;
-    if (song != null) await zaagify(song, keepEdits: pickedIsMade);
+    if (song != null) await zaagify(song);
+  }
+
+  /// Whether there are changes a new take of the chosen song can keep (a
+  /// two-song remix takes none).
+  bool get canKeepChanges =>
+      pickedIsMade && secondPicked == null && hasEdits.value;
+
+  /// A new take of the chosen song that keeps the editor's changes.
+  Future<void> zaagifyWithChanges() async {
+    final song = picked;
+    if (song != null) await zaagify(song, keepEdits: canKeepChanges);
   }
 
   /// The ffmpeg that does the decoding and encoding (tests point it at the
@@ -3570,7 +3584,15 @@ class ZaagService extends ChangeNotifier {
   // ------------------------------------------------------------ editor
 
   /// The editor's changes for the current result (kept in memory only).
-  ZaagEdits? edits;
+  ZaagEdits? get edits => _edits;
+  ZaagEdits? _edits;
+  set edits(ZaagEdits? e) {
+    _edits = e;
+    hasEdits.value = e != null && !e.isEmpty;
+  }
+
+  /// Whether the editor changed something ([edits] is not empty).
+  final hasEdits = ValueNotifier<bool>(false);
 
   /// The editor is folded away.
   bool editorCollapsed = false;
@@ -3638,6 +3660,22 @@ class ZaagService extends ChangeNotifier {
 
   /// A one-off note for the editor (e.g. changes were reset).
   String? editsNote;
+
+  /// A one-off note after a new take that left the editor's changes out.
+  String? freshNote;
+
+  /// Keeps the changes [e] a new edit left out as a version, so they can be
+  /// brought back. Whether the edit shown now lists it.
+  bool _keepLeftOut(ZaagEdits? e) {
+    if (e == null || e.isEmpty) return false;
+    final now = jsonEncode(e.toJson());
+    if (!versions.of(e).any((v) => jsonEncode(v.edits) == now)) {
+      versions.add(e, DateTime.now(), auto: true);
+    }
+    final a = result?.analysis;
+    return a != null &&
+        e.fits(result!.input, blockStarts(Analysis.fromJson(a)).length);
+  }
 
   /// A one-off note after a remake (e.g. it was saved as a new file).
   String? remakeNote;
@@ -3769,8 +3807,12 @@ class ZaagService extends ChangeNotifier {
     if (busy) return;
     jobStarts?.call();
     // What a cancelled job puts back, as if it never started.
-    final before = (result: result, edits: edits, input: this.input);
-    if (!keepEdits || edits?.input != song) edits = null;
+    final before = (
+      result: result,
+      edits: edits,
+      input: this.input,
+      second: _madeSecond,
+    );
     this.input = song;
     picked = song;
     // (Song B, when one is chosen: a two-song remix.)
@@ -3782,6 +3824,8 @@ class ZaagService extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (!keepEdits || edits?.input != song) edits = null;
+    final leftOut = edits == null ? before.edits : null;
     _cancelled = false;
     _saved = false;
     _stopNow = false;
@@ -3792,6 +3836,8 @@ class ZaagService extends ChangeNotifier {
     busy = true;
     error = null;
     remakeNote = null;
+    freshNote = null;
+    editsNote = null;
     remaking = output != null && result != null;
     if (!remaking) {
       result = null;
@@ -3873,10 +3919,18 @@ class ZaagService extends ChangeNotifier {
       _saved = true;
       final r = result = made;
       _rememberPicks(r);
+      if (_keepLeftOut(leftOut)) {
+        freshNote =
+            'This one is new, without your changes. They are kept under '
+            'Versions.';
+      }
       if (r.editsIgnored) {
+        final listed = _keepLeftOut(edits);
         edits = null;
         editsNote =
-            'Your changes did not fit this version of the song and were reset.';
+            'Your changes did not fit this version of the song and were left '
+            'out. They are kept under Versions${listed ? '' : ' and show up '
+                      'there when the song is made as before'}.';
       }
       _log.info(redactPaths(zaagLogLine(r)));
     } catch (e) {
@@ -3888,9 +3942,17 @@ class ZaagService extends ChangeNotifier {
           result = before.result;
           edits = before.edits;
           this.input = before.input;
+          _madeSecond = before.second;
         }
       } else {
         error = friendlyError(e);
+        // The earlier edit and its changes are still there.
+        if (!remaking && before.result != null) {
+          result = before.result;
+          edits = before.edits;
+          this.input = before.input;
+          _madeSecond = before.second;
+        }
         _log.error('zaagify failed: ${redactPaths('$e')}');
       }
     } finally {

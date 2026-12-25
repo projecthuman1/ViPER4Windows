@@ -1009,7 +1009,7 @@ void main() {
       expect(player.calls, contains('stop'));
       expect(z.result, same(before));
       expect(z.edits!.pitch, 2);
-      expect(find.text('Remake failed'), findsOneWidget);
+      expect(find.text('The new version failed'), findsOneWidget);
       expect(find.text('Edit this zaag'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));

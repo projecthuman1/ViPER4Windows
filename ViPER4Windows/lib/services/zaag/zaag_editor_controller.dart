@@ -96,7 +96,9 @@ class ZaagEditorController extends ChangeNotifier {
     rendered = planKicks(
       a,
       r.kickRatio,
-      r.options == null ? previewOptions() : ZaagOptions.fromJson(r.options!),
+      _renderedEdits.settingsOf(
+        r.options == null ? previewOptions() : ZaagOptions.fromJson(r.options!),
+      ),
       banks: r.banks,
       mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
       otherBanks: _otherBanks(r),
@@ -138,7 +140,7 @@ class ZaagEditorController extends ChangeNotifier {
   };
 
   /// The live settings, but with the tempo the edit was rendered at (the
-  /// analysis was scaled for it).
+  /// analysis was scaled for it) and the ending picked for this edit.
   ZaagOptions previewOptions() {
     final o = ZaagOptions.fromJson(service.options.toJson());
     final ro = result?.options;
@@ -160,7 +162,7 @@ class ZaagEditorController extends ChangeNotifier {
         ..pitchWithSpeed = r.pitchWithSpeed
         ..ratio = r.ratio;
     }
-    return o;
+    return edits.settingsOf(o);
   }
 
   String _keyOf() => jsonEncode([
@@ -293,6 +295,7 @@ class ZaagEditorController extends ChangeNotifier {
         c++;
       }
     }
+    if (_renderedEdits.ending != edits.ending) c++;
     return c == 0 && melodyUnheard ? 1 : c;
   }
 
@@ -1262,6 +1265,14 @@ class ZaagEditorController extends ChangeNotifier {
     _commit(p);
     _say('Back to the changes of the render before (Undo takes it back).');
     notifyListeners();
+  }
+
+  /// How this edit ends, and a change of it (the settings stay as they are:
+  /// the next new edit ends as they say).
+  Ending get ending => edits.ending ?? service.options.ending;
+  void setEnding(Ending e) {
+    if (e == ending) return;
+    _commit(edits.withEnding(e == service.options.ending ? null : e));
   }
 
   void resetAll() {

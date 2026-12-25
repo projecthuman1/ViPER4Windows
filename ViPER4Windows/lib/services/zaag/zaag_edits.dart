@@ -368,6 +368,10 @@ class ZaagEdits {
   /// The beat they were made at; null in an edit saved before (they are then
   /// taken to fit the song as it is). Saved only with notes that need it.
   final EditGrid? grid;
+
+  /// How this edit ends (null: as the settings say). Saved under 'ending'
+  /// only when it is set.
+  final Ending? ending;
   const ZaagEdits({
     required this.input,
     required this.blocks,
@@ -378,6 +382,7 @@ class ZaagEdits {
     this.melody = MelodyEdits.none,
     this.takes = const [],
     this.grid,
+    this.ending,
   });
 
   factory ZaagEdits.empty(String input, int blocks) =>
@@ -396,7 +401,8 @@ class ZaagEdits {
       arrangement == null &&
       kicks.isEmpty &&
       melody.isEmpty &&
-      takes.isEmpty;
+      takes.isEmpty &&
+      ending == null;
   bool fits(String input, int blocks) =>
       this.input == input && this.blocks == blocks;
 
@@ -408,6 +414,7 @@ class ZaagEdits {
     MelodyEdits? melody,
     List<Take>? takes,
     EditGrid? grid,
+    Object? ending = _keep,
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
@@ -420,6 +427,7 @@ class ZaagEdits {
     melody: melody ?? this.melody,
     takes: takes ?? this.takes,
     grid: grid ?? this.grid,
+    ending: identical(ending, _keep) ? this.ending : ending as Ending?,
   );
 
   /// These edits on the song as [a] has it: at another tempo or pitch than
@@ -484,6 +492,12 @@ class ZaagEdits {
   ZaagEdits withKicks(KickEdits k) => _with(kicks: k);
   ZaagEdits withMelody(MelodyEdits m) => _with(melody: m);
   ZaagEdits withTakes(List<Take> t) => _with(takes: t);
+  ZaagEdits withEnding(Ending? e) => _with(ending: e);
+
+  /// The settings [o] as this edit plays them: with its own ending.
+  ZaagOptions settingsOf(ZaagOptions o) => ending == null || ending == o.ending
+      ? o
+      : (ZaagOptions.fromJson(o.toJson())..ending = ending!);
 
   Map<String, dynamic> toJson() => {
     'v': version,
@@ -497,6 +511,7 @@ class ZaagEdits {
     if (takes.isNotEmpty) 'takes': [for (final t in takes) t.toJson()],
     if (grid != null && !(melody.isEmpty && takes.isEmpty))
       'grid': grid!.toJson(),
+    if (ending != null) 'ending': ending!.name,
   };
 
   factory ZaagEdits.fromJson(Map j) {
@@ -528,6 +543,7 @@ class ZaagEdits {
           for (final t in l) ?Take.fromJson(t),
       ],
       grid: EditGrid.fromJson(j['grid']),
+      ending: Ending.values.asNameMap()[j['ending']],
     );
   }
 }

@@ -561,12 +561,15 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Cut, one last kick').last);
     await t.pumpAndSettle();
-    expect(z.options.ending, Ending.lastKick);
+    // (This edit's own; the settings stay for the next new one.)
+    expect(z.edits!.ending, Ending.lastKick);
+    expect(z.options.ending, was);
+    expect(find.text('Cut, one last kick'), findsOneWidget);
     await t.tap(find.byKey(const ValueKey('zaag-quick-ending')));
     await t.pumpAndSettle();
     await t.tap(find.text('Play out (no cut)').last);
     await t.pumpAndSettle();
-    expect(z.options.ending, Ending.natural);
+    expect(z.edits!.ending ?? z.options.ending, Ending.natural);
     expect(t.takeException(), isNull);
     await done(t);
   });

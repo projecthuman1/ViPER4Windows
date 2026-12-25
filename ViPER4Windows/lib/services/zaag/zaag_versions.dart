@@ -14,7 +14,16 @@ class EditVersion {
 
   /// The changes ([ZaagEdits.toJson]).
   final Map<String, dynamic> edits;
-  const EditVersion(this.name, this.input, this.made, this.edits);
+
+  /// Kept by the app (a new edit left the changes out), not by the user.
+  final bool auto;
+  const EditVersion(
+    this.name,
+    this.input,
+    this.made,
+    this.edits, {
+    this.auto = false,
+  });
 
   /// How they are listed: "Version 2 (19:40)".
   String get label =>
@@ -26,6 +35,7 @@ class EditVersion {
     'input': input,
     'made': made.toIso8601String(),
     'edits': edits,
+    if (auto) 'auto': true,
   };
 
   static EditVersion? fromJson(Object? j) {
@@ -35,7 +45,13 @@ class EditVersion {
     if (name is! String || input is! String || edits is! Map || made == null) {
       return null;
     }
-    return EditVersion(name, input, made, Map<String, dynamic>.from(edits));
+    return EditVersion(
+      name,
+      input,
+      made,
+      Map<String, dynamic>.from(edits),
+      auto: j['auto'] == true,
+    );
   }
 }
 
@@ -57,6 +73,10 @@ class EditVersions {
 
   static const perSong = 10, most = 60;
 
+  /// Those the app kept itself come on top, the newest [autoPerSong] of a
+  /// song: they never push out one the user kept.
+  static const autoPerSong = 5;
+
   /// The versions of the edit [now] is for, the newest first.
   List<EditVersion> of(ZaagEdits now) => [
     for (final v in _all.reversed)
@@ -71,8 +91,9 @@ class EditVersions {
     }
   }
 
-  /// Keeps [now] as a version; [at]: the time it gets.
-  EditVersion add(ZaagEdits now, DateTime at) {
+  /// Keeps [now] as a version; [at]: the time it gets. [auto]: the app keeps
+  /// it, not the user.
+  EditVersion add(ZaagEdits now, DateTime at, {bool auto = false}) {
     var n = 0;
     for (final v in _all) {
       if (v.input != now.input) continue;
@@ -81,18 +102,21 @@ class EditVersions {
       if (k > n) n = k;
     }
     final v = EditVersion(
-      'Version ${n + 1}',
+      auto ? 'Earlier changes' : 'Version ${n + 1}',
       now.input,
       at,
       Map<String, dynamic>.from(jsonDecode(jsonEncode(now.toJson())) as Map),
+      auto: auto,
     );
     _all.add(v);
     final mine = [
       for (final x in _all)
-        if (x.input == now.input) x,
+        if (x.input == now.input && x.auto == auto) x,
     ];
-    if (mine.length > perSong) _all.remove(mine.first);
-    if (_all.length > most) _all.removeAt(0);
+    if (mine.length > (auto ? autoPerSong : perSong)) _all.remove(mine.first);
+    if (_all.length > most) {
+      _all.remove(_all.firstWhere((x) => x.auto, orElse: () => _all.first));
+    }
     _save();
     return v;
   }

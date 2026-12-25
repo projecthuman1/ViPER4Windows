@@ -93,13 +93,19 @@ class _ZaagPageState extends State<ZaagPage> {
     super.initState();
     _z.load();
     _z.addListener(_changed);
+    _z.hasEdits.addListener(_editsChanged);
   }
 
   @override
   void dispose() {
     _z.removeListener(_changed);
+    _z.hasEdits.removeListener(_editsChanged);
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _editsChanged() {
+    if (mounted) setState(() {});
   }
 
   void _changed() {
@@ -329,7 +335,9 @@ class _ZaagPageState extends State<ZaagPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (_z.error != null) ...[
+                // (An open editor says it itself.)
+                if (_z.error != null &&
+                    (_z.result?.analysis == null || _z.editorCollapsed)) ...[
                   InfoBar(
                     title: const Text('That did not work'),
                     content: Text(_z.error!),
@@ -741,8 +749,10 @@ class _ZaagPageState extends State<ZaagPage> {
         ? 'Cancelled: nothing was saved.'
         : song == null
         ? 'Choose a song, pick a style, then press Zaagify!'
+        : _z.error != null
+        ? 'That did not work: nothing was saved.'
         : _z.pickedIsMade
-        ? 'Done! Change anything below and press the button for a new version.'
+        ? 'Done! Every press makes a new version from scratch.'
         : 'Good. Pick a style below, then press Zaagify!';
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
@@ -844,13 +854,34 @@ class _ZaagPageState extends State<ZaagPage> {
                   colors: const [Color(0xFF2E7BFF), Color(0xFF6A3DFF)],
                   onPressed: _chooseSong,
                 ),
-                GradientButton(
-                  label: _z.pickedIsMade ? 'Zaagify again!' : 'Zaagify!',
-                  icon: 'bolt',
-                  big: true,
-                  colors: AppColors.goGradient,
-                  onPressed: song == null || noKicks ? null : _z.zaagifyPicked,
+                Tooltip(
+                  message:
+                      'Makes a new version from scratch, with the settings '
+                      'below and without your changes from the editor',
+                  child: GradientButton(
+                    label: _z.pickedIsMade ? 'Zaagify again!' : 'Zaagify!',
+                    icon: 'bolt',
+                    big: true,
+                    colors: AppColors.goGradient,
+                    onPressed: song == null || noKicks
+                        ? null
+                        : _z.zaagifyPicked,
+                  ),
                 ),
+                // (Only once something was changed in the editor.)
+                if (_z.canKeepChanges)
+                  Tooltip(
+                    message:
+                        'Makes a new version too, but keeps what you changed '
+                        'in the editor',
+                    child: GradientButton(
+                      key: const ValueKey('zaag-with-changes'),
+                      label: 'With my changes',
+                      icon: 'bolt',
+                      colors: const [Color(0xFF7A3DFF), Color(0xFF5226C9)],
+                      onPressed: noKicks ? null : _z.zaagifyWithChanges,
+                    ),
+                  ),
                 if (song != null) _secondRow(),
               ],
             ),

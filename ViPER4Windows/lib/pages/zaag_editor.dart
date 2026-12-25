@@ -1664,6 +1664,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                   onClose: () => setState(() => z.remakeNote = null),
                 ),
               ),
+            if (z.freshNote != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: InfoBar(
+                  title: const Text('Started fresh'),
+                  content: Text(z.freshNote!),
+                  onClose: () => setState(() => z.freshNote = null),
+                ),
+              ),
             if (z.editsNote != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -1677,7 +1686,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: InfoBar(
-                  title: const Text('Remake failed'),
+                  title: const Text('The new version failed'),
                   content: Text(z.error!),
                   severity: InfoBarSeverity.error,
                 ),
@@ -2314,8 +2323,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                 if (all)
                   Tooltip(
                     message:
-                        'How the song ends. "Let the song play out" has no cut '
-                        'at the end. Needs a Remake to be heard.',
+                        'How this edit ends. "Play out" has no cut at the end. '
+                        'Needs a Remake to be heard.',
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -2332,7 +2341,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                           child: ComboBox<Ending>(
                             key: const ValueKey('zaag-quick-ending'),
                             isExpanded: true,
-                            value: z.options.ending,
+                            value: c.ending,
                             items: [
                               for (final e in Ending.values)
                                 ComboBoxItem(
@@ -2346,7 +2355,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                                 ),
                             ],
                             onChanged: (e) {
-                              if (e != null) z.update((o) => o.ending = e);
+                              if (e != null) c.setEnding(e);
                             },
                           ),
                         ),
