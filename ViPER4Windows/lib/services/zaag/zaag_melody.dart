@@ -269,7 +269,10 @@ enum RemixMove { chords, phrase, phraseTurn, home }
 /// has no answer): a fifth where the key has it, else the octave
 /// ([fifth]), or only the octave.
 ({int everyBars, bool fifth}) remixReply(String style) => switch (style) {
-  'Uptempo' || 'Sped up' || 'Drops only' => (everyBars: 2, fifth: true),
+  'Uptempo' ||
+  'Mix up' ||
+  'Sped up' ||
+  'Drops only' => (everyBars: 2, fifth: true),
   'Hard' || 'Raw uptempo' => (everyBars: 4, fifth: false),
   _ => (everyBars: 0, fifth: false),
 };

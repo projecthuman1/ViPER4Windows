@@ -215,7 +215,7 @@ void main() {
   });
 
   test('Start over: a style saved before v3.6 gets the sound of now', () {
-    z.applyPreset(presetNamed('Terror')!);
+    z.applyPreset(presetNamed('Frenchcore')!);
     z.update((o) => o.kickDb = 2);
     // (Written before the app had these options.)
     final old = z.options.toJson()
@@ -282,7 +282,7 @@ void main() {
       sometimes,
       () => z.updateSimple((o) => sweet.apply(o, z.styleBase)),
     ]) {
-      z.applyPreset(presetNamed('Uptempo')!);
+      z.applyPreset(presetNamed('Raw uptempo')!);
       press();
       // While it is picked it means it.
       expect(z.options.highZaag, HighZaag.some);
@@ -292,7 +292,7 @@ void main() {
       // Another style, also after a restart.
       z.load(force: true);
       expect(z.options.highZaag, HighZaag.some);
-      z.applyPreset(presetNamed('Hardstyle')!);
+      z.applyPreset(presetNamed('Rawstyle')!);
       expect(z.options.highZaag, HighZaag.auto);
       expect(long.selected(z.options, z.styleBase), 2);
     }
@@ -303,7 +303,7 @@ void main() {
     // The user's own pick in Advanced goes with every style.
     z.update((o) => o.highZaag = HighZaag.some);
     sometimes();
-    z.applyPreset(presetNamed('Terror')!);
+    z.applyPreset(presetNamed('Frenchcore')!);
     expect(z.options.highZaag, HighZaag.some);
     // A saved style keeps its "Sometimes", and to itself.
     z.startOver();

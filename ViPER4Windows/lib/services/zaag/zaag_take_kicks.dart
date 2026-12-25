@@ -11,12 +11,13 @@
 import 'dart:math' as math;
 
 import 'zaag_analysis.dart';
+import 'zaag_flavor.dart' show ownKicks;
 import 'zaag_high.dart' show HighTone;
 import 'zaag_kick_edits.dart';
 import 'zaag_kick_regen.dart';
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart' show kickFit;
-import 'zaag_render.dart' show ZaagPlan;
+import 'zaag_render.dart' show KickHit, ZaagPlan;
 import 'zaag_take.dart';
 
 int _pc(int x) => (x % 12 + 12) % 12;
@@ -34,6 +35,24 @@ double kickBeatsAt(ZaagPlan plan, double t, {double or = 1}) {
 /// go to.
 double kickGrid(ZaagPlan plan, Analysis a, double pos, {double or = 1}) =>
     1 / (4 * kickBeatsAt(plan, kickTimeOf(a, pos), or: or));
+
+/// How little [h] is one to go by for a new kick at [t] seconds, in a style
+/// that has several kicks (0: it is; 0 in every other style). The low note
+/// that opens a break and the sounds made for the bar where one kick changes
+/// to the next play once, and a part next door may play another kick: a new
+/// one sounds like its own part.
+double strayFlavor(ZaagPlan plan, KickHit h, double t) {
+  final f = plan.flavorOf(h);
+  if (f == null) return 0;
+  final once = ownKicks.values.any(
+    (k) => k.breakDrop?.id == f.id || k.between.any((b) => b.id == f.id),
+  );
+  int part(double t) => plan.kickSections.indexWhere(
+    (s) => t >= s.start - 0.02 && t < s.end - 0.02,
+  );
+  final own = part(t);
+  return (once ? 2000 : 0) + (own >= 0 && part(h.t) != own ? 1000 : 0);
+}
 
 /// The kicks of [plan] by bar, for the sound of new ones.
 class _Sounds {
@@ -53,6 +72,7 @@ class _Sounds {
   }
 
   PlanKick? _near(List<PlanKick> of, double pos) {
+    final t = kickTimeOf(a, pos);
     PlanKick? best;
     var d = double.infinity;
     for (final k in of) {
@@ -64,6 +84,7 @@ class _Sounds {
           6 * inBeat +
           (k.planned.rise == 0 ? 0 : 8) +
           (k.planned.lp > 0 || k.planned.hp > 0 ? 16 : 0) +
+          strayFlavor(plan, k.planned, t) +
           // (Never the soft start of a roll while there is a full one.)
           (k.planned.gain < 0.9 ? 1e4 : 0);
       if (x < d) {

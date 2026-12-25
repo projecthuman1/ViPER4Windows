@@ -140,7 +140,7 @@ void main() {
       // (The part ends two bars or three after a chopped one.)
       final q = planFor(
         _song(last: take.isEven ? 15 : 14),
-        _o('Uptempo')
+        before44(_o('Uptempo'))
           ..ending = Ending.natural
           ..longKicks = LongKicks.off
           ..kickChops = KickChops.lots,
@@ -193,7 +193,7 @@ void main() {
 
   test('tight: every short kick ends before the next one', () {
     for (final style in presetLibrary().keys) {
-      final p = planFor(_song(), _o(style));
+      final p = planFor(_song(), before44(_o(style)));
       // (The tekk beat has no air in it, see zaag_kick_tekk_test.)
       if (isTekkStyle(style)) continue;
       for (var i = 0; i + 1 < p.hits.length; i++) {

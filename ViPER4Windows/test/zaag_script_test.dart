@@ -768,6 +768,7 @@ void main() {
       'Oldschool hardcore': 'hardstyle',
       'Terror': 'rolling',
       'Switch-up': 'hard',
+      'Mix up': 'uptempo',
       'Slowtempo': 'slow',
       'Zaagahton': 'slow',
       'Zaag bounce': 'slow',
@@ -808,6 +809,8 @@ void main() {
           final plan = goldenPlan(s.value, p, take);
           final o = preset(p.name);
           for (var si = 0; si < plan.scriptParts.length; si++) {
+            // (The rhythms of a flavor bring their own.)
+            if (plan.scriptParts[si].o.ownGroove) continue;
             expect(
               gridStopCount(plan.scriptParts[si], o.pauses),
               plan.gridStops[si],
@@ -1122,7 +1125,8 @@ void main() {
     for (final name in ['Uptempo', 'Rawstyle', 'Hardstyle']) {
       for (final level in [Randomize.some, Randomize.lots]) {
         for (var t = 1; t <= 12; t++) {
-          final o = preset(name, randomize: level)..ending = Ending.tapeStop;
+          final o = before44(preset(name, randomize: level))
+            ..ending = Ending.tapeStop;
           final plan = planKicks(
             a,
             tempoPlanFor(a.bpm, o).kickRatio,

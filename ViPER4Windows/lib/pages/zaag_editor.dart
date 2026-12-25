@@ -17,6 +17,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_hit_preview.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_regen.dart';
@@ -1887,6 +1888,16 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     await _playSelection();
   }
 
+  /// A kick of the picked part's style by its id; with Auto, what plays now
+  /// where that is short enough to say.
+  String _flavorName(String id) {
+    if (id != kAutoFlavor) {
+      return c.partFlavorChoices.firstWhere((f) => f.id == id).label;
+    }
+    final now = c.partFlavor == kAutoFlavor ? c.shownFlavors : const <String>[];
+    return now.isEmpty || now.length > 2 ? 'Auto' : 'Auto (${now.join(', ')})';
+  }
+
   Widget _modeSwitch() => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -1921,6 +1932,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final styles = ['', ...presetLibrary().keys];
     final style = run.style ?? '';
     if (!styles.contains(style)) styles.add(style);
+    final flavors = c.partFlavorChoices, flavor = c.partFlavor;
     final patterns = [-1, for (final p in KickPattern.values) p.index];
     final grooves = [-1, for (final g in Groove.values) g.index];
     String short(String label) => label.split(' (').first;
@@ -1938,6 +1950,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         _quick(() => set(v));
       }
 
+      final key = 'zaag-quick-${name.split(' ').last.toLowerCase()}';
       return Tooltip(
         message: tip,
         child: Row(
@@ -1949,14 +1962,14 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             ),
             const SizedBox(width: 6),
             IconButton(
-              key: ValueKey('zaag-quick-${name.toLowerCase()}-prev'),
+              key: ValueKey('$key-prev'),
               icon: const Icon(FluentIcons.chevron_left, size: 12),
               onPressed: () => step(-1),
             ),
             SizedBox(
               width: menuW,
               child: ComboBox<T>(
-                key: ValueKey('zaag-quick-${name.toLowerCase()}'),
+                key: ValueKey(key),
                 isExpanded: true,
                 value: value,
                 items: [
@@ -1972,7 +1985,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
               ),
             ),
             IconButton(
-              key: ValueKey('zaag-quick-${name.toLowerCase()}-next'),
+              key: ValueKey('$key-next'),
               icon: const Icon(FluentIcons.chevron_right, size: 12),
               onPressed: () => step(1),
             ),
@@ -2047,6 +2060,16 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                       : 'Style mix (${c.autoPartStyle})',
                   (v) => c.setPartStyle(v.isEmpty ? null : v),
                 ),
+                if (flavors.isNotEmpty)
+                  swap<String>(
+                    'Kick flavor',
+                    'Which of the style\'s kicks this part plays. '
+                        '${flavors.firstWhere((f) => f.id == flavor).help}',
+                    flavor,
+                    [for (final f in flavors) f.id],
+                    _flavorName,
+                    (v) => c.setPartFlavor(v),
+                  ),
                 if (all)
                   swap<int>(
                     'Feel',
@@ -2175,9 +2198,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                       return Tooltip(
                         message:
                             'Sound profile: which kind of kick plays, for the '
-                            'picked part or the whole song. The rhythm, the '
-                            'notes and your changes stay as they are. Needs a '
-                            'Remake to be heard.',
+                            'picked part or the whole song. The notes and your '
+                            'changes stay as they are; a kick with a rhythm '
+                            'of its own takes that along. Needs a Remake to be '
+                            'heard.',
                         child: DropDownButton(
                           key: const ValueKey('zaag-quick-profile'),
                           title: Row(
@@ -3627,8 +3651,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final style = run.style ?? '';
     final presets = presetLibrary().keys;
     final own = c.pinnableSongStyle;
+    final flavors = c.partFlavorChoices;
     final ownSound =
         run.style != null ||
+        run.flavor != null ||
         run.pattern != null ||
         run.fills != null ||
         run.groove != null ||
@@ -3652,6 +3678,22 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           (style, style),
         for (final name in presets) (name, name),
       ], (v) => c.setPartStyle(v.isEmpty ? null : v)),
+      if (flavors.isNotEmpty) ...[
+        _partCombo<String>(
+          'Kick flavor',
+          c.partFlavor,
+          [for (final f in flavors) (f.id, _flavorName(f.id))],
+          (v) => c.setPartFlavor(v),
+          key: const ValueKey('zaag-part-flavor'),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 70, bottom: 6),
+          child: Text(
+            flavors.firstWhere((f) => f.id == c.partFlavor).help,
+            style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+          ),
+        ),
+      ],
       _partCombo<int>(
         'Pattern',
         run.pattern?.index ?? -1,
@@ -4789,7 +4831,13 @@ class TimelinePainter extends CustomPainter {
       }
       if (r.width >= 36) {
         final sh = c.edits.shiftAt(p.from);
-        final other = p.kicks && style != c.songStyle ? ' · $style' : '';
+        final other = p.kicks
+            ? '${style != c.songStyle ? ' · $style' : ''}'
+                  '${switch (c.pickedFlavor(p)) {
+                    final f? => ' · $f',
+                    null => '',
+                  }}'
+            : '';
         _text(
           canvas,
           '${p.label}$other${sh != 0 && p.kicks ? '  ${_st(sh)}' : ''}',

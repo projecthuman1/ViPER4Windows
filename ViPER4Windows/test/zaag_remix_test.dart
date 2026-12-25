@@ -149,7 +149,7 @@ void main() {
       final a = _song(halves: const [1]);
       const beat = 60 / 150;
       for (final style in ['Hardstyle', 'Happy hardcore', 'Downtempo']) {
-        final plan = _plan(a, _opts(style));
+        final plan = _plan(a, before44(_opts(style)));
         var seen = 0;
         for (final h in plan.hits) {
           final k = (h.t / beat + 1e-6).floor();
@@ -232,7 +232,7 @@ void main() {
 
     test('the answer on beat 4 is a fifth or an octave, never under D1', () {
       final a = _song();
-      final plan = _plan(a, _opts('Uptempo'));
+      final plan = _plan(a, before44(_opts('Uptempo')));
       final up = plan.hits.where((h) => h.rise == 7 || h.rise == 12).toList();
       expect(up, isNotEmpty);
       for (final h in plan.hits) {

@@ -13,6 +13,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_regen.dart' show scaleOf;
@@ -36,10 +37,12 @@ ZaagPlan _plan(
   LongKicks? longKicks,
   ZaagEdits? edits,
   DjEdges? dj,
+  KickEngine engine = kMainKickEngine,
 }) {
   final o = ZaagOptions();
   presetNamed(style)!.apply(o);
   o
+    ..kickEngine = engine
     ..randomize = randomize
     ..kickFinish = KickFinish.studio
     ..dropMoves = DropMoves.on
@@ -351,6 +354,8 @@ void main() {
           high: HighZaag.off,
           chops: KickChops.lots,
           longKicks: LongKicks.off,
+          // (A flavor's own rhythms have hardly any.)
+          engine: KickEngine.p43,
         );
         double? before;
         var on = 0;
@@ -493,10 +498,15 @@ void main() {
               // (A switch-up's muffled part holds no high note.)
               final its = [o, ...mix][i % (mix.length + 1)];
               if (its.tone == KickTone.muffled) continue;
-              // (The tekk kick leads its own drops: a high one only at the
+              // (The tekk kick, or a flavor, leads its own drops: a high one
+              // only at the
               // end of every 16 kick bars, see zaag_kick_tekk_test.)
               final tekk = its.highNotes == HighZaag.ends;
-              expect(tekk, isTekkStyle(style), reason: style);
+              expect(
+                tekk,
+                isTekkStyle(style) || ownKicks.containsKey(style),
+                reason: style,
+              );
               if (s.end - s.start < 32 * a.beatSec ||
                   tekk && s.end - s.start < 63.9 * p.kickBeat) {
                 continue;
@@ -783,6 +793,8 @@ void main() {
           high: without ? HighZaag.off : high,
           chops: without ? KickChops.off : KickChops.some,
           edits: e,
+          // (The same for the flavors is in zaag_flavor_test.dart.)
+          engine: KickEngine.p43,
         );
         final p = plan(null), was = plan(null, without: true);
         final parts = p.kickSections;
@@ -1185,6 +1197,7 @@ void main() {
               t,
               high: HighZaag.off,
               chops: c,
+              engine: KickEngine.p43,
             ).hits.where(_chop).length;
           }
         }

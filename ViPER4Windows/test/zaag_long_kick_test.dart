@@ -14,6 +14,7 @@ import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_hit_preview.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_regen.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart' show KickEngine;
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
@@ -436,13 +437,21 @@ void main() {
     });
   });
 
+  // (Of the kicks before the flavors: those end their phrases with one, see
+  // zaag_flavor_test.dart.)
   group('the dice', () {
     // How many of 120 takes of a style play long kicks.
     int takes(String name, Randomize r) {
       final p = presetNamed(name)!;
       var n = 0;
       for (var t = 1; t <= 120; t++) {
-        final plan = goldenPlan(goldenSongs['E']!, p, t, randomize: r);
+        final plan = goldenPlan(
+          goldenSongs['E']!,
+          p,
+          t,
+          randomize: r,
+          engine: KickEngine.p43,
+        );
         if (plan.longKicks.isNotEmpty) n++;
       }
       return n;
@@ -477,7 +486,13 @@ void main() {
       final seen = <String>{};
       for (var t = 1; t <= 30; t++) {
         String say() => [
-          for (final h in goldenPlan(a, p, t, randomize: Randomize.lots).hits)
+          for (final h in goldenPlan(
+            a,
+            p,
+            t,
+            randomize: Randomize.lots,
+            engine: KickEngine.p43,
+          ).hits)
             if (h.hold != null) '${h.t.toStringAsFixed(2)} ${h.hold!.toJson()}',
         ].join(',');
         final x = say();
@@ -499,6 +514,7 @@ void main() {
           presetNamed('Uptempo')!,
           t,
           randomize: Randomize.lots,
+          engine: KickEngine.p43,
         );
         final text = planNotes(plan, a, o).toString();
         if (plan.longKicks.isEmpty) {

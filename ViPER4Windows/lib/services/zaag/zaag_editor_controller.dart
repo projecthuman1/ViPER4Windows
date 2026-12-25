@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'zaag_analysis.dart';
 import 'zaag_dj.dart';
 import 'zaag_edits.dart';
+import 'zaag_flavor.dart';
 import 'zaag_high.dart';
 import 'zaag_kick_regen.dart';
 import 'zaag_long_kick.dart';
@@ -101,6 +102,8 @@ class ZaagEditorController extends ChangeNotifier {
       otherBanks: _otherBanks(r),
       edits: _renderedEdits,
       take: r.take,
+      picks: r.picks,
+      bankNames: r.bankNames,
       styleLib: presetLibrary(),
       dj: DjEdges.fromJson(r.analysis!['djEdges']),
     );
@@ -203,6 +206,8 @@ class ZaagEditorController extends ChangeNotifier {
       otherBanks: _otherBanks(r),
       edits: e,
       take: r.take,
+      picks: r.picks,
+      bankNames: r.bankNames,
       styleLib: presetLibrary(),
       dj: DjEdges.fromJson(r.analysis?['djEdges']),
     );
@@ -465,6 +470,73 @@ class ZaagEditorController extends ChangeNotifier {
     _perRun((b, _) => b.copyWith(style: name));
   }
 
+  /// The kicks the first selected drop can play, with "as the edit has it"
+  /// first; empty where its style has one kick only (see [ownKicks]). With
+  /// nothing selected those of any drop, as long as they are the same.
+  List<FlavorChoice> get partFlavorChoices {
+    final r = _selRuns;
+    if (r.isNotEmpty) return _ownKickOf(r.first)?.partChoices ?? const [];
+    if (selection != null) return const [];
+    final all = {
+      for (final p in parts)
+        if (p.kicks) _ownKickOf(p),
+    };
+    return all.length == 1 ? all.single?.partChoices ?? const [] : const [];
+  }
+
+  OwnKick? _ownKickOf(Part p) {
+    final o = previewOptions(), style = styleOfPart(p);
+    return o.ownKickOf(
+      style == songStyle
+          ? o
+          : presetLibrary()[style] ??
+                service.sectionStyles
+                    .where((m) => m.style == style)
+                    .firstOrNull ??
+                o,
+    );
+  }
+
+  /// What is picked for it: one of [partFlavorChoices] by its id.
+  String get partFlavor {
+    final id = shownRun.flavor;
+    return partFlavorChoices.any((c) => c.id == id) ? id! : kAutoFlavor;
+  }
+
+  /// The selected drops play the kick [id] of their style (null or
+  /// [kAutoFlavor]: as the edit has it). Heard at once.
+  void setPartFlavor(String? id) => _perRun(
+    (b, _) => b.copyWith(flavor: id == kAutoFlavor || id == '' ? null : id),
+  );
+
+  /// The name of the kick the user picked for part [p], or null.
+  String? pickedFlavor(Part p) => switch (runEdit(edits, p.from, p.to).flavor) {
+    null => null,
+    final id =>
+      _ownKickOf(p)?.partChoices
+          .where((c) => c.id == id && id != kAutoFlavor)
+          .firstOrNull
+          ?.label,
+  };
+
+  /// [flavorsOfPart] of the first selected drop.
+  List<String> get shownFlavors {
+    final r = _selRuns;
+    return r.isEmpty ? const [] : flavorsOfPart(r.first);
+  }
+
+  /// The names of the kicks part [p] plays now, in the order they come in
+  /// (empty: kicks of a style that has one only).
+  List<String> flavorsOfPart(Part p) => {
+    for (final k in kicks)
+      if (k.planned.t >= _startOf(p.from) - 1e-3 &&
+          k.planned.t < _startOf(p.to) - 1e-3)
+        ?plan.flavorOf(k.planned)?.label,
+  }.toList();
+
+  double _startOf(int block) =>
+      block < starts.length ? starts[block] : double.infinity;
+
   void setPartPattern(KickPattern? p) =>
       _perRun((b, _) => b.copyWith(pattern: p));
   void setPartFills(Fills? f) => _perRun((b, _) => b.copyWith(fills: f));
@@ -514,6 +586,7 @@ class ZaagEditorController extends ChangeNotifier {
       longKicks: null,
       pump: false,
       sound: null,
+      flavor: null,
     ),
   );
 
@@ -768,6 +841,7 @@ class ZaagEditorController extends ChangeNotifier {
     stopCount: r.stopCount,
     perc: r.perc,
     longKicks: r.longKicks,
+    flavor: r.flavor,
   );
 
   // ------------------------------------------------------------ selection

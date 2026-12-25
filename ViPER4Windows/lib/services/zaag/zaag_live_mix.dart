@@ -7,6 +7,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'zaag_beat_kick.dart' show KickBend, KickCut;
 import 'zaag_render.dart';
 
 /// What of a hit can be heard: two hits with the same key sound the same.
@@ -18,6 +19,9 @@ String hitKey(KickHit h) =>
     '${h.gateFade.toStringAsFixed(3)} ${h.lift ? 1 : 0}${h.low ? 1 : 0} '
     '${h.kickBeat > 0 ? '${h.kickBeat.toStringAsFixed(4)} ' : ''}'
     '${h.early ? 'e ' : ''}'
+    '${h.cut == KickCut.whole ? '' : '${h.cut.name} '}'
+    '${h.sustain ? 'held ' : ''}'
+    '${h.bend == KickBend.none ? '' : '${h.bend.name} '}'
     '${h.hold == null ? '' : h.hold!.toJson()}';
 
 /// Per bar, what the kicks that sound in it are: the keys of the hits that

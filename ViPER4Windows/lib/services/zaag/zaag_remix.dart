@@ -839,7 +839,7 @@ RemixRecipe remixRecipe(String style) => switch (style) {
     pad: true,
     arp: true,
   ),
-  'Uptempo' || 'Drops only' => const RemixRecipe(
+  'Uptempo' || 'Mix up' || 'Drops only' => const RemixRecipe(
     drop: RemixDrop.answer,
     synths: {RemixKind.lead},
     leadSound: RemixSound.screech,

@@ -450,7 +450,8 @@ void main() {
         // the bass as well.)
         if (p.name == kHighStyle) continue;
         for (var t = 0; t <= 1; t++) {
-          final o = preset(p.name);
+          // (How clear the bass is also chooses the flavor.)
+          final o = before44(preset(p.name));
           final now = planFor(a, o, take: t), was = planFor(old, o, take: t);
           final why = '${noteNames[root]}${minor ? 'm' : ''} ${p.name} take $t';
           expect(lines(now), lines(was), reason: why);

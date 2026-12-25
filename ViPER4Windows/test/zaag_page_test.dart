@@ -335,7 +335,7 @@ void main() {
     // Each kick moves by its own semitones (not the first kick's "+2").
     expect(
       find.text(
-        'Kicks: Slow Kick 04 G / Slow Kick 02 A# / Slow Kick 03 F#, each '
+        'Kick sounds: Slow Kick 04 G / Slow Kick 02 A# / Slow Kick 03 F#, each '
         'kick tuned to the chords (-37 cents), playing 3 notes with the '
         'chords.',
       ),

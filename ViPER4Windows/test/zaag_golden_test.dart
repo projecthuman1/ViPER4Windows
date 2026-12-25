@@ -10,6 +10,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -79,9 +81,11 @@ ZaagPlan goldenPlan(
   int take, {
   Randomize randomize = Randomize.off,
   LongKicks longKicks = LongKicks.auto,
+  KickEngine? engine,
 }) {
   final o = ZaagOptions();
   p.apply(o);
+  if (engine != null) o.kickEngine = engine;
   o
     ..randomize = randomize
     ..longKicks = longKicks;
@@ -94,6 +98,16 @@ ZaagPlan goldenPlan(
   );
 }
 
+/// The styles with flavors ([ownKicks]) are filed as P4.3 plays them, which
+/// has to stay as it was before there were any (what they play now is in
+/// [_goldenFlavors]).
+KickEngine? _engineFor(ZaagPreset p) =>
+    ownKicks.containsKey(p.name) ? KickEngine.p43 : null;
+final _older = [
+  for (final p in zaagPresets)
+    if (p.name != kMixUpStyle) p,
+];
+
 /// What [p]'s plans are filed under: the style they are arranged as, but
 /// for the high zaag, whose long kicks come in figures of its own.
 String _filed(ZaagPreset p) =>
@@ -103,10 +117,10 @@ void main() {
   test('every preset plans the same as recorded', () {
     final got = <String, String>{
       for (final s in goldenSongs.entries)
-        for (final p in zaagPresets)
+        for (final p in _older)
           for (var t = 0; t <= 3; t++)
             '${s.key}|${_filed(p)}|$t': fnv64(
-              planKey(goldenPlan(s.value, p, t)),
+              planKey(goldenPlan(s.value, p, t, engine: _engineFor(p))),
             ),
     };
     if (Platform.environment['ZAAG_GOLDEN_UPDATE'] == '1') {
@@ -127,12 +141,39 @@ void main() {
     expect(got.length, _golden.length);
   });
 
+  test('the styles with flavors plan the same as recorded', () {
+    final got = <String, String>{
+      for (final s in goldenSongs.entries)
+        for (final voice in ownKicks.keys)
+          for (var t = 0; t <= 3; t++)
+            '${s.key}|$voice|$t': fnv64(
+              planKey(goldenPlan(s.value, presetNamed(voice)!, t)),
+            ),
+    };
+    if (Platform.environment['ZAAG_GOLDEN_UPDATE'] == '1') {
+      final b = StringBuffer('const _goldenFlavors = <String, String>{\n');
+      for (final e in got.entries) {
+        b.writeln("  '${e.key}': '${e.value}',");
+      }
+      b.write('};');
+      // ignore: avoid_print
+      print(b);
+      return;
+    }
+    final moved = [
+      for (final e in got.entries)
+        if (_goldenFlavors[e.key] != e.value) e.key,
+    ];
+    expect(moved, isEmpty, reason: 'plans moved: ${moved.join(', ')}');
+    expect(got.length, _goldenFlavors.length);
+  });
+
   // Recorded before there were long kicks: without them, every dice draw
   // must still fall the same.
   test('every preset plans the same at Some and Lots as recorded', () {
     final got = <String, String>{
       for (final s in goldenSongs.entries)
-        for (final p in zaagPresets)
+        for (final p in _older)
           for (final r in [Randomize.some, Randomize.lots])
             for (var t = 1; t <= 3; t++)
               '${s.key}|${_filed(p)}|${r.name}|$t': fnv64(
@@ -143,6 +184,7 @@ void main() {
                     t,
                     randomize: r,
                     longKicks: LongKicks.off,
+                    engine: _engineFor(p),
                   ),
                 ),
               ),
@@ -227,12 +269,68 @@ void main() {
           final plan = goldenPlan(s.value, p, t);
           expect(plan.script.isNone, isTrue, reason: why);
           expect(plan.blockOn, first.blockOn, reason: why);
-          expect(fnv64(planKey(plan)), _golden[why], reason: why);
+          expect(
+            fnv64(planKey(plan)),
+            (ownKicks.containsKey(p.name) ? _goldenFlavors : _golden)[why],
+            reason: why,
+          );
         }
       }
     }
   });
 }
+
+// (To record again whenever a flavor's rhythms, fits or lengths change.)
+const _goldenFlavors = <String, String>{
+  'G|Terror|0': '7511d80313673feb',
+  'G|Terror|1': '93b20d3a0f32b26d',
+  'G|Terror|2': '9a16dc04381d6c79',
+  'G|Terror|3': '23c10d73b0b946f1',
+  'G|Uptempo|0': 'e47c41d38a6fded3',
+  'G|Uptempo|1': '33b62c1da6b8784f',
+  'G|Uptempo|2': 'cc0f3cd1c947ce20',
+  'G|Uptempo|3': 'a64ccb61efd2084c',
+  'G|Hardstyle|0': '5987da04ba02b34c',
+  'G|Hardstyle|1': '4be78ed7bbedeb77',
+  'G|Hardstyle|2': '03a4a6addaa11a03',
+  'G|Hardstyle|3': 'dec3b1b1023154d9',
+  'G|Mix up|0': 'ce3beed1e0968bcb',
+  'G|Mix up|1': '5b8b0c950f78fd7a',
+  'G|Mix up|2': '6922a91c2c2a1b6b',
+  'G|Mix up|3': '538a43be45f23057',
+  'E|Terror|0': '4785a65887a9309d',
+  'E|Terror|1': 'f0480ad0a28e65ec',
+  'E|Terror|2': '17ab0677988687ff',
+  'E|Terror|3': '56b3349eb4c5471b',
+  'E|Uptempo|0': 'd0554491f373c00a',
+  'E|Uptempo|1': 'dd4ec1cff45bd41e',
+  'E|Uptempo|2': 'b9777a3140dc4a42',
+  'E|Uptempo|3': '778cdffd19fd04e0',
+  'E|Hardstyle|0': 'de4443825d2cc1de',
+  'E|Hardstyle|1': 'b1ba09584b1c2bb1',
+  'E|Hardstyle|2': 'f5385d2f8ccb27df',
+  'E|Hardstyle|3': '06b3e170502f58cf',
+  'E|Mix up|0': 'bc622cd0e51a5acf',
+  'E|Mix up|1': '2b91d407769b96e8',
+  'E|Mix up|2': 'dc71e429ab458339',
+  'E|Mix up|3': 'd3931090729e1226',
+  'R|Terror|0': 'a9ea5de787284f0d',
+  'R|Terror|1': '2c2211409e225442',
+  'R|Terror|2': '0cc012de98fe5aaf',
+  'R|Terror|3': '579cc482d0944b2a',
+  'R|Uptempo|0': '584885c6c4e8e839',
+  'R|Uptempo|1': 'd2eff3b5d7eca543',
+  'R|Uptempo|2': '9d4c86ff5a649c75',
+  'R|Uptempo|3': '3041ec298e5bf4cd',
+  'R|Hardstyle|0': '1fa02451ca1f8e04',
+  'R|Hardstyle|1': '4c2268e8ee9900d3',
+  'R|Hardstyle|2': '41871ff591dc9b4a',
+  'R|Hardstyle|3': 'd527a719863c7177',
+  'R|Mix up|0': 'c1d4291e0f4a3bf5',
+  'R|Mix up|1': 'f2f435371ee1a305',
+  'R|Mix up|2': 'd0bd06022930ccff',
+  'R|Mix up|3': 'ee981c827e057288',
+};
 
 const _golden = <String, String>{
   'G|Uptempo|0': '2eca76734fef7d83',

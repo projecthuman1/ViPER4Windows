@@ -108,6 +108,8 @@ void main() {
     });
 
     test('Terror on drop 2 rolls there; the other drops stay', () {
+      // (Before the flavors, whose rhythms are their own.)
+      final o = before44(preset('Uptempo')), base = plan(g, o);
       final p = plan(
         g,
         o,
@@ -313,7 +315,7 @@ void main() {
         edits: editDrop(auto, 1, const BlockEdit(build: BuildStyle.long)),
       );
       final b = p.builds.last;
-      expect((b.end - b.start) / p.kickBeat, greaterThanOrEqualTo(32));
+      expect((b.end - b.start) / p.kickBeat, greaterThan(32 - 1e-6));
       expect(p.buildKinds.last, BuildStyle.long);
     });
 

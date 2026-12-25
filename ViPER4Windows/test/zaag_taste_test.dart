@@ -58,11 +58,14 @@ void expectSane(Taste t, String why) {
   // The end runs into the start: no step there that a hit would not make.
   final n = t.pcm.length;
   for (var c = 0; c < 2; c++) {
+    // (Some kicks start hard: the step into the first sample is no more than
+    // the kick's next ones.)
     expect(
       (t.pcm[c] - t.pcm[n - 2 + c]).abs(),
-      lessThan(0.03),
+      lessThan(math.max(0.03, 1.2 * (t.pcm[2 + c] - t.pcm[c]).abs())),
       reason: '$why: the loop clicks',
     );
+    expect(t.pcm[n - 2 + c].abs(), lessThan(0.03), reason: '$why: cut off');
   }
 }
 
@@ -142,7 +145,7 @@ void main() {
   });
 
   test('dark has less top than open, muffled the least', () async {
-    for (final name in const ['Uptempo', 'Frenchcore', 'Hardtekk']) {
+    for (final name in const ['Raw uptempo', 'Frenchcore', 'Hardtekk']) {
       Future<double> top(KickTone tone) async => level(
         await taste(
           name,
@@ -203,7 +206,7 @@ void main() {
   });
 
   test('long kicks, high notes, fills and patterns all change it', () async {
-    final o = style('Uptempo');
+    final o = style('Raw uptempo');
     final sets = <String, void Function(ZaagOptions o)>{
       'as it is': (o) {},
       'no long kicks': (o) => o.longKicks = LongKicks.off,
@@ -219,11 +222,11 @@ void main() {
         if (p != o.pattern) p.name: (o) => o.pattern = p,
     };
     final heard = <String, Taste>{
-      for (final e in sets.entries) e.key: await taste('Uptempo', e.value),
+      for (final e in sets.entries) e.key: await taste('Raw uptempo', e.value),
     };
     final keys = <String>{};
     for (final e in sets.entries) {
-      final x = style('Uptempo');
+      final x = style('Raw uptempo');
       e.value(x);
       expect(keys.add(tasteKey(x, o)), isTrue, reason: e.key);
       expectSane(heard[e.key]!, e.key);
@@ -259,7 +262,7 @@ void main() {
   });
 
   test('the key stays where nothing is heard of a change', () {
-    final base = style('Hardstyle'), key = tasteKey(base, base);
+    final base = style('Rawstyle'), key = tasteKey(base, base);
     for (final set in <void Function(ZaagOptions o)>[
       (o) => o.builds = false,
       (o) => o.ending = Ending.tapeStop,
@@ -268,7 +271,7 @@ void main() {
       (o) => o.remixParts = !o.remixParts,
       (o) => o.minBpm -= 1,
     ]) {
-      final o = style('Hardstyle');
+      final o = style('Rawstyle');
       set(o);
       expect(tasteKey(o, base), key);
     }

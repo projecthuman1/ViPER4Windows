@@ -11,6 +11,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'zaag_flavor.dart' show kMixUpStyle, ownKicks;
 import 'zaag_high.dart';
 import 'zaag_kick_p4.dart';
 import 'zaag_kick_tekk.dart';
@@ -21,8 +22,8 @@ enum KickEngine {
   /// The engine approved by ear ([forStyle]).
   auto(
     'Recommended',
-    'Every style plays its newest kick: P4.3, with a punch and a character '
-        'of its own, and a real hardtekk beat in Hardtekk and Tekk bounce '
+    'Every style plays its newest kick: P4.4 in Terror, Uptempo, Hardstyle '
+        'and Mix up, which have several kicks each, and P4.3 in the others '
         '(the other kick sounds: Version 3.5).',
   ),
 
@@ -102,6 +103,14 @@ enum KickEngine {
     'P4.2, but Hardtekk and Tekk bounce have a kick of their own, not a '
         'zaag: a gritty knock, and on the half beat a square bass that '
         'lasts until the next kick. Every other style sounds as in P4.2.',
+  ),
+
+  /// [p43], with the flavors of [ownKicks] for the styles that have them.
+  p44(
+    'P4.4',
+    'P4.3, but Terror, Uptempo, Hardstyle and Mix up have several kicks of '
+        'their own each: they pick one that suits the song, another one on '
+        'every new take, and change it from drop to drop.',
   );
 
   /// Whether [strikeV3] may make its kicks (for [auto]: in some styles,
@@ -109,14 +118,17 @@ enum KickEngine {
   bool get third => this != v2;
 
   /// The engine that makes the kick of [style] (or of the kind [sound]):
-  /// this one, or for [auto] the newest: P4.3 for the style's own kick,
-  /// 3.5 for the other kinds.
+  /// this one, or for [auto] the newest: P4.4 for the kick of a style that
+  /// has flavors, P4.3 for that of any other, 3.5 for the other kinds.
   KickEngine forStyle(String style, [KickSound3 sound = KickSound3.style]) =>
       this != auto
       ? this
       : sound == KickSound3.style
-      ? p43
+      ? (ownKicks.containsKey(style) ? p44 : p43)
       : v35;
+
+  /// Whether the tekk styles have a kick of their own with it.
+  bool get ownTekk => this == p43 || this == p44;
 
   /// Which set of values [strikeV3] takes for the raw and slow kicks
   /// (0: the first).
@@ -129,6 +141,7 @@ enum KickEngine {
     p4 => kP4Rev,
     p42 => kP42Rev,
     p43 => kP43Rev,
+    p44 => kP44Rev,
     _ => 0,
   };
 
@@ -148,6 +161,10 @@ const kP42Rev = 7;
 
 /// [KickEngine.rev] of [KickEngine.p43].
 const kP43Rev = 8;
+
+/// [KickEngine.rev] of [KickEngine.p44]. (A flavor strikes itself, see
+/// zaag_strike.dart. Whatever has none is P4.3's.)
+const kP44Rev = 9;
 
 /// The engine unless another is picked (settings and styles saved before
 /// there was a choice get it too).
@@ -916,6 +933,7 @@ final _voice35 = <String, double>{
 final kick3Styles35 = <String, Map<String, double>>{
   ...kick3Styles34,
   'Uptempo': _up35,
+  kMixUpStyle: _up35,
   'Drops only': _up35,
   'Zaagphoric': {..._up35, 'b1Db': 16, 's2Db': 12, 'decayDb': -3},
   'Hard': {..._up35, 'b1Hz': 900, 's2Db': 18},
@@ -1074,6 +1092,7 @@ final kick3Styles32 = <String, Map<String, double>>{
 
 final kick3Styles = <String, Map<String, double>>{
   'Uptempo': _uptempo,
+  kMixUpStyle: _uptempo,
   'Zaagphoric': {..._uptempo, 'b1Db': 16, 's1Db': 24, 'decayDb': -3},
   'Hard': {..._uptempo, 's1Db': 36, 'b1Hz': 900},
   'Raw uptempo': {..._uptempo, 's1Db': 36, 'b1Hz': 750},
@@ -1623,7 +1642,7 @@ Float32List? holdV3(
   KickSound3 sound = KickSound3.style,
   int rev = 0,
   int bank = 0,
-}) => rev == kP43Rev
+}) => rev == kP43Rev || rev == kP44Rev
     ? sound == KickSound3.style && isTekkStyle(style)
           ? strikeTekkBeat(
               hz: hz,
@@ -1695,7 +1714,7 @@ Float32List strikeV3(
   bool early = false,
 }) {
   // P4.3: the tekk styles have a kick of their own, the others P4.2's.
-  if (rev == kP43Rev) {
+  if (rev == kP43Rev || rev == kP44Rev) {
     if (sound == KickSound3.style && isTekkStyle(style)) {
       // (Made longer than the beat: the next hit cuts it, wherever it is.)
       return strikeTekkBeat(

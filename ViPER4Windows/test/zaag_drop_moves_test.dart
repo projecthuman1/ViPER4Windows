@@ -120,8 +120,9 @@ void main() {
             reason: why,
           );
         }
-        // (The tekk groove drives on as it is: no rests, nothing added.)
-        if (o.pattern.fourBars) {
+        // (The tekk groove drives on as it is: no rests, nothing added. So do
+        // the rhythms of a flavor.)
+        if (o.pattern.fourBars || o.ownKickOf(o) != null) {
           List<int> times(ZaagPlan p) => [
             for (final h in p.hits)
               if (h.t > sec.start - 0.01 && h.t < sec.end - 0.01)
@@ -148,8 +149,12 @@ void main() {
   test('the step-up: in-key steps between drops, home on each drop', () {
     final a = _song();
     for (final style in const ['Uptempo', 'Long zaag', 'Hardstyle']) {
-      final plain = planFor(a, preset(style));
-      final p = planFor(a, preset(style)..stepUp = StepUp.beforeDrops);
+      // (With the riffs of the planner: a flavor has none.)
+      final plain = planFor(a, before44(preset(style)));
+      final p = planFor(
+        a,
+        before44(preset(style))..stepUp = StepUp.beforeDrops,
+      );
       final s = scaled(a, preset(style));
       final why = style;
       expectInKey(p, s, why);
@@ -201,7 +206,10 @@ void main() {
       // The sound steps up too.
       expect(inLast.every((h) => h.stepUp == 2), isTrue, reason: why);
       // Nothing changes before the drops it covers with "before the last".
-      final onlyLast = planFor(a, preset(style)..stepUp = StepUp.beforeLast);
+      final onlyLast = planFor(
+        a,
+        before44(preset(style))..stepUp = StepUp.beforeLast,
+      );
       for (final h in onlyLast.hits.where((h) => h.t < drops[1] + 1)) {
         expect(h.shift, 0, reason: why);
       }

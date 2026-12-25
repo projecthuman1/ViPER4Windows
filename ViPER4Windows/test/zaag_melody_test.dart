@@ -361,12 +361,16 @@ void main() {
       for (final p in zaagPresets) {
         final base = _opts(p.name, KickMelody.song);
         for (final q in simpleQuestions) {
-          expect(q.dice, hasLength(q.choices.length));
-          expect(q.choices[q.selected(base, base)].label, isNotEmpty);
-          for (var i = 0; i < q.choices.length; i++) {
-            if (!q.choices[i].works(base, base)) continue;
+          final choices = q.choicesOf(base);
+          expect(q.diceOf(base), hasLength(choices.length));
+          // (Only the kick is not asked in every style.)
+          expect(q.asked(base) || q.id == 'kick', isTrue);
+          if (!q.asked(base)) continue;
+          expect(choices[q.selected(base, base)].label, isNotEmpty);
+          for (var i = 0; i < choices.length; i++) {
+            if (!choices[i].works(base, base)) continue;
             final o = _opts(p.name, KickMelody.song);
-            q.choices[i].apply(o, base);
+            choices[i].apply(o, base);
             expect(q.selected(o, base), i, reason: '${p.name} ${q.title} $i');
             expect(o.minBpm, lessThanOrEqualTo(o.targetBpm));
             expect(o.maxBpm, greaterThanOrEqualTo(o.targetBpm));
@@ -382,8 +386,8 @@ void main() {
 
     test('long kicks: the answer is what the drops get', () {
       final q = simpleQuestions.firstWhere((q) => q.title.contains('Long'));
-      final base = _opts('Hardstyle', KickMelody.song);
-      final o = _opts('Hardstyle', KickMelody.song)
+      final base = _opts('Rawstyle', KickMelody.song);
+      final o = _opts('Rawstyle', KickMelody.song)
         ..longKicks = LongKicks.auto
         ..highZaag = HighZaag.lots;
       // As the app comes: in every drop.
@@ -481,9 +485,9 @@ void main() {
         ZaagOptions made() =>
             _opts(p.name, KickMelody.song)..highZaag = HighZaag.lots;
         final base = made();
-        for (final q in simpleQuestions) {
+        for (final q in simpleQuestions.where((q) => q.asked(base))) {
           final heard = <String>{};
-          for (final c in q.choices) {
+          for (final c in q.choicesOf(base)) {
             final o = made();
             if (!c.works(o, base)) continue;
             c.apply(o, base);
@@ -492,6 +496,8 @@ void main() {
             if (q.id == 'tune') o.longKicks = LongKicks.always;
             heard.add(tasteKey(o, base, songBpm: 131));
           }
+          // (One kick besides Auto: both are that one.)
+          if (q.byStyle != null && q.choicesOf(base).length < 3) continue;
           expect(
             q.songOnly?.call(base) ?? false,
             heard.length == 1,
@@ -587,12 +593,18 @@ void main() {
         await t.pump();
         expect(t.takeException(), isNull);
         // Simple first, no sliders of the advanced view.
+        // (This style has one kick: it does not ask which.)
+        bool there(SimpleQuestion q) => q.asked(z.options);
+        expect(simpleQuestions.where((q) => !there(q)).single.id, 'kick');
         for (final q in simpleQuestions) {
-          expect(find.text(q.title), q.more ? findsNothing : findsOneWidget);
+          expect(
+            find.text(q.title),
+            q.more || !there(q) ? findsNothing : findsOneWidget,
+          );
         }
         await t.tap(find.text('More to play with'));
         await t.pumpAndSettle();
-        for (final q in simpleQuestions) {
+        for (final q in simpleQuestions.where(there)) {
           expect(find.text(q.title), findsOneWidget);
           for (var i = 0; i < q.choices.length; i++) {
             expect(

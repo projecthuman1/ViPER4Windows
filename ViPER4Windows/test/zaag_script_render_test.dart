@@ -22,8 +22,10 @@ Analysis fourLongDrops([double bpm = 160]) => steadySong(bpm, [
   ],
 ]);
 
-/// Hardstyle with long drops (one kick per beat at 160, no tempo change).
-ZaagOptions hardstyle() => preset('Hardstyle')..dropLen = DropLength.long;
+/// Hardstyle with long drops (one kick per beat at 160, no tempo change),
+/// with the planner's own rhythm, which is what a script changes.
+ZaagOptions hardstyle() =>
+    before44(preset('Hardstyle'))..dropLen = DropLength.long;
 
 /// [a] as [planFor] scales it for [o].
 Analysis scaledFor(Analysis a, ZaagOptions o) {
@@ -217,7 +219,7 @@ void main() {
     test('straight in on a first drop that would get the fake drop', () {
       // Uptempo (zaag kicks) on the golden G song: its first drop starts
       // with the bass muted; "full" plays it straight in.
-      final up = preset('Uptempo');
+      final up = before44(preset('Uptempo'));
       final g = goldenSongs['G']!;
       expect(planFor(g, up).openers.single.kind, DropOpen.mutedBass);
       final p = planFor(
@@ -282,7 +284,7 @@ void main() {
       // Uptempo on the golden G song (128 BPM): 8 kicks per bar, 16-bar
       // drops.
       final g = goldenSongs['G']!;
-      final up = preset('Uptempo');
+      final up = before44(preset('Uptempo'));
 
       final ga = scaledFor(g, up);
       final p0 = planFor(g, up);

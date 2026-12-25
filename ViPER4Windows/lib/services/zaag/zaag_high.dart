@@ -23,8 +23,9 @@ enum HighZaag {
   /// Resolved per style: see [ZaagOptions.highNotesFor].
   auto(
     'By the style (recommended)',
-    'A lot in every style. In Hardtekk and Tekk bounce one at the end of '
-        'every 16 bars, so their own kick leads.',
+    'A lot in most styles. In Terror, Uptempo, Hardstyle, Mix up, Hardtekk '
+        'and Tekk bounce one at the end of every 16 bars, so their own kick '
+        'leads.',
   ),
   off('Off', 'Long kicks hold their own sound.'),
   some(

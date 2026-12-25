@@ -12,11 +12,13 @@ import 'zaag_plan_checks.dart';
 /// A style for [p]: Uptempo's, Raw uptempo's (gallop) or Terror's (roll),
 /// with lively variation (Wild's push would stack on the groove).
 ZaagOptions styleFor(KickPattern p, Groove g, {Fills? fills}) {
-  final o = preset(switch (p) {
-    KickPattern.roll => 'Terror',
-    KickPattern.gallop => 'Raw uptempo',
-    _ => 'Uptempo',
-  });
+  final o = before44(
+    preset(switch (p) {
+      KickPattern.roll => 'Terror',
+      KickPattern.gallop => 'Raw uptempo',
+      _ => 'Uptempo',
+    }),
+  );
   o
     ..pattern = p
     ..groove = g

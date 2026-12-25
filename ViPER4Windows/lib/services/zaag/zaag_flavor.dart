@@ -1,0 +1,989 @@
+// The styles that have kicks of their own, several each (their flavors), and
+// which of them an edit plays: by the song at first, another one on every new
+// take after that, and from drop to drop.
+//
+// Pure functions of what they are given, so that the render, the editor and
+// the previews come to the same kicks.
+
+import 'dart:math' as math;
+
+import 'zaag_beat_kick.dart';
+import 'zaag_kick_hardstyle.dart';
+import 'zaag_kick_mixup.dart';
+import 'zaag_kick_terror.dart';
+import 'zaag_kick_uptempo.dart';
+
+/// The style whose kick changes its sound every 8 bars.
+const kMixUpStyle = 'Mix up';
+
+/// [ZaagOptions.kickFlavor] while the app chooses.
+const kAutoFlavor = 'auto';
+
+/// How well a flavor has to suit a song to be drawn for it.
+const kFlavorFits = 0.5;
+
+/// How many flavors an edit has to choose from: its lead, and the ones its
+/// other drops may play.
+const kFlavorsPerEdit = 3;
+
+/// After how many edits of a song a flavor is as likely to lead as one that
+/// was never heard, and how much less likely one of the last edit is to come
+/// back in another drop.
+const kFlavorRests = 5, kFlavorHeard = 0.25;
+
+/// What two edits that open with the same sound weigh in [_planTurn], more
+/// than all their other blocks together.
+const kSameOpening = 100;
+
+/// The kick bars of a block. A drop changes its sound only between two of
+/// them, so always on a 1.
+const kBlockBars = 8;
+
+/// The ticks of a kick beat a flavor's rhythm is written in (the editor has
+/// ticks of its own).
+const kFlavorTicks = kTicksPerBeat;
+
+/// The kicks of one style.
+class OwnKick {
+  /// The style they belong to (its name as a voice).
+  final String voice;
+  final List<KickFlavor> flavors;
+
+  /// The orders its drops may go through its flavors in; empty for a style
+  /// that stays on one flavor for a drop.
+  final List<KickPlan> plans;
+
+  /// What opens a break after one of its drops (not a flavor to pick).
+  final KickFlavor? breakDrop;
+  OwnKick(this.voice, this.flavors, {this.plans = const [], this.breakDrop});
+
+  /// Its banks, in the order of its pool: every tone of every flavor. All of
+  /// them on every take, so that a kick the user keeps stays the same one
+  /// and the editor can switch a part to any of them.
+  late final List<({KickFlavor flavor, int variation})> banks = [
+    for (final f in flavors)
+      for (var v = 0; v < math.max(1, f.variations); v++)
+        (flavor: f, variation: v),
+    if (breakDrop case final f?) (flavor: f, variation: 0),
+  ];
+
+  /// The flavors no plan gives a block to: sounds for the bar in which one
+  /// block changes to the next (nothing to pick for a whole drop).
+  late final List<KickFlavor> between = [
+    if (plans.isNotEmpty)
+      for (final f in flavors)
+        if (!plans.any(
+          (p) => p.drops.any((d) => d.any((b) => b.flavor == f.id)),
+        ))
+          f,
+  ];
+
+  KickFlavor? flavor(Object? id) {
+    for (final f in flavors) {
+      if (f.id == id) return f;
+    }
+    return null;
+  }
+
+  KickPlan? plan(Object? id) {
+    for (final p in plans) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  /// Whether [id] names something of this style.
+  bool has(Object? id) => flavor(id) != null || plan(id) != null;
+
+  /// The flavor called [label] in the name of its bank.
+  KickFlavor? labelled(String label) {
+    for (final b in banks) {
+      if (b.flavor.label == label) return b.flavor;
+    }
+    return null;
+  }
+
+  /// The bank of [f] in its tone [variation].
+  int bankOf(KickFlavor f, int variation) {
+    var first = -1, tones = 0;
+    for (final (i, b) in banks.indexed) {
+      if (b.flavor.id != f.id) continue;
+      if (first < 0) first = i;
+      tones++;
+    }
+    return first < 0 ? 0 : first + variation.abs() % tones;
+  }
+
+  /// What the user can pick, as the app lists it.
+  List<FlavorChoice> get choices => [
+    const FlavorChoice(
+      kAutoFlavor,
+      'Auto',
+      'Picks the one that suits the song. Zaagify again and you get another.',
+    ),
+    if (plans.isEmpty)
+      for (final f in flavors) FlavorChoice(f.id, f.label, f.help)
+    else
+      for (final p in plans) FlavorChoice(p.id, p.label, p.help),
+  ];
+
+  /// What a single part can be set to in the editor.
+  List<FlavorChoice> get partChoices => [
+    const FlavorChoice(kAutoFlavor, 'Auto', 'As the edit has it.'),
+    for (final p in plans) FlavorChoice(p.id, p.label, p.help),
+    for (final f in flavors)
+      if (!between.contains(f)) FlavorChoice(f.id, f.label, f.help),
+  ];
+}
+
+/// One entry of a list of kick flavors.
+class FlavorChoice {
+  /// What is saved ([ZaagOptions.kickFlavor], [BlockEdit.flavor]).
+  final String id;
+  final String label, help;
+  const FlavorChoice(this.id, this.label, this.help);
+}
+
+/// The styles with kicks of their own. (In this order their pools follow each
+/// other in an edit that has parts of more than one.)
+final Map<String, OwnKick> ownKicks = {
+  for (final own in [
+    OwnKick('Terror', terrorFlavors),
+    OwnKick('Uptempo', uptempoFlavors),
+    OwnKick('Hardstyle', hardstyleFlavors),
+    OwnKick(
+      kMixUpStyle,
+      mixUpFlavors,
+      plans: mixUpPlans,
+      breakDrop: switch (mixUpBreakDrop) {
+        null => null,
+        final strike => KickFlavor(
+          id: 'mixup_break_drop',
+          label: 'Break drop',
+          help: 'The long low note that opens a break.',
+          bpm: (0, 1000),
+          fit: (_) => 0,
+          strike: strike,
+          grooves: const [],
+          len: const KickLen(most: 16, rest: 16, stopFade: 0.05, fade: 0.02),
+        ),
+      },
+    ),
+  ])
+    own.voice: own,
+};
+
+/// The flavors the pages can offer for [style] (empty: it has none).
+List<FlavorChoice> flavorChoicesFor(String style) =>
+    ownKicks[style]?.choices ?? const [];
+
+/// What the app calls [id] of [style], or null.
+String? flavorLabel(String style, Object? id) {
+  final own = ownKicks[style];
+  return own?.flavor(id)?.label ?? own?.plan(id)?.label;
+}
+
+/// How well [f] suits a song, 0 to 1: its own word for it, and little outside
+/// of the kick tempos it is made for.
+double flavorFit(KickFlavor f, SongFacts s) {
+  final fit = f.fit(s);
+  final x = fit.isFinite ? fit.clamp(0.0, 1.0).toDouble() : 0.0;
+  final (lo, hi) = f.bpm;
+  if (s.kickBpm >= lo - 0.5 && s.kickBpm <= hi + 0.5) return x;
+  final off = s.kickBpm < lo ? lo / s.kickBpm : s.kickBpm / hi;
+  return x * 0.45 * math.max(0.02, 2 - off);
+}
+
+/// The kick an edit was made with: a flavor or a plan, one of its rhythms and
+/// of its tones, and the other flavors its drops may play.
+class FlavorPick {
+  final String id;
+  final int groove, variation;
+  final List<String> others;
+  const FlavorPick(
+    this.id, {
+    this.groove = 0,
+    this.variation = 0,
+    this.others = const [],
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'groove': groove,
+    'variation': variation,
+    'others': others,
+  };
+
+  static FlavorPick? fromJson(Object? j) {
+    if (j is! Map || j['id'] is! String) return null;
+    int n(String k) => j[k] is num ? math.max(0, (j[k] as num).toInt()) : 0;
+    return FlavorPick(
+      j['id'] as String,
+      groove: n('groove'),
+      variation: n('variation'),
+      others: [
+        for (final x in j['others'] is List ? j['others'] as List : const [])
+          '$x',
+      ],
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is FlavorPick &&
+      other.id == id &&
+      other.groove == groove &&
+      other.variation == variation &&
+      other.others.join('|') == others.join('|');
+
+  @override
+  int get hashCode => Object.hash(id, groove, variation, others.join('|'));
+
+  @override
+  String toString() => '$id/$groove/$variation(${others.join(',')})';
+}
+
+/// The picks of an edit, by the style they are for ([OwnKick.voice]).
+typedef FlavorPicks = Map<String, FlavorPick>;
+
+Map<String, dynamic> picksToJson(FlavorPicks p) => {
+  for (final e in p.entries) e.key: e.value.toJson(),
+};
+
+FlavorPicks picksFromJson(Object? j) => {
+  if (j is Map)
+    for (final e in j.entries) '${e.key}': ?FlavorPick.fromJson(e.value),
+};
+
+/// 0 to 2^30, the same for the same numbers.
+int _mix(int a, [int b = 0, int c = 0]) {
+  var h = 0x2f0b4c47;
+  for (final x in [a, b, c]) {
+    h = (h ^ (x & 0x3fffffff)) & 0x3fffffff;
+    h = (h * 0x2c1b3c6d) & 0x3fffffff;
+    h ^= h >> 13;
+    h = (h * 0x297a2d39) & 0x3fffffff;
+    h ^= h >> 15;
+  }
+  return h & 0x3fffffff;
+}
+
+/// Which kick of [own] an edit plays.
+///
+/// The first one of a song ([recent] is empty) is the one that suits it best,
+/// with its own rhythm and its first tone. Every one after it ([recent]: the
+/// picks before, the newest last) is drawn by [take] among those that suit
+/// the song, the better the likelier, but never the last one again (nor the
+/// one before, where there are four or more to choose from; one that was not
+/// heard for a while comes sooner), and with another rhythm and tone. Its
+/// other drops keep off what the last edit played, where they can.
+/// [chosen]: the user's own, which always wins.
+FlavorPick pickFlavor(
+  OwnKick own,
+  SongFacts facts, {
+  required int take,
+  List<FlavorPick> recent = const [],
+  String chosen = kAutoFlavor,
+}) {
+  final fits = [for (final f in own.flavors) flavorFit(f, facts)];
+  double fitOf(String id) {
+    final i = own.flavors.indexWhere((f) => f.id == id);
+    return i < 0 ? 0 : fits[i];
+  }
+
+  // What is chosen between: the flavors, or the plans by what is in them.
+  final all = own.plans.isEmpty
+      ? [for (final (i, f) in own.flavors.indexed) (id: f.id, fit: fits[i])]
+      : [
+          for (final p in own.plans)
+            () {
+              final used = [
+                for (final d in p.drops)
+                  for (final b in d) fitOf(b.flavor),
+              ];
+              return (
+                id: p.id,
+                fit: used.isEmpty
+                    ? 0.0
+                    : used.reduce((x, y) => x + y) / used.length,
+              );
+            }(),
+        ];
+  if (all.isEmpty) return const FlavorPick('');
+  // (The first of equals, so the order in the file decides.)
+  var best = all.first;
+  for (final x in all) {
+    if (x.fit > best.fit + 1e-9) best = x;
+  }
+  final last = recent.isEmpty ? null : recent.last;
+  String lead;
+  if (own.has(chosen)) {
+    lead = chosen;
+  } else if (last == null) {
+    lead = best.id;
+  } else {
+    // (Every plan is for every song: they share their sounds. And where a
+    // song leaves less than two flavors, the next best is one as well, or
+    // every Zaagify would play the same.)
+    final order = [...all.indexed]
+      ..sort(
+        (x, y) =>
+            y.$2.fit != x.$2.fit ? y.$2.fit.compareTo(x.$2.fit) : x.$1 - y.$1,
+      );
+    final next = order.take(2).map((x) => x.$2.id).toSet();
+    final good = [
+      for (final x in all)
+        if (own.plans.isNotEmpty || x.fit >= kFlavorFits || next.contains(x.id))
+          x,
+    ];
+    final not = {
+      last.id,
+      if (good.length >= 4 && recent.length > 1) recent[recent.length - 2].id,
+    };
+    final open = [
+      for (final x in good)
+        if (!not.contains(x.id)) x,
+    ];
+    if (open.isEmpty) {
+      lead = best.id;
+    } else {
+      double weight(({String id, double fit}) x) {
+        final i = recent.lastIndexWhere((p) => p.id == x.id);
+        final ago = i < 0 ? kFlavorRests : recent.length - i;
+        return math.max(1e-3, x.fit * x.fit) * math.min(1, ago / kFlavorRests);
+      }
+
+      final sum = open.fold(0.0, (s, x) => s + weight(x));
+      var at = _mix(take, 11) / 0x40000000 * sum;
+      lead = open.last.id;
+      for (final x in open) {
+        at -= weight(x);
+        if (at < 0) {
+          lead = x.id;
+          break;
+        }
+      }
+    }
+  }
+  // The rhythm and the tone: never both as the last time it played.
+  final before = recent.where((p) => p.id == lead).lastOrNull;
+  final leadFlavor = own.flavor(lead) ?? own.flavors.first;
+  int draw(int n, int salt, int? not) {
+    if (n <= 1) return 0;
+    if (not == null) return _mix(take, salt) % n;
+    final x = _mix(take, salt) % (n - 1);
+    return x >= not % n ? x + 1 : x;
+  }
+
+  final grooves = own.plan(lead) != null
+      ? own.plan(lead)!.drops.length
+      : leadFlavor.grooves.length;
+  // (An order the user picked by name plays as its name and its text say,
+  // every time; its fills and tones still change.)
+  final groove = last == null || own.plan(chosen) != null
+      ? 0
+      : own.plan(lead) != null
+      ? _planTurn(own, own.plan(lead)!, last, before?.groove, take)
+      : draw(grooves, 23, before?.groove);
+  final variation = last == null
+      ? 0
+      : draw(math.max(1, leadFlavor.variations), 37, before?.variation);
+  // What its other drops may play: the ones that suit the song next best at
+  // first, and drawn like the lead later.
+  final heard = {?last?.id, ...?last?.others};
+  final rest = [
+    if (own.plans.isEmpty && !own.has(chosen))
+      for (final (i, f) in own.flavors.indexed)
+        if (f.id != lead && fits[i] >= kFlavorFits)
+          (
+            id: f.id,
+            at: last == null
+                ? -fits[i]
+                : -fits[i] *
+                      (0.4 + _mix(take, 53, i) / 0x40000000) *
+                      (heard.contains(f.id) ? kFlavorHeard : 1),
+          ),
+  ]..sort((x, y) => x.at.compareTo(y.at));
+  final others = [for (final x in rest.take(kFlavorsPerEdit - 1)) x.id];
+  // (Never the same one again in the same drop, if the two can change
+  // places.)
+  if (others.length == 2 &&
+      last != null &&
+      last.others.length == 2 &&
+      (others[0] == last.others[0] || others[1] == last.others[1])) {
+    others.add(others.removeAt(0));
+  }
+  return FlavorPick(lead, groove: groove, variation: variation, others: others);
+}
+
+/// Which of the drops of [plan] an edit starts with when the last one of the
+/// song was [last]: the turn that has the fewest sounds in the same place as
+/// it, the first of all, or every other press would open like the one before.
+/// [not]: the turn this plan had the last time.
+int _planTurn(OwnKick own, KickPlan plan, FlavorPick last, int? not, int take) {
+  final n = plan.drops.length;
+  if (n <= 1) return 0;
+  final was = own.plan(last.id);
+  int same(int turn) {
+    if (was == null || was.drops.isEmpty) return 0;
+    var out = 0;
+    for (var d = 0; d < 3; d++) {
+      final x = plan.drops[(d + turn) % n];
+      final y = was.drops[(d + last.groove) % was.drops.length];
+      for (var b = 0; b < math.min(x.length, y.length); b++) {
+        // (What it opens with counts most, then the rest of its first drop:
+        // a short song has no other.)
+        if (x[b].flavor == y[b].flavor) {
+          out += d + b == 0
+              ? kSameOpening
+              : d == 0
+              ? 10
+              : 1;
+        }
+      }
+    }
+    return out;
+  }
+
+  var turns = [
+    for (var i = 0; i < n; i++)
+      if (not == null || i != not % n) i,
+  ];
+  // (Rather its last turn again than the opening just heard.)
+  if (turns.every((i) => same(i) >= kSameOpening)) {
+    turns = [for (var i = 0; i < n; i++) i];
+  }
+  final least = turns.map(same).reduce(math.min);
+  final best = [
+    for (final i in turns)
+      if (same(i) == least) i,
+  ];
+  return best[_mix(take, 23) % best.length];
+}
+
+/// A stretch of a drop on one sound: [bars] kick bars from its kick bar
+/// [from] on.
+class FlavorBlock {
+  final int from, bars;
+  final KickFlavor flavor;
+  final int variation;
+  final KickGroove? groove;
+
+  /// What its last bar plays in place of the groove and its fills, if it
+  /// does, and the sound that plays it.
+  final BlockEnd end;
+  final List<KickStep>? last;
+  final KickFlavor? lastFlavor;
+  const FlavorBlock(
+    this.from,
+    this.bars,
+    this.flavor,
+    this.variation,
+    this.groove, {
+    this.end = BlockEnd.none,
+    this.last,
+    this.lastFlavor,
+  });
+}
+
+/// A kick bar of a drop: its hits ([steps]), the sound that plays them, and
+/// whether they stand in for the groove (a fill, a stop, stabs, a dive).
+typedef FlavorBar = ({
+  List<KickStep> steps,
+  KickFlavor flavor,
+  int variation,
+  bool special,
+});
+
+/// What one kick part plays: its blocks, in order.
+class PartFlavors {
+  final List<FlavorBlock> blocks;
+
+  /// Its fills (see [FlavorRules.fills]), and whether bars may be silent.
+  final int fills;
+  final bool stops, lastPart;
+
+  /// Whether the kicks leave room now and then (see [_breath]), and whether
+  /// the drop may end on a whole silent bar (its break opens with a sound of
+  /// its own).
+  final bool breathes, stopsAtEnd;
+  final int seed;
+  PartFlavors(
+    this.blocks, {
+    this.fills = 1,
+    this.stops = true,
+    this.lastPart = false,
+    this.breathes = false,
+    this.stopsAtEnd = false,
+    this.seed = 0,
+  });
+
+  FlavorBlock blockAt(int kickBar) {
+    var x = blocks.first;
+    for (final b in blocks) {
+      if (b.from <= kickBar) x = b;
+    }
+    return x;
+  }
+
+  late final List<FlavorBar> _bars = () {
+    final out = <FlavorBar>[];
+    var lastFill = -1;
+    for (final (n, b) in blocks.indexed) {
+      final g = b.groove;
+      final cycle = g == null || g.bars.isEmpty
+          ? [
+              bar16([0, 4, 8, 12]),
+            ]
+          : g.bars;
+      for (var i = 0; i < b.bars; i++) {
+        final plain = (
+          steps: cycle[i % cycle.length],
+          flavor: b.flavor,
+          variation: b.variation,
+          special: false,
+        );
+        FlavorBar? own;
+        final ends = i == b.bars - 1;
+        final partEnds = ends && n == blocks.length - 1;
+        // A whole silent bar is no way to end a drop that runs into another.
+        final open = !partEnds || stopsAtEnd && !lastPart;
+        if (ends && b.last != null) {
+          own = (
+            steps: b.last!,
+            flavor: b.lastFlavor ?? b.flavor,
+            variation: b.variation,
+            special: true,
+          );
+        } else if (ends && b.end == BlockEnd.stop && stops && open) {
+          own = (
+            steps: const [],
+            flavor: b.flavor,
+            variation: b.variation,
+            special: true,
+          );
+        } else if (g != null &&
+            fills > 0 &&
+            !(partEnds && lastPart) &&
+            (ends && b.bars >= 4 ||
+                fills > 1 && b.bars == kBlockBars && i == b.bars ~/ 2 - 1)) {
+          final big = ends && (n.isOdd || partEnds);
+          List<List<KickStep>> some(List<List<KickStep>> from) => [
+            for (final x in from)
+              if (x.isNotEmpty || stops && open) x,
+          ];
+          var from = big ? some(g.bigFills) : some(g.smallFills);
+          if (from.isEmpty) from = some(g.smallFills);
+          if (from.isNotEmpty) {
+            var at = _mix(seed, 71, n * 2 + (ends ? 1 : 0)) % from.length;
+            // (Never the same one twice in a row.)
+            if (from.length > 1 && at == lastFill) at = (at + 1) % from.length;
+            lastFill = at;
+            own = (
+              steps: from[at],
+              flavor: b.flavor,
+              variation: b.variation,
+              special: true,
+            );
+          }
+        }
+        // The kicks leave room: at the end of a block as a rule, halfway
+        // through it now and then.
+        // (Only in every other block: the middle of the ones between is left
+        // to the high kick that ends sixteen bars.)
+        final half = b.bars == kBlockBars && n.isEven && i == b.bars ~/ 2 - 1;
+        if (breathes && stops && !(partEnds && lastPart)) {
+          final x = own ?? plain;
+          final cut = ends && b.bars >= 4 || half
+              ? _breath(_mix(seed, 83, n * 2 + (ends ? 1 : 0)), half: !ends)
+              : null;
+          if (cut != null && !_leavesRoom(x.steps, b.flavor.len)) {
+            own = (
+              steps: [
+                for (final s in x.steps)
+                  if (s.tick < cut) s,
+              ],
+              flavor: x.flavor,
+              variation: x.variation,
+              special: true,
+            );
+          }
+        }
+        final bar = own ?? plain;
+        out.add(
+          stops
+              ? bar
+              : (
+                  steps: playedThrough(bar.steps, bar.flavor.len),
+                  flavor: bar.flavor,
+                  variation: bar.variation,
+                  special: bar.special,
+                ),
+        );
+      }
+    }
+    return out;
+  }();
+
+  /// The tick of a bar its kicks stop at, or null: they play on. In the music
+  /// these kicks come from the kick is gone for two or three beats at the end
+  /// of most eights, and sometimes for a beat or two in the middle of one.
+  static int? _breath(int dice, {required bool half}) {
+    final d = dice % 16;
+    if (half) return d < 4 ? 72 : (d < 11 ? 48 : null);
+    return d < 5
+        ? 48
+        : d < 10
+        ? 24
+        : d < 12
+        ? 72
+        : null;
+  }
+
+  static bool _leavesRoom(List<KickStep> steps, KickLen len) =>
+      roomIn(steps, len).any((x) => x.to - x.from >= 1.5 * kFlavorTicks);
+
+  /// How many kick bars it has.
+  int get length => _bars.length;
+
+  FlavorBar bar(int kickBar) => _bars[kickBar.clamp(0, _bars.length - 1)];
+}
+
+/// Where the kicks of a bar are gone for a beat or longer, in ticks of it:
+/// from where the kick before has rung out (see [kickLength]) to the next one
+/// or the end of the bar.
+List<({int from, int to})> roomIn(List<KickStep> steps, KickLen len) {
+  if (steps.isEmpty) return const [(from: 0, to: kTicksPerBar)];
+  final at = [...steps]..sort((x, y) => x.tick - y.tick);
+  final out = <({int from, int to})>[];
+  if (at.first.tick >= kFlavorTicks) out.add((from: 0, to: at.first.tick));
+  for (final (i, s) in at.indexed) {
+    final next = i + 1 < at.length ? at[i + 1].tick : kTicksPerBar;
+    final way = (next - s.tick) / kFlavorTicks;
+    final rings = s.beats ?? (way > len.most + 0.01 ? len.rest : way);
+    final from = s.tick + (rings * kFlavorTicks).ceil();
+    if (next - from >= kFlavorTicks) out.add((from: from, to: next));
+  }
+  return out;
+}
+
+/// [steps] with a kick on every beat they leave out for a beat or longer: the
+/// same bar for someone who wants no stops.
+List<KickStep> playedThrough(List<KickStep> steps, KickLen len) {
+  final room = roomIn(steps, len);
+  if (room.isEmpty) return steps;
+  return [
+    ...steps,
+    for (final x in room)
+      for (
+        var t = (x.from / kFlavorTicks).ceil() * kFlavorTicks;
+        t < x.to;
+        t += kFlavorTicks
+      )
+        KickStep(t),
+  ]..sort((x, y) => x.tick - y.tick);
+}
+
+/// What is known about a kick part when its sounds are laid out.
+class FlavorPart {
+  /// How many kick bars it has, and how many of them a block takes (8, or 6
+  /// where three kicks go on two beats: a block ends on a line of the song).
+  final int bars, blockBars;
+
+  /// The user's own pick for it (null: none), and how often they asked for a
+  /// new idea.
+  final String? chosen;
+  final int reroll;
+
+  /// It only leads in or out (the mixable bars of DJ mode).
+  final bool plain;
+
+  /// The user switched it to this style, or away from it: the others stay as
+  /// they are without it, or as they were with it.
+  final bool guest;
+  final FlavorRules rules;
+  const FlavorPart(
+    this.bars, {
+    this.blockBars = kBlockBars,
+    this.chosen,
+    this.reroll = 0,
+    this.plain = false,
+    this.guest = false,
+    this.rules = const FlavorRules(),
+  });
+}
+
+/// How the kicks may vary (from [ZaagOptions.variety], [ZaagOptions.fills],
+/// [ZaagOptions.variation]).
+class FlavorRules {
+  /// Always the lead, in one tone; or another tone every block.
+  final bool one, everyBlock;
+
+  /// 0: none, 1: at the end of each block, 2: halfway through it too.
+  final int fills;
+
+  /// Stops of a groove or a plan may play; the rhythm may change in a drop.
+  final bool stops, moves;
+  const FlavorRules({
+    this.one = false,
+    this.everyBlock = false,
+    this.fills = 1,
+    this.stops = true,
+    this.moves = true,
+  });
+}
+
+/// The sounds of every kick part of an edit whose pick is [pick].
+///
+/// The first drop plays the lead, the ones between take turns with the other
+/// flavors of the pick, and the last one takes the lead again or a harder
+/// one. A drop of 32 kick bars or more may change once, at a line of 16. A
+/// style with plans goes through its plan's blocks instead. What the user
+/// picks for one part changes no other part.
+List<PartFlavors> layFlavors(
+  OwnKick own,
+  FlavorPick pick,
+  List<FlavorPart> parts, {
+  required int take,
+}) {
+  final out = <PartFlavors>[];
+  final drops = [
+    for (final (i, p) in parts.indexed)
+      if (!p.plain && !p.guest) i,
+  ];
+  final lead = own.flavor(pick.id) ?? own.flavors.first;
+  final some = [
+    lead,
+    for (final id in pick.others)
+      if (own.flavor(id) case final f? when f.id != lead.id) f,
+  ];
+  final played = <String, int>{}; // drops a flavor led
+  KickFlavor? before; // what the drop before ended on
+  for (final (i, part) in parts.indexed) {
+    final seed = _mix(take, i + 1, part.reroll);
+    final rules = part.rules;
+    final pool = rules.one ? [lead] : some;
+    PartFlavors done(List<FlavorBlock> blocks) => PartFlavors(
+      blocks,
+      fills: part.plain ? 0 : rules.fills,
+      stops: rules.stops,
+      lastPart: i == parts.length - 1,
+      breathes: !part.plain && own.plans.isEmpty,
+      stopsAtEnd: own.breakDrop != null,
+      seed: seed,
+    );
+    // (One that was switched to this style comes in at its place.)
+    final n = drops.where((d) => d < i).length;
+    final last = !part.guest && drops.length > 1 && n == drops.length - 1;
+    final bars = math.max(1, part.bars);
+    final size = math.max(1, part.blockBars);
+    final count = (bars / size).ceil();
+    int len(int b) => math.min(size, bars - b * size);
+
+    if (part.plain) {
+      final plan = own.plan(pick.id);
+      if (plan == null) {
+        final tone = rules.one ? 0 : pick.variation;
+        out.add(done([FlavorBlock(0, bars, lead, tone, null)]));
+        continue;
+      }
+      // (Of an order: the sounds of its first drop, a line of 16 each. Half
+      // a minute of one of them would be no mix.)
+      final sounds = plan.drops.first, line = 2 * size;
+      final lines = math.max(1, (bars / line).round());
+      out.add(
+        done([
+          for (var b = 0; b < lines; b++)
+            FlavorBlock(
+              b * line,
+              b == lines - 1 ? bars - b * line : line,
+              own.flavor(sounds[b % sounds.length].flavor) ?? lead,
+              0,
+              null,
+            ),
+        ]),
+      );
+      continue;
+    }
+
+    // ---- a plan: a new sound every block
+    final plan =
+        own.plan(part.chosen) ??
+        (own.flavor(part.chosen) == null ? own.plan(pick.id) : null);
+    if (plan != null && plan.drops.isNotEmpty) {
+      final blocks =
+          plan.drops[(n + pick.groove + part.reroll) % plan.drops.length];
+      final list = <FlavorBlock>[];
+      // (What is left over of a drop is a block of its own from half of one
+      // on; less than that is too short for a sound to arrive in, and stays
+      // with the block before it.)
+      final over = bars % size;
+      final count = over > 0 && 2 * over < size && bars > size
+          ? bars ~/ size
+          : (bars / size).ceil();
+      int len(int b) => b == count - 1 ? bars - b * size : size;
+      for (var b = 0; b < count; b++) {
+        final x = blocks[b % blocks.length];
+        final f = own.flavor(x.flavor) ?? lead;
+        final next = own.flavor(blocks[(b + 1) % blocks.length].flavor) ?? lead;
+        final whole = len(b) >= size;
+        // (Without fills a block goes on as it is, but for its stop.)
+        final end = !whole
+            ? BlockEnd.none
+            : switch (x.end) {
+                BlockEnd.stabs ||
+                BlockEnd.dive when rules.fills == 0 => BlockEnd.none,
+                BlockEnd.stabs when plan.stabs.isEmpty => BlockEnd.none,
+                BlockEnd.dive when plan.dives.isEmpty => BlockEnd.none,
+                _ => x.end,
+              };
+        final pickFrom = switch (end) {
+          BlockEnd.stabs => plan.stabs,
+          BlockEnd.dive => plan.dives,
+          _ => const <List<KickStep>>[],
+        };
+        list.add(
+          FlavorBlock(
+            b * size,
+            len(b),
+            f,
+            rules.one ? 0 : (pick.variation + b ~/ blocks.length) % _tones(f),
+            _groove(f, pick.groove + (rules.moves ? b ~/ blocks.length : 0)),
+            end: end,
+            last: pickFrom.isEmpty
+                ? null
+                : pickFrom[_mix(seed, 41, b) % pickFrom.length],
+            // (The stabs come from a sound made for them; without one from the
+            // sound before the line or already from the one after it.)
+            lastFlavor: end == BlockEnd.stabs && b + 1 < count
+                ? () {
+                    final from = own.between.isEmpty
+                        ? [null, next]
+                        : own.between;
+                    return from[_mix(seed, 43, b) % from.length];
+                  }()
+                : null,
+          ),
+        );
+      }
+      out.add(done(list));
+      continue;
+    }
+
+    // ---- one flavor for the drop
+    List<FlavorBlock> lay(KickFlavor? named, int reroll) {
+      final dice = _mix(take, i + 1, reroll);
+      KickFlavor main;
+      if (named != null) {
+        main = named;
+      } else if (n <= 0 || pool.length == 1) {
+        main = lead;
+      } else if (last) {
+        main = lead;
+        for (final f in pool) {
+          // (Too short to change on its way, it does not repeat the drop
+          // before it.)
+          if (f.id == before?.id && bars < 4 * size) continue;
+          if (f.hardness > main.hardness + 0.05) main = f;
+        }
+      } else {
+        main = pool[1 + (n - 1) % (pool.length - 1)];
+        if (main.id == before?.id) {
+          main = pool[(pool.indexOf(main) + 1) % pool.length];
+        }
+      }
+      if (named == null && reroll > 0) {
+        main = pool[(pool.indexOf(main) + reroll) % pool.length];
+      }
+      // The change at a line of 16: always where the last drop would only
+      // repeat the one before it, else now and then.
+      var other = main;
+      var change = 0; // the block it comes at
+      final line = 2 * size;
+      if (named == null &&
+          !rules.one &&
+          pool.length > 1 &&
+          bars >= 4 * size &&
+          (main.id == before?.id || _mix(dice, 61).isOdd)) {
+        final rest = [
+          for (final f in pool)
+            if (f.id != main.id) f,
+        ];
+        other = rest[_mix(dice, 67) % rest.length];
+        change = line * ((bars ~/ line) ~/ 2) ~/ size;
+        // (It ends on the one it is there for.)
+        if (last || main.id == before?.id) (main, other) = (other, main);
+      }
+      final list = <FlavorBlock>[];
+      for (var b = 0; b < count; b++) {
+        final f = change > 0 && b >= change ? other : main;
+        final seen = played[f.id] ?? 0;
+        final tone = rules.one
+            ? 0
+            : (f.id == lead.id ? pick.variation : 0) +
+                  seen +
+                  reroll +
+                  (rules.everyBlock ? const [0, 1, 0, 2][b % 4] : 0);
+        final rhythm =
+            (f.id == lead.id ? pick.groove : _mix(take, 73)) +
+            seen +
+            reroll +
+            (rules.moves ? b ~/ 2 : 0);
+        list.add(
+          FlavorBlock(
+            b * size,
+            len(b),
+            f,
+            tone % _tones(f),
+            _groove(f, rhythm),
+          ),
+        );
+      }
+      return list;
+    }
+
+    // (The drops after it go by what it would play without the user's pick.)
+    final auto = lay(null, 0), named = own.flavor(part.chosen);
+    out.add(
+      done(named == null && part.reroll == 0 ? auto : lay(named, part.reroll)),
+    );
+    if (part.guest) continue;
+    for (final id in {for (final b in auto) b.flavor.id}) {
+      played[id] = (played[id] ?? 0) + 1;
+    }
+    before = auto.last.flavor;
+  }
+  return out;
+}
+
+int _tones(KickFlavor f) => math.max(1, f.variations);
+
+KickGroove? _groove(KickFlavor f, int i) =>
+    f.grooves.isEmpty ? null : f.grooves[i % f.grooves.length];
+
+/// How long a kick of [k] rings with [way] seconds up to the next one (or a
+/// silence), on a kick beat of [beat] seconds, and the fade at its end. It
+/// lasts until the next one cuts it, over a missing beat too, and
+/// [KickLen.rest] before anything longer. [room]: the most it may last (a cap
+/// of its own); [toNext]: seconds to the next kick (null: there is none).
+/// [last]: an edit's last kick.
+({double len, double fade}) kickLength(
+  KickLen k, {
+  required double way,
+  required double room,
+  required double beat,
+  double? toNext,
+  bool last = false,
+}) {
+  if (last) {
+    final len = math.min(room, k.most * beat);
+    return (len: len, fade: k.lastFade * len);
+  }
+  final len = way > k.most * beat + 0.01
+      ? math.min(room, k.rest * beat)
+      : room >= k.fill * way
+      ? way
+      : room;
+  final cut = toNext != null && toNext - len < k.stopFade;
+  return (len: len, fade: math.min(cut ? k.fade : k.stopFade, 0.3 * len));
+}

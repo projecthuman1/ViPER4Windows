@@ -10,15 +10,17 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'zaag_beat_kick.dart';
+import 'zaag_flavor.dart';
 import 'zaag_growl_bass.dart';
 import 'zaag_high.dart';
 import 'zaag_hit_preview.dart' show placeHit, resample;
 import 'zaag_kick_tekk.dart';
-import 'zaag_kick_v3.dart';
 import 'zaag_latin_v2.dart';
 import 'zaag_long_kick.dart';
 import 'zaag_perc.dart';
 import 'zaag_render.dart';
+import 'zaag_strike.dart';
 import 'zaag_style_voice.dart';
 
 /// A loop to play over and over.
@@ -94,6 +96,35 @@ void forgetTastes() {
 String tasteKey(ZaagOptions o, ZaagOptions base, {double? songBpm}) =>
     _TastePlan(o, base, songBpm: songBpm).key;
 
+/// The kicks a style with several of them plays one after the other while
+/// the app chooses: first the one that would lead a song at this tempo, then
+/// the others in the order of the list. Empty for a style with one kick, and
+/// where the user picked one.
+List<String> tasteFlavors(ZaagOptions o, {double? songBpm}) {
+  final own = o.ownKickOf(o);
+  if (own == null || own.has(o.kickFlavor)) return const [];
+  final ids = [
+    for (final c in own.choices)
+      if (c.id != kAutoFlavor) c.id,
+  ];
+  final best = pickFlavor(
+    own,
+    SongFacts(kickBpm: _tasteBpm(o, songBpm), homeHz: 55),
+    take: 1,
+  );
+  final first = math.max(0, ids.indexOf(best.id));
+  return [ids[first], ...ids.take(first), ...ids.skip(first + 1)];
+}
+
+/// The tempo of the kicks of a taste.
+double _tasteBpm(ZaagOptions o, double? songBpm) {
+  var bpm = o.targetBpm;
+  if (o.feel == TempoFeel.keep && songBpm != null && songBpm > 0) {
+    bpm = tempoPlanFor(songBpm, o).kickBpm(songBpm);
+  }
+  return bpm.isFinite ? bpm.clamp(40.0, 320.0).toDouble() : 200;
+}
+
 // (On its own, so the isolate gets these three and nothing around them.)
 (Taste, Map<String, Float32List>) Function() _job(
   ZaagOptions o,
@@ -110,8 +141,9 @@ class _TastePlan {
   /// Frames at [_sr]: whole at 48 kHz too.
   final int frames;
 
-  /// The style's kick, in the variation that plays.
-  final SynthBank bank;
+  /// The style's kick, in the variation that plays; where the style has
+  /// several, all of them ([KickHit.bank]).
+  final List<SynthBank> banks;
   final List<KickHit> hits;
 
   /// Kicks, voice, percussion and everything together, dB.
@@ -127,7 +159,7 @@ class _TastePlan {
   _TastePlan._(
     this.beats,
     this.frames,
-    this.bank,
+    this.banks,
     this.hits,
     this.kickDb,
     this.voiceDb,
@@ -143,11 +175,7 @@ class _TastePlan {
     int seed = 0,
     double? songBpm,
   }) {
-    var bpm = o.targetBpm;
-    if (o.feel == TempoFeel.keep && songBpm != null && songBpm > 0) {
-      bpm = tempoPlanFor(songBpm, o).kickBpm(songBpm);
-    }
-    bpm = bpm.isFinite ? bpm.clamp(40.0, 320.0).toDouble() : 200;
+    final bpm = _tasteBpm(o, songBpm);
     final beats = bpm >= 120 ? 8 : 4;
     final frames = 147 * (beats * 60 / bpm * _sr / 147).round();
     final beat = frames / _sr / beats;
@@ -161,24 +189,38 @@ class _TastePlan {
                 o.style != kHighStyle
         ? HighTone.none
         : const [HighTone.ring, HighTone.cry, HighTone.open][seed.abs() % 3];
-    final hits = _hits(o, beats, beat, long, high, seed);
+    final own = o.ownKickOf(o);
+    final hits = own == null
+        ? _hits(o, beats, beat, long, high, seed)
+        : _ownHits(o, own, beats, beat, long, high, seed);
     final perc = o.percKit;
     final kickDb = o.kickDb - base.kickDb + o.power.db;
-    final bank = synthBankFor(
-      kickVoiceOf(o, o.kickEngine, o.kickSound),
-      o.latinVoice,
-      seed.abs() % 3,
-      family: o.kickKind.name,
-      bpm: beats * 60 * _sr / frames,
-    );
+    final banks = own != null
+        ? SynthBank.of(own)
+        : [
+            synthBankFor(
+              kickVoiceOf(o, o.kickEngine, o.kickSound),
+              o.latinVoice,
+              seed.abs() % 3,
+              family: o.kickKind.name,
+              bpm: beats * 60 * _sr / frames,
+            ),
+          ];
+    final bank = banks.first;
+    // (As far under a flavor's kicks as the edit has them.)
+    final percDb =
+        o.percDb +
+        (hits.isEmpty
+            ? 0
+            : banks[hits.first.bank % banks.length].flavor?.mix.kitDb ?? 0);
     return _TastePlan._(
       beats,
       frames,
-      bank,
+      banks,
       hits,
       kickDb,
       o.vocalDb,
-      o.percDb,
+      percDb,
       o.power.drive,
       perc,
       [
@@ -187,7 +229,7 @@ class _TastePlan {
         kickDb.toStringAsFixed(2),
         o.power.name,
         o.vocalDb.toStringAsFixed(2),
-        if (perc != Percussion.off) ...[perc.name, o.percDb.toStringAsFixed(2)],
+        if (perc != Percussion.off) ...[perc.name, percDb.toStringAsFixed(2)],
         o.sidechain.toStringAsFixed(3),
         o.pump.name,
         // The kick's sound.
@@ -212,10 +254,129 @@ class _TastePlan {
             h.skip,
             h.gateFade.toStringAsFixed(4),
             if (h.hold != null) h.hold!.high.name,
+            if (own != null) ...[
+              h.bank,
+              h.rise,
+              h.cut.name,
+              h.sustain,
+              h.bend.name,
+            ],
           ].join(','),
       ].join(' '),
     );
   }
+}
+
+/// The kicks of the loop for a style that has several ([OwnKick]): the one
+/// that would lead a song at this tempo, or the one picked, in its own
+/// rhythm; of a plan, the first two of its sounds. Another [seed], another
+/// kick.
+List<KickHit> _ownHits(
+  ZaagOptions o,
+  OwnKick own,
+  int beats,
+  double beat,
+  _Long long,
+  HighTone high,
+  int seed,
+) {
+  final bars = beats ~/ 4;
+  // (Each one asked for is another than the last.)
+  final facts = SongFacts(kickBpm: 60 / beat, homeHz: 55);
+  var pick = pickFlavor(own, facts, take: 1, chosen: o.kickFlavor);
+  for (var i = 1; i <= seed.abs() % 60; i++) {
+    pick = pickFlavor(
+      own,
+      facts,
+      take: i + 1,
+      recent: [pick],
+      chosen: o.kickFlavor,
+    );
+  }
+  final laid = layFlavors(own, pick, [
+    FlavorPart(
+      bars,
+      blockBars: own.plans.isEmpty ? kBlockBars : 1,
+      rules: const FlavorRules(fills: 0, stops: false),
+    ),
+  ], take: seed).first;
+  final rhythm =
+      o.flavorRhythm &&
+      long != _Long.whole &&
+      o.pattern == ownPattern(own.voice) &&
+      o.groove == Groove.onBeat &&
+      o.fills != Fills.phrase;
+  final hits = <KickHit>[];
+  if (!rhythm) {
+    for (final h in _hits(o, beats, beat, long, high, seed)) {
+      final x = laid.bar((h.t / beat / 4 + 1e-6).floor());
+      hits.add(
+        KickHit(
+          h.t,
+          h.gain,
+          h.hold != null ? h.maxLen : 0,
+          h.duck,
+          bank: own.bankOf(x.flavor, x.variation),
+          step: h.step,
+          lp: h.lp,
+          gateFade: h.gateFade,
+          low: h.low,
+          hold: h.hold,
+        ),
+      );
+    }
+  } else {
+    for (var bar = 0; bar < bars; bar++) {
+      final x = laid.bar(bar);
+      var steps = x.steps;
+      final fills = [
+        for (final f in laid.blocks.first.groove?.smallFills ?? const [])
+          if (f.isNotEmpty) f as List<KickStep>,
+      ];
+      if (bar > 0 &&
+          bar == bars - 1 &&
+          own.plans.isEmpty &&
+          o.fills != Fills.off &&
+          fills.isNotEmpty) {
+        steps = fills[seed.abs() % fills.length];
+      }
+      for (final s in steps) {
+        final onBeat = s.tick % kTicksPerBeat == 0;
+        hits.add(
+          KickHit(
+            (4 * bar + s.tick / kTicksPerBeat) * beat,
+            s.gain,
+            0,
+            onBeat ? o.sidechain : o.sidechain * x.flavor.mix.offDuck,
+            bank: own.bankOf(x.flavor, s.variation ?? x.variation),
+            step: beats > 4 && o.followChords && bar > 0 ? -4 : 0,
+            rise: s.rise,
+            lp: o.tone.lowPassHz,
+            gate: (s.beats ?? 0) * beat,
+            sustain: s.held,
+            bend: s.bend,
+          ),
+        );
+      }
+    }
+    hits.sort((x, y) => x.t.compareTo(y.t));
+  }
+  return [
+    for (final (i, h) in hits.indexed)
+      () {
+        if (h.hold != null) return h;
+        final next = i + 1 < hits.length ? hits[i + 1].t : beats * beat;
+        final way = next - h.t;
+        final len = own.banks[h.bank].flavor.len;
+        final cut = h.withCut(KickCut.of(way / beat));
+        if (h.gate > 0) {
+          final l = math.min(way, h.gate);
+          return cut.withLen(l, fade: math.min(len.fade, 0.3 * l));
+        }
+        final l = kickLength(len, way: way, room: way, beat: beat, toNext: way);
+        return cut.withLen(l.len, fade: l.fade);
+      }(),
+  ];
 }
 
 /// How much of the loop a long kick takes.
@@ -415,6 +576,14 @@ class _Taster {
   final Map<String, Float32List> sounds;
   final _made = <String, Float32List>{};
 
+  // (One take of each kick: a loop this short plays it over and over.)
+  late final _striker = BankStriker(
+    o,
+    kickBeat: plan.beat,
+    sr: _sr,
+    takes: false,
+  );
+
   Float32List _keep(String key, Float32List Function() make) =>
       sounds[key] ?? _made.putIfAbsent(key, make);
 
@@ -488,7 +657,7 @@ class _Taster {
   /// zaag_service.dart).
   Float32List _kick(KickHit h) {
     final beat = plan.beat;
-    final bank = plan.bank;
+    final bank = plan.banks[h.bank % plan.banks.length];
     final note = (_root + h.step) % 12;
     final semis = kickSemis(
       kickPc: kSynthKickPc,
@@ -497,7 +666,6 @@ class _Taster {
       h: h,
       homePc: _root,
     );
-    final engine = o.kickEngine.forStyle(bank.voice.name, o.kickSound);
     final growl = bank.growl != null;
     final shape = growl && o.growlEngine == GrowlEngine.v2 && h.hold == null
         ? growlShape(
@@ -511,28 +679,11 @@ class _Taster {
           )
         : -1;
     final id =
-        '${bank.name} $semis $beat $shape ${engine.name} ${o.kickSound.name} '
-        '${o.screech} ${o.kickFinish.name} ${o.kickVowel.name}'
-        '${h.early ? ' e' : ''}';
+        '${_striker.key} '
+        '${_striker.id(bank, h, semis, note.toDouble(), shape: shape)}';
     var kick = _keep(
       id,
-      () => shape >= 0
-          ? growlStrike(bank, semis, beat, _sr, shape)
-          : !growl && engine.third
-          ? strikeV3(
-              bank.voice.name,
-              hz: bank.hz(semis),
-              beat: beat,
-              sr: _sr,
-              bank: bank.local,
-              sound: o.kickSound,
-              screech: o.screech,
-              rev: engine.rev,
-              finish: o.kickFinish,
-              vowel: o.kickVowel,
-              early: h.early,
-            )
-          : bank.strike(semis, beat, _sr),
+      () => _striker.strike(bank, h, semis, note.toDouble(), shape: shape),
     );
     if (shape >= 0 && o.growlBass == GrowlBass.higher) {
       final frames = ((h.skip + h.maxLen) * _sr).round(), dry = kick;
@@ -566,18 +717,9 @@ class _Taster {
           cents: 0,
         ),
         sound: holdSound(KickSource.synth, o.longSound),
-        held: growl || !engine.third
-            ? null
-            : (hz, frames, _) => holdV3(
-                bank.voice.name,
-                hz: hz,
-                beat: beat,
-                frames: frames,
-                sr: _sr,
-                sound: o.kickSound,
-                rev: engine.rev,
-                bank: bank.local,
-              ),
+        held: (hz, frames, _) =>
+            _striker.held(bank, h, hz, note.toDouble(), frames),
+        heldHigh: bank.flavor != null,
       ),
     );
   }

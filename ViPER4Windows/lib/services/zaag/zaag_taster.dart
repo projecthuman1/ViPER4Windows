@@ -1,12 +1,14 @@
 // "Hear it" of the simple settings: a short beat made with the settings as
 // they are now (see makeTaste), again and again until it is stopped. Every
-// change is heard a moment later.
+// change is heard a moment later. Where the app chooses the kick, every start
+// plays the next one of the style (see tasteFlavors).
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'zaag_flavor.dart';
 import 'zaag_player.dart';
 import 'zaag_render.dart';
 import 'zaag_taste.dart';
@@ -44,6 +46,10 @@ class Taster extends ChangeNotifier {
   Timer? _wait;
   Timer? _end;
 
+  /// Which of its kicks each style is at, and the one that is asked for now.
+  final _turns = <String, int>{};
+  String? _flavor;
+
   bool get on => _on;
   bool get making => _making;
 
@@ -52,6 +58,10 @@ class Taster extends ChangeNotifier {
 
   /// The beat that plays (null: none yet).
   double? get bpm => _on && !_making ? _taste?.bpm : null;
+
+  /// The kick that plays where the app chooses it ([FlavorChoice.id]); null:
+  /// the style has one kick only, or the user picked one.
+  String? get flavor => _on ? _flavor : null;
 
   void toggle(ZaagOptions o, ZaagOptions base, {double? songBpm}) =>
       _on ? stop() : start(o, base, songBpm: songBpm);
@@ -63,24 +73,43 @@ class Taster extends ChangeNotifier {
     ZaagPlayer.onStart = stop;
     _on = true;
     _key = null;
+    if (_turns[o.style] case final n?) _turns[o.style] = n + 1;
+    _ask(o, base, songBpm, Duration.zero);
+  }
+
+  /// The next kick of the style, while it plays.
+  void next(ZaagOptions o, ZaagOptions base, {double? songBpm}) {
+    if (!_on) return;
+    _turns[o.style] = (_turns[o.style] ?? 0) + 1;
     _ask(o, base, songBpm, Duration.zero);
   }
 
   /// The settings may have changed: plays them if it is on.
   void update(ZaagOptions o, ZaagOptions base, {double? songBpm}) {
-    if (_on && tasteKey(o, base, songBpm: songBpm) != _key) {
+    if (!_on) return;
+    final now = _withKick(o, songBpm);
+    if (tasteKey(now, base, songBpm: songBpm) != _key) {
       _ask(o, base, songBpm, settle);
     }
   }
 
+  /// A copy of [o] (the user goes on changing the settings) that names the
+  /// kick whose turn it is, where the app chooses it.
+  ZaagOptions _withKick(ZaagOptions o, double? songBpm) {
+    final now = ZaagOptions.fromJson(o.toJson());
+    final list = tasteFlavors(o, songBpm: songBpm);
+    _flavor = list.isEmpty ? null : list[(_turns[o.style] ??= 0) % list.length];
+    if (_flavor case final id?) now.kickFlavor = id;
+    return now;
+  }
+
   void _ask(ZaagOptions o, ZaagOptions base, double? songBpm, Duration wait) {
-    _key = tasteKey(o, base, songBpm: songBpm);
+    final now = _withKick(o, songBpm);
+    _key = tasteKey(now, base, songBpm: songBpm);
     _making = true;
     _failed = false;
     _wait?.cancel();
     final req = ++_req;
-    // (A copy: the user goes on changing the settings.)
-    final now = ZaagOptions.fromJson(o.toJson());
     final from = ZaagOptions.fromJson(base.toJson());
     _wait = Timer(wait, () async {
       Taste? t;

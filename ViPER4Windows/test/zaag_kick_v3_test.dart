@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -175,8 +176,13 @@ void main() {
     expect(kMainKickEngine, KickEngine.auto);
     // Recommended: P4.3 (P4.2, and a tekk kick for the tekk styles) for every
     // style's own kick, 3.5 for the other kinds.
+    // (P4.4 for the ones with flavors.)
     for (final p in zaagPresets) {
-      expect(KickEngine.auto.forStyle(p.name), KickEngine.p43, reason: p.name);
+      expect(
+        KickEngine.auto.forStyle(p.name),
+        ownKicks.containsKey(p.name) ? KickEngine.p44 : KickEngine.p43,
+        reason: p.name,
+      );
     }
     expect(
       KickEngine.auto.forStyle('Uptempo', KickSound3.piep),

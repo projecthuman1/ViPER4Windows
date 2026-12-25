@@ -558,7 +558,7 @@ void main() {
       // that fits still starts with the bass muted.
       var plain = 0, asked = 0;
       for (final s in goldenSongs.entries) {
-        final p = planFor(s.value, preset('Uptempo'));
+        final p = planFor(s.value, before44(preset('Uptempo')));
         if (p.openers.any((op) => op.kind == DropOpen.mutedBass)) plain++;
         for (final name in bright) {
           final o = preset(name)..opener = DropOpen.mutedBass;

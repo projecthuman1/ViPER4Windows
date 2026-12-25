@@ -118,13 +118,42 @@ class SfxPlacement {
 /// How late a drop hit lands after the drop's downbeat, in bars (an 8th).
 const kSfxDropLateBars = 0.125;
 
+/// The room a drop hit wants to the kicks of a flavor's own rhythm on both
+/// sides, kick beats (a 16th is a quarter).
+const kSfxClearBeats = 0.12;
+
 /// How late a drop hit lands after the drop's downbeat in [plan], in
 /// seconds: an 8th ([kSfxDropLateBars]), or half a kick beat when that is
 /// sooner. At 8 kicks a bar (x2) an 8th is the drop's second kick, which
 /// would take the impact as the first one did; half a kick beat always
 /// falls between the first two kicks.
-double sfxDropLate(ZaagPlan plan) =>
-    math.min(kSfxDropLateBars * plan.barSec, 0.5 * plan.kickBeat);
+///
+/// Where a flavor plays a rhythm of its own ([at]: that downbeat), a kick may
+/// fall right there. Then it lands halfway between two others, in the widest
+/// gap of the drop's first kick beat.
+double sfxDropLate(ZaagPlan plan, [double? at]) {
+  final late = math.min(kSfxDropLateBars * plan.barSec, 0.5 * plan.kickBeat);
+  if (at == null || plan.flavors.isEmpty) return late;
+  final own = [
+    for (final h in plan.hits)
+      if (h.t > at - 1e-3 &&
+          h.t < at + 2 * plan.kickBeat + 1e-3 &&
+          plan.flavorOf(h) != null)
+        h.t - at,
+  ];
+  if (!own.any((t) => (t - late).abs() < kSfxClearBeats * plan.kickBeat)) {
+    return late;
+  }
+  var best = late, widest = 0.0;
+  for (var i = 0; i + 1 < own.length && own[i] < plan.kickBeat - 1e-3; i++) {
+    // (Of gaps as wide as each other the first.)
+    if (own[i + 1] - own[i] > widest + 1e-3) {
+      widest = own[i + 1] - own[i];
+      best = (own[i] + own[i + 1]) / 2;
+    }
+  }
+  return best;
+}
 
 /// The placer's own dice constant (see [placeSfx]).
 const kSfxSeed = 0x5F3C7A1;
@@ -411,7 +440,6 @@ List<SfxPlacement> placeSfx(
     // kick comes through as it does without sounds (not dipped, ducked or
     // limited harder under an impact on the same beat); nothing of the
     // sound before the downbeat.
-    final late = sfxDropLate(plan);
     double onDropEnd(double at) {
       var e = math.min(at + 4 * barSec, nextBlock(at));
       for (final p in plan.pauses) {
@@ -426,7 +454,7 @@ List<SfxPlacement> placeSfx(
     slots.add(
       _Slot(
         SfxSlotKind.onDrop,
-        d + late,
+        d + sfxDropLate(plan, d),
         winStart: math.max(prevEnd, d),
         winEnd: onDropEnd(d),
         drop: n,
@@ -438,7 +466,7 @@ List<SfxPlacement> placeSfx(
         slots.add(
           _Slot(
             SfxSlotKind.onDrop,
-            op.end + late,
+            op.end + sfxDropLate(plan, op.end),
             winStart: op.end,
             winEnd: onDropEnd(op.end),
             drop: n,

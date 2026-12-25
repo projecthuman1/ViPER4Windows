@@ -274,7 +274,14 @@ void main() {
       expect(KickEngine.p42.rev, kP42Rev);
       expect(KickEngine.named('p42'), KickEngine.p42);
       expect(KickEngine.p42.forStyle('Uptempo'), KickEngine.p42);
-      expect(KickEngine.auto.forStyle('Uptempo'), KickEngine.p43);
+      expect(KickEngine.auto.forStyle('Raw uptempo'), KickEngine.p43);
+      // (Uptempo has flavors since P4.4. Where it plays its older kick, that
+      // is P4.3's.)
+      expect(KickEngine.auto.forStyle('Uptempo'), KickEngine.p44);
+      expect(
+        strikeV3('Uptempo', hz: _f1, beat: _beat, rev: kP44Rev),
+        strikeV3('Uptempo', hz: _f1, beat: _beat, rev: kP43Rev),
+      );
       expect(
         strikeV3('Uptempo', hz: _f1, beat: _beat, rev: kP43Rev),
         strike('Uptempo'),
@@ -356,7 +363,8 @@ void main() {
         greaterThan(4),
       );
       final all = {for (final v in styleVoices) strike(v.name).join(',')};
-      expect(all.length, styleVoices.length);
+      // (Mix up has flavors only: its older kick is Uptempo's.)
+      expect(all.length, styleVoices.length - 1);
       expect(strike('Uptempo', bank: 1), isNot(strike('Uptempo')));
     });
 

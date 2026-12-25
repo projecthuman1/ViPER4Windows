@@ -16,6 +16,8 @@ import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 
+import 'zaag_plan_checks.dart';
+
 const _ffmpeg = r'C:\Program Files\ViPER4Windows\ffmpeg\ffmpeg.exe';
 
 /// Styles whose mixRefs entry the calibration prints but does not check
@@ -173,7 +175,8 @@ void main() {
     ZaagOptions terror() {
       final o = ZaagOptions();
       zaagPresets.firstWhere((p) => p.name == 'Terror').apply(o);
-      return o
+      // (A flavor brings rules of its own, see flavorMix.)
+      return before44(o)
         ..fills = Fills.off
         ..pauses = Pauses.off
         ..structure = Structure.off;

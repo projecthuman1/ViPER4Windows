@@ -2,8 +2,11 @@
 // overlaps, pre-drop sounds end on the downbeat, drop hits land their
 // transient on it, nothing plays past the end, in a cut gap (but the gap's
 // own) or across a later drop, the amounts and presets hold.
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_place.dart';
@@ -94,15 +97,14 @@ void _expectSane(
           lessThan(1e-3),
           reason: w,
         );
-        // An 8th after the downbeat, nothing of it before.
-        final at = p.anchor - sfxDropLate(plan);
-        expect(p.start + p.headCut, greaterThanOrEqualTo(at - 1e-6));
-        expect(
-          drops.any((d) => (d - at).abs() < 1e-3) ||
-              plan.openers.any((op) => (op.end - at).abs() < 1e-3),
-          isTrue,
-          reason: w,
-        );
+        // An 8th after the downbeat (or between two kicks of a flavor),
+        // nothing of it before.
+        final at = [
+          ...drops,
+          for (final op in plan.openers) op.end,
+        ].where((d) => (p.anchor - d - sfxDropLate(plan, d)).abs() < 1e-3);
+        expect(at, isNotEmpty, reason: w);
+        expect(p.start + p.headCut, greaterThanOrEqualTo(at.first - 1e-3));
       default:
         break;
     }
@@ -303,16 +305,59 @@ void main() {
     final h = placeSfx(plan, a, o, [_s(0, _hit)], take: 0);
     expect(h.map((p) => p.kind).toSet(), {SfxSlotKind.onDrop});
     // Spread: the first and the last drop, an 8th after the downbeat.
-    final late = sfxDropLate(plan);
-    expect(h.any((p) => (p.anchor - late - drops.first).abs() < 1e-3), isTrue);
-    expect(h.any((p) => (p.anchor - late - drops.last).abs() < 1e-3), isTrue);
+    for (final d in [drops.first, drops.last]) {
+      final at = d + sfxDropLate(plan, d);
+      expect(h.any((p) => (p.anchor - at).abs() < 1e-3), isTrue);
+    }
+  });
+
+  test('a drop hit lands between the kicks of a flavor\'s own rhythm', () {
+    for (final own in ownKicks.values) {
+      final o = preset(own.voice);
+      for (final bpm in [o.targetBpm, o.targetBpm / 2]) {
+        final song = _song(3, bpm: bpm), a = _scaled(song, o);
+        final base = planFor(song, o);
+        for (var i = 0; i < 24; i++) {
+          final pick = own.plans.isEmpty
+              ? own.flavors[i % own.flavors.length].id
+              : own.plans[i % own.plans.length].id;
+          final plan = planKicks(
+            a,
+            4 * a.beatSec / base.kickBeat / 4,
+            o,
+            take: i + 1,
+            picks: {own.voice: FlavorPick(pick, groove: i ~/ 6)},
+          );
+          final out = placeSfx(plan, a, o, [
+            _s(0, _hit, n: SfxAmount.lots),
+          ], take: 0).where((p) => p.kind == SfxSlotKind.onDrop);
+          expect(out, isNotEmpty, reason: pick);
+          for (final p in out) {
+            final near = [
+              for (final k in plan.hits)
+                if (plan.flavorOf(k) != null) (k.t - p.anchor).abs(),
+            ].reduce(math.min);
+            final why = '$pick, groove ${i ~/ 6}, $bpm BPM: $p';
+            // (Half a 24th of a bar at the least: nothing rolls faster.)
+            expect(near, greaterThan(0.07 * plan.kickBeat), reason: why);
+            expect(
+              sfxDrops(
+                plan,
+              ).any((d) => p.anchor > d && p.anchor < d + 1.5 * plan.kickBeat),
+              isTrue,
+              reason: why,
+            );
+          }
+        }
+      }
+    }
   });
 
   test('at 8 kicks a bar (x2) a drop hit lands between the kicks, not on '
       'the drop\'s second one', () {
     // 75 BPM on Hardstyle: the kicks play twice per song beat.
     final song = _song(3, bpm: 75);
-    final o = preset('Hardstyle');
+    final o = before44(preset('Hardstyle'));
     final plan = planFor(song, o);
     expect((plan.barSec / plan.kickBeat).round(), 8);
     final a = _scaled(song, o);

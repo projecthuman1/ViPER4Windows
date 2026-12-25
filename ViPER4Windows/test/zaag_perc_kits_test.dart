@@ -542,7 +542,7 @@ void main() {
 
     test('3:2: the hats between the kicks, the backbeat on them', () {
       final a = _song(100);
-      final o = preset('Hardstyle')..ratio = TempoRatio.triplet;
+      final o = before44(preset('Hardstyle'))..ratio = TempoRatio.triplet;
       final plan = planFor(a, o);
       expect(plan.kickBeat, closeTo(a.beatSec * 2 / 3, 1e-3));
       expect(_expectKitSane(plan, '3:2'), greaterThan(200));
@@ -890,6 +890,7 @@ void main() {
         'Oldschool hardcore': Percussion.hardcore,
         'Terror': Percussion.uptempo,
         'Switch-up': Percussion.uptempo,
+        'Mix up': Percussion.off,
         'Slowtempo': Percussion.dembow,
         'Zaagahton': Percussion.full,
         'Zaag bounce': Percussion.dembow,
@@ -904,7 +905,13 @@ void main() {
       for (final p in zaagPresets) {
         final o = ZaagOptions();
         p.apply(o);
-        expect(o.perc, Percussion.style, reason: p.name);
+        // (Mix up has no drums: they would cover what tells its sounds apart.)
+        final none = want[p.name] == Percussion.off;
+        expect(
+          o.perc,
+          none ? Percussion.off : Percussion.style,
+          reason: p.name,
+        );
         expect(o.percKit, want[p.name], reason: p.name);
         expect(o.percDb, 0, reason: p.name);
       }

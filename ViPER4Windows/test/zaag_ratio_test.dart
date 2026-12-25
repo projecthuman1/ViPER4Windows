@@ -196,7 +196,15 @@ void main() {
           for (var take = 0; take <= 2; take++)
             (
               '$name ${pat.name} take $take',
-              planKicks(a, k, preset(name)..pattern = pat, take: take),
+              // (A flavor's own rhythm has a kick on the 1 of its own bars
+              // of four kicks, not on each of the song's, see
+              // zaag_mix_up_test.dart.)
+              planKicks(
+                a,
+                k,
+                before44(preset(name))..pattern = pat,
+                take: take,
+              ),
             ),
     ];
 

@@ -10,6 +10,8 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
@@ -85,10 +87,21 @@ void main() {
     final got = <String, String>{
       for (final s in goldenSongs.entries)
         for (final p in zaagPresets)
-          for (var t = 0; t <= 3; t++)
-            '${s.key}|${arrangeStyle(p.name)}|$t': fnv64(
-              firstBuildKey(goldenPlan(s.value, p, t)),
-            ),
+          // (The styles with flavors as they were before those.)
+          if (p.name != kMixUpStyle)
+            for (var t = 0; t <= 3; t++)
+              '${s.key}|${arrangeStyle(p.name)}|$t': fnv64(
+                firstBuildKey(
+                  goldenPlan(
+                    s.value,
+                    p,
+                    t,
+                    engine: ownKicks.containsKey(p.name)
+                        ? KickEngine.p43
+                        : null,
+                  ),
+                ),
+              ),
     };
     if (Platform.environment['ZAAG_GOLDEN_UPDATE'] == '1') {
       final b = StringBuffer('const _firstBuilds = <String, String>{\n');
@@ -120,7 +133,7 @@ void main() {
     // Subtle and rolling styles keep their rolls (or dives).
     for (final name in ['Drops only', 'Terror']) {
       for (var take = 0; take <= 5; take++) {
-        final p = planKicks(a, 1, preset(name), take: take);
+        final p = planKicks(a, 1, before44(preset(name)), take: take);
         expect(
           p.buildKinds.every(
             (b) => b == BuildStyle.roll || b == BuildStyle.dive,
@@ -472,7 +485,7 @@ void main() {
     // Uptempo at 160 (one kick per beat): the last drop's gap is 4 kick
     // beats, a whole song bar, so its build was on the grid already.
     final a = fourDrops(bpm: 160);
-    final p = planKicks(a, 1, preset('Uptempo'));
+    final p = planKicks(a, 1, before44(preset('Uptempo')));
     final b = buildInto(p, 3)!;
     final gap = p.pauses.firstWhere(
       (g) => g.cutMusic && (g.end - b.end).abs() < 1e-6,

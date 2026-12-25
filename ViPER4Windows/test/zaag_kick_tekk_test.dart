@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_p4.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
@@ -455,7 +456,9 @@ void main() {
       for (final p in zaagPresets) {
         expect(
           options(p.name, HighZaag.auto).highNotes,
-          isTekkStyle(p.name) ? HighZaag.ends : HighZaag.lots,
+          isTekkStyle(p.name) || ownKicks.containsKey(p.name)
+              ? HighZaag.ends
+              : HighZaag.lots,
           reason: p.name,
         );
       }

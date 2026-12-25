@@ -285,6 +285,8 @@ void _expectSane(ZaagPlan plan, Analysis a, ZaagOptions o, String why) {
       expect(bars, isEmpty, reason: at);
       continue;
     }
+    // (The rhythms of a flavor bring their own, and none of the take's.)
+    if (sp.o.ownGroove) continue;
     expect(ps.stops, isNotNull, reason: '$at: the take placed no stops');
     expect(bars.length, lessThanOrEqualTo(_maxStops(sp, o, lots)), reason: at);
     // Every stop the take placed plays (none lost to the fade-out).
@@ -301,7 +303,8 @@ void _expectSane(ZaagPlan plan, Analysis a, ZaagOptions o, String why) {
 
   // The first drop: no pause in its first 8 bars but its opening's.
   final fd = plan.scriptParts.indexWhere((p) => p.isFirstDrop);
-  if (fd >= 0) {
+  // (Nor the stops of a flavor's own rhythm.)
+  if (fd >= 0 && !plan.scriptParts[fd].o.ownGroove) {
     final sec = secs[fd];
     final openEnds = [
       for (final op in plan.openers)

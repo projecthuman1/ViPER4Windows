@@ -81,6 +81,11 @@ class BlockEdit {
   /// style's own is; the rhythm stays the style's. null = the style's.
   final KickKind? sound;
 
+  /// The kick this part plays, in a style that has several (see [ownKicks]):
+  /// the id of a flavor or a plan of the part's own style; one of another
+  /// style counts for nothing. null = as the edit has it.
+  final String? flavor;
+
   const BlockEdit({
     this.kicks,
     this.pitch = 0,
@@ -98,6 +103,7 @@ class BlockEdit {
     this.longKicks,
     this.pump = false,
     this.sound,
+    this.flavor,
   });
 
   bool get isEmpty =>
@@ -116,7 +122,8 @@ class BlockEdit {
       perc == null &&
       longKicks == null &&
       !pump &&
-      sound == null;
+      sound == null &&
+      flavor == null;
 
   BlockEdit copyWith({
     Object? kicks = _keep,
@@ -135,6 +142,7 @@ class BlockEdit {
     Object? longKicks = _keep,
     bool? pump,
     Object? sound = _keep,
+    Object? flavor = _keep,
   }) => BlockEdit(
     kicks: identical(kicks, _keep) ? this.kicks : kicks as bool?,
     pitch: pitch ?? this.pitch,
@@ -154,6 +162,7 @@ class BlockEdit {
         : longKicks as LongKicks?,
     pump: pump ?? this.pump,
     sound: identical(sound, _keep) ? this.sound : sound as KickKind?,
+    flavor: identical(flavor, _keep) ? this.flavor : flavor as String?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -173,6 +182,7 @@ class BlockEdit {
     if (longKicks != null) 'lk': longKicks!.name,
     if (pump) 'pm': true,
     if (sound != null) 'sk': sound!.name,
+    if (flavor != null) 'fl': flavor,
   };
 
   factory BlockEdit.fromJson(Map j) {
@@ -209,13 +219,14 @@ class BlockEdit {
         KickKind.values.where((k) => k != KickKind.auto).toList(),
         j['sk'],
       ),
+      flavor: j['fl'] is String && j['fl'] != '' ? j['fl'] as String : null,
     );
   }
 }
 
 /// Per field, the first non-default run-level value (style, pattern,
 /// fills, groove, kick level, build, reroll, opening, stop count,
-/// percussion, long kicks) in blocks [from, to). The block-level fields (kicks, pitch,
+/// percussion, long kicks, sound, flavor) in blocks [from, to). The block-level fields (kicks, pitch,
 /// stop) are left at their defaults.
 BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   if (e == null) return const BlockEdit();
@@ -229,6 +240,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
   var kickDb = 0, reroll = 0;
   var pump = false;
   KickKind? sound;
+  String? flavor;
   var build = BuildStyle.auto;
   var open = DropOpen.auto;
   for (var i = from; i < to; i++) {
@@ -243,6 +255,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     longKicks ??= b.longKicks;
     pump = pump || b.pump;
     sound ??= b.sound;
+    flavor ??= b.flavor;
     if (kickDb == 0) kickDb = b.kickDb;
     if (build == BuildStyle.auto) build = b.build;
     if (reroll == 0) reroll = b.reroll;
@@ -262,6 +275,7 @@ BlockEdit runEdit(ZaagEdits? e, int from, int to) {
     longKicks: longKicks,
     pump: pump,
     sound: sound,
+    flavor: flavor,
   );
 }
 

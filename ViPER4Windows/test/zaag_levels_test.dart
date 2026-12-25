@@ -10,6 +10,8 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 
+import 'zaag_plan_checks.dart';
+
 /// RMS (dBFS) of interleaved stereo [x] over frames [a, b).
 double _rmsDb(Float32List x, int a, int b) {
   var s = 0.0;
@@ -98,7 +100,8 @@ Float32List _kick({double click = 0.1, double hz = 55}) {
 ZaagOptions _style(String name) {
   final o = ZaagOptions();
   zaagPresets.firstWhere((p) => p.name == name).apply(o);
-  return o
+  // (A flavor brings rules of its own, see flavorMix.)
+  return before44(o)
     ..fills = Fills.off
     ..pauses = Pauses.off
     ..structure = Structure.off;

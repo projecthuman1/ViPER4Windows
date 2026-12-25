@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_limits.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -449,11 +450,12 @@ void main() {
         ('Latin zaag', 'Zaag bounce'),
         ('Latin Growl', 'Latin zaag'),
         ('Happy hardcore', 'Sped up'),
+        ('Mix up', 'Switch-up'),
       ]) {
         expect(names.indexOf(name), names.indexOf(after) + 1, reason: name);
       }
       expect(names.first, 'Uptempo');
-      expect(names.length, 24);
+      expect(names.length, 25);
       expect(names.toSet().length, names.length);
 
       final zp = of('Zaagphoric');
@@ -736,13 +738,17 @@ void main() {
         ZaagOptions.fromJson({'percDb': -30}).percDb,
         kPercDbRange.wideMin,
       );
-      // Every style plays its own kit (the Latin styles the dembow).
+      // Every style plays its own kit (the Latin styles the dembow), but for
+      // Mix up: drums would cover what tells its sounds apart.
       for (final p in zaagPresets) {
         final x = ZaagOptions();
         p.apply(x);
         expect(
           (x.perc, x.percKit.latin),
-          (Percussion.style, x.targetBpm < 125),
+          (
+            p.name == 'Mix up' ? Percussion.off : Percussion.style,
+            x.targetBpm < 125,
+          ),
           reason: p.name,
         );
         expect(x.percDb, 0, reason: p.name);
@@ -1056,7 +1062,13 @@ void main() {
     test('the Off grid: Uptempo stops at 16-bar ends, Hard every 8', () {
       var total = 0;
       for (final a in goldenSongs.values) {
-        final up = goldenPlan(a, presetNamed('Uptempo')!, 0);
+        final up = goldenPlan(
+          a,
+          presetNamed('Uptempo')!,
+          0,
+          // (The flavors' rhythms have stops of their own.)
+          engine: KickEngine.p43,
+        );
         final hard = goldenPlan(a, presetNamed('Hard')!, 0);
         for (final (plan, every) in [(up, 16), (hard, 8)]) {
           for (var si = 0; si < plan.kickSections.length; si++) {

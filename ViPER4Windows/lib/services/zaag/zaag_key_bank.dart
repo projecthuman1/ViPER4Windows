@@ -36,6 +36,7 @@ import 'zaag_render.dart';
 import 'zaag_service.dart';
 import 'zaag_style_voice.dart' show SynthBank, arrangeStyle, kHighStyle;
 import 'zaag_take.dart';
+import 'zaag_take_kicks.dart' show strayFlavor;
 
 /// The longest sound of a held key: beats, and seconds at a slow tempo.
 const kKeyHoldBeats = kMaxHoldBeats, kKeyKickSec = 6.0, kKeyNoteSec = 4.0;
@@ -95,7 +96,8 @@ class KeyKicks {
           (h.rise == 0 ? 0 : 8) +
           // (Nor one a build starts soft with, as landKicks.)
           (h.gain < 0.9 ? 1e4 : 0) +
-          (h.lp > 0 || h.hp > 0 ? 16 : 0);
+          (h.lp > 0 || h.hp > 0 ? 16 : 0) +
+          strayFlavor(plan, h, t);
       if (h.hold != null) {
         if (cost < bestLong) {
           bestLong = cost;
@@ -123,7 +125,11 @@ class KeyKicks {
     // (A tap of the tekk kick is its first half, the kick: the bass comes in
     // where a key is still down then.)
     final tight = o.shortKicks == ShortKicks.tight;
-    final short = tekk
+    // (Of a flavor what its own says, on its part's kick grid.)
+    final flavor = src == null ? null : plan.flavorOf(src);
+    final short = flavor != null
+        ? flavor.len.tap * a.beatSec / perBeat
+        : tekk
         ? 0.5 * a.beatSec / perBeat
         : tight
         ? tightLen(
@@ -149,7 +155,8 @@ class KeyKicks {
             : foldStep(notes[bar.clamp(0, notes.length - 1)] - a.key.root),
         stepUp: src?.stepUp ?? 0,
         kickBeat:
-            tekk && (perBeat - (c.result?.kickRatio ?? perBeat)).abs() > 1e-6
+            (tekk || flavor != null) &&
+                (perBeat - (c.result?.kickRatio ?? perBeat)).abs() > 1e-6
             ? a.beatSec / perBeat
             : 0,
       ),

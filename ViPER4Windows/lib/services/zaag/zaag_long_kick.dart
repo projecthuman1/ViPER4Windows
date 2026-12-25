@@ -589,7 +589,8 @@ class HoldCache {
   /// [kick] held as [h] asks, for as long as it rings, on [hz] (null: the
   /// kick's own tail's note). A synthesized [sound] is played in its place,
   /// as loud as [kick] is; so is [held]'s kick for [LongSound.kick] (where
-  /// it gives none, [kick] itself is held).
+  /// it gives none, [kick] itself is held). [heldHigh]: [held] makes the
+  /// ones that sing too, in place of a synth (the flavors, see [ownKicks]).
   Float32List of(
     Float32List kick,
     int sr,
@@ -597,6 +598,7 @@ class HoldCache {
     double? hz, {
     LongSound sound = LongSound.recorded,
     HeldKick? held,
+    bool heldHigh = false,
   }) {
     final hold = h.hold!;
     final frames = (h.maxLen * sr).round();
@@ -613,6 +615,8 @@ class HoldCache {
       }
       // With a synth in it: one sound, whatever makes the other kicks.
       if (hold.high != HighTone.none) {
+        final own = heldHigh ? held?.call(f, frames, growlBeat(hold)) : null;
+        if (own != null) return _ending(_asLoudAs(own, kick, sr), sr, f, hold);
         final out = strikeHigh(
           hold.high,
           hz: f,
@@ -754,7 +758,8 @@ enum AutoLong {
   /// In every part of the high zaag, on some takes in others.
   high('in every $kHighStyle part'),
 
-  /// The tekk styles: their own kick leads, with a high zaag for an accent.
+  /// The styles whose own kick leads (tekk, and the ones with flavors), with
+  /// a high zaag for an accent.
   accents('one high one every 16 bars'),
 
   /// The same with the high notes off.
@@ -767,7 +772,9 @@ enum AutoLong {
   /// For what is made of [o] and the styles [mix], by turns.
   static AutoLong of(ZaagOptions o, [List<String> mix = const []]) {
     if (o.melody == KickMelody.low || _flavored(o)) return drops;
-    if (o.playsTekk(o) && !o.switchUp && mix.isEmpty) {
+    if (o.leadsWithKick(o) &&
+        (!o.switchUp || o.ownKickOf(o) != null) &&
+        mix.isEmpty) {
       final open = o.tone.lowPassHz <= 0 || o.tone.lowPassHz >= kHighLeastLp;
       if (o.highZaag == HighZaag.auto) return open ? accents : beat;
       if (o.highZaag == HighZaag.off) return beat;

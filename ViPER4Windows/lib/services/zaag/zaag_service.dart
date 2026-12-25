@@ -11,6 +11,7 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
@@ -24,6 +25,8 @@ import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_versions.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_own_kick.dart';
+import 'package:viper4windows/services/zaag/zaag_song_facts.dart';
+import 'package:viper4windows/services/zaag/zaag_strike.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_piano.dart' show PianoPrefs;
@@ -203,6 +206,11 @@ class ZaagResult {
   /// new one.
   final int take;
 
+  /// The kick of each style that has several this was made with (empty:
+  /// none was chosen, see [ZaagOptions.ownPools]). Remake keeps them, Redo
+  /// chooses again.
+  final FlavorPicks picks;
+
   /// Kick beats per song bar (see [TempoPlan.perBar]); 0 = 4 x
   /// [kicksPerBeat] (results made before 3:2 existed).
   final int perBar;
@@ -293,6 +301,7 @@ class ZaagResult {
     this.editsJson,
     this.editsIgnored = false,
     this.take = 0,
+    this.picks = const {},
     this.perBar = 0,
     this.style = '',
     this.tag = '',
@@ -991,6 +1000,10 @@ Future<ZaagResult> runZaagify({
   // --- end Sound FX ---
   // A two-song remix: song B ([input] is song A).
   SecondSong? second,
+  // The kicks of the edit this one makes again (see [FlavorPick]), and those
+  // of the last ones of this song, by style, the latest last.
+  FlavorPicks picks = const {},
+  Map<String, List<FlavorPick>> recentPicks = const {},
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -1541,49 +1554,30 @@ Future<ZaagResult> runZaagify({
   // voice make it).
   final shaped = o.growlEngine == GrowlEngine.v2;
   final bassed = shaped && o.growlBass == GrowlBass.higher;
-  Float32List struckSynth(
-    SynthBank b,
-    double semis,
-    int shape, {
-    int take = 0,
-    int stepUp = 0,
-    double beat = 0,
-    bool early = false,
-  }) => shape >= 0 && shaped && b.growl != null
-      ? growlStrike(b, semis, kickBeat, zaagSampleRate, shape)
-      : b.growl == null &&
-            o.kickEngine.forStyle(b.voice.name, o.kickSound).third
-      // (The third engine: every kick but the growls, which have engines
-      // of their own.)
-      ? strikeV3(
-          b.voice.name,
-          hz: b.hz(semis),
-          beat: beat > 0 ? beat : kickBeat,
-          sr: zaagSampleRate,
-          bank: b.local,
-          sound: o.kickSound,
-          screech: o.screech,
-          rev: o.kickEngine.forStyle(b.voice.name, o.kickSound).rev,
-          finish: o.kickFinish,
-          take: take,
-          stepUp: stepUp,
-          vowel: o.kickVowel,
-          early: early,
-        )
-      : b.strike(semis, kickBeat, zaagSampleRate);
+  final striker = BankStriker(o, kickBeat: kickBeat, sr: zaagSampleRate);
+  // A pool of flavors (see [ownKicks]): all of the style's, always.
+  List<(ZaagKick, int?)> flavored(OwnKick own) => [
+    for (final b in SynthBank.of(own))
+      (ZaagKick('', b.name, kSynthKickPc, builtIn: true), kSynthKickPc),
+  ];
+  final mainOwn = o.ownKickOf(o);
+  // Whether a part in the style of [s] needs a pool of its own kind of kick.
+  bool apart(ZaagOptions s) =>
+      o.ownKickOf(s) == null && (mainOwn != null || s.kickKind != o.kickKind);
 
-  final mainPool = synth
+  final mainPool = mainOwn != null
+      ? flavored(mainOwn)
+      : synth
       ? voiced(o)
       : o.longVoiced || (o.kickKind == KickKind.long && ownHits.isNotEmpty)
       ? await longPool(o)
       : await pick(struck(o.kickKind));
   final otherPools = <KickKind, List<(ZaagKick, int?)>>{
     for (final m in mix)
-      if (m.kickKind != o.kickKind) m.kickKind: await pool(m),
+      if (apart(m)) m.kickKind: await pool(m),
     // Sorted, so the pools come in the same order on every run.
     for (final name in editStyleNames(ed).toList()..sort())
-      if (styleLib[name] case final s? when s.kickKind != o.kickKind)
-        s.kickKind: await pool(s),
+      if (styleLib[name] case final s? when apart(s)) s.kickKind: await pool(s),
   };
   // The kinds the editor gave a part as its sound profile: a synthesized
   // one in the voice of the first style of that kind, a recorded one from
@@ -1591,7 +1585,10 @@ Future<ZaagResult> runZaagify({
   for (final kind in editSoundKinds(
     ed,
   ).toList()..sort((x, y) => x.index.compareTo(y.index))) {
-    if (kind == o.kickKind || otherPools.containsKey(kind)) continue;
+    // (A main style with kicks of its own has none of its kind for others.)
+    if (kind == o.kickKind && mainOwn == null || otherPools.containsKey(kind)) {
+      continue;
+    }
     final like = styleLib.values.where((s) => s.kickKind == kind).firstOrNull;
     otherPools[kind] = synth
         ? voiced(like ?? o)
@@ -1609,6 +1606,13 @@ Future<ZaagResult> runZaagify({
       : keyed.any((k) => k.$1.kind == KickKind.long)
       ? await pick(KickKind.long)
       : const <(ZaagKick, int?)>[];
+  // The flavors of the other styles, so the editor can switch a part to any
+  // of them (see planKicks: their pools come in this order).
+  final ownPools = [
+    if (o.ownPools)
+      for (final own in ownKicks.values)
+        if (own != mainOwn) ...flavored(own),
+  ];
   // Each chosen kick tuned by the note its tail is heard at (see
   // [heardPc]); the pools' distances were measured by the names (reading
   // every kick's tail would decode them all).
@@ -1616,11 +1620,12 @@ Future<ZaagResult> runZaagify({
     for (final k in [
       ...mainPool,
       ...otherPools.values.expand((p) => p),
+      ...ownPools,
       ...holdPool,
     ])
+      // (A synthesized one is made for each note it plays.)
       synth
-          // (Its kick on F1: what a bank's own sound is measured by.)
-          ? (k.$1, struckSynth(SynthBank.named(k.$1.name)!, 0, 0), k.$2)
+          ? (k.$1, Float32List(0), k.$2)
           : (k.$1, await raw(k.$1), await heardPc(k)),
   ];
 
@@ -1709,26 +1714,11 @@ Future<ZaagResult> runZaagify({
       // (By its name: a pool can hold one bank more than once. The grid
       // and the rate are the render's own.)
       // (Under the Studio finish each hit plays one of a few takes.)
-      final take = o.kickFinish == KickFinish.studio && shape < 0
-          ? kickTake(h.t)
-          : 0;
-      final up = shape < 0 ? h.stepUp : 0;
-      final id =
-          '${k.$1.name}:${semis.toStringAsFixed(3)}:$shape'
-          '${take > 0 ? ':t$take' : ''}${up > 0 ? ':u$up' : ''}'
-          '${h.kickBeat > 0 ? ':b${h.kickBeat.toStringAsFixed(6)}' : ''}'
-          '${h.early ? ':e' : ''}';
+      final sounds = note + pitchShift + cents / 100;
+      final id = striker.id(b, h, semis, sounds, shape: shape);
       final dry = cache.putIfAbsent(
         id,
-        () => struckSynth(
-          b,
-          semis,
-          shape,
-          take: take,
-          stepUp: up,
-          beat: h.kickBeat,
-          early: h.early,
-        ),
+        () => striker.strike(b, h, semis, sounds, shape: shape),
       );
       if (shape < 0 || !bassed) return dry;
       // Its bass lasts as long as the hit is heard.
@@ -1782,19 +1772,13 @@ Future<ZaagResult> runZaagify({
   // one note that rings on; null for another engine (its played kick is held).
   Float32List? heldKick(KickHit h, double hz, int frames, double pulse) {
     if (!synth) return null;
-    final b = SynthBank.named(chosen[bankOf(h)].$1.name)!;
-    if (b.growl != null) return null;
-    final e = o.kickEngine.forStyle(b.voice.name, o.kickSound);
-    if (!e.third) return null;
-    return holdV3(
-      b.voice.name,
-      hz: hz,
-      beat: h.kickBeat > 0 ? h.kickBeat : kickBeat,
-      frames: frames,
-      sr: zaagSampleRate,
-      sound: o.kickSound,
-      rev: e.rev,
-      bank: b.local,
+    final note = (a0.key.root + h.step + 12) % 12;
+    return striker.held(
+      SynthBank.named(chosen[bankOf(h)].$1.name)!,
+      h,
+      hz,
+      note + pitchShift + cents / 100,
+      frames,
     );
   }
 
@@ -1819,6 +1803,40 @@ Future<ZaagResult> runZaagify({
   }
 
   step('Placing the kicks', 0.65);
+  // The kick each style with several of them plays: what the song is like
+  // decides, and what the last edits of it had. (For all of those styles, so
+  // the editor plans a part that is switched to one as the next render will.
+  // The song itself is only listened to where one plays.)
+  var flavorPicks = <String, FlavorPick>{};
+  if (o.ownPools) {
+    final played = {
+      for (final s in [
+        o,
+        ...mix,
+        for (final name in editStyleNames(ed)) ?styleLib[name],
+      ])
+        ?o.ownKickOf(s),
+    };
+    final facts = played.isEmpty
+        ? songFacts(a, tp.kickRatio)
+        : songFactsOf(music, zaagSampleRate, a, tp.kickRatio);
+    for (final own in ownKicks.values) {
+      final chosen = own == mainOwn && own.has(o.kickFlavor)
+          ? o.kickFlavor
+          : kAutoFlavor;
+      final was = picks[own.voice];
+      // (Another one picked since: planKicks puts it in, as in the editor.)
+      flavorPicks[own.voice] =
+          was ??
+          pickFlavor(
+            own,
+            facts,
+            take: take,
+            recent: recentPicks[own.voice] ?? const [],
+            chosen: chosen,
+          );
+    }
+  }
   final plan = planKicks(
     a,
     tp.kickRatio,
@@ -1830,7 +1848,9 @@ Future<ZaagResult> runZaagify({
     take: take,
     styleLib: styleLib,
     dj: djFrame?.edges,
+    picks: flavorPicks,
   );
+  flavorPicks = {...flavorPicks, ...plan.picks};
   // --- Sound FX (zaag_sfx) ---
   SfxRun? sfxRun;
   if (sfx != null && !sfx.isEmpty) {
@@ -2146,6 +2166,7 @@ Future<ZaagResult> runZaagify({
     editsJson: ed?.toJson(),
     editsIgnored: edits != null && ed == null,
     take: take,
+    picks: flavorPicks,
     perBar: tp.perBar,
     style: styleLabel,
     tag: tag,
@@ -2265,6 +2286,8 @@ Future<ZaagResult> runZaagifyInBackground({
   // --- Sound FX (zaag_sfx) ---
   SfxJob? sfx,
   // --- end Sound FX ---
+  FlavorPicks picks = const {},
+  Map<String, List<FlavorPick>> recentPicks = const {},
 }) async {
   final args = <String, Object?>{
     'ffmpeg': ffmpeg,
@@ -2285,6 +2308,11 @@ Future<ZaagResult> runZaagifyInBackground({
     'sfx': sfx?.toJson(),
     // --- end Sound FX ---
     'second': second?.toJson(),
+    'picks': picksToJson(picks),
+    'recentPicks': {
+      for (final e in recentPicks.entries)
+        e.key: [for (final p in e.value) p.toJson()],
+    },
   };
   final port = ReceivePort();
   final done = Completer<ZaagResult>();
@@ -2385,6 +2413,13 @@ Future<void> _zaagJob(List<Object?> message) async {
       styleLabel: a['styleLabel'] as String,
       tag: a['tag'] as String,
       second: SecondSong.fromJson(a['second']),
+      picks: picksFromJson(a['picks']),
+      recentPicks: {
+        for (final e in (a['recentPicks'] as Map).entries)
+          e.key as String: [
+            for (final p in e.value as List) ?FlavorPick.fromJson(p),
+          ],
+      },
       onPid: (pid, running) {
         if (running) {
           live.add(pid);
@@ -2547,6 +2582,7 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
     'editsJson': r.editsJson,
     'editsIgnored': r.editsIgnored,
     'take': r.take,
+    'picks': picksToJson(r.picks),
     'perBar': r.perBar,
     'style': r.style,
     'tag': r.tag,
@@ -2642,6 +2678,7 @@ ZaagResult zaagResultFromMap(Map m) {
     editsJson: map(m['editsJson']),
     editsIgnored: m['editsIgnored'] as bool,
     take: m['take'] as int,
+    picks: picksFromJson(m['picks']),
     perBar: m['perBar'] as int,
     style: m['style'] as String,
     tag: m['tag'] as String,
@@ -2729,6 +2766,28 @@ class ZaagService extends ChangeNotifier {
   /// -> BPM), the oldest first; at most [maxBpmHints].
   Map<String, double> bpmHints = {};
   static const maxBpmHints = 200;
+
+  /// The kicks the edits of a song had while the app has run, by song and
+  /// style, the latest last: the next Zaagify of it takes another one (see
+  /// [pickFlavor]).
+  final Map<String, Map<String, List<FlavorPick>>> pickHistory = {};
+  static const maxPickHistory = 12;
+
+  void _rememberPicks(ZaagResult r) {
+    final all = pickHistory.putIfAbsent(r.input, () => {});
+    final styles = {
+      for (final m in [?r.options, ...r.mix]) m['style'],
+    };
+    for (final MapEntry(key: voice, value: pick) in r.picks.entries) {
+      if (!styles.contains(voice)) continue;
+      final list = all.putIfAbsent(voice, () => []);
+      // (A Remake of the last edit is the same one again; in another style
+      // it is one more kick the user has heard.)
+      if (remaking && list.isNotEmpty && list.last.id == pick.id) continue;
+      list.add(pick);
+      if (list.length > maxPickHistory) list.removeAt(0);
+    }
+  }
 
   bool busy = false;
   String step = '';
@@ -3775,6 +3834,8 @@ class ZaagService extends ChangeNotifier {
         styleLabel: styleDisplay(style),
         tag: tag,
         bpmHint: bpmHints[input],
+        picks: remaking && result != null ? result!.picks : const {},
+        recentPicks: pickHistory[input] ?? const {},
         second: second == null
             ? null
             : SecondSong(second, join: twoJoin, full: twoFull),
@@ -3800,6 +3861,7 @@ class ZaagService extends ChangeNotifier {
       replaceWithPart(out);
       _saved = true;
       final r = result = made;
+      _rememberPicks(r);
       if (r.editsIgnored) {
         edits = null;
         editsNote =
@@ -4009,6 +4071,8 @@ void Function(ZaagOptions) _style({
       ..melody = KickMelody.song
       ..power = power
       ..latinVoice = latinVoice
+      ..kickFlavor = kAutoFlavor
+      ..flavorRhythm = true
       ..growlEngine = kMainGrowlEngine
       ..growlBass = kMainGrowlBass;
 
@@ -4043,9 +4107,10 @@ void Function(ZaagOptions) _latinStyle(LatinVoice voice) => _style(
 final zaagPresets = <ZaagPreset>[
   ZaagPreset(
     'Uptempo',
-    '200 BPM: a quiet filtered intro that builds up, drops with breaks '
-        'between, kicks follow the chords, a new kick each drop, fills every '
-        '8 bars, rolls and a stop before every drop.',
+    '200 BPM: a quiet filtered intro that builds up, then drops with a '
+        'heavy uptempo kick that suits the song and its own fills every 8 '
+        'bars. Other drops may get another kick, and every new take picks '
+        'another one.',
     _style(bpm: 200, range: (190, 220)),
   ),
   ZaagPreset(
@@ -4144,7 +4209,9 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Hardstyle',
-    '150 BPM hardstyle kicks on every beat, the song close to its own speed.',
+    '150 BPM hardstyle with the song close to its own speed: a kick with a '
+        'tail that suits the song, from clean to raw. Other drops may get '
+        'another one, and every new take picks another one.',
     _style(
       bpm: 150,
       range: (145, 160),
@@ -4239,10 +4306,10 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Terror',
-    '160 BPM rolling kicks: the kick on every beat and its dark tone rolling '
-        'on the 16ths between, two notes per beat that move as the bars go, '
-        'holes mid-bar, semitone dives and pickup kicks into the drops, hard '
-        'cuts.',
+    '160 BPM and up: a hard terror kick that suits the song, in its own '
+        'rhythm with fast rolls and short stops, dives and pickup kicks into '
+        'the drops, hard cuts. Other drops may get another kick, and every '
+        'new take picks another one.',
     _style(
       bpm: 160,
       range: (150, 200),
@@ -4269,6 +4336,15 @@ final zaagPresets = <ZaagPreset>[
       pauses: Pauses.chops,
       switchUp: true,
     ),
+  ),
+  ZaagPreset(
+    kMixUpStyle,
+    '160 BPM: the kick changes its sound every 8 bars, always on the 1, with '
+    'stops, stabs and dives in between, from rough to bare and hard. '
+    'Every new take goes another way through the sounds.',
+    // (No drums: what tells its sounds apart is where in the beat their grit
+    // is, and a ride on every off-beat covers just that.)
+    _style(bpm: 160, range: (150, 175), sidechain: 0.65, perc: Percussion.off),
   ),
   ZaagPreset(
     'Slowtempo',
@@ -4658,6 +4734,9 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'growlBass': (o) => 'Growl bass: ${o.growlBass.label}',
   'kickEngine': (o) => 'Kick engine: ${o.kickEngine.label}',
   'kickSound': (o) => 'Kick sound: ${o.kickSound.label}',
+  'kickFlavor': (o) =>
+      'Kick flavor: ${flavorLabel(o.style, o.kickFlavor) ?? 'Auto'}',
+  'flavorRhythm': (o) => 'Own rhythm of the kick: ${_onOff(o.flavorRhythm)}',
   'screech': (o) => 'Screech layer: ${_onOff(o.screech)}',
   'groove': (o) => 'Groove: ${o.groove.label}',
   'perc': (o) => 'Percussion: ${o.perc.label}',

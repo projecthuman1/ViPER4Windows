@@ -1726,7 +1726,10 @@ List<String> planNotes(ZaagPlan plan, Analysis a, ZaagOptions main) {
       }
       // Only where the take placed the stops (the planner's own grid can
       // lose one to an overlap or the ending; that is no news).
-      if (si < plan.gridStops.length && plan.script.part(si).stops != null) {
+      // (Nor are the ones a flavor's rhythm brings.)
+      if (si < plan.gridStops.length &&
+          plan.script.part(si).stops != null &&
+          !(si < plan.scriptParts.length && plan.scriptParts[si].o.ownGroove)) {
         final s = stopBarsIn(plan, a, sec).length;
         if (s != plan.gridStops[si]) {
           final word = chops ? 'chop' : 'stop';

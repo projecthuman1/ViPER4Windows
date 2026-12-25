@@ -4,6 +4,7 @@
 
 import 'dart:math' as math;
 
+import 'zaag_flavor.dart';
 import 'zaag_high.dart' show HighZaag;
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart';
@@ -49,6 +50,13 @@ class SimpleQuestion {
 
   /// Whether "Hear it" plays every answer the same: only the edit has it.
   final bool Function(ZaagOptions o)? songOnly;
+
+  /// The answers of a question that has others in every style, Auto first,
+  /// or none: then it is not asked. ([choices] and [dice] are empty.)
+  final List<SimpleChoice> Function(ZaagOptions o)? byStyle;
+
+  /// Its title where the answers of a style need another one (null: [title]).
+  final String? Function(ZaagOptions o)? retitled;
   const SimpleQuestion(
     this.id,
     this.title,
@@ -58,8 +66,83 @@ class SimpleQuestion {
     this.dice, {
     this.more = false,
     this.songOnly,
+    this.byStyle,
+    this.retitled,
   });
+
+  String titleOf(ZaagOptions o) => retitled?.call(o) ?? title;
+
+  List<SimpleChoice> choicesOf(ZaagOptions o) => byStyle?.call(o) ?? choices;
+
+  /// (Auto is the likeliest: only that goes on to another one with every
+  /// Zaagify.)
+  List<double> diceOf(ZaagOptions o) => byStyle == null
+      ? dice
+      : [for (final (i, _) in choicesOf(o).indexed) i == 0 ? 3 : 1];
+
+  /// Whether it is asked with these settings.
+  bool asked(ZaagOptions o) => choicesOf(o).isNotEmpty;
 }
+
+/// The pictures of the kicks a style can have, by [FlavorChoice.id].
+const _kickIcons = {
+  kAutoFlavor: 'sparkles',
+  'terror_drive': 'flame',
+  'terror_sub_roll': 'subwoofer',
+  'terror_screech': 'saw',
+  'terror_pulse': 'heart',
+  'terror_gate': 'hammer',
+  'terror_fall': 'drop',
+  'uptempo_beep': 'megaphone',
+  'uptempo_drop': 'drop',
+  'uptempo_crunch': 'rocket',
+  'uptempo_buzz': 'bolt',
+  'uptempo_step': 'pads',
+  'uptempo_rumble': 'subwoofer',
+  'hardstyle_gated_tok': 'hammer',
+  'hardstyle_falling_punch': 'bomb',
+  'hardstyle_offbeat_bass': 'vinyl',
+  'hardstyle_square_fall': 'chip',
+  'hardstyle_one_note_tok': 'note',
+  'hardstyle_double_strike': 'drum',
+  'hardstyle_half_beat_buzz': 'bolt',
+  'mixup_story': 'chip',
+  'mixup_round_first': 'planet',
+  'mixup_two_faces': 'swap',
+  'mixup_growl': 'flame',
+  'mixup_all': 'layers',
+  'mixup_clean_start': 'sun',
+};
+
+/// For one that has no picture of its own yet.
+const _spareIcons = [
+  'drum',
+  'speaker',
+  'wave',
+  'spring',
+  'gem',
+  'target',
+  'gear',
+  'star',
+  'crown',
+  'equalizer',
+  'moon',
+  'sun',
+];
+
+/// A picture for each of [list], never the same one twice.
+List<String> kickIcons(List<FlavorChoice> list) {
+  final used = {for (final c in list) ?_kickIcons[c.id]};
+  final spare = _spareIcons.where((i) => !used.contains(i)).iterator;
+  return [
+    for (final c in list)
+      _kickIcons[c.id] ?? (spare.moveNext() ? spare.current : 'drum'),
+  ];
+}
+
+/// What the style's kick can be (empty: it has one only).
+List<FlavorChoice> _kicksOf(ZaagOptions o) =>
+    o.ownKickOf(o)?.choices ?? const [];
 
 void _tempo(ZaagOptions o, ZaagOptions base, double factor) {
   o.feel = base.feel == TempoFeel.keep ? TempoFeel.auto : base.feel;
@@ -136,6 +219,31 @@ String? _allLong(ZaagOptions o) {
 bool _always(ZaagOptions _) => true;
 
 final simpleQuestions = <SimpleQuestion>[
+  SimpleQuestion(
+    'kick',
+    'Which kick?',
+    'drum',
+    const [],
+    // (One of another style counts for nothing: that is Auto.)
+    (o, _) => math.max(0, _kicksOf(o).indexWhere((c) => c.id == o.kickFlavor)),
+    const [],
+    // (A style that changes its kick all the time has orders to pick from.)
+    retitled: (o) => o.ownKickOf(o)?.plans.isEmpty ?? true
+        ? null
+        : 'Which kicks, in what order?',
+    byStyle: (o) {
+      final list = _kicksOf(o), icons = kickIcons(list);
+      return [
+        for (final (i, c) in list.indexed)
+          SimpleChoice(
+            c.label,
+            icons[i],
+            c.help,
+            (o, _) => o.kickFlavor = c.id,
+          ),
+      ];
+    },
+  ),
   SimpleQuestion(
     'tune',
     'What tune do the kicks play?',
@@ -626,8 +734,8 @@ void surpriseMe(
   for (var tries = 0; tries < 20; tries++) {
     for (final q in simpleQuestions) {
       // (Made for DJs is a need, not a taste: it stays.)
-      if (q.id == 'dj' || q.more && !more) continue;
-      final c = q.choices[draw(q.dice)];
+      if (q.id == 'dj' || q.more && !more || !q.asked(o)) continue;
+      final c = q.choicesOf(o)[draw(q.diceOf(o))];
       if (c.works(o, base)) c.apply(o, base);
     }
     final after = now();

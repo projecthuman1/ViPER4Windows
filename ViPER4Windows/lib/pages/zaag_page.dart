@@ -8,6 +8,7 @@ import 'package:viper4windows/pages/zaag_tuning.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -64,6 +65,7 @@ String styleIcon(String name) =>
       'Oldschool hardcore': 'vinyl',
       'Terror': 'skull',
       'Switch-up': 'swap',
+      'Mix up': 'layers',
       'Slowtempo': 'moon',
       'Zaagahton': 'sun',
       'Zaag bounce': 'drum',
@@ -870,8 +872,11 @@ class _ZaagPageState extends State<ZaagPage> {
         : ', ${up.abs().toStringAsFixed(up == up.roundToDouble() ? 0 : 1)} '
               'semitone${up.abs() == 1 ? '' : 's'} ${up > 0 ? 'higher' : 'lower'}';
     final st = kickTuneLabel(r);
+    final kicks = kickNames(r).join(' / ');
     final lines = [
       if (r.style.isNotEmpty) 'Style: ${r.style}',
+      // Which of the style's kicks it plays, and who picked it.
+      ?kickFlavorLine(r),
       // What this take did with the structure (read from its plan).
       if (r.notes.isNotEmpty) 'This take: ${r.notes.join(' \u00b7 ')}',
       'Song: ${r.songBpm.toStringAsFixed(1)} BPM in ${r.key}'
@@ -885,7 +890,7 @@ class _ZaagPageState extends State<ZaagPage> {
           '${r.kickTimes.length} hits in ${r.sections} '
           'part${r.sections == 1 ? '' : 's'}'
           '${r.drops > 0 ? ', ${r.drops} drop${r.drops == 1 ? '' : 's'} with a roll' : ''}.',
-      'Kick${r.kickName.contains(' / ') ? 's' : ''}: ${r.kickName}, $st'
+      'Kick sound${kicks.contains(' / ') ? 's' : ''}: $kicks, $st'
           '${r.kickNotes > 1 ? ', playing ${r.kickNotes} notes with the chords' : ''}.',
     ];
     final warnings = analysisWarnings(r);
@@ -1191,6 +1196,58 @@ class _ZaagPageState extends State<ZaagPage> {
       children: children,
     ),
   );
+}
+
+/// The kicks of [r] by name. (The tones of a flavor count as one: its name
+/// says it all.)
+List<String> kickNames(ZaagResult r) => {
+  for (final n in r.kickName.split(' / '))
+    switch (SynthBank.named(n)?.flavor) {
+      final f? => f.label,
+      null => n,
+    },
+}.toList();
+
+/// Which kick [r] plays in its styles that have several, and whether the app
+/// picked it; null where no style has.
+String? kickFlavorLine(ZaagResult r) {
+  final json = r.options;
+  if (json == null) return null;
+  final o = ZaagOptions.fromJson(json);
+  // (Only the styles the edit was made with, and only where they play their
+  // own kick: a result knows what the others would play too.)
+  final styles = {
+    for (final s in [o, for (final m in r.mix) ZaagOptions.fromJson(m)])
+      ?o.ownKickOf(s)?.voice,
+  };
+  final leads = [
+    for (final s in styles)
+      if (flavorLabel(s, r.picks[s]?.id) case final label?)
+        (style: s, label: label),
+  ];
+  if (leads.isEmpty) return null;
+  final own = ownKicks[leads.first.style]!;
+  final what = own.plans.isEmpty ? 'Kick flavor' : 'Kick order';
+  final mine = leads.first.style == o.style && own.has(o.kickFlavor);
+  if (leads.length > 1) {
+    return 'Kick flavors: '
+        '${[for (final x in leads) '${x.label} (${x.style})'].join(', ')}.';
+  }
+  final lead = leads.single.label;
+  final others = {
+    if (own.plans.isEmpty)
+      for (final n in r.kickName.split(' / '))
+        if (SynthBank.named(n) case SynthBank(
+          :final flavor?,
+          :final voice,
+        ) when voice.name == own.voice && flavor.label != lead)
+          flavor.label,
+  }.toList();
+  final also = others.isEmpty
+      ? ''
+      : ' Other parts play '
+            '${others.length == 1 ? others.single : '${others.take(others.length - 1).join(', ')} and ${others.last}'}.';
+  return '$what: $lead, ${mine ? 'picked by you' : 'picked by Auto'}.$also';
 }
 
 /// Asks for a saved style's name (new, or [renaming] one); pops with the

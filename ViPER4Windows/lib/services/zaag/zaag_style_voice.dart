@@ -7,6 +7,8 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'zaag_beat_kick.dart' show KickFlavor;
+import 'zaag_flavor.dart';
 import 'zaag_kick_voice.dart';
 
 part 'zaag_latin_growl.dart';
@@ -331,6 +333,24 @@ const styleVoices = <StyleVoice>[
     .69,
     .16,
   ),
+  // (Before P4.4, which gives it kicks of its own: Uptempo's.)
+  StyleVoice(
+    kMixUpStyle,
+    160,
+    false,
+    1.23,
+    1.55,
+    1.44,
+    1.18,
+    .47,
+    1540,
+    .87,
+    1.23,
+    15400,
+    1.13,
+    .66,
+    .11,
+  ),
   StyleVoice(
     'Slowtempo',
     115,
@@ -615,22 +635,42 @@ const kSynthKickPc = 5;
 
 const _bankMark = 'Style synth';
 
-/// A synthesized bank: a style's voice and which of its three variations.
+/// A synthesized bank: a style's voice and which of its three variations, or
+/// a flavor of a style that has kicks of its own and which of its tones.
 class SynthBank {
   final StyleVoice voice;
   final int local;
-  const SynthBank(this.voice, this.local);
+
+  /// null: the style's kick from before it had flavors, and every other
+  /// style's.
+  final KickFlavor? flavor;
+  const SynthBank(this.voice, this.local, [this.flavor]);
+
+  /// The banks of [own], in the order of its pool.
+  static List<SynthBank> of(OwnKick own) => [
+    for (final b in own.banks)
+      SynthBank(styleVoice(own.voice), b.variation, b.flavor),
+  ];
 
   /// Its growl's name (Motor, Swing, Snarl), for a Latin Growl bank.
   String? get growl =>
       voice.name == latinGrowl.name ? growlBanks[local % 3].name : null;
 
   /// What the bank is called where a recorded kick has its file's name.
-  String get name => '$_bankMark · ${voice.name} · ${local + 1}';
+  String get name => flavor == null
+      ? '$_bankMark · ${voice.name} · ${local + 1}'
+      : '$_bankMark · ${voice.name} · ${flavor!.label} · ${local + 1}';
 
   /// The bank called [name] (null: a recorded kick's name).
   static SynthBank? named(String name) {
     final p = name.split(' · ');
+    if (p.length == 4 && p[0] == _bankMark) {
+      final f = ownKicks[p[1]]?.labelled(p[2]), n = int.tryParse(p[3]);
+      final v = _byName[p[1]];
+      return v == null || f == null || n == null || n < 1
+          ? null
+          : SynthBank(v, n - 1, f);
+    }
     if (p.length != 3 || p[0] != _bankMark) return null;
     final v = _byName[p[1]], n = int.tryParse(p[2]);
     return v == null || n == null || n < 1 ? null : SynthBank(v, n - 1);

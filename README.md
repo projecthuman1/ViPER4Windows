@@ -55,7 +55,8 @@ bar. The app closes, updates and opens again by itself.
 ### Music
 
 - **Zaagify** turns any song into a hard kick edit.
-  - Pick a style: Uptempo, Hardstyle, Frenchcore, Terror, Long zaag, Latin zaag,
+  - Pick a style: Uptempo, Hardstyle, Frenchcore, Terror, Mix up (a new kick sound
+    every 8 bars), Long zaag, Latin zaag,
     Latin Growl and more. You can also mix styles.
   - It finds the tempo and key, adds kicks that follow the song's chords, builds, drops,
     fills and percussion, and masters the result.

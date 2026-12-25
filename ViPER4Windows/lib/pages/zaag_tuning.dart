@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
@@ -197,9 +198,15 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
 
   List<Widget> _simple(ZaagOptions o) {
     final base = _z.styleBase;
+    // (The kicks of the style have a row of their own: they are as many as
+    // the style has.)
+    final kicks = [
+      for (final q in simpleQuestions)
+        if (q.byStyle != null && q.asked(o)) q,
+    ];
     final first = [
       for (final q in simpleQuestions)
-        if (!q.more) q,
+        if (!q.more && q.byStyle == null) q,
     ];
     final more = [
       for (final q in simpleQuestions)
@@ -228,6 +235,18 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
       const SizedBox(height: 16),
       _small('Or build your own'),
       const SizedBox(height: 8),
+      for (final q in kicks) ...[
+        LayoutBuilder(
+          builder: (context, box) => _question(
+            q,
+            _tints[7],
+            o,
+            base,
+            columns: tileColumns(q.choicesOf(o).length, box.maxWidth - 26),
+          ),
+        ),
+        const SizedBox(height: 10),
+      ],
       _questions(first, 0, o, base),
       const SizedBox(height: 10),
       Align(
@@ -388,6 +407,47 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
         ),
       );
 
+  /// Which kick the beat plays where the app chooses it, and the way to the
+  /// next one.
+  Widget _heardKick(ZaagOptions o, ZaagOptions base) => Wrap(
+    spacing: 10,
+    runSpacing: 6,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon3D('headphones', size: 18),
+          const SizedBox(width: 7),
+          Flexible(
+            child: Text(
+              'You hear: ${flavorLabel(o.style, _taster.flavor) ?? ''}',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppColors.enabledText,
+              ),
+            ),
+          ),
+        ],
+      ),
+      Button(
+        key: const ValueKey('zaag-taste-next'),
+        onPressed: _busy
+            ? null
+            : () => _taster.next(o, base, songBpm: _songBpm),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon3D('forward', size: 18),
+            SizedBox(width: 6),
+            Text('Next one'),
+          ],
+        ),
+      ),
+    ],
+  );
+
   static const _hearFailed = Text(
     'That beat could not be made. Your settings are fine.',
     style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
@@ -479,10 +539,12 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
     SimpleQuestion q,
     Color tint,
     ZaagOptions o,
-    ZaagOptions base,
-  ) {
+    ZaagOptions base, {
+    int? columns,
+  }) {
     final now = q.selected(o, base);
-    final why = {for (final c in q.choices) ?c.whyNot?.call(o, base)};
+    final choices = q.choicesOf(o);
+    final why = {for (final c in choices) ?c.whyNot?.call(o, base)};
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       decoration: _panel(tint),
@@ -495,7 +557,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  q.title,
+                  q.titleOf(o),
                   style: const TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
@@ -506,8 +568,8 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
             ],
           ),
           const SizedBox(height: 9),
-          _grid(q.choices.length, 7, [
-            for (final (i, c) in q.choices.indexed)
+          _grid(columns ?? choices.length, 7, [
+            for (final (i, c) in choices.indexed)
               PictureTile(
                 key: ValueKey('zaag-tile-${q.id}-$i'),
                 label: c.label,
@@ -522,9 +584,13 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           ]),
           const SizedBox(height: 7),
           Text(
-            [q.choices[now].help, ...why].join(' '),
+            [choices[now].help, ...why].join(' '),
             style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
           ),
+          if (q.byStyle != null && _taster.flavor != null) ...[
+            const SizedBox(height: 7),
+            _heardKick(o, base),
+          ],
           if (_unheard(q, o)) ...[
             const SizedBox(height: 5),
             const Row(
@@ -642,6 +708,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           ),
           _hearIt(o, _z.styleBase),
           if (_taster.failed) _hearFailed,
+          if (_taster.flavor != null) _heardKick(o, _z.styleBase),
         ],
       ),
       if (_z.tuneWide) ...[
@@ -1036,6 +1103,10 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
         : 'Auto (varies each take)';
     final synth = o.kickSource == KickSource.synth;
     final latin = arrangeStyle(o.style) == kLatinStyle;
+    // The kicks of a style that has several, and whether the rhythms they
+    // come with can play (a pattern or groove the user picked wins).
+    final own = o.ownKickOf(o);
+    final rhythm = ownRhythmFits(o);
     return [
       _Group('speed', 'Speed', 'gauge', 'How fast the kicks and the song go', [
         _slider(
@@ -1203,6 +1274,22 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               (o, v) => o.kickSound = v,
               help: o.kickSound.help,
             ),
+            if (own != null) ...[
+              _flavorRow(o, own),
+              _check(
+                'The kick\'s own rhythm',
+                'pads',
+                o.flavorRhythm,
+                (o, v) => o.flavorRhythm = v,
+                on: rhythm,
+                help: rhythm
+                    ? 'Every kick comes with rhythms made for it. Off: the '
+                          'kick pattern under Rhythm plays.'
+                    : 'You picked a pattern, a groove or chops of your own '
+                          'under Rhythm: they play.',
+                keyName: 'flavorRhythm',
+              ),
+            ],
             _combo<KickFinish>(
               'Kick finish',
               'gem',
@@ -1278,7 +1365,15 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           KickVariety.values,
           (v) => v.label,
           (o, v) => o.variety = v,
-          help: _z.kickChoice == 'auto'
+          help: own != null
+              ? own.plans.isNotEmpty
+                    ? 'The kick order decides which sounds play. This decides '
+                          'how much each one changes in between.'
+                    : o.variety == KickVariety.one
+                    ? 'One kick from start to end.'
+                    : 'Other drops may play another kick of the style, or '
+                          'the same one a little different.'
+              : _z.kickChoice == 'auto'
               ? 'With Auto, up to 3 kicks that suit the song\'s key '
                     'take turns.'
               : 'Choose Auto as the kick to switch between kicks.',
@@ -1365,6 +1460,10 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           KickPattern.values,
           (p) => p.label,
           (o, v) => o.pattern = v,
+          help: rhythm && o.flavorRhythm
+              ? 'Now the kick plays its own rhythm. Pick another pattern to '
+                    'change that, or switch it off under Kick sound.'
+              : '',
           keyName: 'pattern',
         ),
         _combo<Groove>(
@@ -1750,6 +1849,26 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
     ];
   }
 
+  /// The kick of a style that has several, or the order a drop goes through
+  /// them in.
+  _Row _flavorRow(ZaagOptions o, OwnKick own) {
+    final list = own.choices;
+    final now = list.firstWhere(
+      (c) => c.id == o.kickFlavor,
+      orElse: () => list.first,
+    );
+    return _combo<String>(
+      own.plans.isEmpty ? 'Kick flavor' : 'Kick order',
+      own.plans.isEmpty ? 'flame' : 'layers',
+      now.id,
+      [for (final c in list) c.id],
+      (id) => list.firstWhere((c) => c.id == id).label,
+      (o, v) => o.kickFlavor = v,
+      help: now.help,
+      keyName: 'kickFlavor',
+    );
+  }
+
   String _percHelp(ZaagOptions o) {
     final kit = o.percKit;
     if (kit == Percussion.off) {
@@ -1773,6 +1892,23 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           'sets it for a drop the editor gives percussion.',
     ].join(' ');
   }
+}
+
+/// How many of [n] picture tiles go in a row [width] wide: all of them, or
+/// as many rows as it takes with about the same number in each.
+int tileColumns(int n, double width) {
+  final most = math.max(2, (width + 7) ~/ 97);
+  return n <= most ? math.max(1, n) : (n / (n / most).ceil()).ceil();
+}
+
+/// Whether the rhythms of a kick can play with these settings: only where
+/// the pattern and the groove are still the style's.
+bool ownRhythmFits(ZaagOptions o) {
+  final own = o.ownKickOf(o);
+  return own != null &&
+      o.pattern == ownPattern(own.voice) &&
+      o.groove == Groove.onBeat &&
+      o.fills != Fills.phrase;
 }
 
 class _Group {
@@ -2090,6 +2226,7 @@ bool latinChopsOnly(
 /// The settings in one sentence, under Advanced.
 String zaagSummary(ZaagService z, Iterable<BlockEdit> edited) {
   final o = z.options;
+  final own = o.ownKickOf(o);
   final amount = switch (o.amount) {
     KickAmount.drops => 'kicks in the drops',
     KickAmount.auto => 'kicks in the drops and loud parts',
@@ -2120,9 +2257,15 @@ String zaagSummary(ZaagService z, Iterable<BlockEdit> edited) {
         Pauses.chops => 'chops, dives and pickups',
         _ => 'stops',
       },
+    if (own != null && own.has(o.kickFlavor))
+      '${own.plans.isEmpty ? 'the' : 'the kick order'} '
+          '"${flavorLabel(o.style, o.kickFlavor)}"'
+          '${own.plans.isEmpty ? ' kick' : ''}',
     if (o.tone != KickTone.open)
       o.tone == KickTone.dark ? 'dark kicks' : 'muffled kicks',
-    if (o.pattern != KickPattern.straight)
+    if (o.flavorRhythm && ownRhythmFits(o))
+      'the kick\'s own rhythm'
+    else if (o.pattern != KickPattern.straight)
       switch (o.pattern) {
         KickPattern.halfTime => 'half-time kicks',
         KickPattern.dembow => 'dembow kicks',

@@ -96,8 +96,9 @@ void _expectGated(ZaagPlan p, String why) {
     final at = '$why: hit at ${h.t.toStringAsFixed(3)}';
     final next = i + 1 < hits.length ? hits[i + 1].t : double.infinity;
     final room = next - h.t;
-    // (A rolling line's own 16ths keep the old choke, right at the next.)
-    final lead = h.gateFade == kChokeFade ? 0.0 : math.min(kGateLead, room / 2);
+    // (A rolling line's own 16ths keep the old choke, right at the next, and
+    // so do the kicks of a flavor.)
+    final lead = h.gateFade <= kChokeFade ? 0.0 : math.min(kGateLead, room / 2);
     expect(h.maxLen, greaterThan(0), reason: at);
     expect(h.maxLen, lessThanOrEqualTo(h.gate + 1e-9), reason: at);
     expect(h.maxLen, lessThanOrEqualTo(room - lead + 1e-9), reason: at);
@@ -942,7 +943,7 @@ void main() {
       // right up to the next one (gated 30 ms early, the bass line would
       // stutter), the program's kicks gate as everywhere, and nothing
       // rings into a kick-free span.
-      final x = preset('Terror')..fills = Fills.phrase;
+      final x = before44(preset('Terror'))..fills = Fills.phrase;
       expect(x.pattern, KickPattern.roll);
       var legato = 0, own = 0;
       for (var t = 0; t <= 3; t++) {
@@ -1023,7 +1024,7 @@ void main() {
         for (final pr in zaagPresets) {
           // (The style made for it plays it.)
           if (arrangeStyle(pr.name) == 'Latin zaag') continue;
-          final p = planFor(s.value, preset(pr.name), take: 1);
+          final p = planFor(s.value, before44(preset(pr.name)), take: 1);
           expect(p.latinBars, isEmpty);
           expect(p.kickFree, isEmpty);
           for (final h in p.hits) {

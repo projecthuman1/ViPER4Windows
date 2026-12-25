@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_v3.dart' show KickEngine;
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
@@ -21,6 +22,11 @@ ZaagOptions preset(String name, {Randomize randomize = Randomize.off}) {
   zaagPresets.firstWhere((p) => p.name == name).apply(o);
   return o..randomize = randomize;
 }
+
+/// [o] with the kicks from before the flavors (P4.3): the styles that have
+/// some ([ownKicks]) play the planner's patterns, riffs and fills then, which
+/// is what a test of those is about.
+ZaagOptions before44(ZaagOptions o) => o..kickEngine = KickEngine.p43;
 
 /// A style on the Latin chops program, set as the spec's "Latin zaag"
 /// preset will be (110 BPM straight slow kicks, Latin chops, the dembow

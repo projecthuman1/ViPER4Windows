@@ -9,6 +9,7 @@
 import 'dart:math' as math;
 
 import 'zaag_analysis.dart';
+import 'zaag_beat_kick.dart' show KickBend;
 import 'zaag_limits.dart' show kDuckRange;
 import 'zaag_long_kick.dart' show KickHold, kHoldFade;
 import 'zaag_render.dart' show KickHit, Pause, kChokeFade;
@@ -99,6 +100,11 @@ class KickSnap {
   /// A long kick's hold (its length in beats; [cap] is the planner's
   /// seconds), null for any other kick.
   final KickHold? hold;
+
+  /// A held step of a flavor's groove, and its bend (see
+  /// [KickHit.sustain]).
+  final bool sustain;
+  final KickBend bend;
   const KickSnap({
     this.bank = 0,
     this.step = 0,
@@ -114,6 +120,8 @@ class KickSnap {
     this.lift = false,
     this.low = false,
     this.hold,
+    this.sustain = false,
+    this.bend = KickBend.none,
   });
 
   /// [h] as planned ([ZaagPlan.planned]: its [KickHit.maxLen] is the cap).
@@ -132,6 +140,8 @@ class KickSnap {
     lift: h.lift,
     low: h.low,
     hold: h.hold,
+    sustain: h.sustain,
+    bend: h.bend,
   );
 
   /// The hit at [t] with [shift] semitones of its own; [beatSec]: the
@@ -153,6 +163,8 @@ class KickSnap {
     lift: lift,
     low: low,
     hold: _holdAt(beatSec),
+    sustain: sustain,
+    bend: bend,
   );
 
   KickHold? _holdAt(double? beatSec) => hold?.copyWith(beatSec: beatSec);
@@ -192,6 +204,8 @@ class KickSnap {
     lift: lift,
     low: low,
     hold: hold,
+    sustain: sustain,
+    bend: bend,
   );
 
   /// This kick at level [g] (1: as the style plays it).
@@ -210,6 +224,8 @@ class KickSnap {
     lift: lift,
     low: low,
     hold: hold,
+    sustain: sustain,
+    bend: bend,
   );
 
   KickSnap withStep(int s) => KickSnap(
@@ -227,6 +243,8 @@ class KickSnap {
     lift: lift,
     low: low,
     hold: hold,
+    sustain: sustain,
+    bend: bend,
   );
 
   /// This kick ringing at most [seconds].
@@ -244,6 +262,8 @@ class KickSnap {
     gateFade: 0.008,
     lift: lift,
     low: low,
+    sustain: sustain,
+    bend: bend,
   );
 
   /// Semitones from the song's root to the note it plays (without the
@@ -265,6 +285,10 @@ class KickSnap {
     (lift ? 1 : 0) + (low ? 2 : 0),
     // (Only on a long kick: the others read and write as before.)
     ...?hold?.toJson(),
+    // (Only on a held step, which is never a long kick: a number of their
+    // own length.)
+    if (hold == null && (sustain || bend != KickBend.none))
+      (sustain ? 1 : 0) + 2 * bend.index,
   ];
 
   /// null for anything that isn't a snapshot.
@@ -291,6 +315,10 @@ class KickSnap {
       lift: n(11).isOdd,
       low: n(11) & 2 != 0,
       hold: j.length >= 16 ? KickHold.fromJson(j.sublist(12)) : null,
+      sustain: j.length == 13 && n(12).isOdd,
+      bend: j.length == 13
+          ? KickBend.values[(n(12) ~/ 2).clamp(0, KickBend.values.length - 1)]
+          : KickBend.none,
     );
   }
 }

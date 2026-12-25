@@ -11,10 +11,10 @@ import 'dart:typed_data';
 import 'zaag_analysis.dart';
 import 'zaag_kick_tune.dart';
 import 'zaag_growl_bass.dart';
-import 'zaag_kick_v3.dart';
 import 'zaag_kick_voice.dart';
 import 'zaag_latin_v2.dart';
 import 'zaag_long_kick.dart';
+import 'zaag_strike.dart';
 import 'zaag_style_voice.dart';
 import 'zaag_render.dart';
 import 'zaag_service.dart';
@@ -48,6 +48,26 @@ class ZaagHitPreview {
   final _prepared = <String, Float32List>{};
   final _heard = <String, double>{};
   final _holds = HoldCache();
+
+  // How [r]'s kicks are struck; the last one asked for is kept.
+  (Map<String, dynamic>?, double, BankStriker)? _striker;
+  BankStriker _strikerOf(ZaagResult r, Analysis a) {
+    final beat = a.beatSec / r.kickRatio;
+    if (_striker case (
+      final o,
+      final b,
+      final s,
+    ) when identical(o, r.options) && b == beat) {
+      return s;
+    }
+    final s = BankStriker(
+      ZaagOptions.fromJson(r.options ?? const {}),
+      kickBeat: beat,
+      sr: sr,
+    );
+    _striker = (r.options, beat, s);
+    return s;
+  }
 
   Future<Float32List> _decode(ZaagKick k) =>
       _decodeFn?.call(k) ??
@@ -140,39 +160,14 @@ class ZaagHitPreview {
               beatSec: a.beatSec,
             )
           : -1;
-      // (The third engine's kick, as the render makes it: under the
-      // Studio finish, the hit's own take.)
-      final finish = KickFinish.named(r.options?['kickFinish']);
-      final vowel = KickVowel.named(r.options?['kickVowel']);
-      final take = finish == KickFinish.studio && shape < 0 ? kickTake(h.t) : 0;
-      final v3 =
-          synth.growl == null && _engineOf(r.options, synth.voice.name).third
-          ? '${r.options?['kickEngine']}:${r.options?['kickSound']}:'
-                '${r.options?['screech']}:${finish.name}:$take:${h.stepUp}:'
-                '${vowel.name}${h.early ? ':e' : ''}'
-          : null;
+      // (As the render makes it: see [BankStriker].)
+      final striker = _strikerOf(r, a);
+      final sounds = note + r.songSemitones + r.kickCents / 100;
+      final id =
+          '${striker.key}:${striker.id(synth, h, semis, sounds, shape: shape)}';
       var kick = _prepared.putIfAbsent(
-        '${synth.name}:${semis.toStringAsFixed(3)}:'
-        '${beat.toStringAsFixed(6)}:$shape:$v3',
-        () => v3 != null
-            ? strikeV3(
-                synth.voice.name,
-                hz: synth.hz(semis),
-                beat: beat,
-                sr: sr,
-                bank: synth.local,
-                sound: KickSound3.named(r.options?['kickSound']),
-                screech: r.options?['screech'] == true,
-                rev: _engineOf(r.options, synth.voice.name).rev,
-                finish: finish,
-                take: take,
-                stepUp: shape < 0 ? h.stepUp : 0,
-                vowel: vowel,
-                early: h.early,
-              )
-            : shape < 0
-            ? synth.strike(semis, beat, sr)
-            : growlStrike(synth, semis, beat, sr, shape),
+        id,
+        () => striker.strike(synth, h, semis, sounds, shape: shape),
       );
       // (With its own bass, as long as the hit is heard, and then without
       // the sine sub: as in the render.)
@@ -183,8 +178,7 @@ class ZaagHitPreview {
         final frames = h.maxLen > 0 ? ((h.skip + h.maxLen) * sr).round() : 0;
         final dry = kick;
         kick = _prepared.putIfAbsent(
-          '${synth.name}:${semis.toStringAsFixed(3)}:'
-          '${beat.toStringAsFixed(6)}:$shape:bass:$frames',
+          '$id:bass:$frames',
           () => withGrowlBass(
             dry,
             sr,
@@ -208,18 +202,8 @@ class ZaagHitPreview {
           cents: r.kickCents,
         ),
         sound: sound,
-        held: v3 == null
-            ? null
-            : (hz, frames, _) => holdV3(
-                synth.voice.name,
-                hz: hz,
-                beat: beat,
-                frames: frames,
-                sr: sr,
-                sound: KickSound3.named(r.options?['kickSound']),
-                rev: _engineOf(r.options, synth.voice.name).rev,
-                bank: synth.local,
-              ),
+        held: (hz, frames, _) => striker.held(synth, h, hz, sounds, frames),
+        heldHigh: synth.flavor != null,
       );
     }
     final longs = [
@@ -494,11 +478,3 @@ Float32List resample(Float32List x, int from, int to) {
   }
   return out;
 }
-
-/// The engine that makes the kick of [style] in an edit saved with
-/// [options] (one saved before there was a choice: the main one).
-KickEngine _engineOf(Map? options, String style) =>
-    (options?['kickEngine'] == null
-            ? kMainKickEngine
-            : KickEngine.named(options?['kickEngine']))
-        .forStyle(style, KickSound3.named(options?['kickSound']));
