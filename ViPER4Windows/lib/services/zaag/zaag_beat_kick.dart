@@ -219,6 +219,16 @@ class KickLen {
   /// of an edit's last kick, seconds (the last: a share of its length).
   final double fade, stopFade, lastFade;
 
+  /// Whether a hit its rhythm cuts short rings on all the same where the kicks
+  /// stop, so that there is no hole behind it: over more than [most], it is as
+  /// long as [rest]. (A held one is as long as it is written.)
+  final bool ringsOut;
+
+  /// Whether the held steps of its rhythms are long kicks: they may ring on
+  /// over the bar line, are struck again where the chord changes there, and
+  /// sit in the mix as long kicks do.
+  final bool longHolds;
+
   const KickLen({
     this.most = 2,
     this.rest = 1,
@@ -228,6 +238,8 @@ class KickLen {
     this.fade = 0.003,
     this.stopFade = 0.02,
     this.lastFade = 0.5,
+    this.ringsOut = false,
+    this.longHolds = false,
   });
 }
 
@@ -259,6 +271,10 @@ class KickMixRule {
   /// hits needs little of them.
   final double kitDb;
 
+  /// How much further back the middle of a long kick of its rhythm stands
+  /// where somebody sings, dB.
+  final double sungDb;
+
   const KickMixRule({
     this.leadDb,
     this.midDb,
@@ -270,6 +286,7 @@ class KickMixRule {
     this.offDuck = 0.6,
     this.gapUnder,
     this.kitDb = 0,
+    this.sungDb = 0,
   });
 }
 
@@ -393,6 +410,15 @@ class KickFlavor {
   /// at the earliest), and whether kicks may play a tune in it.
   final bool melodic;
 
+  /// One that is not the sound of its style but a change from it: an edit has
+  /// one of them at most, never without another flavor, and does not end on it
+  /// after another drop.
+  final bool guest;
+
+  /// The sound its style is known for: every edit with two drops or more has
+  /// it in one of them.
+  final bool main;
+
   const KickFlavor({
     required this.id,
     required this.label,
@@ -408,6 +434,8 @@ class KickFlavor {
     this.gainDb = 0,
     this.hardness = 0.5,
     this.melodic = false,
+    this.guest = false,
+    this.main = false,
   });
 }
 

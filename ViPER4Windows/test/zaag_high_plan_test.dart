@@ -662,6 +662,8 @@ void main() {
               (h) =>
                   h.hold != null &&
                   h.hold!.beats >= 1 &&
+                  // (Not those of a style's own rhythm.)
+                  !h.hold!.own &&
                   h.t > s.start - 0.01 &&
                   h.t < s.end,
             ),
@@ -758,6 +760,7 @@ void main() {
       set: set,
     );
     off(kHighStyle, (o) {});
+    off('KRACH', (o) => o.melody = KickMelody.low);
     for (final style in ['Uptempo', kHighStyle]) {
       off(style, (o) => o.melody = KickMelody.low);
       off(

@@ -350,11 +350,13 @@ void main() {
                 expect(h.maxLen, greaterThan(0.1), reason: why);
                 // (A very long one: the bars closest to kLowHoldSec.)
                 expect(h.maxLen, lessThanOrEqualTo(4.6));
-                // Inside a span the plan tells.
+                // Inside a span the plan tells, but for those of a style's
+                // own rhythm.
                 expect(
-                  plan.longKicks.any(
-                    (x) => h.t >= x.start - 1e-3 && end <= x.end + 1e-3,
-                  ),
+                  h.hold!.own ||
+                      plan.longKicks.any(
+                        (x) => h.t >= x.start - 1e-3 && end <= x.end + 1e-3,
+                      ),
                   isTrue,
                   reason: '$why ${h.t}',
                 );
@@ -371,6 +373,12 @@ void main() {
                     isTrue,
                     reason: '$why: ${h.t} rings into the stop at ${x.start}',
                   );
+                }
+                // (The very last kick of such a rhythm rings out past the end.)
+                if (h.hold!.own && h.t >= (plan.endTime ?? a.duration) - 1e-3) {
+                  expect(i, plan.hits.length - 1, reason: why);
+                  expect(end, lessThanOrEqualTo(a.duration), reason: why);
+                  continue;
                 }
                 expect(
                   plan.kickSections.any(

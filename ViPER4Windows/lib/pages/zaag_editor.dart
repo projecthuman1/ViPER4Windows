@@ -2517,7 +2517,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                 Tooltip(
                   message:
                       'Long held kicks in this part: as the song has them, '
-                      'none, or as many as fit.',
+                      'none (KRACH keeps its own), or as many as fit.',
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [

@@ -105,9 +105,12 @@ ZaagPlan goldenPlan(
 /// [_goldenFlavors]).
 KickEngine? _engineFor(ZaagPreset p) =>
     ownKicks.containsKey(p.name) ? KickEngine.p43 : null;
+
+/// (Mix up, Industrial and KRACH came with their flavors: they have no
+/// before.)
 final _older = [
   for (final p in zaagPresets)
-    if (p.name != kMixUpStyle) p,
+    if (!const {kMixUpStyle, kIndustrialStyle, kKrachStyle}.contains(p.name)) p,
 ];
 
 /// What [p]'s plans are filed under: the style they are arranged as, but
@@ -342,6 +345,30 @@ const _goldenFlavors = <String, String>{
   'R|Mix up|1': 'f2f435371ee1a305',
   'R|Mix up|2': 'd0bd06022930ccff',
   'R|Mix up|3': 'ee981c827e057288',
+  'G|Industrial|0': 'bb3adafe4f2cfba2',
+  'G|Industrial|1': '582d847f9a8edfeb',
+  'G|Industrial|2': '26719dd08bb5fa53',
+  'G|Industrial|3': 'c8831c99bbc3895e',
+  'E|Industrial|0': '1c072a75e61f7e9b',
+  'E|Industrial|1': '755e4cc4809b4cc8',
+  'E|Industrial|2': 'a6434d7c2cc709f5',
+  'E|Industrial|3': 'c03e8e59f127b1cf',
+  'R|Industrial|0': 'f2f25d107e3368cb',
+  'R|Industrial|1': 'a48522119b003a47',
+  'R|Industrial|2': '571c3e3addc6d864',
+  'R|Industrial|3': 'c0138eafa851845e',
+  'G|KRACH|0': 'decb826d9277f1b7',
+  'G|KRACH|1': 'ac22b3cec2f36b13',
+  'G|KRACH|2': 'b5a99e8362cb6e21',
+  'G|KRACH|3': 'a19a8d834f98a574',
+  'E|KRACH|0': '68835e7c86aaf64d',
+  'E|KRACH|1': 'ed41f83ccbba1232',
+  'E|KRACH|2': '1b35af605dc0e3e2',
+  'E|KRACH|3': '12a4f128fcb0b41e',
+  'R|KRACH|0': '56fd6db53a7448a8',
+  'R|KRACH|1': 'd2e3a38e142b23b2',
+  'R|KRACH|2': '413f1da759766096',
+  'R|KRACH|3': '4834ac2145a4c53f',
 };
 
 const _golden = <String, String>{

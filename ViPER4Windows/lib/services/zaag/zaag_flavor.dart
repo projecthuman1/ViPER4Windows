@@ -9,12 +9,20 @@ import 'dart:math' as math;
 
 import 'zaag_beat_kick.dart';
 import 'zaag_kick_hardstyle.dart';
+import 'zaag_kick_industrial.dart';
+import 'zaag_kick_krach.dart';
 import 'zaag_kick_mixup.dart';
 import 'zaag_kick_terror.dart';
 import 'zaag_kick_uptempo.dart';
 
 /// The style whose kick changes its sound every 8 bars.
 const kMixUpStyle = 'Mix up';
+
+/// The style whose kicks are struck metal.
+const kIndustrialStyle = 'Industrial';
+
+/// The style of long, hard kicks with a squeal that stands still in them.
+const kKrachStyle = 'KRACH';
 
 /// [ZaagOptions.kickFlavor] while the app chooses.
 const kAutoFlavor = 'auto';
@@ -77,6 +85,10 @@ class OwnKick {
         ))
           f,
   ];
+
+  /// Whether its rhythms hold their kicks over the bars (see
+  /// [KickLen.longHolds]).
+  bool get longHolds => flavors.any((f) => f.len.longHolds);
 
   KickFlavor? flavor(Object? id) {
     for (final f in flavors) {
@@ -169,6 +181,8 @@ final Map<String, OwnKick> ownKicks = {
         ),
       },
     ),
+    OwnKick(kIndustrialStyle, industrialFlavors, breakDrop: industrialBreak),
+    OwnKick(kKrachStyle, krachFlavors, plans: krachPlans, breakDrop: krachSub),
   ])
     own.voice: own,
 };
@@ -338,6 +352,7 @@ FlavorPick pickFlavor(
     ];
     final not = {
       last.id,
+      if (own.flavor(last.id) != null) _homeOf(own, last).id,
       if (good.length >= 4 && recent.length > 1) recent[recent.length - 2].id,
     };
     final open = [
@@ -391,6 +406,9 @@ FlavorPick pickFlavor(
   // What its other drops may play: the ones that suit the song next best at
   // first, and drawn like the lead later.
   final heard = {?last?.id, ...?last?.others};
+  // (With a guest in front one of them may have to lead, see [layFlavors]: not
+  // what led just now.)
+  final byGuest = own.flavor(lead)?.guest ?? false;
   final rest = [
     if (own.plans.isEmpty && !own.has(chosen))
       for (final (i, f) in own.flavors.indexed)
@@ -401,10 +419,23 @@ FlavorPick pickFlavor(
                 ? -fits[i]
                 : -fits[i] *
                       (0.4 + _mix(take, 53, i) / 0x40000000) *
-                      (heard.contains(f.id) ? kFlavorHeard : 1),
+                      (!heard.contains(f.id)
+                          ? 1
+                          : byGuest
+                          ? 0
+                          : kFlavorHeard),
           ),
   ]..sort((x, y) => x.at.compareTo(y.at));
-  final others = [for (final x in rest.take(kFlavorsPerEdit - 1)) x.id];
+  // (The sound of the style is always one of them, see [KickFlavor.main].)
+  final known = rest.indexWhere((x) => own.flavor(x.id)!.main);
+  if (known > 0) rest.insert(0, rest.removeAt(known));
+  final others = <String>[];
+  var guests = byGuest ? 1 : 0;
+  for (final x in rest) {
+    if (others.length == kFlavorsPerEdit - 1) break;
+    if (own.flavor(x.id)!.guest && guests++ > 0) continue;
+    others.add(x.id);
+  }
   // (Never the same one again in the same drop, if the two can change
   // places.)
   if (others.length == 2 &&
@@ -529,6 +560,7 @@ class PartFlavors {
   late final List<FlavorBar> _bars = () {
     final out = <FlavorBar>[];
     var lastFill = -1;
+    var rung = 0; // how far a held kick rings on into the next bar, ticks
     for (final (n, b) in blocks.indexed) {
       final g = b.groove;
       final cycle = g == null || g.bars.isEmpty
@@ -614,12 +646,13 @@ class PartFlavors {
           stops
               ? bar
               : (
-                  steps: playedThrough(bar.steps, bar.flavor.len),
+                  steps: playedThrough(bar.steps, bar.flavor.len, rung: rung),
                   flavor: bar.flavor,
                   variation: bar.variation,
                   special: bar.special,
                 ),
         );
+        rung = ringsOver(bar.steps, rung);
       }
     }
     return out;
@@ -649,28 +682,179 @@ class PartFlavors {
   FlavorBar bar(int kickBar) => _bars[kickBar.clamp(0, _bars.length - 1)];
 }
 
+/// How far the last kick of a bar of [steps] is held on into the next one,
+/// ticks; [rung]: how far one from before it rings into it.
+int ringsOver(List<KickStep> steps, int rung) {
+  if (steps.isEmpty) return math.max(0, rung - kTicksPerBar);
+  final s = steps.reduce((x, y) => y.tick > x.tick ? y : x);
+  if (!s.held || s.beats == null) return 0;
+  return math.max(0, s.tick + (s.beats! * kFlavorTicks).round() - kTicksPerBar);
+}
+
 /// Where the kicks of a bar are gone for a beat or longer, in ticks of it:
 /// from where the kick before has rung out (see [kickLength]) to the next one
-/// or the end of the bar.
-List<({int from, int to})> roomIn(List<KickStep> steps, KickLen len) {
-  if (steps.isEmpty) return const [(from: 0, to: kTicksPerBar)];
+/// or the end of the bar. [rung]: how far a held kick from the bar before it
+/// rings on into it. [ringing]: a short hit that rings on there all the same
+/// ([KickLen.ringsOut]) is over when it has rung out, not where it is written
+/// to end.
+List<({int from, int to})> roomIn(
+  List<KickStep> steps,
+  KickLen len, {
+  int rung = 0,
+  bool ringing = false,
+}) {
+  if (steps.isEmpty) {
+    return [if (rung < kTicksPerBar) (from: rung, to: kTicksPerBar)];
+  }
   final at = [...steps]..sort((x, y) => x.tick - y.tick);
   final out = <({int from, int to})>[];
-  if (at.first.tick >= kFlavorTicks) out.add((from: 0, to: at.first.tick));
+  if (at.first.tick - rung >= kFlavorTicks) {
+    out.add((from: rung, to: at.first.tick));
+  }
   for (final (i, s) in at.indexed) {
     final next = i + 1 < at.length ? at[i + 1].tick : kTicksPerBar;
     final way = (next - s.tick) / kFlavorTicks;
-    final rings = s.beats ?? (way > len.most + 0.01 ? len.rest : way);
+    final written = ringing && !s.held && ringsOut(len, way, 1)
+        ? null
+        : s.beats;
+    final rings = written ?? (way > len.most + 0.01 ? len.rest : way);
     final from = s.tick + (rings * kFlavorTicks).ceil();
     if (next - from >= kFlavorTicks) out.add((from: from, to: next));
   }
   return out;
 }
 
+/// The bars of a part as its rhythms play them, with the kicks they hold over
+/// the bar line (see [KickLen.longHolds]). All in ticks from the part's start.
+class GrooveHolds {
+  final List<FlavorBar?> _bars;
+
+  /// Where the part ends, and the length of a bar of the song.
+  final int end, songBar;
+
+  /// Where the opening of the part is over, 0 without one: a kick is struck
+  /// there, whatever rings over it.
+  final int opens;
+
+  /// The bars as laid; null: one that plays kicks of its own (a mixable intro,
+  /// a half-time opening).
+  GrooveHolds(
+    this._bars, {
+    required this.end,
+    required this.songBar,
+    this.opens = 0,
+  });
+
+  /// How far a kick from before bar [n] rings into it.
+  late final List<int> _rung = () {
+    final out = <int>[];
+    var rung = 0;
+    for (final (n, b) in _bars.indexed) {
+      out.add(rung);
+      rung = b == null || !b.flavor.len.longHolds
+          ? 0
+          : ringsOver(_with(n, rung), rung);
+    }
+    return out;
+  }();
+
+  List<KickStep> _with(int n, int rung) {
+    final b = _bars[n]!;
+    if (!b.flavor.len.longHolds) return b.steps;
+    final steps = b.special ? b.steps : _filled(b, rung);
+    final at = opens - n * kTicksPerBar;
+    if (opens <= 0 || at < 0 || at >= kTicksPerBar) return steps;
+    if (steps.any((s) => s.tick == at)) return steps;
+    // (What rings there goes on, struck again.)
+    KickStep? from;
+    for (final s in steps) {
+      if (s.tick < at && s.tick >= (from?.tick ?? 0)) from = s;
+    }
+    final till = from == null
+        ? rung
+        : from.held
+        ? from.tick + ((from.beats ?? 1) * kFlavorTicks).round()
+        : 0;
+    final left = (till - at) / kFlavorTicks;
+    return [
+      ...steps,
+      left < 0.75
+          ? KickStep(at)
+          : KickStep(
+              at,
+              rise: from?.rise ?? 0,
+              beats: left,
+              held: true,
+              variation: from?.variation,
+            ),
+    ];
+  }
+
+  List<KickStep> _filled(FlavorBar b, int rung) {
+    // (Where the kick that was to ring into it is not there, the beats up to
+    // its first one have theirs.)
+    final first = b.steps.fold(kTicksPerBar, (x, s) => math.min(x, s.tick));
+    if (first - rung < kFlavorTicks) return b.steps;
+    return [
+      for (var t = 0; t <= first - kFlavorTicks; t += kFlavorTicks)
+        if (t >= rung) KickStep(t),
+      ...b.steps,
+    ];
+  }
+
+  /// How far a kick from before bar [n] rings into it, ticks.
+  int rungInto(int n) => _rung[n];
+
+  /// What bar [n] plays.
+  List<KickStep> stepsOf(int n) => _with(n, _rung[n]);
+
+  /// Whether bar [n] has no kick of its own but is held through.
+  bool heldOver(int n) {
+    final b = _bars[n];
+    return b != null &&
+        !b.special &&
+        b.flavor.len.longHolds &&
+        stepsOf(n).isEmpty;
+  }
+
+  /// The long kicks step [s] of bar [n] is: one, or more where a bar of the
+  /// song under it has another note ([noteOf] its bars). It ends at the next
+  /// kick or the end of the part.
+  List<({int from, int to})> pieces(
+    int n,
+    KickStep s,
+    int Function(int bar) noteOf,
+  ) {
+    final from = n * kTicksPerBar + s.tick;
+    var to = math.min(end, from + ((s.beats ?? 1) * kFlavorTicks).round());
+    for (var m = n; m < _bars.length && m * kTicksPerBar < to; m++) {
+      final at = _bars[m] == null ? const [KickStep(0)] : stepsOf(m);
+      for (final x in at) {
+        final t = m * kTicksPerBar + x.tick;
+        if (t > from) to = math.min(to, t);
+      }
+    }
+    const least = 3 * kFlavorTicks ~/ 4;
+    final out = <({int from, int to})>[];
+    var at = from;
+    for (var q = from ~/ songBar + 1; q * songBar < to; q++) {
+      if (noteOf(q) == noteOf(q - 1)) continue;
+      out.add((from: at, to: q * songBar));
+      at = q * songBar;
+      if (to - at < least) return out;
+    }
+    return out..add((from: at, to: to));
+  }
+}
+
 /// [steps] with a kick on every beat they leave out for a beat or longer: the
-/// same bar for someone who wants no stops.
-List<KickStep> playedThrough(List<KickStep> steps, KickLen len) {
-  final room = roomIn(steps, len);
+/// same bar for someone who wants no stops ([rung]: see [roomIn]).
+List<KickStep> playedThrough(
+  List<KickStep> steps,
+  KickLen len, {
+  int rung = 0,
+}) {
+  final room = roomIn(steps, len, rung: rung);
   if (room.isEmpty) return steps;
   return [
     ...steps,
@@ -733,13 +917,30 @@ class FlavorRules {
   });
 }
 
+/// What leads an edit of [pick] where a guest would be all there is: another
+/// change from the style's own sound, if there is one. (A guest the user
+/// picked has no others: it stays.)
+KickFlavor _homeOf(OwnKick own, FlavorPick pick) {
+  final first = own.flavor(pick.id) ?? own.flavors.first;
+  if (!first.guest) return first;
+  final others = [
+    for (final id in pick.others)
+      if (own.flavor(id) case final f? when !f.guest) f,
+  ];
+  return others.where((f) => !f.main).firstOrNull ??
+      others.firstOrNull ??
+      first;
+}
+
 /// The sounds of every kick part of an edit whose pick is [pick].
 ///
 /// The first drop plays the lead, the ones between take turns with the other
 /// flavors of the pick, and the last one takes the lead again or a harder
-/// one. A drop of 32 kick bars or more may change once, at a line of 16. A
-/// style with plans goes through its plan's blocks instead. What the user
-/// picks for one part changes no other part.
+/// one, or the sound of the style if no drop had it ([KickFlavor.main]). A
+/// guest ([KickFlavor.guest]) leads only where another drop follows. A drop
+/// of 32 kick bars or more may change once, at a line of 16. A style with
+/// plans goes through its plan's blocks instead. What the user picks for one
+/// part changes no other part.
 List<PartFlavors> layFlavors(
   OwnKick own,
   FlavorPick pick,
@@ -751,18 +952,26 @@ List<PartFlavors> layFlavors(
     for (final (i, p) in parts.indexed)
       if (!p.plain && !p.guest) i,
   ];
-  final lead = own.flavor(pick.id) ?? own.flavors.first;
+  final first = own.flavor(pick.id) ?? own.flavors.first;
   final some = [
-    lead,
+    first,
     for (final id in pick.others)
-      if (own.flavor(id) case final f? when f.id != lead.id) f,
+      if (own.flavor(id) case final f? when f.id != first.id) f,
   ];
+  final home = _homeOf(own, pick);
   final played = <String, int>{}; // drops a flavor led
   KickFlavor? before; // what the drop before ended on
   for (final (i, part) in parts.indexed) {
     final seed = _mix(take, i + 1, part.reroll);
     final rules = part.rules;
-    final pool = rules.one ? [lead] : some;
+    final lead = part.plain || rules.one || drops.length < 2 ? home : first;
+    final pool = rules.one
+        ? [lead]
+        : [
+            lead,
+            for (final f in some)
+              if (f.id != lead.id) f,
+          ];
     PartFlavors done(List<FlavorBlock> blocks) => PartFlavors(
       blocks,
       fills: part.plain ? 0 : rules.fills,
@@ -879,8 +1088,19 @@ List<PartFlavors> layFlavors(
       } else if (n <= 0 || pool.length == 1) {
         main = lead;
       } else if (last) {
-        main = lead;
-        for (final f in pool) {
+        // (Not on a guest, see [KickFlavor.guest].)
+        final ends = pool.where((f) => !f.guest);
+        main = !lead.guest || ends.isEmpty
+            ? lead
+            : ends.firstWhere(
+                (f) => f.id != before?.id,
+                orElse: () => ends.first,
+              );
+        final known = ends.where((f) => f.main).firstOrNull;
+        final missing = known != null && !played.containsKey(known.id);
+        if (missing) main = known;
+        for (final f in ends) {
+          if (missing) break;
           // (Too short to change on its way, it does not repeat the drop
           // before it.)
           if (f.id == before?.id && bars < 4 * size) continue;
@@ -960,6 +1180,11 @@ int _tones(KickFlavor f) => math.max(1, f.variations);
 
 KickGroove? _groove(KickFlavor f, int i) =>
     f.grooves.isEmpty ? null : f.grooves[i % f.grooves.length];
+
+/// Whether a hit its rhythm cuts short rings on, with [way] seconds up to the
+/// next one, on a kick beat of [beat] seconds (see [KickLen.ringsOut]).
+bool ringsOut(KickLen k, double way, double beat) =>
+    k.ringsOut && way > k.most * beat + 0.01;
 
 /// How long a kick of [k] rings with [way] seconds up to the next one (or a
 /// silence), on a kick beat of [beat] seconds, and the fade at its end. It

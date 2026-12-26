@@ -112,6 +112,19 @@ const _kickIcons = {
   'mixup_growl': 'flame',
   'mixup_all': 'layers',
   'mixup_clean_start': 'sun',
+  'industrial_anvil': 'anvil',
+  'industrial_press': 'press',
+  'industrial_pipe': 'pipe',
+  'industrial_chain': 'chain',
+  'industrial_rust': 'nut',
+  'industrial_slam': 'door',
+  'industrial_grind': 'grindstone',
+  'krach_wall_first': 'wall',
+  'krach_dark_up': 'steps',
+  'krach_rolling': 'drum',
+  'krach_shuffle': 'swap',
+  'krach_long': 'longbar',
+  'krach_all': 'layers',
 };
 
 /// For one that has no picture of its own yet.
@@ -214,6 +227,9 @@ void _voice(ZaagOptions o, ZaagOptions base, double db) =>
 /// A remix made of long kicks, whatever else is picked.
 bool _longRemix(ZaagOptions o) =>
     o.melody == KickMelody.remix && o.remixFlavor.longBars != null;
+
+/// Whether the rhythms of the style are made of long kicks.
+bool _longStyle(ZaagOptions o) => o.ownKickOf(o)?.longHolds ?? false;
 
 /// Why "Sometimes" can't thin out the long kicks (null: it can).
 String? _allLong(ZaagOptions o) {
@@ -384,8 +400,11 @@ final simpleQuestions = <SimpleQuestion>[
         'drum',
         'Only short kicks.',
         (o, _) => o.longKicks = LongKicks.off,
-        whyNot: (o, _) =>
-            _longRemix(o) ? 'This tune is made of long kicks.' : null,
+        whyNot: (o, _) => _longRemix(o)
+            ? 'This tune is made of long kicks.'
+            : _longStyle(o)
+            ? 'This style always keeps its own long kicks.'
+            : null,
       ),
       SimpleChoice(
         'Sometimes',
@@ -416,7 +435,7 @@ final simpleQuestions = <SimpleQuestion>[
     // (What the drops get, whatever puts them there.)
     (o, _) => switch (o.longKicks) {
       _ when _longRemix(o) => 2,
-      LongKicks.off => 0,
+      LongKicks.off => _longStyle(o) ? 1 : 0,
       LongKicks.auto => AutoLong.of(o) == AutoLong.drops ? 2 : 1,
       LongKicks.always => 2,
     },
@@ -569,7 +588,7 @@ final simpleQuestions = <SimpleQuestion>[
       SimpleChoice(
         'Yes!',
         'maracas',
-        'Claps, hats or snares that fit the style.',
+        'Claps, hats or other sounds that fit the style.',
         (o, b) => o.perc = b.perc == Percussion.off ? Percussion.style : b.perc,
       ),
     ],
@@ -662,7 +681,14 @@ class SimpleMood {
     for (final e in answers.entries)
       simpleQuestion(e.key).choices[e.value].works(o, base)
           ? e
-          : MapEntry(e.key, e.key == 'long' ? 2 : 1),
+          : MapEntry(
+              e.key,
+              // (No long kicks but the style's own: as it comes.)
+              e.key == 'long' &&
+                      !(e.value == 0 && _longStyle(o) && _allLong(o) == null)
+                  ? 2
+                  : 1,
+            ),
   ];
 }
 

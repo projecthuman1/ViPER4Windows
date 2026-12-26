@@ -163,6 +163,10 @@ class KickHold {
   /// kick's note it sings (0: one near its home).
   final HighTone high;
   final double at;
+
+  /// A step of a rhythm that is made of long kicks ([KickLen.longHolds]), and
+  /// not one that was put in among its kicks.
+  final bool own;
   const KickHold(
     this.beats, {
     this.k = 1,
@@ -171,6 +175,7 @@ class KickHold {
     this.beatSec = 0.5,
     this.high = HighTone.none,
     this.at = 0,
+    this.own = false,
   });
 
   /// Seconds it rings.
@@ -186,6 +191,7 @@ class KickHold {
     HoldEnd? end,
     HighTone? high,
     double? at,
+    bool? own,
   }) => KickHold(
     beats ?? this.beats,
     k: k,
@@ -194,6 +200,7 @@ class KickHold {
     beatSec: beatSec ?? this.beatSec,
     high: high ?? this.high,
     at: at ?? this.at,
+    own: own ?? this.own,
   );
 
   List<num> toJson() => [
@@ -201,10 +208,12 @@ class KickHold {
     k,
     growl.index,
     end.index,
-    if (high != HighTone.none) ...[high.index, at],
+    if (high != HighTone.none || own) ...[high.index, at],
+    if (own) 1,
   ];
 
-  /// null when [j] (four numbers, or six with a synth) isn't a hold.
+  /// null when [j] (four numbers, six with a synth, seven for one of a
+  /// rhythm's [own]) isn't a hold.
   static KickHold? fromJson(List<Object?> j) {
     if (j.length < 4 || j.any((v) => v is! num || !v.isFinite)) return null;
     final beats = (j[0] as num).toDouble(), k = (j[1] as num).toDouble();
@@ -221,6 +230,7 @@ class KickHold {
       end: named(HoldEnd.values, j[3]),
       high: j.length > 4 ? named(HighTone.values, j[4]) : HighTone.none,
       at: j.length > 5 ? (j[5] as num).toDouble().clamp(0.0, 64.0) : 0,
+      own: j.length > 6 && j[6] == 1,
     );
   }
 
@@ -233,10 +243,11 @@ class KickHold {
       other.end == end &&
       other.beatSec == beatSec &&
       other.high == high &&
-      other.at == at;
+      other.at == at &&
+      other.own == own;
 
   @override
-  int get hashCode => Object.hash(beats, k, growl, end, beatSec, high, at);
+  int get hashCode => Object.hash(beats, k, growl, end, beatSec, high, at, own);
 }
 
 // ------------------------------------------------------------- the sound
@@ -813,6 +824,14 @@ enum AutoLong {
     return !o.switchUp && mix.contains(kHighStyle) ? high : some;
   }
 
+  /// [label], for a style that is made of long kicks as well.
+  static String says(ZaagOptions o, [List<String> mix = const []]) {
+    final auto = of(o, mix);
+    return auto == beat && (o.ownKickOf(o)?.longHolds ?? false)
+        ? 'no more: the style is made of them'
+        : auto.label;
+  }
+
   /// A remix made of long kicks, whatever they are set to.
   static bool _flavored(ZaagOptions o) =>
       o.melody == KickMelody.remix && o.remixFlavor.longBars != null;
@@ -824,7 +843,15 @@ enum AutoLong {
         ? ' of its own'
         : '';
     final always = 'Always puts them in every drop$its.';
+    final long = o.ownKickOf(o)?.longHolds ?? false;
+    const rest = 'Off keeps the ones it is made of.';
     return switch (of(o, mix)) {
+      accents when long =>
+        '${o.style} is made of long kicks. Auto only adds one high zaag at '
+            'the end of every 16 bars. Always adds more in every drop. $rest',
+      beat when long =>
+        '${o.style} is made of long kicks, so Auto adds no more. Always adds '
+            'more in every drop. $rest',
       drops when _flavored(o) =>
         'The remix is made of them: they play in every drop, whatever is '
             'picked here.',

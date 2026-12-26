@@ -258,7 +258,10 @@ enum RemixMove { chords, phrase, phraseTurn, home }
   'Downtempo' ||
   'Happy hardcore' ||
   'Zaagahton' => (beats: 2, move: RemixMove.chords),
-  'Hard' || 'Raw uptempo' => (beats: 8, move: RemixMove.phrase),
+  'Hard' ||
+  'Raw uptempo' ||
+  'Industrial' ||
+  'KRACH' => (beats: 8, move: RemixMove.phrase),
   'Rawstyle' => (beats: 8, move: RemixMove.phraseTurn),
   'Oldschool hardcore' => (beats: 8, move: RemixMove.home),
   _ => (beats: 4, move: RemixMove.chords),

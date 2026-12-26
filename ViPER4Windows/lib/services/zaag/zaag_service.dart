@@ -2213,11 +2213,17 @@ Future<ZaagResult> runZaagify({
       if (stats.songDembow)
         'Percussion: the song has its own dembow snare, so the added snare '
             'plays ${(-kSongDembowCutDb).round()} dB lower',
-      if (stats.songKit case final k? when k.backbeat || k.hats)
-        'Percussion: the song has its own '
-            '${[if (k.backbeat) 'claps or snares', if (k.hats) 'hats'].join(' and ')} '
-            'in the drops, so the kit plays its own '
-            '${(-kSongKitCutDb).round()} dB lower there',
+      if (stats.songKit case final k?)
+        // (A kit without claps or hats has none to turn down.)
+        if ([
+              if (k.backbeat && plan.perc.any((h) => h.voice.backbeat))
+                'claps or snares',
+              if (k.hats && plan.perc.any((h) => h.voice.hat)) 'hats',
+            ]
+            case final both when both.isNotEmpty)
+          'Percussion: the song has its own ${both.join(' and ')} '
+              'in the drops, so the kit plays its own '
+              '${(-kSongKitCutDb).round()} dB lower there',
       // --- Sound FX (zaag_sfx) ---
       ...?sfx?.notes,
       ...?sfxRun?.notes,
@@ -4437,6 +4443,25 @@ final zaagPresets = <ZaagPreset>[
     ),
   ),
   ZaagPreset(
+    kIndustrialStyle,
+    'Industrial at about 160 BPM, the song at its own pitch: the kick is '
+    'a heavy metal hit over a deep low, straight on the beat, with chops '
+    'and stops at the phrase ends and machine sounds between the kicks. '
+    'Other drops may get another hit, and every new take picks another '
+    'one.',
+    // (Its tempo is reached by a stretch alone: the song never gets higher.)
+    _style(
+      bpm: 160,
+      range: (145, 175),
+      feel: TempoFeel.faster,
+      sidechain: 0.75,
+      variety: KickVariety.perPhrase,
+      ending: Ending.lastKick,
+      kicks: KickKind.zaag,
+      pauses: Pauses.chops,
+    ),
+  ),
+  ZaagPreset(
     'Switch-up',
     '160 BPM, every drop a different kick style: deep four on the floor, '
         'terror rolls, a muffled part, heavy dark kicks with pitched fills. '
@@ -4460,6 +4485,26 @@ final zaagPresets = <ZaagPreset>[
     // (No drums: what tells its sounds apart is where in the beat their grit
     // is, and a ride on every off-beat covers just that.)
     _style(bpm: 160, range: (150, 175), sidechain: 0.65, perc: Percussion.off),
+  ),
+  ZaagPreset(
+    kKrachStyle,
+    '170 BPM krach: one huge, dark kick with a metal squeal in it, held for '
+    'a bar and longer, then a few short ones that call the next. The sound '
+    'changes every 8 bars and the kicks step back for the song in between. '
+    'Every new take goes another way through the sounds.',
+    // (Its tempo is reached by a stretch alone: the song never gets higher.
+    // No drums: the long kicks are all there is.)
+    _style(
+      bpm: 170,
+      range: (150, 185),
+      feel: TempoFeel.faster,
+      sidechain: 0.65,
+      variety: KickVariety.perPhrase,
+      ending: Ending.lastKick,
+      kicks: KickKind.zaag,
+      pauses: Pauses.chops,
+      perc: Percussion.off,
+    ),
   ),
   ZaagPreset(
     'Slowtempo',
@@ -4890,7 +4935,8 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'kickEngine': (o) => 'Kick engine: ${o.kickEngine.label}',
   'kickSound': (o) => 'Kick sound: ${o.kickSound.label}',
   'kickFlavor': (o) =>
-      'Kick flavor: ${flavorLabel(o.style, o.kickFlavor) ?? 'Auto'}',
+      '${o.ownKickOf(o)?.plans.isEmpty ?? true ? 'Kick flavor' : 'Kick order'}: '
+      '${flavorLabel(o.style, o.kickFlavor) ?? 'Auto'}',
   'flavorRhythm': (o) => 'Own rhythm of the kick: ${_onOff(o.flavorRhythm)}',
   'screech': (o) => 'Screech layer: ${_onOff(o.screech)}',
   'groove': (o) => 'Groove: ${o.groove.label}',

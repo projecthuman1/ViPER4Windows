@@ -17,6 +17,7 @@ import 'zaag_high.dart';
 import 'zaag_hit_preview.dart' show placeHit, resample;
 import 'zaag_kick_tekk.dart';
 import 'zaag_latin_v2.dart';
+import 'zaag_kick_voice.dart' show LongSound;
 import 'zaag_long_kick.dart';
 import 'zaag_perc.dart';
 import 'zaag_render.dart';
@@ -210,6 +211,7 @@ class _TastePlan {
     // (As far under a flavor's kicks as the edit has them.)
     final percDb =
         o.percDb +
+        (percKits[perc]?.levelDb ?? 0) +
         (hits.isEmpty
             ? 0
             : banks[hits.first.bank % banks.length].flavor?.mix.kitDb ?? 0);
@@ -329,6 +331,7 @@ List<KickHit> _ownHits(
       );
     }
   } else {
+    final played = <FlavorBar>[];
     for (var bar = 0; bar < bars; bar++) {
       final x = laid.bar(bar);
       var steps = x.steps;
@@ -343,8 +346,46 @@ List<KickHit> _ownHits(
           fills.isNotEmpty) {
         steps = fills[seed.abs() % fills.length];
       }
-      for (final s in steps) {
+      played.add((
+        steps: steps,
+        flavor: x.flavor,
+        variation: x.variation,
+        special: false,
+      ));
+    }
+    int noteOf(int bar) => beats > 4 && o.followChords && bar > 0 ? -4 : 0;
+    final holds = GrooveHolds(
+      played,
+      end: bars * kTicksPerBar,
+      songBar: kTicksPerBar,
+    );
+    for (final (bar, x) in played.indexed) {
+      for (final s in holds.stepsOf(bar)) {
         final onBeat = s.tick % kTicksPerBeat == 0;
+        if (s.held && x.flavor.len.longHolds) {
+          for (final p in holds.pieces(bar, s, noteOf)) {
+            final hold = KickHold(
+              (p.to - p.from) / kTicksPerBeat,
+              beatSec: beat,
+              own: true,
+            );
+            hits.add(
+              KickHit(
+                p.from / kTicksPerBeat * beat,
+                s.gain,
+                hold.len,
+                o.sidechain,
+                bank: own.bankOf(x.flavor, s.variation ?? x.variation),
+                step: noteOf(p.from ~/ kTicksPerBar),
+                rise: s.rise,
+                lp: o.tone.lowPassHz,
+                gateFade: kHoldFade,
+                hold: hold,
+              ),
+            );
+          }
+          continue;
+        }
         hits.add(
           KickHit(
             (4 * bar + s.tick / kTicksPerBeat) * beat,
@@ -352,7 +393,7 @@ List<KickHit> _ownHits(
             0,
             onBeat ? o.sidechain : o.sidechain * x.flavor.mix.offDuck,
             bank: own.bankOf(x.flavor, s.variation ?? x.variation),
-            step: beats > 4 && o.followChords && bar > 0 ? -4 : 0,
+            step: noteOf(bar),
             rise: s.rise,
             lp: o.tone.lowPassHz,
             gate: (s.beats ?? 0) * beat,
@@ -372,7 +413,7 @@ List<KickHit> _ownHits(
         final way = next - h.t;
         final len = own.banks[h.bank].flavor.len;
         final cut = h.withCut(KickCut.of(way / beat));
-        if (h.gate > 0) {
+        if (h.gate > 0 && (h.sustain || !ringsOut(len, way, beat))) {
           final l = math.min(way, h.gate);
           return cut.withLen(l, fade: math.min(len.fade, 0.3 * l));
         }
@@ -723,9 +764,10 @@ class _Taster {
     }
     if (h.hold == null) return kick;
     final struck = kick;
+    final made = holdSound(KickSource.synth, o.longSound);
+    final sound = holdsItself(bank.flavor, h, made) ? LongSound.kick : made;
     return _keep(
-      '$id ${o.kickSub} held ${h.maxLen} ${h.hold!.high.name} '
-      '${o.longSound.name}',
+      '$id ${o.kickSub} held ${h.maxLen} ${h.hold!.high.name} ${sound.name}',
       () => HoldCache().of(
         struck,
         _sr,
@@ -736,7 +778,7 @@ class _Taster {
           notePc: note.toDouble(),
           cents: 0,
         ),
-        sound: holdSound(KickSource.synth, o.longSound),
+        sound: sound,
         held: (hz, frames, _) =>
             _striker.held(bank, h, hz, note.toDouble(), frames),
         heldHigh: bank.flavor != null,
@@ -907,10 +949,22 @@ class _Taster {
     if (plan.perc == Percussion.off) return;
     final kit = percKits[plan.perc];
     final onKicks = <PercHit>[], between = <PercHit>[];
-    void play(List<int> steps, PercVoice voice, double gain) {
+    void play(
+      List<int> steps,
+      PercVoice voice,
+      double gain, {
+      bool offKicks = false,
+      bool Function(int bar)? inBar,
+    }) {
       final at = [
         for (var bar = 0; bar < plan.beats ~/ 4; bar++)
-          for (final s in steps) (4 * bar + s / 4) * plan.beat,
+          if (inBar?.call(bar) ?? true)
+            for (final s in steps)
+              if (!(offKicks &&
+                  plan.hits.any(
+                    (h) => (h.t / plan.beat - (4 * bar + s / 4)).abs() < 0.08,
+                  )))
+                (4 * bar + s / 4) * plan.beat,
       ];
       for (final (i, t) in at.indexed) {
         (voice.withKicks ? onKicks : between).add(
@@ -919,6 +973,8 @@ class _Taster {
             gain,
             voice,
             variant: i % 2,
+            // (The anvil stands on a note.)
+            pitchHz: voice == PercVoice.anvil ? snarePitch(_root) : 0,
             maxLen: (i + 1 < at.length ? at[i + 1] : plan.seconds) - t,
           ),
         );
@@ -931,10 +987,16 @@ class _Taster {
         play(const [2, 6, 10, 14], PercVoice.shaker, 0.25);
       }
     } else {
-      play(kBackBeat, kit.back, kBackGain);
+      play(kit.backSteps, kit.back, kit.backGain, offKicks: kit.offKicks);
       play(kit.hatSteps, kit.hat, kit.hatGain);
       if (kit.ghostSteps.isNotEmpty) {
-        play(kit.ghostSteps, PercVoice.closedHat, 0.32);
+        play(
+          kit.ghostSteps,
+          kit.ghost,
+          kit.ghostGain,
+          offKicks: kit.offKicks,
+          inBar: kit.ghostsIn,
+        );
       }
     }
     final sound = percKit(sr: _sr);

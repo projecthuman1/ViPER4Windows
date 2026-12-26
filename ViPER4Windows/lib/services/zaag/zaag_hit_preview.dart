@@ -201,7 +201,7 @@ class ZaagHitPreview {
           notePc: note + h.rise + h.shift + r.songSemitones,
           cents: r.kickCents,
         ),
-        sound: sound,
+        sound: holdsItself(synth.flavor, h, sound) ? LongSound.kick : sound,
         held: (hz, frames, _) => striker.held(synth, h, hz, sounds, frames),
         heldHigh: synth.flavor != null,
       );

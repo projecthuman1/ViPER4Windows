@@ -957,6 +957,340 @@ final Map<String, Model Function()> models = {
         rod(-.8 + i * .4, -h, 0, -.8 + i * .4, h, 0, .13),
       ),
   ]),
+  // A smith's anvil on its block: horn, face, waist and foot.
+  'anvil': () => Model(
+    [
+      Part(
+        un([
+          ex(
+            poly(const [
+              (-.62, .62),
+              (.8, .62),
+              (.8, .2),
+              (.42, .1),
+              (.3, -.18),
+              (.52, -.46),
+              (-.52, -.46),
+              (-.3, -.18),
+              (-.38, .12),
+              (-.62, .24),
+            ]),
+            .32,
+            .06,
+          ),
+          // The horn, a cone that ends in a round point.
+          (x, y, z) {
+            final t = _clamp((x + 1.08) / .56, 0, 1);
+            return _len3(x + 1.08 - .56 * t, y - .42, z) * .8 - .03 - .16 * t;
+          },
+          box(0, -.5, 0, .62, .1, .42, .06),
+        ], .05),
+        0xFFB9C6F5,
+        0xFF4A4F9A,
+        gloss: 1,
+      ),
+      org(can(0, -.82, 0, .66, .22, .08)),
+      Part(puff(_sparkle(.3, .9, .3), .13, .1), flameCore, yellowB, glow: .5),
+    ],
+    yaw: -22,
+    pitch: 14,
+    zoom: .95,
+  ),
+  // A press: two pillars, the ram on its rod, the bed and what it squeezes.
+  'press': () => Model(
+    [
+      vio(
+        un([
+          box(0, .84, 0, .86, .16, .34, .08),
+          box(0, -.84, 0, .92, .16, .42, .08),
+        ]),
+      ),
+      white(
+        un([
+          can(-.68, 0, 0, .09, .74, .02),
+          can(.68, 0, 0, .09, .74, .02),
+          can(0, .5, 0, .14, .3, .02),
+        ]),
+      ),
+      pink(box(0, .1, 0, .5, .2, .32, .07)),
+      Part(box(0, -.52, 0, .36, .13, .24, .06), yellowT, orangeB, glow: .3),
+    ],
+    yaw: -26,
+    pitch: 14,
+  ),
+  // A bent pipe with its two flanges.
+  'pipe': () {
+    // A quarter bend around (.42, -.42), as thick as the straight ends.
+    double bend(double x, double y, double z) {
+      final px = x - .42, py = y + .42;
+      final q = _len(_len(px, py) - .6, z) - .27;
+      return max(q, max(px, -py));
+    }
+
+    return Model(
+      [
+        cyan(
+          cut(
+            un([
+              bend,
+              can(-.18, -.62, 0, .27, .24, .02),
+              _side(.27, .24, .02).at(.62, .18),
+            ], .02),
+            un([
+              can(-.18, -.9, 0, .17, .3, .01),
+              _side(.17, .3, .01).at(.95, .18),
+            ]),
+          ),
+        ),
+        blue(
+          un([
+            cut(
+              can(-.18, -.84, 0, .42, .1, .04),
+              can(-.18, -.9, 0, .17, .4, .01),
+            ),
+            cut(
+              _side(.42, .1, .04).at(.84, .18),
+              _side(.17, .4, .01).at(.9, .18),
+            ),
+          ]),
+        ),
+        dark(
+          un([
+            can(-.18, -.84, 0, .175, .05, .01),
+            _side(.175, .05, .01).at(.84, .18),
+          ]),
+        ),
+      ],
+      yaw: 28,
+      pitch: 16,
+      zoom: 1.16,
+    );
+  },
+  // A speaker torn open by what comes out of it: light in the crack.
+  'krach': () {
+    final tear = ex(
+      poly(const [
+        (.5, 1.2),
+        (.2, .5),
+        (.42, .36),
+        (-.06, .02),
+        (.16, -.14),
+        (-.42, -1.2),
+        (-.62, -1.2),
+        (-.2, -.2),
+        (-.42, -.06),
+        (0, .3),
+        (-.18, .46),
+        (.2, 1.2),
+      ]),
+      1.2,
+      .01,
+    );
+    // The cone goes in towards the middle.
+    double cone(double x, double y, double z) {
+      final r = _len(x, y);
+      return max(r - .68, (z + .06 - r * .42).abs() - .05) * .8;
+    }
+
+    return Model(
+      [
+        vio(
+          cut(
+            cut(ex(circle(0, 0, .98), .26, .1), ex(circle(0, 0, .72), .6, 0)),
+            tear,
+          ),
+        ),
+        dark(cut(turn(ring(0, .7, .1), rx: 90).at(0, 0, .22), tear)),
+        pink(cut(cone, tear)),
+        org(cut(egg(0, 0, .06, .24, .24, .16), tear)),
+        Part(ex(circle(0, 0, .9), .05, .02, -.2), flameCore, yellowB, glow: .9),
+      ],
+      yaw: -20,
+      pitch: 10,
+    );
+  },
+  // Three rows of bricks.
+  'wall': () => Model(
+    [
+      org(
+        un([
+          box(-.5, .6, 0, .45, .26, .3, .07),
+          box(.5, .6, 0, .45, .26, .3, .07),
+        ]),
+      ),
+      red(
+        un([
+          box(-.74, 0, 0, .21, .26, .3, .07),
+          box(0, 0, 0, .45, .26, .3, .07),
+          box(.74, 0, 0, .21, .26, .3, .07),
+        ]),
+      ),
+      pink(
+        un([
+          box(-.5, -.6, 0, .45, .26, .3, .07),
+          box(.5, -.6, 0, .45, .26, .3, .07),
+        ]),
+      ),
+    ],
+    yaw: -28,
+    pitch: 16,
+  ),
+  // Steps from the dark into the light.
+  'steps': () => Model(
+    [
+      dark(box(-.68, -.62, 0, .3, .3, .4, .07)),
+      vio(box(0, -.36, 0, .3, .56, .4, .07)),
+      Part(box(.68, -.06, 0, .3, .86, .4, .07), yellowT, yellowB, glow: .25),
+    ],
+    yaw: -28,
+    pitch: 18,
+    zoom: .98,
+  ),
+  // One long bar, and the short ones around it.
+  'longbar': () => Model(
+    [
+      pink(box(0, 0, 0, 1.02, .27, .24, .2)),
+      cyan(
+        un([
+          box(-.8, .66, 0, .22, .2, .2, .16),
+          box(-.2, .66, 0, .22, .2, .2, .16),
+        ]),
+      ),
+      yel(
+        un([
+          box(.2, -.66, 0, .22, .2, .2, .16),
+          box(.8, -.66, 0, .22, .2, .2, .16),
+        ]),
+      ),
+    ],
+    yaw: -20,
+    pitch: 12,
+  ),
+  // Three links, every second one turned.
+  'chain': () {
+    Sdf link(double cx) => (x, y, z) {
+      final px = (x - cx).abs() - .2;
+      return _len(_len(max(px, 0), y) - .27, z) - .105;
+    };
+
+    return Model(
+      [
+        yel(turn(link(-.68), rx: 35, rz: 35)),
+        org(turn(turn(link(0), rx: -55), rz: 35)),
+        yel(turn(link(.68), rx: 35, rz: 35)),
+      ],
+      yaw: -10,
+      pitch: 8,
+    );
+  },
+  // A rusty nut on the end of its bolt.
+  'nut': () {
+    final hex = poly([
+      for (var i = 0; i < 6; i++)
+        (.98 * cos(i * pi / 3 + .2), .98 * sin(i * pi / 3 + .2)),
+    ]);
+    return Model(
+      [
+        Part(
+          cut(ex(hex, .28, .12), ex(circle(0, 0, .5), .6, 0)),
+          0xFFFF9A5A,
+          0xFFA8331C,
+          gloss: .3,
+        ),
+        Part(
+          (x, y, z) {
+            // (The thread: rings along the bolt.)
+            final side = _len(x, y) > .44 ? .014 * sin(z * 42) : 0.0;
+            return (ex(circle(0, 0, .48), .52, .08)(x, y, z) + side) * .7;
+          },
+          0xFFD9D4F2,
+          0xFF6C679C,
+          gloss: .9,
+        ),
+      ],
+      yaw: -36,
+      pitch: 20,
+    );
+  },
+  // A steel door that swings shut in its frame, with a wheel on it.
+  'door': () {
+    // The door turns on the left side of the frame.
+    Sdf swung(Sdf s) => turn(s, ry: -38).at(-.62, 0, .1);
+    return Model(
+      [
+        vio(
+          cut(
+            box(0, 0, 0, .92, .98, .2, .08),
+            box(0, -.02, 0, .62, .74, .5, .03),
+          ),
+        ),
+        dark(box(0, 0, -.12, .7, .8, .06, .02)),
+        Part(
+          swung(box(.62, -.02, .1, .6, .73, .11, .05)),
+          0xFFB9C6F5,
+          0xFF4A4F9A,
+          gloss: 1,
+        ),
+        yel(
+          swung(
+            un([
+              turn(ring(0, .3, .065), rx: 90).at(.62, 0, .3),
+              rod(.33, 0, .3, .91, 0, .3, .05),
+              rod(.62, -.29, .3, .62, .29, .3, .05),
+              ball(.62, 0, .3, .1),
+            ]),
+          ),
+        ),
+      ],
+      yaw: 14,
+      pitch: 12,
+      zoom: .97,
+    );
+  },
+  // A grindstone on its stand, throwing sparks.
+  'grindstone': () => Model(
+    [
+      Part(
+        cut(
+          _face(.66, .24, .06).at(-.14, .24),
+          _face(.2, .6, .01).at(-.14, .24),
+        ),
+        0xFFFF9A5A,
+        0xFFA8331C,
+        gloss: .3,
+      ),
+      white(_face(.21, .34, .05).at(-.14, .24)),
+      vio(
+        un([
+          ex(
+            poly(const [(-.36, .1), (.08, .1), (.34, -.84), (-.62, -.84)]),
+            .1,
+            .04,
+            -.36,
+          ),
+          ex(
+            poly(const [(-.36, .1), (.08, .1), (.34, -.84), (-.62, -.84)]),
+            .1,
+            .04,
+            .36,
+          ),
+          box(-.14, -.86, 0, .66, .1, .52, .06),
+        ]),
+      ),
+      Part(
+        un([
+          rod(.5, .02, .1, .98, .3, .1, .05),
+          rod(.52, -.12, .1, 1.04, -.08, .1, .06),
+          rod(.46, -.26, .1, .86, -.46, .1, .05),
+        ]),
+        flameCore,
+        yellowB,
+        glow: .5,
+      ),
+    ],
+    yaw: -28,
+    pitch: 12,
+  ),
   'chip': () => Model([
     dark(box(0, 0, 0, .66, .66, .14, .1)),
     yel(

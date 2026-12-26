@@ -55,8 +55,10 @@ https://www.youtube.com/watch?v=Xlun8SlVJRY
 ### Music
 
 - **Zaagify** turns any song into a hard kick edit.
-  - Pick a style: Uptempo, Hardstyle, Frenchcore, Terror, Mix up (a new kick sound
-    every 8 bars), Long zaag, Latin zaag, Latin Growl and more. You can also mix styles.
+  - Pick a style: Uptempo, Hardstyle, Frenchcore, Terror, Industrial (kicks made of
+    struck metal), Mix up (a new kick sound every 8 bars), KRACH (long, hard kicks that
+    ring over the bar line), Long zaag, Latin zaag, Latin Growl and more. You can also
+    mix styles.
   - It finds the tempo and key, adds kicks that follow the song's chords, builds, drops,
     fills and percussion, and masters the result.
   - *Make it yours*: *Simple* is big picture buttons (how loud, how fast, how crazy).

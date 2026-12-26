@@ -88,7 +88,11 @@ void main() {
       for (final s in goldenSongs.entries)
         for (final p in zaagPresets)
           // (The styles with flavors as they were before those.)
-          if (p.name != kMixUpStyle)
+          if (!const {
+            kMixUpStyle,
+            kIndustrialStyle,
+            kKrachStyle,
+          }.contains(p.name))
             for (var t = 0; t <= 3; t++)
               '${s.key}|${arrangeStyle(p.name)}|$t': fnv64(
                 firstBuildKey(

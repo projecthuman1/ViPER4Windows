@@ -12,7 +12,7 @@ import 'zaag_analysis.dart';
 import 'zaag_beat_kick.dart' show KickBend;
 import 'zaag_limits.dart' show kDuckRange;
 import 'zaag_long_kick.dart' show KickHold, kHoldFade;
-import 'zaag_render.dart' show KickHit, Pause, kChokeFade;
+import 'zaag_render.dart' show KickHit, Pause, kChokeFade, restOfHold;
 
 /// What the user said about a kick: keep it (a green check: it stays as it
 /// is through Regenerate and guides it) or replace it (a red X).
@@ -571,12 +571,37 @@ Set<double> applyKickEdits(
     final f = e.from;
     if (f != null && e.snap != null) drop.add(tickOf(f));
   }
+  // A long kick of a rhythm that rang on past the bars the user played is
+  // struck again after them, unless something else of the user's rings there.
+  KickHit? after(int i, int bar) {
+    if (hits[i].hold == null) return null;
+    var to = bar;
+    while (k.played.contains(to)) {
+      to++;
+    }
+    final at = 4.0 * to, tick = tickOf(at);
+    if (drop.contains(tick) || planned.contains(tick)) return null;
+    if (k.owned.contains(to) && blockOn(to ~/ 4)) return null;
+    for (final e in k.hits.values) {
+      final s = e.snap;
+      if (s == null || e.deleted) continue;
+      final till = e.pos + (s.hold?.beats ?? s.cap / a.beatSec);
+      if ((e.pos - at).abs() < 0.2 || e.pos < at && till > at + 0.05) {
+        return null;
+      }
+    }
+    return restOfHold(hits[i], kickTimeOf(a, at));
+  }
+
   final kept = <KickHit>[];
   for (var i = 0; i < hits.length; i++) {
     final p = posOf[i];
     final bar = (p / 4).floor();
     final in4 = (p / 4 + 1e-3).floor(); // (a hair early: the next bar's)
-    if (k.played.contains(in4)) continue;
+    if (k.played.contains(in4)) {
+      if (after(i, in4) case final x?) kept.add(x);
+      continue;
+    }
     if (k.owned.contains(bar) && blockOn((p / 16).floor())) continue;
     if (drop.contains(tickOf(p))) continue;
     // (A long one stops where the user's own bars start.)
@@ -586,6 +611,7 @@ Set<double> applyKickEdits(
       for (var b = in4 + 1; 4.0 * b < p + h.beats - 0.01; b++) {
         if (!k.played.contains(b)) continue;
         cut = 4.0 * b - p;
+        if (after(i, b) case final x?) kept.add(x);
         break;
       }
     }

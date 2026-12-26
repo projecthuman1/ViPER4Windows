@@ -762,6 +762,21 @@ RemixRecipe remixRecipe(String style) => switch (style) {
     roll: true,
     brk: RemixBreak.throws,
   ),
+  // (Few notes on a metal lead: the kicks carry the drop.)
+  'Industrial' => const RemixRecipe(
+    drop: RemixDrop.deepBar1,
+    synths: {RemixKind.lead},
+    leadSound: RemixSound.metal,
+    roll: true,
+    brk: RemixBreak.throws,
+  ),
+  // (Short dark stabs: the long kicks fill the bars.)
+  'KRACH' => const RemixRecipe(
+    drop: RemixDrop.deepEnd,
+    synths: {RemixKind.stab},
+    roll: true,
+    brk: RemixBreak.throws,
+  ),
   'Long zaag' => const RemixRecipe(
     drop: RemixDrop.deepBar1,
     synths: {RemixKind.lead},

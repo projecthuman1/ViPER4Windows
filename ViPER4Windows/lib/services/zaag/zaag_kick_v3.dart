@@ -11,7 +11,8 @@
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'zaag_flavor.dart' show kMixUpStyle, ownKicks;
+import 'zaag_flavor.dart'
+    show kIndustrialStyle, kKrachStyle, kMixUpStyle, ownKicks;
 import 'zaag_high.dart';
 import 'zaag_kick_p4.dart';
 import 'zaag_kick_tekk.dart';
@@ -22,9 +23,9 @@ enum KickEngine {
   /// The engine approved by ear ([forStyle]).
   auto(
     'Recommended',
-    'Every style plays its newest kick: P4.4 in Terror, Uptempo, Hardstyle '
-        'and Mix up, which have several kicks each, and P4.3 in the others '
-        '(the other kick sounds: Version 3.5).',
+    'Every style plays its newest kick: P4.4 in Terror, Uptempo, '
+        'Hardstyle, Mix up, Industrial and KRACH, which have several kicks '
+        'each, and P4.3 in the others (the other kick sounds: Version 3.5).',
   ),
 
   /// [synthStyleStrike]: the vowel voice shaped into a struck kick.
@@ -108,9 +109,10 @@ enum KickEngine {
   /// [p43], with the flavors of [ownKicks] for the styles that have them.
   p44(
     'P4.4',
-    'P4.3, but Terror, Uptempo, Hardstyle and Mix up have several kicks of '
-        'their own each: they pick one that suits the song, another one on '
-        'every new take, and change it from drop to drop.',
+    'P4.3, but Terror, Uptempo, Hardstyle, Mix up, Industrial and KRACH '
+        'have several kicks of their own each: they pick one that suits the '
+        'song, another one on every new take, and change it from drop to '
+        'drop.',
   );
 
   /// Whether [strikeV3] may make its kicks (for [auto]: in some styles,
@@ -950,6 +952,21 @@ final kick3Styles35 = <String, Map<String, double>>{
     'crushHz': 11000,
     'crushMix': 0.4,
   },
+  // (Two narrow bands into the clip, where its own kicks have their metal.)
+  kIndustrialStyle: {
+    ..._up35,
+    't2': 10,
+    'b1Hz': 870,
+    'b1Q': 6,
+    'b1Db': 24,
+    'b2Hz': 1560,
+    'b2Q': 6,
+    'b2Db': 9,
+    's2Db': 18,
+    's3Db': 11,
+    'lp': 11000,
+    'relMs': 10,
+  },
   'Hardtekk': _tekk35,
   'Tekk bounce': {..._tekk35, 'hold': 0.6, 'pocket': 0.34},
   'Hardstyle': _hard35,
@@ -1054,6 +1071,16 @@ final kick3Styles35 = <String, Map<String, double>>{
     'hold': 0.85,
     'relMs': 18,
   },
+  // (One narrow band where its own kicks have their squeal, held all through.)
+  kKrachStyle: {
+    ..._up35,
+    'b1Hz': 1150,
+    'b1Q': 4,
+    'b1Db': 22,
+    's2Db': 18,
+    'hold': 1,
+    'relMs': 12,
+  },
   'gated': {
     ..._ton35,
     'src': _rumble,
@@ -1106,6 +1133,26 @@ final kick3Styles = <String, Map<String, double>>{
   'Tekk bounce': {..._tekk, 'hold': 0.6, 'pocket': 0.34},
   'Oldschool hardcore': _gabber,
   'Terror': _terror,
+  kKrachStyle: {
+    ..._uptempo,
+    's1Db': 32,
+    'b1Hz': 1150,
+    'b1Q': 4,
+    'b1Db': 22,
+    'hold': 1,
+  },
+  kIndustrialStyle: {
+    ..._uptempo,
+    't2': 10,
+    'b1Hz': 870,
+    'b1Q': 6,
+    'b1Db': 24,
+    's1Db': 36,
+    'b2Hz': 1560,
+    's2Db': 16,
+    'lp': 11000,
+    'relMs': 10,
+  },
   'Switch-up': {..._raw, 's1Db': 18},
   'Slowtempo': _slow,
   'Zaagahton': _slow,

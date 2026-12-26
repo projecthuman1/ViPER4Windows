@@ -103,7 +103,12 @@ class KeyKicks {
           bestLong = cost;
           long = k;
         }
-      } else if ((h.hp <= 0 || h.duck > 0) && h.gate <= 0 && cost < best) {
+      }
+      // (A long one of the style's own rhythm is one of its kicks.)
+      if ((h.hold == null || plan.ownHold(h)) &&
+          (h.hp <= 0 || h.duck > 0) &&
+          h.gate <= 0 &&
+          cost < best) {
         best = cost;
         plain = k;
       }
@@ -166,6 +171,7 @@ class KeyKicks {
         growl: long?.planned.hold!.growl ?? HoldGrowl.beat,
         beatSec: a.beatSec,
         high: high,
+        own: long?.planned.hold!.own ?? false,
       ),
       sub: plan.subSpans.any((s) => t >= s.start && t < s.end),
       short: short,

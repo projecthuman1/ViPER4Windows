@@ -1580,7 +1580,8 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// Adds a kick at [t] (snapped to the 16th grid unless [free]): it plays
   /// like the nearest kick of its bar, on the bar's note (plus [semi]),
-  /// and is kept. Only in bars that have kicks.
+  /// and is kept. In a long kick of the style's rhythm it is the rest of
+  /// that one. Only in bars that have kicks.
   bool addKickAt(double t, {bool free = false, int semi = 0}) {
     var pos = kickPosOf(a, t);
     if (!free) pos = (pos / sixteenth).round() * sixteenth;
@@ -1610,12 +1611,26 @@ class ZaagEditorController extends ChangeNotifier {
     final step = bar < plan.barNotes.length && !_byBar.containsKey(bar)
         ? foldStep(plan.barNotes[bar] - a.key.root)
         : barStep(inBar);
+    final under = kicks.where((k) => k.pos < pos - 0.01).lastOrNull;
+    final rest = under?.planned.hold != null && under!.planned.hold!.own
+        ? restOfHold(
+            under.planned.withHold(
+              under.planned.hold!.copyWith(
+                beats: under.hit.maxLen / a.beatSec,
+                beatSec: a.beatSec,
+              ),
+            ),
+            under.hit.t + (pos - under.pos) * a.beatSec,
+          )
+        : null;
     final plain = inBar.where((k) => k.planned.rise == 0);
-    final src = (plain.isEmpty ? inBar : plain).reduce(
-      (x, y) => (x.pos - pos).abs() <= (y.pos - pos).abs() ? x : y,
-    );
+    final src = rest != null
+        ? under!
+        : (plain.isEmpty ? inBar : plain).reduce(
+            (x, y) => (x.pos - pos).abs() <= (y.pos - pos).abs() ? x : y,
+          );
     final snap = KickSnap.of(src.planned).withStep(step ?? src.planned.step);
-    final base = KickSnap(
+    final short = KickSnap(
       bank: snap.bank,
       step: snap.step,
       gain: snap.gain,
@@ -1624,13 +1639,17 @@ class ZaagEditorController extends ChangeNotifier {
       gateFade: src.planned.hold == null ? snap.gateFade : kChokeFade,
       low: snap.low,
     );
+    final base = rest == null ? short : short.withHold(rest.hold);
     final next = edits.kicks.put(
       KickEdit(pos, mark: KickMark.keep, snap: base, semi: semi, added: true),
     );
     hitSel = {tick};
     _hitAnchor = tick;
     _commitKicks(next);
-    _say('Added a kick at ${whereOf(pos)} (kept).');
+    _say(
+      'Added a kick at ${whereOf(pos)} (kept)'
+      '${rest == null ? '' : ': the long kick goes on from there'}.',
+    );
     notifyListeners();
     return true;
   }
@@ -1901,13 +1920,13 @@ class ZaagEditorController extends ChangeNotifier {
     for (final p in plan.scriptParts) {
       if (p.startSec <= k.hit.t + 1e-3) perBeat = p.perBar / 4;
     }
+    if (near != null && (near.pos - k.pos).abs() > 64) near = null;
     return KickHold(
       1,
       k: perBeat,
-      growl: near != null && (near.pos - k.pos).abs() <= 64
-          ? near.planned.hold!.growl
-          : HoldGrowl.beat,
+      growl: near?.planned.hold!.growl ?? HoldGrowl.beat,
       beatSec: a.beatSec,
+      own: near?.planned.hold!.own ?? false,
     );
   }
 

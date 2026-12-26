@@ -32,7 +32,7 @@ import 'zaag_plan_checks.dart';
 const _ffmpeg = r'C:\Program Files\ViPER4Windows\ffmpeg\ffmpeg.exe';
 
 /// The styles that stay on one flavor for a drop.
-const _styles = ['Terror', 'Uptempo', 'Hardstyle'];
+const _styles = ['Terror', 'Uptempo', 'Hardstyle', kIndustrialStyle];
 
 /// Four drops of 16, 16, 32 and 16 bars in A minor, at a kick tempo of
 /// [bpm], on chords of a bar and of two.
@@ -133,7 +133,14 @@ String hashOf(Iterable<Float32List> all) {
 void main() {
   group('the kicks', () {
     test('every one has a name of its own, saved and shown', () {
-      expect(ownKicks.keys, [..._styles, kMixUpStyle]);
+      expect(ownKicks.keys, [
+        'Terror',
+        'Uptempo',
+        'Hardstyle',
+        kMixUpStyle,
+        kIndustrialStyle,
+        kKrachStyle,
+      ]);
       final ids = <String>{}, names = <String>{};
       var banks = 0;
       for (final own in ownKicks.values) {
@@ -676,7 +683,8 @@ void main() {
       final rules = [
         for (final h in p.hits)
           // (Not the low note that opens a break.)
-          if (h.hold == null && ids.contains(p.flavorOf(h)?.id))
+          if ((h.hold == null || p.ownHold(h)) &&
+              ids.contains(p.flavorOf(h)?.id))
             p.flavorOf(h)!.mix,
       ];
       double mean(double Function(KickMixRule m) of) =>
@@ -867,7 +875,14 @@ void main() {
       expect(first.picks.keys, ownKicks.keys);
       // The pools: Uptempo's flavors, then those of the other styles.
       expect(first.bankNames, [
-        for (final voice in ['Uptempo', 'Terror', 'Hardstyle', kMixUpStyle])
+        for (final voice in [
+          'Uptempo',
+          'Terror',
+          'Hardstyle',
+          kMixUpStyle,
+          kIndustrialStyle,
+          kKrachStyle,
+        ])
           for (final b in SynthBank.of(ownKicks[voice]!)) b.name,
       ]);
       final c = ZaagEditorController(z);

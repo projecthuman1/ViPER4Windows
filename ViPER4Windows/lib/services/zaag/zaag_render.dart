@@ -19,7 +19,8 @@ import 'package:viper4windows/services/zaag/zaag_beat_kick.dart'
         KickLen,
         KickMixRule,
         KickStep,
-        SongFacts;
+        SongFacts,
+        kTicksPerBar;
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
@@ -573,8 +574,8 @@ enum ShortKicks {
     'Every short kick ends before the next one starts, so each one hits on '
         'its own, and the ones between the beats of a fast burst are a '
         'little softer. Long kicks stay long, and so do the kicks of '
-        'Terror, Uptempo, Hardstyle, Mix up, Hardtekk and Tekk bounce: '
-        'their second half is the bass.',
+        'Terror, Uptempo, Hardstyle, Mix up, Industrial, KRACH, Hardtekk '
+        'and Tekk bounce: their second half is the bass.',
   );
 
   final String label, help;
@@ -746,7 +747,8 @@ enum Percussion {
   hardcore('Happy hardcore: off-beat open hats, claps, crashes'),
   tekk('Tekk: 16th hats and claps'),
   studio('Studio: recorded snare, loose hats, tom fills'),
-  metal('Metal: recorded rimshots, ride, bell and china');
+  metal('Metal: recorded rimshots, ride, bell and china'),
+  industrial('Industrial: anvil and clinks between the kicks, hiss, steam');
 
   final String label;
   const Percussion(this.label);
@@ -771,6 +773,7 @@ enum Percussion {
     tekk,
     studio,
     metal,
+    industrial,
   ];
 }
 
@@ -779,7 +782,8 @@ enum Percussion {
 ///
 /// - Hardstyle, Rawstyle, Euphoric hardstyle: [Percussion.hardstyle];
 /// - Uptempo, Hard, Raw uptempo, Long zaag, High zaag, Terror, Zaagphoric,
-///   Switch-up, Mix up, Sped up, Drops only: [Percussion.uptempo];
+///   Switch-up, Mix up, KRACH, Sped up, Drops only: [Percussion.uptempo];
+/// - Industrial: [Percussion.industrial];
 /// - Frenchcore: [Percussion.frenchcore];
 /// - Happy hardcore, Oldschool hardcore: [Percussion.hardcore];
 /// - Hardtekk, Tekk bounce: [Percussion.tekk];
@@ -802,10 +806,12 @@ Percussion styleKit(
   'Zaagphoric' ||
   'Switch-up' ||
   kMixUpStyle ||
+  kKrachStyle ||
   'Sped up' ||
   'Drops only' ||
   'Long zaag' ||
   'High zaag' => Percussion.uptempo,
+  kIndustrialStyle => Percussion.industrial,
   'Frenchcore' => Percussion.frenchcore,
   'Happy hardcore' || 'Oldschool hardcore' => Percussion.hardcore,
   'Hardtekk' || 'Tekk bounce' => Percussion.tekk,
@@ -977,13 +983,15 @@ Float32List drumHits(Float32List top, int sr) {
 /// kicks' top (over 1.5 kHz) dips by up to [kDrumRoomDb] and the song's
 /// comes up by up to [kDrumLiftDb], within [parts]. The kicks' body and sub
 /// stay as they are. In [held] (seconds, in time order) they dip by
-/// [kHeldRoomDb] at most. [most]: in place of [kDrumRoomDb].
+/// [kHeldRoomDb] at most, in [still] not at all. [most]: in place of
+/// [kDrumRoomDb].
 void makeDrumRoom(
   Float32List music,
   Float32List kicks,
   int sr,
   List<Section> parts, {
   List<(double, double)> held = const [],
+  List<(double, double)> still = const [],
   double most = kDrumRoomDb,
 }) {
   if (parts.isEmpty) return;
@@ -1003,12 +1011,17 @@ void makeDrumRoom(
   for (final s in parts) {
     final a = math.max(0, (s.start * sr).round());
     final b = math.min(music.length ~/ 2, (s.end * sr).round());
-    var hold = 0;
+    var hold = 0, own = 0;
     for (var i = a; i < b; i++) {
       while (hold < held.length && i >= held[hold].$2 * sr) {
         hold++;
       }
-      final room = hold < held.length && i >= held[hold].$1 * sr
+      while (own < still.length && i >= still[own].$2 * sr) {
+        own++;
+      }
+      final room = own < still.length && i >= still[own].$1 * sr
+          ? 0.0
+          : hold < held.length && i >= held[hold].$1 * sr
           ? kHeldRoomDb
           : most;
       final p = i / step, k = math.min(hits.length - 1, p.floor());
@@ -3244,7 +3257,7 @@ KickMixRule? flavorMix(ZaagPlan plan, Iterable<String> ids) {
   final want = ids.toSet();
   final rules = [
     for (final h in plan.hits)
-      if (h.hold == null)
+      if (h.hold == null || plan.ownHold(h))
         if (plan.flavorOf(h) case final f? when want.contains(f.id)) f.mix,
   ];
   if (rules.isEmpty) return null;
@@ -3262,6 +3275,7 @@ KickMixRule? flavorMix(ZaagPlan plan, Iterable<String> ids) {
     gapUnder: rules.any((m) => m.gapUnder != null)
         ? mean((m) => m.gapUnder ?? kGapMaxDb)
         : null,
+    sungDb: mean((m) => m.sungDb),
   );
 }
 
@@ -3584,6 +3598,26 @@ class GainRamp extends Section {
   }
 }
 
+/// Whether [h] is a long kick of [f], whose rhythms are made of them
+/// ([KickLen.longHolds]), held as the kick itself: one of its own rhythm
+/// ([KickHold.own]) whatever long kicks are made of, another one where they
+/// are made of the kick ([sound]).
+bool holdsItself(KickFlavor? f, KickHit h, LongSound sound) =>
+    h.hold != null &&
+    h.hold!.high == HighTone.none &&
+    (h.hold!.own || sound == LongSound.kick) &&
+    (f?.len.longHolds ?? false);
+
+/// What is left of the long kick [h] of a rhythm ([KickHold.own]) at [t]
+/// seconds, struck again there; null where there is hardly anything.
+KickHit? restOfHold(KickHit h, double t) {
+  final hold = h.hold;
+  if (hold == null || !hold.own || hold.high != HighTone.none) return null;
+  final beats = hold.beats - (t - h.t) / hold.beatSec;
+  if (t <= h.t + 1e-3 || beats * hold.k < 0.75 - 1e-3) return null;
+  return h.copyAt(t).withHold(hold.copyWith(beats: beats));
+}
+
 class ZaagPlan {
   final List<KickHit> hits;
   final List<Section> kickSections; // song gets its bass removed here
@@ -3758,8 +3792,16 @@ class ZaagPlan {
   /// made with, and what plans it the same way again.
   final FlavorPicks picks;
 
+  /// What its long kicks are made of (see [holdSound]).
+  final LongSound longSound;
+
   /// The flavor [h] plays, or null: a kick of another kind.
   KickFlavor? flavorOf(KickHit h) => flavors[h.bank];
+
+  /// Whether [h] is a long kick of a flavor whose rhythms are made of them
+  /// (see [holdsItself]): one of its kicks like any other, not a guest among
+  /// them.
+  bool ownHold(KickHit h) => holdsItself(flavorOf(h), h, longSound);
 
   /// Where the edit lands (see [Landing.home]) and on which pitch class;
   /// null: it doesn't.
@@ -3818,6 +3860,7 @@ class ZaagPlan {
     this.figures = const [],
     this.flavors = const {},
     this.picks = const {},
+    this.longSound = LongSound.kick,
   });
 }
 
@@ -4025,6 +4068,23 @@ void liftVoice(
     }
     g0 = g1;
   }
+}
+
+/// How much is sung over a kick of [len] frames at [at] (0 to 1); 0 for one
+/// that is not held for much longer than a [beat].
+double _sungOver(SongVoice voice, int at, int len, double beat) {
+  if (len < 1.5 * beat) return 0;
+  const step = 1024;
+  var sum = 0.0;
+  var n = 0;
+  for (var i = 0; i < len; i += step) {
+    sum += ((voice.sungAt(at + i) - kSungFrom) / (kSungTo - kSungFrom)).clamp(
+      0.0,
+      1.0,
+    );
+    n++;
+  }
+  return n == 0 ? 0 : sum / n;
 }
 
 /// Puts the editor's per-part kick levels ([ZaagPlan.partKickDb]) on the
@@ -8120,6 +8180,22 @@ ZaagPlan planKicks(
         grooveBars[si][bar] = [];
       }
       final latest = sec.end - kb * 0.5;
+      final holds = GrooveHolds(
+        [
+          for (var n = 0; n < sounds.length; n++)
+            () {
+              final bar = (n / k + 1e-9).floor();
+              return edgeBar(bar) ||
+                      openK == DropOpen.halfTime && bar < openBars
+                  ? null
+                  : sounds.bar(n);
+            }(),
+        ],
+        end: ((beatIndex(sec.end) - b0) * k * kFlavorTicks).round(),
+        songBar: (4 * k * kFlavorTicks).round(),
+        // (The song comes in with a whole kick.)
+        opens: (4 * openBars * k * kFlavorTicks).round(),
+      );
       for (var n = 0; n < sounds.length; n++) {
         final at = b0 + n * 4 / k; // song beats
         if (beatTime(at) >= latest) break;
@@ -8138,12 +8214,22 @@ ZaagPlan planKicks(
             ? const [KickStep(0), KickStep(24), KickStep(48), KickStep(72)]
             : half
             ? const [KickStep(0), KickStep(48)]
-            : x.steps;
-        if (steps.isEmpty) {
+            : holds.stepsOf(n);
+        // (A stop from the start of the bar waits until the kick before it
+        // has rung out, see [KickLen.ringsOut].)
+        double stopFrom(double from) {
+          if (hits.length == partHits[si]) return from;
+          final before = hits.last, len = flavors[before.bank]?.len;
+          return len == null || !len.ringsOut || before.sustain
+              ? from
+              : math.max(from, before.t + len.rest * kb);
+        }
+
+        if (steps.isEmpty && !holds.heldOver(n)) {
           // A stop: the song plays on.
           flavorStops.add((
             part: si,
-            stop: Pause(beatTime(at), beatTime(to), cutMusic: false),
+            stop: Pause(stopFrom(beatTime(at)), beatTime(to), cutMusic: false),
           ));
           continue;
         }
@@ -8151,8 +8237,14 @@ ZaagPlan planKicks(
           // Where its kicks are gone for a beat or longer the song has the
           // room: a stop like any other. (Not the rests of a rhythm that
           // comes round: they are part of it.)
-          for (final x in roomIn(steps, x.flavor.len)) {
-            final from = beatTime(at + x.from / kFlavorTicks / k);
+          for (final x in roomIn(
+            steps,
+            x.flavor.len,
+            rung: holds.rungInto(n),
+            ringing: true,
+          )) {
+            var from = beatTime(at + x.from / kFlavorTicks / k);
+            if (x.from == 0) from = stopFrom(from);
             final till = math.min(
               beatTime(math.min(to, at + x.to / kFlavorTicks / k)),
               sec.end,
@@ -8178,6 +8270,48 @@ ZaagPlan planKicks(
           final fake = mutedEnd != null && t < mutedEnd - 1e-6;
           final len = s.beats;
           grooveBars[si][bar]?.add((pos - b0 - 4 * bar) / 4);
+          if (x.flavor.len.longHolds && s.held) {
+            // One long kick, struck again on the 1 of a bar whose chord is
+            // another one.
+            for (final p in holds.pieces(
+              n,
+              s,
+              (q) => chordStep(barOfBeat(b0 + 4.0 * q + 1e-6)),
+            )) {
+              final from = b0 + p.from / kFlavorTicks / k;
+              final b = barOfBeat(from + 1e-6), note = chordStep(b);
+              final t = beatTime(from);
+              if (t >= math.min(latest, a.duration)) break;
+              final fake = mutedEnd != null && t < mutedEnd - 1e-6;
+              if (p.from > n * kTicksPerBar + s.tick) {
+                grooveBars[si][p.from ~/ holds.songBar]?.add(0);
+              }
+              final hold = KickHold(
+                (p.to - p.from) / kFlavorTicks / k,
+                k: k,
+                beatSec: a.beatSec,
+                own: true,
+              );
+              hits.add(
+                KickHit(
+                  t,
+                  s.gain * level * (fake ? 0.8 : 1),
+                  hold.len,
+                  o.sidechain,
+                  bank: mapBank(
+                    ownKick!.bankOf(x.flavor, s.variation ?? x.variation),
+                  ),
+                  step: note,
+                  rise: flavorRise(note, s.rise, b),
+                  hp: fake ? 180 : 0,
+                  lp: o.tone.lowPassHz,
+                  gateFade: kHoldFade,
+                  hold: hold,
+                ),
+              );
+            }
+            continue;
+          }
           hits.add(
             KickHit(
               t,
@@ -9319,7 +9453,12 @@ ZaagPlan planKicks(
             ),
           );
         }
-      } else if (sec.end < a.duration - 0.5 && ps.end != DropEnd.ring) {
+      } else if (sec.end < a.duration - 0.5 &&
+          ps.end != DropEnd.ring &&
+          // (Not where DJ mode's intro ends: no song plays there to echo.)
+          !(dj != null &&
+              dj.intro > 0 &&
+              4 * blockAt(starts, sec.end + 1e-3) == dj.intro)) {
         // The kicks stop at the drop's end and the song plays on. Only a
         // stop right before the song lifts silences it too (the music
         // would only get louder under a kicks-only stop): a gap that leads
@@ -9396,6 +9535,21 @@ ZaagPlan planKicks(
       );
     }
   }
+  // A long kick of a rhythm is struck again where a stop in it ends. (Not
+  // where the rhythm itself makes room for the song.)
+  final ofRhythm = {for (final x in flavorStops) (x.stop.start, x.stop.end)};
+  for (final p in [...pauses]..sort((x, y) => x.start.compareTo(y.start))) {
+    if (!p.cutKicks || ofRhythm.contains((p.start, p.end))) continue;
+    for (final h in [...hits]) {
+      final rest = restOfHold(h, p.end);
+      if (rest == null || h.t + h.hold!.len <= p.start + 1e-3) continue;
+      if (hits.any((x) => x.t > h.t + 1e-6 && x.t < p.end + kMinKickGap)) {
+        continue;
+      }
+      // (Right after it, so the last hit stays the last one.)
+      hits.insert(hits.indexOf(h) + 1, rest);
+    }
+  }
   // Endings keep their own last moments.
   bool beforeEnd(Section p) => switch (lastKick ? Ending.lastKick : o.ending) {
     Ending.lastKick => endTime == null || p.end <= endTime - 0.05,
@@ -9417,11 +9571,15 @@ ZaagPlan planKicks(
     final cut = endTime;
     hits.removeWhere((h) => h.t >= cut - 0.005);
     if (lastKick) {
-      // One last kick on the song's home note, ringing out.
-      final bank = hits.isEmpty ? 0 : hits.last.bank;
+      // One last kick on the song's home note, ringing out: the one the
+      // edit ends on, not a hit that opened a break.
+      bool opens(KickHit h) =>
+          flavors[h.bank] != null &&
+          ownKicks.values.any((k) => k.breakDrop == flavors[h.bank]);
+      final bank = hits.where((h) => !opens(h)).lastOrNull?.bank ?? 0;
       // The tone of the last whole kick (not a rolling 16th's darker one).
       final whole = hits.lastWhere(
-        (h) => h.skip == 0,
+        (h) => h.skip == 0 && !opens(h),
         orElse: () => hits.isEmpty
             ? KickHit(0, 0, 0, 0, lp: o.tone.lowPassHz)
             : hits.last,
@@ -9612,7 +9770,11 @@ ZaagPlan planKicks(
             )
           : null,
       figures: figures,
-      driving: [for (final r in runs) r.o.pattern.fourBars],
+      // (A rhythm with long kicks of its own keeps them as it has them.)
+      driving: [
+        for (final r in runs)
+          r.o.pattern.fourBars || r.o.ownGroove && (r.kick?.longHolds ?? false),
+      ],
       rests: rests,
     );
   }
@@ -9634,7 +9796,32 @@ ZaagPlan planKicks(
       beatTime: beatTime,
       beatIndex: beatIndex,
       chordAt: (t) => chordStep(barOfBeat(beatIndex(t).toDouble())),
+      longHolds: (h) => flavors[h.bank]?.len.longHolds ?? false,
     );
+  }
+  // The last kick of an edit that doesn't land rings as long as a landing's
+  // in a style made of long kicks.
+  if (land == null && lastKick && endTime != null && hits.isNotEmpty) {
+    final cut = endTime;
+    final i = hits.lastIndexWhere((h) => (h.t - cut).abs() < 1e-6);
+    final ring = math.min(
+      a.duration - cut - 0.02,
+      barSec.clamp(kLandMinSec, kLandMaxSec),
+    );
+    if (i >= 0 &&
+        hits[i].hold == null &&
+        ring > 2 * kb &&
+        (flavors[hits[i].bank]?.len.longHolds ?? false)) {
+      hits[i] = hits[i]._copy(
+        gateFade: kLandFade * ring,
+        hold: KickHold(
+          ring / a.beatSec,
+          k: kpb.toDouble(),
+          beatSec: a.beatSec,
+          own: true,
+        ),
+      );
+    }
   }
   // The user's changes to single kicks (deleted, added, moved, kept and
   // regenerated ones): last, so they land exactly where the user put them.
@@ -9757,6 +9944,14 @@ ZaagPlan planKicks(
     // (A long kick the user played rings for as long as the key was down.)
     final own = hit.hold != null && mine.contains(hit.t);
     if (sp < stopStarts.length && !own) next = math.min(next, stopStarts[sp]);
+    if (hit.hold != null && !own && flavor != null && flavor.len.longHolds) {
+      // (Where the song goes silent before a drop it leaves the silence, as
+      // the flavor's other kicks do.)
+      for (final x in pauses) {
+        if (!x.cutMusic || x.start < hit.t - 1e-3 || x.start > next) continue;
+        next = math.min(next, math.max(x.start, hit.t + partBeat / 2));
+      }
+    }
     // (The Latin chops program gates its kicks its own way, whoever plays
     // them.)
     final program =
@@ -9774,7 +9969,9 @@ ZaagPlan planKicks(
       }
       final way = next - hit.t;
       final mineLen = hit.maxLen > 0 && shaped.contains(hit.t);
-      if (hit.gate > 0 || mineLen) {
+      if (hit.gate > 0 &&
+              (hit.sustain || !ringsOut(flavor.len, toNext ?? way, partBeat)) ||
+          mineLen) {
         final len = math.min(way, mineLen ? hit.maxLen : hit.gate);
         final cut = toNext != null && toNext - len < flavor.len.stopFade;
         hits[h] = hit.withLen(
@@ -9928,7 +10125,8 @@ ZaagPlan planKicks(
                   (run.o.percDb -
                           o.percDb +
                           (partFlavors[si]?.blocks.first.flavor.mix.kitDb ??
-                              0)) /
+                              0) +
+                          (percKits[run.o.percKit]?.levelDb ?? 0)) /
                       20,
                 )
                 .toDouble(),
@@ -10039,6 +10237,7 @@ ZaagPlan planKicks(
     figures: figures,
     flavors: flavors,
     picks: usedPicks,
+    longSound: holdSound(o.kickSourceUsed, o.longSound),
     sections,
     o.dropStops ? drops : const [],
     kb,
@@ -11073,6 +11272,28 @@ const mixRefs = <String, MixRef>{
     restGapLu: -1.69,
     limitDb: 1.03,
   ),
+  // (Mix up's: a kick that is as loud and as hard.)
+  kIndustrialStyle: MixRef(
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 3.01,
+    voiceDb: 4.46,
+    residueDb: -13.00,
+    restGapLu: -1.69,
+    limitDb: 1.03,
+  ),
+  // (Mix up's too.)
+  kKrachStyle: MixRef(
+    KickKind.zaag,
+    KickPattern.straight,
+    kickDb: 0.0,
+    hitK: 3.01,
+    voiceDb: 4.46,
+    residueDb: -13.00,
+    restGapLu: -1.69,
+    limitDb: 1.03,
+  ),
   // Last, so the fallback for hand-made slow straight options stays
   // Slowtempo's.
   'Latin zaag': MixRef(
@@ -11623,7 +11844,7 @@ RenderStats renderZaag(
   // there are hardly any others to measure.)
   final long = [
     for (final h in hits)
-      if (h.hold != null) Section(h.t, h.t + h.maxLen),
+      if (h.hold != null && !plan.ownHold(h)) Section(h.t, h.t + h.maxLen),
   ];
   final plain = long.isEmpty
       ? 0
@@ -11631,7 +11852,7 @@ RenderStats renderZaag(
             .where(
               (h) =>
                   h.duck > 0 &&
-                  h.hold == null &&
+                  (h.hold == null || plan.ownHold(h)) &&
                   !choppedKick(h) &&
                   !long.any((s) => h.t >= s.start - 1e-3 && h.t < s.end - 1e-3),
             )
@@ -11997,6 +12218,12 @@ RenderStats renderZaag(
     for (final h in hits)
       if (h.hold != null && h.maxLen > 0.25) (h.t, h.t + h.maxLen),
   ];
+  // (A rhythm made of long kicks leaves the song level all through them, or
+  // the song would breathe for as long as the drop lasts.)
+  final evenHolds = [
+    for (final h in hits)
+      if (h.hold != null && h.maxLen > 0.25) plan.ownHold(h),
+  ];
   final holdDepth = math.min(1.0, o.sidechain / 0.55);
   final holdLow = o.power.holdLow * holdDepth;
   final holdHigh = o.power.holdHigh * holdDepth;
@@ -12032,7 +12259,7 @@ RenderStats renderZaag(
   double beatDip(double t) {
     for (var k = holdSpan; k < math.min(holdSpans.length, holdSpan + 2); k++) {
       final (a, b) = holdSpans[k];
-      if (t < a || t >= b) continue;
+      if (t < a || t >= b || evenHolds[k]) continue;
       final d = (t - a) % plan.kickBeat;
       return d < 0.05 ? 0.85 : 0.85 * math.max(0.0, 1 - (d - 0.05) / 0.07);
     }
@@ -12385,6 +12612,7 @@ RenderStats renderZaag(
       : null;
   final tailMask = KickTailMask(sr);
   final holds = HoldCache();
+  final beatFrames = plan.kickBeat * sr;
   final sides = rollSides(hits);
   for (var hit = 0; hit < hits.length; hit++) {
     final h = hits[hit];
@@ -12397,9 +12625,21 @@ RenderStats renderZaag(
         : holds.of(
             playedKick(h),
             sr,
-            h,
+            // (Made a little longer than it is heard, in steps of half a
+            // beat, so that two of one length are made once. Not one with an
+            // ending: that belongs where it stops.)
+            plan.ownHold(h) && h.hold!.end == HoldEnd.cut
+                ? h.withLen(
+                    (2 * h.maxLen / plan.kickBeat + 0.05).ceil() /
+                        2 *
+                        plan.kickBeat,
+                  )
+                : h,
             noteHz?.call(h),
-            sound: holdSound(o.kickSourceUsed, o.longSound),
+            // (A rhythm made of long kicks keeps its kick in them.)
+            sound: plan.ownHold(h)
+                ? LongSound.kick
+                : holdSound(o.kickSourceUsed, o.longSound),
             held: heldKick == null
                 ? null
                 : (hz, frames, pulse) => heldKick(h, hz, frames, pulse),
@@ -12428,6 +12668,13 @@ RenderStats renderZaag(
         for (final f in tailMask.clashes(music, s0, kick, len))
           _Biquad.bandpass(f, 13, sr),
     ];
+    // The middle of a kick held for longer than a beat and a half stands
+    // further back all through, from its hit on, where somebody sings over
+    // it.
+    final sung = voice != null && plan.ownHold(h)
+        ? (rule?.sungDb ?? 0) * _sungOver(voice, s0, len, beatFrames)
+        : 0.0;
+    final under = sung > 0.2 ? _Biquad.peaking(1500, 0.45, -sung, sr) : null;
     // A hit that starts inside the kick fades in (no click).
     final fadeIn = skip > 0 ? (0.003 * sr).round() : 0;
     // Per-hit high-pass (two one-pole sections), on a copy of the kick.
@@ -12468,6 +12715,10 @@ RenderStats renderZaag(
             ky[j] = y;
             v = y;
           }
+        }
+        if (under != null) {
+          final u = ((n / sr - 0.04) * 10).clamp(0.0, 1.0);
+          v += u * u * (3 - 2 * u) * (under.run(c, v) - v);
         }
         if (lpOn) {
           ly[c] += la * (v - ly[c]);
@@ -12659,12 +12910,20 @@ RenderStats renderZaag(
       highTrack[i] *= g;
     }
   }
+  // (Not the ones a flavor's rhythms are made of: they are its kicks.)
+  final ownSpans = [
+    for (final h in hits)
+      if (plan.ownHold(h)) (h.t, h.t + h.maxLen),
+  ];
   final holdBodies = bodies(
-    highTrack == null
+    highTrack == null && ownSpans.isEmpty
         ? holdSpans
         : [
             for (final h in hits)
-              if (h.hold != null && h.maxLen > 0.25 && !singing(h))
+              if (h.hold != null &&
+                  h.maxLen > 0.25 &&
+                  !(highTrack != null && singing(h)) &&
+                  !plan.ownHold(h))
                 (h.t, h.t + h.maxLen),
           ],
   );
@@ -12680,9 +12939,14 @@ RenderStats renderZaag(
   if (holdBodies.isNotEmpty && tooMuch > 0.3) {
     final down = math.pow(10, -tooMuch / 20).toDouble() - 1;
     holdSpan = 0;
+    var ownSpan = 0;
     for (var i = 0; i < frames; i++) {
       final g = holding(i / sr);
       if (g <= 0) continue;
+      while (ownSpan < ownSpans.length && i >= ownSpans[ownSpan].$2 * sr) {
+        ownSpan++;
+      }
+      if (ownSpan < ownSpans.length && i >= ownSpans[ownSpan].$1 * sr) continue;
       kickTrack[2 * i] *= 1 + down * g;
       kickTrack[2 * i + 1] *= 1 + down * g;
     }
@@ -13152,9 +13416,13 @@ RenderStats renderZaag(
       sr,
       plan.kickSections,
       held: steady
-          ? ([...holdSpans, for (final s in plan.figures) (s.start, s.end)]
-              ..sort((x, y) => x.$1.compareTo(y.$1)))
+          ? ([
+              for (final s in holdSpans)
+                if (!ownSpans.contains(s)) s,
+              for (final s in plan.figures) (s.start, s.end),
+            ]..sort((x, y) => x.$1.compareTo(y.$1)))
           : const [],
+      still: ownSpans,
       most: rule?.roomDb ?? kDrumRoomDb,
     );
   }
@@ -14945,6 +15213,7 @@ double? runOutAt(Analysis a, Section last) {
   required double Function(double pos) beatTime,
   required int Function(double t) beatIndex,
   required int Function(double t) chordAt,
+  bool Function(KickHit h)? longHolds,
 }) {
   final barSec = 4 * a.beatSec;
   final t = endTime ?? section.end;
@@ -14966,8 +15235,14 @@ double? runOutAt(Analysis a, Section last) {
       h.skip == 0 && h.hp == 0 && h.gate <= 0 && h.t < t - 0.01;
   final like = hits.lastWhere(
     (h) => whole(h) && h.hold == null && h.t >= section.start - 0.01,
-    orElse: () => hits.last,
+    // (Or the last long one of a rhythm made of them, whose short ones can
+    // all be cut.)
+    orElse: () => hits.lastWhere(
+      (h) => whole(h) && (h.hold?.own ?? false) && h.t >= section.start - 0.01,
+      orElse: () => hits.last,
+    ),
   );
+  final own = longHolds?.call(like) ?? false;
   // Whether the part's last bars hold their kicks: then the figure takes a
   // whole bar of the song, else four kick beats.
   final held = hits.any((h) => _holds(h) && h.t >= t - 3 * barSec);
@@ -15007,6 +15282,7 @@ double? runOutAt(Analysis a, Section last) {
                   hold * kick,
                   k: kickBeats.toDouble(),
                   beatSec: a.beatSec,
+                  own: own,
                 ),
         ),
       );
@@ -15037,6 +15313,7 @@ double? runOutAt(Analysis a, Section last) {
         ring / a.beatSec,
         k: kickBeats.toDouble(),
         beatSec: a.beatSec,
+        own: own,
       ),
       gateFade: kLandFade * ring,
       stepUp: like.stepUp,

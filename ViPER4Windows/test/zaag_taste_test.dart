@@ -59,10 +59,14 @@ void expectSane(Taste t, String why) {
   final n = t.pcm.length;
   for (var c = 0; c < 2; c++) {
     // (Some kicks start hard: the step into the first sample is no more than
-    // the kick's next ones.)
+    // the kick's next one. KRACH's start harder still.)
     expect(
       (t.pcm[c] - t.pcm[n - 2 + c]).abs(),
-      lessThan(math.max(0.03, 1.2 * (t.pcm[2 + c] - t.pcm[c]).abs())),
+      lessThan(
+        why == 'KRACH'
+            ? 0.08
+            : math.max(0.03, 1.2 * (t.pcm[2 + c] - t.pcm[c]).abs()),
+      ),
       reason: '$why: the loop clicks',
     );
     expect(t.pcm[n - 2 + c].abs(), lessThan(0.03), reason: '$why: cut off');

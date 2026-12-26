@@ -80,6 +80,19 @@ void main() {
     });
   }
 
+  testWidgets('The percussion of Industrial is told as it is', (t) async {
+    final z = ZaagService.instance;
+    z.applyPreset(presetNamed('Industrial')!);
+    await pumpPage(t, 1700);
+    expect(
+      find.textContaining('an anvil, clinks and a hiss, with steam'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('a snare roll up each'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
   for (final width in [560.0, 1700.0]) {
     testWidgets('Percussion under Make it yours at $width px', (t) async {
       final z = ZaagService.instance;
@@ -158,6 +171,17 @@ void main() {
       z.changesFromStyle,
       contains('Percussion: ${Percussion.tekk.label}'),
     );
+
+    // A style that goes through its kicks in an order names that.
+    z.applyPreset(presetNamed('KRACH')!);
+    z.options.kickFlavor = 'krach_all';
+    expect(z.changesFromStyle.single, startsWith('Kick order: '));
+    z.applyPreset(presetNamed('Industrial')!);
+    z.options.kickFlavor = 'industrial_slam';
+    expect(z.changesFromStyle.single, startsWith('Kick flavor: '));
+    z.applyPreset(presetNamed('Hardstyle')!);
+    await t.pump();
+    await pickPerc(t, Percussion.tekk);
 
     // The level counts as a change too.
     await pickPerc(t, Percussion.style);

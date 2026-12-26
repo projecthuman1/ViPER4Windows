@@ -128,11 +128,18 @@ class BankStriker {
   static double _beats(KickFlavor f, KickHit h, double beat) {
     final heard = h.maxLen > 0 ? (h.maxLen + h.skip) / beat : f.len.tap;
     if (h.sustain) return heard + 0.05;
+    // (Next to a long kick of its rhythm this is only what sets its level.)
+    if (h.hold != null && f.len.longHolds) return 2;
     for (final x in const [0.5, 1.0, 2.0, 4.0]) {
       if (heard <= x - 0.02) return x;
     }
     return heard.ceilToDouble() + 0.5;
   }
+
+  /// How far the next kick is for a flavor's hit. (A long kick of a rhythm is
+  /// as loud as a whole kick, also where the next one is near.)
+  static KickCut _cut(KickFlavor f, KickHit h) =>
+      h.hold != null && f.len.longHolds ? KickCut.double : h.cut;
 
   /// The note of a flavor's hit, Hz, in any octave ([note]: with the song's
   /// shift and cents; the flavor puts it where it belongs).
@@ -155,7 +162,7 @@ class BankStriker {
     if (f != null) {
       final beat = _beat(h);
       return '${b.name}:${(note % 12).toStringAsFixed(3)}:${h.rise + h.shift}:'
-          '$take:$up:${beat.toStringAsFixed(6)}:${h.cut.name}:'
+          '$take:$up:${beat.toStringAsFixed(6)}:${_cut(f, h).name}:'
           '${h.sustain ? 'h' : ''}${h.bend.name}:'
           '${_beats(f, h, beat).toStringAsFixed(4)}';
     }
@@ -187,7 +194,7 @@ class BankStriker {
             take: _take(h, shape),
             stepUp: h.stepUp.clamp(0, 2),
             variation: b.local % math.max(1, f.variations),
-            cut: h.cut,
+            cut: _cut(f, h),
             held: h.sustain,
             bend: h.bend,
           ),

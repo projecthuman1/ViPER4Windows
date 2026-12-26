@@ -203,6 +203,10 @@ void main() {
     makeDrumRoom(song, kicks, _sr, const [Section(0, 2)], held: [(1, 2)]);
     double down(double t) => _level(kicks, 5000, t) - _level(kicks, 5000, 0.5);
     expect(down(1.03), inInclusiveRange(-kHeldRoomDb - 0.5, -1.5));
+    // One of a rhythm that is made of them stays as it is.
+    final was = Float32List.fromList(kicks);
+    makeDrumRoom(song, kicks, _sr, const [Section(0, 2)], still: [(1, 2)]);
+    expect(kicks.sublist(2 * _sr), was.sublist(2 * _sr));
   });
 
   test('saved: every value, an old file sounds as it did', () {

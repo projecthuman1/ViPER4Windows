@@ -6,7 +6,9 @@
 //   [Percussion.frenchcore], [Percussion.hardcore], [Percussion.tekk]):
 //   claps or snares on 2 and 4 with the kicks, off-beat hats or a ride (16th
 //   hats in the tekk kit), a crash where a drop comes in and on its
-//   phrases, a short fill at a phrase's end and a snare roll up each build.
+//   phrases, a short fill at a phrase's end and a snare roll up each build;
+//   [Percussion.industrial] instead has an anvil that answers 2 and 4 half a
+//   beat later, a hiss, clinks and steam: never metal on the kicks' metal.
 //
 // Synthesis: drum-machine voices made from seeded noise, sines and square
 // oscillator banks, so every render sounds the same and nothing has to ship
@@ -25,7 +27,7 @@ import 'dart:typed_data';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
 /// The sounds of the percussion layer: the latin layer's ([snare] .. [conga],
-/// see [latin]) and the drum kits' ([clap] .. [snare909]).
+/// see [latin]) and the drum kits' ([clap] .. [steam]).
 enum PercVoice {
   snare,
   rim,
@@ -36,7 +38,11 @@ enum PercVoice {
   openHat,
   ride,
   crash,
-  snare909;
+  snare909,
+  hiss,
+  clink,
+  anvil,
+  steam;
 
   /// One of the latin layer's voices (kept clear of the kicks, see
   /// [planPerc]).
@@ -46,11 +52,12 @@ enum PercVoice {
   bool get backbeat => this == clap || this == snare909;
 
   /// A kit's hats and ride.
-  bool get hat => this == closedHat || this == openHat || this == ride;
+  bool get hat =>
+      this == closedHat || this == openHat || this == ride || this == hiss;
 
   /// A kit's voices that play on the kicks: not ducked under them (see
   /// renderZaag).
-  bool get withKicks => backbeat || this == crash;
+  bool get withKicks => backbeat || this == crash || this == steam;
 
   /// The longest a hit of this voice rings, seconds (the next hit of its
   /// voice chokes it sooner, see [chokes]).
@@ -61,6 +68,10 @@ enum PercVoice {
     ride => 0.8,
     crash => 2.0,
     snare909 => 0.3,
+    hiss => 0.12,
+    clink => 0.16,
+    anvil => 0.5,
+    steam => 1.4,
     _ => 0.25,
   };
 
@@ -665,6 +676,135 @@ Float32List snare909(int variant, {double pitchHz = 195, int sr = 44100}) {
   return _matched(x, sr, 30);
 }
 
+/// A hiss, the hat of a machine: noise over 5 kHz let out by a valve (open
+/// in 1.5 ms, about -20 dB at 80 ms). Softer than a hat, with no metal in
+/// it. [variant] 1: other noise, a touch darker.
+Float32List hissHat(int variant, {int sr = 44100}) {
+  final n = (0.13 * sr).round();
+  final x = _filteredNoise(n, 0x4155 + 7919 * variant, [
+    _Bq.highpass(5000, 0.707, sr),
+    _Bq.highpass(5000, 0.707, sr),
+    _Bq.lowpass(10500, 0.707, sr),
+    _Bq.highShelf(8000, variant.isEven ? 0 : -2, sr),
+  ], sr);
+  final att = (0.0015 * sr).round();
+  for (var i = 0; i < n; i++) {
+    x[i] *= _rise(i, att) * math.exp(-(i / sr) / 0.032);
+  }
+  return _matched(x, sr, 15);
+}
+
+/// Struck metal: one sine per mode of [modes] (Hz, level, seconds until it
+/// has fallen by 8.7 dB), each with a twin [beatHz] higher that makes it
+/// waver, and [n] samples long. Every mode stays where it is.
+Float64List _struck(
+  int n,
+  List<(double, double, double)> modes,
+  double beatHz,
+  int sr,
+) {
+  final x = Float64List(n);
+  for (final (k, (hz, level, fall)) in modes.indexed) {
+    if (hz > 0.45 * sr) continue;
+    for (final (f, g) in [(hz, 1.0), (hz + beatHz, 0.25)]) {
+      final w = 2 * math.pi * f / sr, start = 1.7 * k;
+      for (var i = 0; i < n; i++) {
+        x[i] +=
+            g * level * math.exp(-i / (fall * sr)) * math.sin(w * i + start);
+      }
+    }
+  }
+  return x;
+}
+
+/// A clink: two small pieces of steel, inharmonic modes from 2.9 kHz up that
+/// are gone in about 60 ms, and a tiny click. [variant] 1 is a smaller piece.
+Float32List clink(int variant, {int sr = 44100}) {
+  final n = (0.17 * sr).round();
+  final by = variant.isEven ? 1.0 : 1.122;
+  final x = _struck(
+    n,
+    [
+      (2930 * by, 1, 0.030),
+      (4270 * by, 0.7, 0.022),
+      (5810 * by, 0.6, 0.016),
+      (8060 * by, 0.4, 0.010),
+    ],
+    31,
+    sr,
+  );
+  final tick = _filteredNoise((0.003 * sr).round(), 0xC11 + variant, [
+    _Bq.highpass(3000, 0.707, sr),
+  ], sr);
+  final att = math.max(1, (0.0004 * sr).round());
+  for (var i = 0; i < n; i++) {
+    if (i < tick.length) x[i] += 0.8 * tick[i] * (1 - i / tick.length);
+    x[i] *= _rise(i, att);
+  }
+  return _matched(x, sr, 20);
+}
+
+/// An anvil: a dull clang that stands on [pitchHz] in the octave from 520 Hz
+/// up (a note of the song's key), its other modes inharmonic over it and
+/// shorter, the hammer's noise in front. -20 dB at about 250 ms. [variant]
+/// 1 is struck nearer to the edge: more of the upper modes.
+Float32List anvil(int variant, {double pitchHz = 195, int sr = 44100}) {
+  final n = (0.5 * sr).round();
+  var f = pitchHz;
+  while (f < 520) {
+    f *= 2;
+  }
+  final up = variant.isEven ? 1.0 : 1.5;
+  final x = _struck(
+    n,
+    [
+      (f, 1, 0.12),
+      (2.76 * f, 0.5 * up, 0.06),
+      (4.07 * f, 0.4 * up, 0.045),
+      (5.4 * f, 0.35 * up, 0.03),
+      (7.1 * f, 0.2 * up, 0.02),
+    ],
+    7,
+    sr,
+  );
+  final hammer = _filteredNoise((0.03 * sr).round(), 0xA4F1 + variant, [
+    _Bq.highpass(900, 0.707, sr),
+    _Bq.lowpass(6000, 0.707, sr),
+  ], sr);
+  final att = math.max(1, (0.0005 * sr).round());
+  for (var i = 0; i < n; i++) {
+    if (i < hammer.length) {
+      x[i] +=
+          1.4 *
+          hammer[i] *
+          math.exp(-i / (0.005 * sr)) *
+          (1 - i / hammer.length);
+    }
+    x[i] *= _rise(i, att);
+  }
+  return _matched(x, sr, 60);
+}
+
+/// Steam: what a machine lets out where the others have a crash. Soft noise
+/// from 2 to 11 kHz that opens in 10 ms (after the kick's own attack) and
+/// falls slowly (-20 dB at about 0.75 s). [variant] 1: other noise.
+Float32List steam(int variant, {int sr = 44100}) {
+  final n = (1.4 * sr).round();
+  final x = _filteredNoise(n, 0x57EA + 7919 * variant, [
+    _Bq.highpass(2200, 0.707, sr),
+    _Bq.highpass(2200, 0.707, sr),
+    _Bq.lowpass(11000, 0.707, sr),
+  ], sr);
+  final att = (0.01 * sr).round();
+  for (var i = 0; i < n; i++) {
+    final t = i / sr;
+    x[i] *=
+        _rise(i, att) *
+        (0.35 * math.exp(-t / 0.08) + 0.65 * math.exp(-t / 0.38));
+  }
+  return _matched(x, sr, 250);
+}
+
 // ------------------------------------------------------------- recordings
 
 /// The recorded drums of [Percussion.studio] and [Percussion.metal]: Big
@@ -862,6 +1002,10 @@ Float32List Function(PercHit h) percKit({
         PercVoice.ride => ride(v, sr: sr),
         PercVoice.crash => crash(v, sr: sr),
         PercVoice.snare909 => snare909(v, pitchHz: hz > 0 ? hz : 195, sr: sr),
+        PercVoice.hiss => hissHat(v, sr: sr),
+        PercVoice.clink => clink(v, sr: sr),
+        PercVoice.anvil => anvil(v, pitchHz: hz > 0 ? hz : 195, sr: sr),
+        PercVoice.steam => steam(v, sr: sr),
       },
     );
   };
@@ -1278,6 +1422,10 @@ class PercKitSpec {
   /// The backbeat: claps or snares on 2 and 4, with the kicks.
   final PercVoice back;
 
+  /// The steps it plays instead, and its level.
+  final List<int> backSteps;
+  final double backGain;
+
   /// The hats (or ride) and the steps they play.
   final PercVoice hat;
   final List<int> hatSteps;
@@ -1286,8 +1434,29 @@ class PercKitSpec {
   /// The hat a randomized take may play instead (null: none).
   final PercVoice? altHat;
 
-  /// Softer closed hats between them (the tekk kit's 16ths).
+  /// Softer closed hats between them (the tekk kit's 16ths), or another
+  /// voice ([ghost]) at its level, in the last of every [ghostBars] kick
+  /// bars.
   final List<int> ghostSteps;
+  final PercVoice ghost;
+  final double ghostGain;
+  final int ghostBars;
+
+  /// Whether the backbeat, the ghosts and the fill stay out where a kick
+  /// hits.
+  final bool offKicks;
+
+  /// What plays the fill at the end of 8 bars (null: the backbeat's voice),
+  /// the crash and the roll up a build.
+  final PercVoice? fill;
+  final PercVoice crash, roll;
+
+  /// The roll's level against the snare's.
+  final double rollGain;
+
+  /// How much louder the whole kit plays than its gains say, dB: small sounds
+  /// need more to be heard over a song.
+  final double levelDb;
 
   /// A crash on the first kick of each phrase of this many song bars (and
   /// always where a drop comes in, and where the kicks come back after a
@@ -1295,13 +1464,27 @@ class PercKitSpec {
   final int crashEvery;
   const PercKitSpec({
     required this.back,
+    this.backSteps = kBackBeat,
+    this.backGain = kBackGain,
     required this.hat,
     this.hatSteps = kOffBeats,
     required this.hatGain,
     this.altHat,
     this.ghostSteps = const [],
+    this.ghost = PercVoice.closedHat,
+    this.ghostGain = kKitGhostGain,
+    this.ghostBars = 1,
+    this.offKicks = false,
+    this.fill,
+    this.crash = PercVoice.crash,
+    this.roll = PercVoice.snare909,
+    this.rollGain = 1,
+    this.levelDb = 0,
     this.crashEvery = 16,
   });
+
+  /// The bars its ghosts play in.
+  bool ghostsIn(int bar) => bar % ghostBars == ghostBars - 1;
 }
 
 /// The off-beat 8ths of a kick bar (16ths).
@@ -1357,15 +1540,36 @@ const percKits = <Percussion, PercKitSpec>{
     altHat: PercVoice.openHat,
     ghostSteps: [1, 3, 5, 7, 9, 11, 13, 15],
   ),
+  // The kicks are the metal here. The anvil answers beats 2 and 4 half a
+  // beat after them, in place of the hiss of 1 and 3, and stays under the
+  // claps of the other kits. The clinks up a build are far quieter than a
+  // snare roll: they are pure tones over what is sung there.
+  Percussion.industrial: PercKitSpec(
+    back: PercVoice.anvil,
+    backSteps: [6, 14],
+    backGain: 0.9,
+    hat: PercVoice.hiss,
+    hatSteps: [2, 10],
+    hatGain: 0.4,
+    ghost: PercVoice.clink,
+    ghostSteps: [3, 11],
+    ghostGain: 0.22,
+    ghostBars: 2,
+    offKicks: true,
+    fill: PercVoice.clink,
+    crash: PercVoice.steam,
+    roll: PercVoice.clink,
+    rollGain: 0.3,
+    levelDb: 5,
+  ),
 };
 
 /// A kit's levels against the dembow snare: the backbeat +7 dB (about 8
 /// dB under a kick hit), the tekk kit's ghost 16ths -10 dB, a crash where a
 /// drop comes in 0 dB (on a phrase -3 dB), the phrase-end fill from -6 to
 /// -2 dB under the backbeat, the build's snare roll from -12 dB up to +4 dB.
-const kBackGain = 2.24;
-const _ghostGain = 0.32,
-    _dropCrashGain = 1.0,
+const kBackGain = 2.24, kKitGhostGain = 0.32;
+const _dropCrashGain = 1.0,
     _phraseCrashGain = 0.71,
     _fillFrom = 0.5,
     _fillTo = 0.8,
@@ -1392,6 +1596,9 @@ const kRollBeats = 16;
 /// - a snare roll up the build into the part (its last [kRollBeats] kick
 ///   beats at most, ending where the gap or stop before the drop begins),
 ///   quarters to 8ths to 16ths, rising from -12 dB.
+///
+/// A kit may have other voices for each, and its backbeat on other steps
+/// (see [PercKitSpec]).
 ///
 /// Take 0 and Randomize off play the kit as it comes; a randomized take
 /// draws from the part's dice: the other hat ([PercKitSpec.altHat], 30 %),
@@ -1489,7 +1696,7 @@ List<PercHit> _planKit(
         gain,
         v,
         recording: recording,
-        pitchHz: v == PercVoice.snare909 ? snareHz : 0,
+        pitchHz: v == PercVoice.snare909 || v == PercVoice.anvil ? snareHz : 0,
         maxLen: v.maxRing,
       ),
     );
@@ -1506,10 +1713,16 @@ List<PercHit> _planKit(
     if (part.perBar % 4 == 0 && t1 <= part.end + 1e-3) {
       bars.add(Section(t0, t1));
     }
-    void play(List<int> steps, PercVoice v, double gain) {
+    void play(
+      List<int> steps,
+      PercVoice v,
+      double gain, {
+      bool offKicks = false,
+    }) {
       for (final (p, step) in percPositions(steps, bar, part.perBar)) {
         final t = beatTime(barBeat + p * 4);
         if (!(t < cut && playing(t))) continue;
+        if (offKicks && kickAt(t) != null) continue;
         // Recorded: an open hat on the bar's last off-beat, the ride's
         // bell on its first.
         final drum = !live
@@ -1523,10 +1736,10 @@ List<PercHit> _planKit(
       }
     }
 
-    play(kBackBeat, kit.back, kBackGain);
+    play(kit.backSteps, kit.back, kit.backGain, offKicks: kit.offKicks);
     play(kit.hatSteps, hat, kit.hatGain);
-    if (kit.ghostSteps.isNotEmpty) {
-      play(kit.ghostSteps, PercVoice.closedHat, _ghostGain);
+    if (kit.ghostSteps.isNotEmpty && kit.ghostsIn(bar)) {
+      play(kit.ghostSteps, kit.ghost, kit.ghostGain, offKicks: kit.offKicks);
     }
     // A phrase's crash, on its first kick.
     if (bar > 0 && bar % crashEvery == 0) {
@@ -1545,12 +1758,12 @@ List<PercHit> _planKit(
       for (var j = 0; j < last.length; j++) {
         final t = beatTime(barBeat + last[j].$1 * 4);
         final g = _fillFrom + (_fillTo - _fillFrom) * j / (last.length - 1);
-        if (t < cut && playing(t)) {
+        if (t < cut && playing(t) && !(kit.offKicks && kickAt(t) != null)) {
           // Recorded: down the toms, the last one hard.
           add(
             t,
-            kit.back,
-            kBackGain * g,
+            kit.fill ?? kit.back,
+            kit.backGain * g,
             drum: live ? const ['tom_14', 'tom_15', 'tom_18'][j % 3] : null,
             layer: live ? (j == last.length - 1 ? 'hard' : 'medium') : null,
           );
@@ -1577,7 +1790,7 @@ List<PercHit> _planKit(
     if (t - lastCrash < 4 * kb - 1e-3) continue;
     lastCrash = t;
     final drop = t == first && (t - part.start).abs() < 4 * kb;
-    add(t, PercVoice.crash, drop ? _dropCrashGain : _phraseCrashGain);
+    add(t, kit.crash, drop ? _dropCrashGain : _phraseCrashGain);
   }
 
   // The snare roll up the build: its last [kRollBeats] kick beats at most,
@@ -1613,8 +1826,8 @@ List<PercHit> _planKit(
         // Recorded: the snare (in the metal kit too), hard on the 16ths.
         add(
           t,
-          PercVoice.snare909,
-          g,
+          kit.roll,
+          kit.rollGain * g,
           drum: live ? 'snare' : null,
           layer: live ? (left > 4 ? 'medium' : 'hard') : null,
         );
@@ -1829,14 +2042,14 @@ SongKitParts songKitPartsOf(List<double> g) {
 
 /// The ears' gains of a synthesised [voice] in DJ mode's kit (constant
 /// power, 1 and 1 in the middle): the closed hats 15 % right, the open hat
-/// and the ride 15 % left, the shaker 25 % right, the conga 25 % left; the
-/// rest in the middle.
+/// and the ride 15 % left, the shaker 25 % right, the conga and the clinks
+/// 25 % left; the rest in the middle.
 (double, double) percPan(PercVoice voice) {
   final p = switch (voice) {
-    PercVoice.closedHat => 0.15,
+    PercVoice.closedHat || PercVoice.hiss => 0.15,
     PercVoice.openHat || PercVoice.ride => -0.15,
     PercVoice.shaker => 0.25,
-    PercVoice.conga => -0.25,
+    PercVoice.conga || PercVoice.clink => -0.25,
     _ => 0.0,
   };
   final th = (p + 1) * math.pi / 4;

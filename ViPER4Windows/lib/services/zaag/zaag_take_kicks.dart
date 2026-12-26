@@ -63,9 +63,11 @@ class _Sounds {
   _Sounds(this.a, this.plan, this.ratio) {
     for (final k in planKicksOf(plan, a)) {
       final h = k.planned;
-      if (h.hold != null) {
-        _held.add(k);
-      } else if ((h.hp <= 0 || h.duck > 0) && h.gate <= 0) {
+      if (h.hold != null) _held.add(k);
+      // (A long one of the style's own rhythm is one of its kicks.)
+      if ((h.hold == null || plan.ownHold(h)) &&
+          (h.hp <= 0 || h.duck > 0) &&
+          h.gate <= 0) {
         _plain.add(k);
       }
     }
@@ -129,6 +131,7 @@ class _Sounds {
         growl: like?.growl ?? HoldGrowl.beat,
         beatSec: a.beatSec,
         high: high ?? like?.high ?? HighTone.none,
+        own: like?.own ?? false,
       ),
     );
   }

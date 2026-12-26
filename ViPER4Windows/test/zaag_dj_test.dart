@@ -530,6 +530,36 @@ void main() {
       }
     });
 
+    test('no silence where the intro ends: the kicks play up to the song', () {
+      for (final bpm in [96.0, 128.0, 170.0]) {
+        // (It opens on a part without kicks, louder than what is under the
+        // intro.)
+        final s = framed([
+          ...List.filled(8, -20.0),
+          ...loud,
+          ...quiet,
+          ...loud,
+        ], bpm);
+        final at = s.$1.barStart(s.$2.intro), beat = 60 / bpm;
+        for (final p in zaagPresets) {
+          for (var t = 0; t < 3; t++) {
+            final plan = planOf(p.name, s, t);
+            expect(
+              plan.pauses.any(
+                (x) =>
+                    x.cutMusic &&
+                    x.start < at - 1e-3 &&
+                    x.end > at - 2 * beat &&
+                    x.end < at + 1e-3,
+              ),
+              isFalse,
+              reason: '${p.name} at $bpm, take $t',
+            );
+          }
+        }
+      }
+    });
+
     test('nothing builds into the outro: the song plays on into it', () {
       var into = 0;
       for (final bpm in [96.0, 150.0, 175.0]) {

@@ -97,6 +97,7 @@ const _kitStyles = {
   Percussion.frenchcore: 'Frenchcore',
   Percussion.hardcore: 'Happy hardcore',
   Percussion.tekk: 'Hardtekk',
+  Percussion.industrial: 'Industrial',
 };
 
 /// The 16th of the part's kick bar [t] falls on (the part from [start],
@@ -121,8 +122,13 @@ Section? _partOf(ZaagPlan p, double t) {
 /// silent gap, never after the end, rings no longer than its voice may,
 /// sorted; in a kick part it sits on a kick or between two kicks at most
 /// [maxGapBeats] kick beats apart; outside one, only the build's snare roll
-/// plays (inside a build). Returns the hits checked.
-int _expectKitSane(ZaagPlan p, String why, {double maxGapBeats = 1.6}) {
+/// ([roll]) plays (inside a build). Returns the hits checked.
+int _expectKitSane(
+  ZaagPlan p,
+  String why, {
+  double maxGapBeats = 1.6,
+  PercVoice roll = PercVoice.snare909,
+}) {
   final kt = [for (final k in p.hits) k.t];
   for (var i = 0; i < p.perc.length; i++) {
     final h = p.perc[i];
@@ -143,7 +149,7 @@ int _expectKitSane(ZaagPlan p, String why, {double maxGapBeats = 1.6}) {
     }
     if (p.endTime != null) expect(h.t, lessThan(p.endTime!), reason: at);
     if (!_inPart(p, h.t)) {
-      expect(h.voice, PercVoice.snare909, reason: '$at outside the parts');
+      expect(h.voice, roll, reason: '$at outside the parts');
       expect(
         p.builds.any((b) => h.t >= b.start - 1e-3 && h.t < b.end + 1e-3),
         isTrue,
@@ -218,6 +224,10 @@ void main() {
       'ride': (v) => ride(v),
       'crash': (v) => crash(v),
       'snare909': (v) => snare909(v),
+      'hiss': (v) => hissHat(v),
+      'clink': (v) => clink(v),
+      'anvil': (v) => anvil(v),
+      'steam': (v) => steam(v),
     };
 
     test('every voice: finite, bounded, clean, the same on every call', () {
@@ -248,6 +258,9 @@ void main() {
         openHat(0, sr: 22050),
         crash(0, sr: 22050),
         snare909(0, sr: 22050),
+        clink(1, sr: 22050),
+        anvil(1, sr: 22050),
+        steam(0, sr: 22050),
       ]) {
         expect(s.every((x) => x.isFinite && x.abs() <= 1), isTrue);
       }
@@ -363,7 +376,7 @@ void main() {
         final spec = percKits[kit]!;
         final a = _song(o.targetBpm);
         final plan = planFor(a, o);
-        expect(_expectKitSane(plan, name), greaterThan(200));
+        expect(_expectKitSane(plan, name, roll: spec.roll), greaterThan(200));
         final kb = plan.kickBeat;
         final kt = [for (final k in plan.hits) k.t];
         final steps = <PercVoice, Set<int>>{};
@@ -374,39 +387,54 @@ void main() {
           final (s, off) = _step(h.t, sec.start, kb);
           expect(off, lessThan(0.002), reason: '$name ${h.voice.name}');
           (steps[h.voice] ??= {}).add(s);
-          if (h.voice == spec.back && const [4, 12].contains(s)) {
+          if (h.voice == spec.back && spec.backSteps.contains(s)) {
             back++;
             if (kt.any((k) => (k - h.t).abs() < 0.03)) backOnKick++;
           }
         }
         // The backbeat on 2 and 4 (and the phrase fills on 13-15), on the
         // kicks there.
-        expect(steps[spec.back], containsAll(const [4, 12]), reason: name);
+        expect(steps[spec.back], containsAll(spec.backSteps), reason: name);
         expect(
-          steps[spec.back]!.difference({4, 12, 13, 14, 15}),
+          steps[spec.back]!.difference({
+            ...spec.backSteps,
+            if (spec.fill == null) ...{13, 14, 15},
+          }),
           isEmpty,
           reason: name,
         );
-        expect(backOnKick, greaterThan(0.9 * back), reason: name);
+        // (Or, of a kit that keeps off them, on none.)
+        expect(
+          backOnKick,
+          spec.offKicks ? 0 : greaterThan(0.9 * back),
+          reason: name,
+        );
         // The hats on the off-beats (the tekk kit's softer 16ths between).
         final hats = <int>{
           ...?steps[PercVoice.openHat],
           ...?steps[PercVoice.closedHat],
           ...?steps[PercVoice.ride],
+          ...?steps[PercVoice.hiss],
         };
-        expect(hats, containsAll(kOffBeats), reason: name);
+        expect(hats, containsAll(spec.hatSteps), reason: name);
         expect(
-          hats.difference({...kOffBeats, ...spec.ghostSteps}),
+          hats.difference({...spec.hatSteps, ...spec.ghostSteps}),
           isEmpty,
           reason: name,
         );
         if (spec.ghostSteps.isNotEmpty) {
-          expect(steps[PercVoice.closedHat], containsAll(spec.ghostSteps));
+          expect(steps[spec.ghost], containsAll(spec.ghostSteps));
         }
+        // (No off-beat of a kit is left empty.)
+        expect(
+          {...spec.hatSteps, ...spec.backSteps},
+          containsAll(kOffBeats),
+          reason: name,
+        );
         // A crash where each drop comes in, on its first kick.
         final crashes = [
           for (final h in plan.perc)
-            if (h.voice == PercVoice.crash) h.t,
+            if (h.voice == spec.crash) h.t,
         ];
         for (final sec in plan.kickSections) {
           final first = kt.firstWhere((k) => k >= sec.start - 0.005);
@@ -433,6 +461,12 @@ void main() {
           ];
           for (var i = 1; i < r.length; i++) {
             expect(r[i].gain, greaterThanOrEqualTo(r[i - 1].gain - 1e-9));
+            // (A stop in the build silences it too.)
+            if (plan.pauses.any(
+              (p) => p.start < r[i].t + 1e-3 && p.end > r[i - 1].t,
+            )) {
+              continue;
+            }
             expect(
               r[i].t - r[i - 1].t,
               lessThanOrEqualTo(kb + 1e-3),
@@ -889,8 +923,10 @@ void main() {
         'Tekk bounce': Percussion.tekk,
         'Oldschool hardcore': Percussion.hardcore,
         'Terror': Percussion.uptempo,
+        'Industrial': Percussion.industrial,
         'Switch-up': Percussion.uptempo,
         'Mix up': Percussion.off,
+        'KRACH': Percussion.off,
         'Slowtempo': Percussion.dembow,
         'Zaagahton': Percussion.full,
         'Zaag bounce': Percussion.dembow,
@@ -1022,6 +1058,7 @@ void main() {
         Percussion.tekk,
         Percussion.studio,
         Percussion.metal,
+        Percussion.industrial,
       });
     });
   });

@@ -1442,7 +1442,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           LongKicks.values,
           (l) => l != LongKicks.auto
               ? l.label
-              : 'Auto (${AutoLong.of(o, _z.styleMix).label})',
+              : 'Auto (${AutoLong.says(o, _z.styleMix)})',
           (o, v) => o.longKicks = v,
           help:
               'Kicks that hold one long note: two bars of the style\'s kicks, '
@@ -1476,6 +1476,9 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               '${o.longSound.help} The four synthesized sounds are made for '
               'each kick\'s own note, length and tempo: one punch at the '
               'start, then a growl that opens on every kick beat.'
+              '${(o.ownKickOf(o)?.longHolds ?? false) ? ' ${o.style} always '
+                        'holds its own kick: this is for the long kicks that '
+                        'are added to it.' : ''}'
               '${o.style == kHighStyle
                   ? ' $kHighStyle\'s long kicks that sing have a sound of '
                         'their own: this is for its others.'
@@ -1931,6 +1934,9 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
       kit.latin
           ? 'A latin layer between the kicks: a reggaeton snare on the '
                 '16ths around the beats, coming up where the kicks stop.'
+          : kit == Percussion.industrial
+          ? 'Machine sounds between the kicks: an anvil, clinks and a hiss, '
+                'with steam where a drop comes in and clinks up each build.'
           : 'Drums that play with the kicks and stop with them, a '
                 'crash where a drop comes in and a snare roll up each '
                 'build.',
@@ -2235,7 +2241,9 @@ List<String> arrangementSummary(
     if (stops && o.stopAmount == StopAmount.fewer) 'fewer stops',
     if (stops && o.stopAmount == StopAmount.more) 'more stops',
     if (o.longKicks == LongKicks.off && o.randomize != Randomize.off)
-      'no long kicks',
+      (o.ownKickOf(o)?.longHolds ?? false)
+          ? 'no added long kicks'
+          : 'no long kicks',
   ];
 }
 
@@ -2336,6 +2344,7 @@ String zaagSummary(ZaagService z, Iterable<BlockEdit> edited) {
         Percussion.uptempo => 'claps and ride',
         Percussion.studio => 'recorded snare, hats and toms',
         Percussion.metal => 'recorded rimshots and ride',
+        Percussion.industrial => 'anvil, clinks and hiss',
         _ => 'claps and hats',
       },
     if (o.ratio != TempoRatio.classic)

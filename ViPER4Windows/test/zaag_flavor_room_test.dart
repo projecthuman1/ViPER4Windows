@@ -93,6 +93,7 @@ void main() {
         final plan = planOf(o, take: take, on: a);
         for (final h in plan.hits) {
           if (plan.flavorOf(h)?.id != own.breakDrop!.id) continue;
+          expect(h.hold, isNull, reason: '${own.voice}: a break has one');
           found++;
           expect(h.maxLen, closeTo(kBreakDropSec, 0.01));
           expect(

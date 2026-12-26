@@ -451,12 +451,14 @@ void main() {
         ('Latin zaag', 'Zaag bounce'),
         ('Latin Growl', 'Latin zaag'),
         ('Happy hardcore', 'Sped up'),
+        ('Industrial', 'Terror'),
         ('Mix up', 'Switch-up'),
+        ('KRACH', 'Mix up'),
       ]) {
         expect(names.indexOf(name), names.indexOf(after) + 1, reason: name);
       }
       expect(names.first, 'Uptempo');
-      expect(names.length, 25);
+      expect(names.length, 27);
       expect(names.toSet().length, names.length);
 
       final zp = of('Zaagphoric');
@@ -740,14 +742,17 @@ void main() {
         kPercDbRange.wideMin,
       );
       // Every style plays its own kit (the Latin styles the dembow), but for
-      // Mix up: drums would cover what tells its sounds apart.
+      // Mix up (drums would cover what tells its sounds apart) and KRACH
+      // (its long kicks are all there is).
       for (final p in zaagPresets) {
         final x = ZaagOptions();
         p.apply(x);
         expect(
           (x.perc, x.percKit.latin),
           (
-            p.name == 'Mix up' ? Percussion.off : Percussion.style,
+            p.name == 'Mix up' || p.name == 'KRACH'
+                ? Percussion.off
+                : Percussion.style,
             x.targetBpm < 125,
           ),
           reason: p.name,
