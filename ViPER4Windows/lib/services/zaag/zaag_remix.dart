@@ -25,6 +25,7 @@ import 'zaag_tune.dart';
 import 'zaag_analysis.dart';
 import 'zaag_high.dart' show HighTone;
 import 'zaag_key.dart';
+import 'zaag_kick_industrial.dart' show kMetalHz;
 import 'zaag_melody.dart' show RemixPatch, RemixSound, SynthTone;
 import 'zaag_render.dart';
 
@@ -887,6 +888,60 @@ double remixTimeAt(Analysis a, int bar, double beat) {
   return a.beats[i] + (x - i) * (a.beats[i + 1] - a.beats[i]);
 }
 
+/// A lead over kicks that ring at a pitch of their own: its level, and its
+/// sound: short notes with nothing of metal in them, or it would be heard as the
+/// kick changing its pitch.
+const kLeadFarBack = 0.45;
+const kFarLeadSound = RemixSound.pluck;
+
+/// The pitch the metal of a kick rings at in all its tones, Hz, by
+/// [KickFlavor.id].
+const kRingsAt = <String, double>{
+  'industrial_anvil': kMetalHz,
+  'industrial_press': kMetalHz,
+  'industrial_rust': kMetalHz,
+  'industrial_chain': 1144.7,
+  'industrial_pipe': 1346.6,
+};
+
+/// Whether a note at [midi] ([cents] off A440) rubs against a tone at [hz],
+/// whatever octave the two are in: beside it (a unison that is off too), a tone
+/// from it, or half an octave.
+bool rubsWith(int midi, double cents, double hz) {
+  final off =
+      (1200 * math.log(hz / 440) / math.ln2 - 100 * (midi - 69) - cents) % 1200;
+  final far = math.min(off, 1200 - off);
+  return far > 18 && far < 250 || far > 550;
+}
+
+/// [tune] without the notes that rub against what the kicks of their bar ring
+/// at ([ringHz]); nothing of it in a drop ([dropOf]) where that is the half of
+/// it or more.
+Map<int, List<TuneNote>> _clearOf(
+  Map<int, List<TuneNote>> tune,
+  int Function(int bar) dropOf,
+  Set<double>? Function(int bar) ringHz,
+  double cents,
+) {
+  final all = <int, int>{}, clear = <int, int>{};
+  final kept = <int, List<TuneNote>>{};
+  for (final MapEntry(key: b, value: notes) in tune.entries) {
+    final free = [
+      for (final n in notes)
+        if (!(ringHz(b) ?? const {}).any((hz) => rubsWith(n.midi, cents, hz)))
+          n,
+    ];
+    final d = dropOf(b);
+    all[d] = (all[d] ?? 0) + notes.length;
+    clear[d] = (clear[d] ?? 0) + free.length;
+    if (free.isNotEmpty) kept[b] = free;
+  }
+  return {
+    for (final e in kept.entries)
+      if (2 * clear[dropOf(e.key)]! > all[dropOf(e.key)]!) e.key: e.value,
+  };
+}
+
 /// The bars of an edit by where they are in its plan.
 class RemixBars {
   /// 2 a drop, 1 a build, 3 a break, 0 the rest.
@@ -897,7 +952,17 @@ class RemixBars {
 
   /// The two-bar pairs a long kick sings high in ([pairOf]).
   final Set<int> _singing;
-  const RemixBars._(this.part, this.dropBar, this.dropNo, this._singing);
+
+  /// The drops whose kicks ring on as a tone, with the pitches they ring at, Hz
+  /// (null: not known, as where the user moved one).
+  final Map<int, Set<double>?> _ringing;
+  const RemixBars._(
+    this.part,
+    this.dropBar,
+    this.dropNo,
+    this._singing,
+    this._ringing,
+  );
 
   int pairOf(int b) => dropNo[b] * 100000 + dropBar[b] ~/ 2;
 
@@ -905,6 +970,13 @@ class RemixBars {
   /// (see [HighTone]): its synth is the melody there, and the added one
   /// waits.
   bool kicksSing(int b) => part[b] == 2 && _singing.contains(pairOf(b));
+
+  /// Whether bar [b] is in a drop whose kicks ring on as a tone (see
+  /// [KickFlavor.rings]).
+  bool kicksRing(int b) => part[b] == 2 && _ringing.containsKey(dropNo[b]);
+
+  /// The pitches they ring at there (see [kRingsAt]).
+  Set<double>? ringHz(int b) => _ringing[dropNo[b]];
 
   factory RemixBars.of(Analysis a, ZaagPlan plan) {
     final bars = a.bars, beatSec = a.beatSec;
@@ -957,7 +1029,18 @@ class RemixBars {
                 h.t + h.maxLen > at(b, 0) + 0.05)
               pairOf(b),
     };
-    return RemixBars._(part, dropBar, dropNo, singing);
+    final ringing = <int, Set<double>?>{};
+    for (final (d, x) in plan.kickSections.indexed) {
+      for (final h in plan.hits) {
+        if (h.t < x.start - 0.05 || h.t >= x.end - 0.05) continue;
+        final f = plan.flavorOf(h);
+        if (f == null || !f.rings) continue;
+        final was = ringing.containsKey(d) ? ringing[d] : <double>{};
+        final hz = h.shift == 0 ? kRingsAt[f.id] : null;
+        ringing[d] = hz == null || was == null ? null : (was..add(hz));
+      }
+    }
+    return RemixBars._(part, dropBar, dropNo, singing, ringing);
   }
 }
 
@@ -982,9 +1065,9 @@ TuneChord Function(int bar, [double beat]) songChords(
   ZaagPlan plan,
 ) {
   final chords = <int, TuneChord>{};
-  int rootPc(int b) => plan.barNotes.isEmpty
+  int rootPc(int b) => plan.barChords.isEmpty
       ? a.key.root
-      : plan.barNotes[b.clamp(0, plan.barNotes.length - 1)];
+      : plan.barChords[b.clamp(0, plan.barChords.length - 1)];
   return (int b, [double beat = 0]) =>
       chords[4 * b + beat.floor().clamp(0, 3)] ??= tuneChord(
         a,
@@ -1056,7 +1139,8 @@ double remixTopRms(Float32List music, int sr, ZaagPlan plan) {
 /// nothing to plan (no bars). [cents]: the song's tuning off A440 as the
 /// edit plays it. Chops are left out of a song without a clear main line;
 /// the synth parts still play. [writing]: how the melody notes are picked
-/// (see zaag_tune.dart).
+/// (see zaag_tune.dart). [asked]: the user picked the sound of the lead, so it
+/// plays over kicks that ring on as a tone too (see [KickFlavor.rings]).
 RemixParts? planRemixParts(
   Float32List music,
   int sr,
@@ -1067,6 +1151,7 @@ RemixParts? planRemixParts(
   double cents = 0,
   RemixChops? chops,
   MelodyWriting writing = MelodyWriting.dice,
+  bool asked = false,
 }) {
   final bars = a.bars;
   final frames = music.length ~/ 2;
@@ -1164,9 +1249,9 @@ RemixParts? planRemixParts(
 
   // The notes of a bar's chord from its root: the third and the fifth the
   // bar's scale has (a song whose key is unsure: root and octave only).
-  int rootPc(int b) => plan.barNotes.isEmpty
+  int rootPc(int b) => plan.barChords.isEmpty
       ? a.key.root
-      : plan.barNotes[b.clamp(0, plan.barNotes.length - 1)];
+      : plan.barChords[b.clamp(0, plan.barChords.length - 1)];
   List<int> scaleOf(int b) {
     final k = a.keyAt(b);
     return [
@@ -1315,17 +1400,50 @@ RemixParts? planRemixParts(
 
   // (Where a long kick sings high the added melody waits.)
   final kicksSing = where.kicksSing;
+  // (Where they ring at one pitch of their own a lead would clash with it. A
+  // drop that long is theirs, and what it lands on.)
+  bool quiet(int b) =>
+      !asked &&
+      recipe.synths.contains(RemixKind.lead) &&
+      (where.kicksRing(b) ||
+          b == landBar && b > 0 && dropNo[b] < 0 && where.kicksRing(b - 1));
+
+  // (But in the second half of such a drop a plain one of short notes plays far
+  // back, without those that rub against it.)
+  final dropBars = <int, int>{};
+  for (var b = 0; b < bars; b++) {
+    if (part[b] == 2) dropBars[dropNo[b]] = (dropBars[dropNo[b]] ?? 0) + 1;
+  }
+  bool farBack(int b) =>
+      written &&
+      quiet(b) &&
+      part[b] == 2 &&
+      dropBars[dropNo[b]]! >= 8 &&
+      2 * dropBar[b] >= dropBars[dropNo[b]]! &&
+      !kicksSing(b) &&
+      where.ringHz(b) != null;
 
   // (The lead and the stabs wait for a drop's second half or a later drop:
   // the first bars belong to the kicks.)
   bool lateBar(int b) =>
-      part[b] == 2 && (dropNo[b] > 0 || dropBar[b] >= 8) && !kicksSing(b);
+      part[b] == 2 &&
+      (dropNo[b] > 0 || dropBar[b] >= 8) &&
+      !kicksSing(b) &&
+      !quiet(b);
   final stabs = recipe.synths.contains(RemixKind.stab);
   final dembow = recipe.synths.contains(RemixKind.dembow);
   final tune = !written
       ? const <int, List<TuneNote>>{}
       : recipe.synths.contains(RemixKind.lead)
-      ? tuneIn(lateBar, tuneStyle(style), low: 65)
+      ? {
+          ...tuneIn(lateBar, tuneStyle(style), low: 65),
+          ..._clearOf(
+            tuneIn(farBack, tuneStyle(style), low: 65),
+            (b) => dropNo[b],
+            where.ringHz,
+            cents,
+          ),
+        }
       : stabs
       ? tuneIn(
           (b) => lateBar(b) && (dropBar[b] ~/ 4).isOdd,
@@ -1456,7 +1574,7 @@ RemixParts? planRemixParts(
     if (land != null && b == landBar) {
       // --- the landing: the tune's last note and an open chord under it ---
       final last = at(b, 4) - at(b, 0);
-      final bright = tune[b]?.firstOrNull;
+      final bright = quiet(b) ? null : tune[b]?.firstOrNull;
       final kind = stabs
           ? RemixKind.stab
           : dembow
@@ -1511,9 +1629,13 @@ RemixParts? planRemixParts(
               math.min(n.beats, stabs ? 0.6 : 4) * 0.9 * beatSec,
               kind,
               midi: m,
-              gain: under ? kLeadUnderVoice : 1,
+              gain:
+                  (under ? kLeadUnderVoice : 1) *
+                  (farBack(b) ? kLeadFarBack : 1),
               bar: b,
-              sound: kind == RemixKind.lead
+              sound: farBack(b)
+                  ? kFarLeadSound
+                  : kind == RemixKind.lead
                   ? recipe.leadSound
                   : RemixSound.auto,
             ),

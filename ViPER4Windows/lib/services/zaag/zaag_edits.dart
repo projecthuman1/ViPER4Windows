@@ -347,25 +347,75 @@ class Arrangement {
 class EditGrid {
   final double beat, first;
   final int root;
-  const EditGrid(this.beat, this.first, this.root);
+
+  /// The beats from the first downbeat on, seconds (none: saved without them).
+  final List<double> beats;
+  const EditGrid(this.beat, this.first, this.root, [this.beats = const []]);
 
   EditGrid.of(Analysis a)
-    : this(a.beatSec, a.bars > 0 ? kickTimeOf(a, 0) : 0, a.key.root);
+    : this(
+        a.beatSec,
+        a.bars > 0 ? kickTimeOf(a, 0) : 0,
+        a.key.root,
+        a.bars > 0 ? a.beats.sublist(a.downbeat) : const [],
+      );
+
+  /// Where [t] of this beat is on [now].
+  double on(EditGrid now, double t) =>
+      now.first + (t - first) * now.beat / beat;
+
+  /// Whether [now] has the beats of the song in other places, not only at
+  /// another tempo (some styles have them read on even lines).
+  bool movedIn(EditGrid now) {
+    final n = math.min(beats.length, now.beats.length);
+    for (var i = 0; i < n; i++) {
+      if ((on(now, beats[i]) - now.beats[i]).abs() > 0.002) return true;
+    }
+    return false;
+  }
+
+  /// [on] beat by beat: as far between the same two beats as it was.
+  double onBeatOf(EditGrid now, double t) {
+    final n = math.min(beats.length, now.beats.length);
+    if (n < 2) return on(now, t);
+    var lo = 0, hi = n - 2;
+    while (lo < hi) {
+      final m = (lo + hi + 1) ~/ 2;
+      if (beats[m] <= t) {
+        lo = m;
+      } else {
+        hi = m - 1;
+      }
+    }
+    final was = beats[lo + 1] - beats[lo];
+    if (was <= 0) return on(now, t);
+    final a = now.beats[lo], b = now.beats[lo + 1];
+    return a + (b - a) * (t - beats[lo]) / was;
+  }
 
   bool same(EditGrid g) =>
       (beat / g.beat - 1).abs() < 1e-7 &&
       (first - g.first).abs() < 1e-6 &&
       root == g.root;
 
-  List<num> toJson() => [beat, first, root];
+  List<Object> toJson() => [
+    beat,
+    first,
+    root,
+    if (beats.isNotEmpty)
+      [for (final t in beats) (t * 1e5).roundToDouble() / 1e5],
+  ];
 
   static EditGrid? fromJson(Object? j) {
-    if (j is! List || j.length < 3 || j.any((v) => v is! num || !v.isFinite)) {
-      return null;
-    }
+    bool numbers(Iterable<Object?> x) => x.every((v) => v is num && v.isFinite);
+    if (j is! List || j.length < 3 || !numbers(j.take(3))) return null;
     final beat = (j[0] as num).toDouble();
     if (beat <= 0) return null;
-    return EditGrid(beat, (j[1] as num).toDouble(), (j[2] as num).toInt());
+    return EditGrid(beat, (j[1] as num).toDouble(), (j[2] as num).toInt(), [
+      if (j.length > 3)
+        if (j[3] case final List x when numbers(x))
+          for (final t in x) (t as num).toDouble(),
+    ]);
   }
 }
 
@@ -462,8 +512,11 @@ class ZaagEdits {
   /// are counted in beats and in steps of the key, they need nothing).
   ZaagEdits at(Analysis a) {
     final was = grid, now = EditGrid.of(a);
-    if (was != null && was.same(now)) return this;
     if (was == null) return _with(grid: now);
+    final other = was.movedIn(now);
+    if (was.same(now) && !other) {
+      return was.beats.length == now.beats.length ? this : _with(grid: now);
+    }
     final f = now.beat / was.beat;
     // (The song's own pitch moved only where it is the same reading of it:
     // another one may just hear another key.)
@@ -477,7 +530,7 @@ class ZaagEdits {
     };
     return _with(
       melody: melody.moved(
-        (t) => now.first + (t - was.first) * f,
+        (t) => other ? was.onBeatOf(now, t) : now.first + (t - was.first) * f,
         times: f,
         up: up,
       ),

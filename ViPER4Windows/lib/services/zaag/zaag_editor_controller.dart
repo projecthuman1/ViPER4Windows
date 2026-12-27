@@ -83,38 +83,82 @@ class ZaagEditorController extends ChangeNotifier {
     final n = starts.length;
     final e = service.edits;
     _loadPlannedNotes();
+    _renderedEdits = _here(
+      _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n),
+    );
+    final under = _newUnderLong(r, a, _renderedEdits);
+    _renderedEdits = _keepLong(_renderedEdits, under);
     if (e != null && e.fits(r.input, n)) {
-      edits = _here(e);
+      edits = _keepLong(_here(e), under);
       // (The next Remake may be at another tempo: it has to know this one.)
       if (!identical(edits, e)) service.edits = edits;
     } else {
       edits = ZaagEdits.empty(r.input, n);
     }
-    _renderedEdits = _here(
-      _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n),
-    );
-    rendered = planKicks(
-      a,
-      r.kickRatio,
-      _renderedEdits.settingsOf(
-        r.options == null ? previewOptions() : ZaagOptions.fromJson(r.options!),
-      ),
-      banks: r.banks,
-      mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
-      otherBanks: _otherBanks(r),
-      edits: _renderedEdits,
-      take: r.take,
-      picks: r.picks,
-      bankNames: r.bankNames,
-      styleLib: presetLibrary(),
-      dj: DjEdges.fromJson(r.analysis!['djEdges']),
-    );
+    rendered = _planOf(r, a, _renderedEdits);
     final sel = selection;
     if (sel != null && sel.$2 > n) selection = null;
     _undo.clear();
     _redo.clear();
     _loadMelody();
     replan();
+  }
+
+  /// The plan of render [r], on its beats [on], with changes [e].
+  ZaagPlan _planOf(ZaagResult r, Analysis on, ZaagEdits e) => planKicks(
+    on,
+    r.kickRatio,
+    e.settingsOf(
+      r.options == null ? previewOptions() : ZaagOptions.fromJson(r.options!),
+    ),
+    banks: r.banks,
+    mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
+    otherBanks: _otherBanks(r),
+    edits: e,
+    take: r.take,
+    picks: r.picks,
+    bankNames: r.bankNames,
+    styleLib: presetLibrary(),
+    dj: DjEdges.fromJson(r.analysis!['djEdges']),
+  );
+
+  /// The kicks render [r] (on its beats [on]) did not have under the long kicks
+  /// of the changes [e] it was made with, each with the long one: the rhythm of a
+  /// style can have them by now, and they would cut that short.
+  List<(KickEdit, double)> _newUnderLong(
+    ZaagResult r,
+    Analysis on,
+    ZaagEdits e,
+  ) {
+    final long = [
+      for (final k in e.kicks.hits.values)
+        if (k.snap?.hold != null && !k.deleted) k,
+    ];
+    if (long.isEmpty || r.kickTimes.isEmpty) return const [];
+    final had = {for (final t in r.kickTimes) tickOf(kickPosOf(on, t))};
+    final plays = [for (final h in _planOf(r, on, e).hits) kickPosOf(on, h.t)];
+    final there = {for (final p in plays) tickOf(p)};
+    return [
+      for (final k in long)
+        if (there.contains(k.tick))
+          for (final p in plays)
+            if (p > k.pos + 0.01 &&
+                p < k.pos + k.snap!.hold!.beats - 0.01 &&
+                !had.any((x) => (x - tickOf(p)).abs() <= 1))
+              (k, p),
+    ];
+  }
+
+  /// [e] without the kicks of [_newUnderLong], where it has that long kick.
+  static ZaagEdits _keepLong(ZaagEdits e, List<(KickEdit, double)> under) {
+    var next = e.kicks;
+    for (final (k, p) in under) {
+      if (next.at(k.tick)?.snap?.hold?.beats != k.snap!.hold!.beats) continue;
+      if (next.at(tickOf(p)) == null) {
+        next = next.put(KickEdit(p, deleted: true));
+      }
+    }
+    return identical(next, e.kicks) ? e : e.withKicks(next);
   }
 
   ZaagEdits? _editsOf(Map<String, dynamic>? j) {
@@ -1279,8 +1323,10 @@ class ZaagEditorController extends ChangeNotifier {
     var p = _editsOf(r.editsJson) ?? ZaagEdits.empty(cur.input, blocks);
     if (!p.fits(cur.input, blocks)) return;
     // (Saved before the edits knew their beat: it is that render's.)
-    if (p.grid == null && !p.melody.isEmpty && r.analysis != null) {
-      p = p.at(Analysis.fromJson(r.analysis!));
+    if (r.analysis != null) {
+      final was = Analysis.fromJson(r.analysis!);
+      if ((p.grid?.beats.isEmpty ?? true) && !p.melody.isEmpty) p = p.at(was);
+      p = _keepLong(p, _newUnderLong(r, was, p));
     }
     p = _here(p);
     if (jsonEncode(p.toJson()) == jsonEncode(edits.toJson())) {
@@ -1454,11 +1500,32 @@ class ZaagEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The note a kick plays, by name (the parts' pitch included).
-  String noteName(PlanKick k) =>
-      noteNames[((a.key.root + k.rel + _partShift(k)) % 12 + 12) % 12];
+  /// The note a kick plays, by name (the parts' pitch included), or would play
+  /// [by] semitones from where it is.
+  String noteName(PlanKick k, {int by = 0}) =>
+      noteNames[((a.key.root + k.rel + _partShift(k) + by) % 12 + 12) % 12];
+
+  /// Whether a kick there has metal with a pitch of its own over a low that
+  /// plays the note.
+  bool get ownMetal {
+    final s = selection;
+    return kicks.any(
+      (k) => k.keeps && (s == null || k.bar ~/ 4 >= s.$1 && k.bar ~/ 4 < s.$2),
+    );
+  }
 
   int _partShift(PlanKick k) => k.hit.shift - k.planned.shift;
+
+  /// How much of what is saved as the semitones of [k] (what it plays now, and
+  /// more the user adds to it) came with its notes and not from the user, where
+  /// [e] is what was saved so far: with nothing saved, all of it (a run that
+  /// steps up). A kick that keeps its pitch plays only the user's
+  /// ([PlanKick.keeps]).
+  int _autoOf(PlanKick k, KickEdit? e) => k.keeps
+      ? 0
+      : e?.snap == null
+      ? k.planned.shift
+      : e!.auto;
 
   /// "bar 9, beat 3" (and the 16th when it is between beats).
   String whereOf(double pos) {
@@ -1482,7 +1549,8 @@ class ZaagEditorController extends ChangeNotifier {
       if (k.hit.hold case final hold?)
         '${hold.high != HighTone.none ? 'high' : 'long'}, '
             '${beatsLabel(lengthOf(k))}',
-      if ((e?.semi ?? 0) != 0) '${e!.semi > 0 ? '+' : ''}${e.semi} st',
+      if (e?.movedBy(keeps: k.keeps) case final by? when by != 0)
+        '${by > 0 ? '+' : ''}$by st',
     ];
     return '${noteName(k)} · ${whereOf(k.pos)}'
         '${state.isEmpty ? '' : ' · ${state.join(', ')}'}';
@@ -1517,6 +1585,7 @@ class ZaagEditorController extends ChangeNotifier {
               mark: KickMark.keep,
               snap: e?.snap ?? KickSnap.of(k.planned),
               semi: k.planned.shift,
+              auto: _autoOf(k, e),
               gen: false,
             ),
           );
@@ -1697,6 +1766,7 @@ class ZaagEditorController extends ChangeNotifier {
           from: from != null && tickOf(from) == tickOf(pos) ? null : from,
           semi: (k.planned.shift + (snapToScale ? snapSemi(k, dSemi) : dSemi))
               .clamp(-24, 24),
+          auto: _autoOf(k, e),
           added: isNew,
           take: e?.take ?? 0,
         ),
@@ -1790,6 +1860,7 @@ class ZaagEditorController extends ChangeNotifier {
               : snap.withHold(null).withCap(len * a.beatSec),
           from: from != null && tickOf(from) == tickOf(pos) ? null : from,
           semi: k.planned.shift,
+          auto: _autoOf(k, e),
           added: isNew,
           take: e?.take ?? 0,
         ),
@@ -1885,6 +1956,7 @@ class ZaagEditorController extends ChangeNotifier {
                 )
               : snap.withHold(null).withCap(len * a.beatSec),
           semi: k.planned.shift,
+          auto: _autoOf(k, e),
           gen: false,
         ),
       );
@@ -1991,6 +2063,7 @@ class ZaagEditorController extends ChangeNotifier {
               mark: KickMark.keep,
               snap: piece(p.len),
               semi: k.planned.shift,
+              auto: _autoOf(k, e),
               gen: false,
             ),
           );
@@ -2004,6 +2077,7 @@ class ZaagEditorController extends ChangeNotifier {
               mark: KickMark.keep,
               snap: piece(p.len),
               semi: k.planned.shift,
+              auto: _autoOf(k, e),
               added: true,
               take: e?.take ?? 0,
             ),
@@ -2056,6 +2130,7 @@ class ZaagEditorController extends ChangeNotifier {
           mark: KickMark.keep,
           snap: snap.withHold(h.copyWith(end: HoldEnd.cut)),
           semi: k.planned.shift,
+          auto: _autoOf(k, e),
           gen: false,
         ),
       );
@@ -2090,6 +2165,7 @@ class ZaagEditorController extends ChangeNotifier {
             ),
           ),
           semi: k.planned.shift,
+          auto: _autoOf(k, e),
           gen: false,
         ),
       );
@@ -2146,6 +2222,7 @@ class ZaagEditorController extends ChangeNotifier {
           mark: KickMark.keep,
           snap: snap.withFx(fx),
           semi: k.planned.shift,
+          auto: _autoOf(k, e),
           gen: false,
         ),
       );
@@ -2198,6 +2275,7 @@ class ZaagEditorController extends ChangeNotifier {
           mark: KickMark.keep,
           snap: snap.withGain(g.toDouble()),
           semi: k.planned.shift,
+          auto: _autoOf(k, e),
           gen: false,
         ),
       );
@@ -2228,6 +2306,7 @@ class ZaagEditorController extends ChangeNotifier {
           mark: KickMark.keep,
           snap: e?.snap ?? KickSnap.of(k.planned),
           semi: (k.planned.shift + s).clamp(-24, 24),
+          auto: _autoOf(k, e),
           gen: false,
         ),
       );
@@ -2447,6 +2526,7 @@ class ZaagEditorController extends ChangeNotifier {
           mark: KickMark.keep,
           snap: e?.snap ?? KickSnap.of(k.planned),
           semi: k.planned.shift,
+          auto: _autoOf(k, e),
           gen: false,
         ),
       );

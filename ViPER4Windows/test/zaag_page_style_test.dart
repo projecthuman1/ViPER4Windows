@@ -84,10 +84,10 @@ void main() {
     final z = ZaagService.instance;
     z.applyPreset(presetNamed('Industrial')!);
     await pumpPage(t, 1700);
-    expect(
-      find.textContaining('an anvil, clinks and a hiss, with steam'),
-      findsOneWidget,
-    );
+    // (Its own kicks are the metal; the kit by name has its anvil with all.)
+    expect(find.textContaining('a hiss, with steam where'), findsOneWidget);
+    expect(find.textContaining('machine hiss and steam'), findsOneWidget);
+    expect(find.textContaining('an anvil, clinks and a hiss'), findsNothing);
     expect(find.textContaining('a snare roll up each'), findsNothing);
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));

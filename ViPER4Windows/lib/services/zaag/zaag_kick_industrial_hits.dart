@@ -119,6 +119,10 @@ const _slamBandQ = 2.0;
 /// stretches with the beat, so what comes on the half beat stays on it.
 const _slamBeat = 370.0, _slamHead = 130.0;
 
+/// How far everything over its low is turned back, dB, from where on, Hz, and
+/// how far the whole kick is to stand over the song then, dB.
+const _slamBackDb = 6.0, _slamBackFrom = 220.0, _slamLead = 6.0;
+
 /// One tone of the kick. Times are ms after the hit at a beat of 370 ms.
 class _SlamTone {
   /// The low wave: its pitch in shares of the note, how far it is driven
@@ -144,9 +148,6 @@ class _SlamTone {
   /// How far the low is driven while a long kick is held.
   final double driveHold;
 
-  /// Ringing tones in the crash, which stand still: (times the note, dB).
-  final List<(double, double)> rings;
-
   /// Where the clip starts to bend, 0 to 1: 1 is a wall.
   final double knee;
 
@@ -163,7 +164,6 @@ class _SlamTone {
     required this.wideHold,
     required this.top,
     this.driveHold = 1.6,
-    this.rings = const [],
     this.knee = 0.7,
   });
 }
@@ -298,10 +298,9 @@ Float32List _slamStrike(
   }
 
   // ---- the crash, middle and side
-  Float64List noise(int k) {
+  Float64List noise(int k, int take) {
     final a = KickNoise(seed + k), o = Float64List(n);
-    // Another hit is nearly the same one.
-    final b = s.take == 0 ? null : KickNoise(seed + k + 977 * s.take);
+    final b = take == 0 ? null : KickNoise(seed + k + 977 * take);
     for (var i = 0; i < n; i++) {
       final v = a.next();
       o[i] = b == null ? v : 0.95 * v + 0.31 * b.next();
@@ -311,23 +310,23 @@ Float32List _slamStrike(
 
   final g = Float64List(steps);
   Float64List crash(int k, List<List<double>> levels, List<double> hold) {
-    final x = noise(k), o = Float64List(n);
+    final x = noise(k, 0), o = Float64List(n);
+    // Another hit is nearly the same one: only its highs are others.
+    final highs = s.take == 0 ? x : noise(k, s.take);
     for (var b = 0; b < _slamBands.length; b++) {
       for (var i = 0; i < steps; i++) {
         var v = _along(tone.crashAt, levels[b], u[i]);
         v += (hold[b] - v) * held[i];
         g[i] = _lin(v + 1.5 * harder);
       }
-      _slamBand(x, o, _slamBands[b], _slamBandQ, g, sr);
-    }
-    if (k == 1) {
-      for (final (times, level) in tone.rings) {
-        for (var i = 0; i < steps; i++) {
-          final v = -u[i] / 14, h = held[i];
-          g[i] = _lin(level + v + (-9 - v) * h);
-        }
-        _slamBand(x, o, hz * times, 28, g, sr);
-      }
+      _slamBand(
+        _slamBands[b] < 2000 ? x : highs,
+        o,
+        _slamBands[b],
+        _slamBandQ,
+        g,
+        sr,
+      );
     }
     return o;
   }
@@ -416,6 +415,17 @@ Float32List _slamStrike(
     return x < 0 ? -y : y;
   }
 
+  // Its grit sounds all through the beat: over its low it stands further back
+  // than the metal of the others, or the song would be behind it.
+  final low = 1 - math.exp(-2 * math.pi * _slamBackFrom / sr);
+  final back = _lin(-_slamBackDb);
+  for (final x in [mid, side]) {
+    var l = 0.0;
+    for (var i = 0; i < n; i++) {
+      l += low * (x[i] - l);
+      x[i] = l + (x[i] - l) * back;
+    }
+  }
   final under = 1 - math.exp(-2 * math.pi * 320 / sr);
   var s1 = 0.0, s2 = 0.0;
   for (var i = 0; i < n; i++) {
@@ -516,22 +526,38 @@ const _slam = _SlamTone(
       -29.2, -28.9, -37.1, -43.7,
     ],
     [
-      -8.3, -7.1, -7.7, -6.8, -7.6, -13.3, -16.3, -15.9, -14, -15.4, -25.5, //
-      -31.1, -34.7, -45.7, -48,
+      -8.3,
+      -6.1,
+      -6.7,
+      -5.8,
+      -6.6,
+      -12.3,
+      -15.3,
+      -15.9,
+      -14.0,
+      -15.4,
+      -25.5,
+      -31.1,
+      -34.7,
+      -45.7,
+      -48.0,
     ],
     [
-      -13.9,
-      -14.8,
-      -15.8,
-      -15.1,
-      -16.2,
-      -20.3,
-      -25.6,
-      -28,
+      -16.9,
+      -21.3,
+      -22.3,
+      -21.6,
+      -22.7,
+      -26.8,
+      -32.1,
+      -30.0,
       -27.2,
       -26.5,
-      -28.3, //
-      -30.5, -34.3, -44.4, -48,
+      -28.3,
+      -30.5,
+      -34.3,
+      -44.4,
+      -48.0,
     ],
     [
       -18.1,
@@ -636,22 +662,38 @@ const _slam = _SlamTone(
       -48, -48, -46.8, -42.4,
     ],
     [
-      -21.6, -19, -22.2, -24.2, -22.1, -22, -23.2, -25.7, -29.5, -32.3, -41, //
-      -48, -48, -48, -48,
+      -21.6,
+      -18.0,
+      -21.2,
+      -23.2,
+      -21.1,
+      -21.0,
+      -22.2,
+      -25.7,
+      -29.5,
+      -32.3,
+      -41.0,
+      -48.0,
+      -48.0,
+      -48.0,
+      -48.0,
     ],
     [
       -29.2,
-      -26.6,
-      -28.9,
-      -31.3,
-      -28.4,
-      -29.4,
-      -34.6,
+      -30.1,
+      -32.4,
+      -34.8,
+      -31.9,
+      -32.9,
+      -38.1,
       -35.1,
       -34.5,
       -35.3,
-      -44.3, //
-      -48, -48, -48, -47.6,
+      -44.3,
+      -48.0,
+      -48.0,
+      -48.0,
+      -47.6,
     ],
     [
       -41.7,
@@ -743,18 +785,24 @@ const _slam = _SlamTone(
   ],
 );
 
-/// The same kick in another tone: the levels of its crash moved per band,
-/// dB, and the rest as named.
-_SlamTone _slamOther(
-  List<double> by, {
+/// The same kick in another tone: the crash is the same piece of noise in the
+/// same colour, [by] dB louder, [later] dB on top once the hit is over, with
+/// more or less air ([top]) over a low driven harder or not.
+_SlamTone _slamOther({
+  double by = 0,
+  double later = 0,
   double top = 1,
   double drive = 1,
-  double knee = 0.66,
-  List<(double, double)> rings = const [],
 }) {
   const t = _slam;
   List<List<double>> move(List<List<double>> x) => [
-    for (final (b, v) in x.indexed) [for (final y in v) y + by[b]],
+    for (final (b, v) in x.indexed)
+      [
+        for (final (i, y) in v.indexed)
+          y +
+              by +
+              (b == 0 ? 0 : later * ((t.crashAt[i] - 60) / 45).clamp(0, 1)),
+      ],
   ];
   return _SlamTone(
     lowAt: t.lowAt,
@@ -765,42 +813,22 @@ _SlamTone _slamOther(
     crashAt: t.crashAt,
     crash: move(t.crash),
     wide: move(t.wide),
-    crashHold: [for (final (b, v) in t.crashHold.indexed) v + by[b]],
-    wideHold: [for (final (b, v) in t.wideHold.indexed) v + by[b]],
+    crashHold: [for (final v in t.crashHold) v + by],
+    wideHold: [for (final v in t.wideHold) v + by],
     top: [for (final v in t.top) v * top],
     driveHold: t.driveHold * drive,
-    rings: rings,
-    knee: knee,
+    knee: t.knee,
   );
 }
 
-/// The crash rings on the note and its fifth.
-final _slamRing = _slamOther(
-  const [0, 0, -3, -6, -8, -8, -6, -4, -3, 0, 0, 0],
-  rings: const [
-    (8, -13),
-    (12, -14),
-    (16, -13),
-    (24, -15),
-    (32, -17),
-    (48, -20),
-  ],
-);
+/// The crash lasts longer.
+final _slamLong = _slamOther(later: 4, top: 1.1);
 
-/// Darker: a heavy door, and more of the low.
-final _slamDark = _slamOther(
-  const [0, 1, 3, 3, 0, -4, -8, -10, -12, -12, -12, -12],
-  top: 0.4,
-  drive: 1.15,
-);
+/// Less crash over more of the low.
+final _slamDeep = _slamOther(by: -1.5, top: 0.9, drive: 1.15);
 
-/// Harder: more crash and a harder wall.
-final _slamHard = _slamOther(
-  const [2, 2, 2, 2, 3, 4, 5, 5, 4, 3, 3, 3],
-  top: 1.5,
-  drive: 1.3,
-  knee: 0.85,
-);
+/// Harder: more crash and more of the low.
+final _slamHard = _slamOther(by: 1.5, later: 2, top: 1.15, drive: 1.25);
 
 /// The lowest note it stands on, Hz.
 const _slamLowest = 34.65;
@@ -808,8 +836,8 @@ const _slamLowest = 34.65;
 Float32List _slamHit(BeatStrike s) {
   s.check();
   final (tone, loud) = switch (s.variation % 4) {
-    1 => (_slamRing, 1.0),
-    2 => (_slamDark, 0.975),
+    1 => (_slamLong, 1.0),
+    2 => (_slamDeep, 0.975),
     3 => (_slamHard, 0.905),
     _ => (_slam, 1.0),
   };
@@ -848,7 +876,8 @@ final _slamGrooves = [
       ],
       [
         ..._on([0]),
-        _long(4, 3),
+        _long(4, 2),
+        ..._on([12]),
       ],
       [
         ..._cut([8], 2, tone: 1),
@@ -863,7 +892,10 @@ final _slamGrooves = [
       ],
     ],
     bigFills: [
-      [_long(0, 4)],
+      [
+        _long(0, 2),
+        ..._on([8, 12]),
+      ],
       [
         ..._on([0]),
         ..._cut([4], 2, tone: 3),
@@ -912,7 +944,7 @@ final _slamGrooves = [
     ],
     bigFills: [
       [_long(0, 2), _long(8, 2, tone: 2)],
-      _cut([0, 4], 2),
+      _on([0, 4]),
       [
         ..._cut([8, 10], 2),
         ..._on([12], tone: 3),
@@ -925,43 +957,45 @@ final _slamGrooves = [
       _floor,
       [
         ..._on([0, 4]),
-        ..._cut([8, 10], 1.25),
+        ..._cut([8, 10], 1.5),
         ..._on([12]),
       ],
       _floor,
       [
-        ..._on([0]),
-        ..._cut([4], 2.5),
-        ..._cut([7], 0.85, tone: 1),
-        ..._cut([8], 2.5),
-        ..._cut([11], 0.85, tone: 1),
-        ..._cut([12, 14], 1.25),
+        ..._cut([0, 2], 1.5),
+        ..._on([4]),
+        ..._cut([8], 1.5),
+        ..._cut([10, 11], 1, tone: 1),
+        ..._cut([12, 14], 1.5),
       ],
     ],
     smallFills: [
       [
         ..._on([0, 4]),
-        ..._cut([8, 10, 12, 14], 1.25),
+        ..._cut([8, 10, 12, 14], 1.5),
       ],
       [
         ..._on([0]),
-        ..._cut([4, 6], 1.25, tone: 1),
+        ..._cut([4, 6], 1.5, tone: 1),
         _long(8, 2),
       ],
       [
         ..._cut([0], 2),
-        ..._cut([4, 8, 12], 1.25, tone: 3),
+        ..._cut([4, 8, 12], 1.5, tone: 3),
       ],
     ],
     bigFills: [
-      [_long(0, 3, tone: 2)],
       [
-        ..._cut([0], 2),
-        ..._cut([4], 1.25, tone: 3),
+        _long(0, 2, tone: 2),
+        ..._on([8, 12]),
       ],
       [
-        ..._cut([8, 10], 1.25),
-        ..._cut([12, 13, 14], 0.85),
+        ..._cut([0], 2),
+        ..._on([4], tone: 3),
+      ],
+      [
+        ..._cut([8, 10], 1.5),
+        ..._cut([12, 13, 14], 1),
       ],
     ],
   ),
@@ -976,11 +1010,12 @@ final _slamKick = KickFlavor(
   fit: (f) => 0.51 + 0.07 * f.energy + 0.04 * (1 - f.vocals),
   strike: _slamHit,
   lowest: _slamLowest,
+  ownMetal: true,
   variations: 4,
   // (Its low is at its loudest where the next hit comes: without one it dies
   // away.)
   len: const KickLen(most: 1, rest: 1.5, tap: 1, fill: 0.7, stopFade: 0.1),
-  mix: _mix,
+  mix: _mixAt(_slamLead),
   guest: true,
   gainDb: -1.7,
   grooves: _slamGrooves,
@@ -1004,16 +1039,14 @@ const _grindBeat = 375.0, _grindCrash = 140.0;
 /// The lowest note of its home octave: D.
 const _grindLowest = 36.7;
 
-/// The metal rings within half an octave of this, on a tone of the bar.
-const _grindRing = 1437.0;
+/// Where the metal rings, Hz, whatever the song and its chords are.
+const _grindRing = 1396.9;
 
-/// Its tones: semitones over the ringing note where that is the note of the
-/// bar, the same where it is the fifth, and how loud, dB. The octave, the
-/// fifths and the root are in key, the pair at the top beats a little, the two
-/// highest are what makes it metal.
-const _grindTones = <(double, double, double)>[
-  (0, 0, 0), (0.1, 0.1, -5), (-5, -7, -5), (-12, -12, -6), (-17, -19, -8), //
-  (7.02, 5.02, -7), (9.3, 9.3, -9), (14.35, 14.35, -10),
+/// Its tones: semitones over that, and how loud, dB. The two that are close
+/// together beat a little, the two highest are what makes it metal.
+const _grindTones = <(double, double)>[
+  (0, 0), (0.1, -5), (-5, -5), (-12, -6), (-17, -8), //
+  (7.02, -7), (9.3, -9), (14.35, -10),
 ];
 
 /// The one that is struck: the third of them stands out at first, by this much
@@ -1078,10 +1111,9 @@ class _GrindTone {
   /// The deep thump in front of the crash, behind the first clip.
   final double thump;
 
-  /// Semitones the ring is moved by (0, or to a fifth: 7 or -5), and what the
-  /// highs get on top, dB: nothing at 600 Hz, this much at 4 kHz, with a
-  /// straight line between.
-  final double tune, tilt;
+  /// What the highs get on top, dB: nothing at 600 Hz, this much at 4 kHz, with
+  /// a straight line between.
+  final double tilt;
 
   /// How far all of it is driven into the last clip: it makes the tones equally
   /// loud.
@@ -1110,7 +1142,6 @@ class _GrindTone {
     required this.bedHold,
     required this.ringHold,
     required this.lowHold,
-    this.tune = 0,
     this.tilt = 0,
     this.push = 1.08,
     this.seed = 1,
@@ -1118,7 +1149,6 @@ class _GrindTone {
 
   /// The same kick with some of it changed.
   _GrindTone but({
-    double tune = 0,
     double tilt = 0,
     double ringBy = 0,
     double bodyBy = 0,
@@ -1147,7 +1177,6 @@ class _GrindTone {
     bedHold: [for (final v in bedHold) v + bodyBy / 2],
     ringHold: ringHold + ringBy / 2,
     lowHold: lowHold * drive,
-    tune: tune,
     tilt: tilt,
     push: push,
     seed: seed ?? this.seed,
@@ -1159,8 +1188,8 @@ Float32List _grindStrike(BeatStrike s, _GrindTone tone) {
   s.check();
   final n = s.frames, sr = s.sr, ms = 1000 / sr;
   final beat = s.beat * 1000, harder = s.stepUp.clamp(0, 2).toDouble();
-  final home = foldHome(s.homeHz, lowest: _grindLowest);
-  final note = home * math.pow(2, s.interval / 12);
+  final moved = math.pow(2, s.interval / 12).toDouble();
+  final note = foldHome(s.homeHz, lowest: _grindLowest) * moved;
   // A kick before a close one is the same kick with a shorter crash, and it
   // is over a little before the next: short ones have air behind them.
   final room = s.cut.beats * beat, short = !s.held && s.cut.beats < 0.9;
@@ -1211,7 +1240,7 @@ Float32List _grindStrike(BeatStrike s, _GrindTone tone) {
     (k, j) => level(k, j) + (_grindBands[k] < 700 ? wl : wh),
   );
 
-  // ---- the metal: on the note of the bar, wherever the low wave goes
+  // ---- the metal: where it is, whatever the low wave plays
   final ring = Float64List(steps);
   for (var j = 0; j < steps; j++) {
     var v = _along(_grindAt, tone.ring, at[j]);
@@ -1223,12 +1252,8 @@ Float32List _grindStrike(BeatStrike s, _GrindTone tone) {
   for (var j = 0; j < steps; j++) {
     struck[j] = _grindStruckBy * math.exp(-at[j] / _grindStruckMs);
   }
-  final metal =
-      foldHome(home, lowest: _grindRing / math.sqrt2) *
-      math.pow(2, tone.tune / 12);
-  for (final (i, (root, fifth, db)) in _grindTones.indexed) {
-    final semis = tone.tune == 0 ? root : fifth;
-    final hz = metal * math.pow(2, semis / 12);
+  for (final (i, (semis, db)) in _grindTones.indexed) {
+    final hz = _grindRing * moved * math.pow(2, semis / 12);
     if (hz > 0.45 * sr) continue;
     final w = 2 * math.pi * hz / sr, c = 2 * math.cos(w);
     // Every tone starts somewhere else and stands a little to one side.
@@ -1493,12 +1518,12 @@ const _grindMain = _GrindTone(
   seed: 2741,
 );
 
-/// The typical one, the ring a fifth up, the crash dark and low, and a harder
+/// The typical one, one that rings, one whose crash is dark, and a harder
 /// one.
 final _grindAll = <_GrindTone>[
   _grindMain,
-  _grindMain.but(tune: 7, ringBy: 10, tilt: 2, push: 1.08, seed: 77),
-  _grindMain.but(tune: -5, ringBy: 9, tilt: -7, push: 1.3, seed: 303),
+  _grindMain.but(ringBy: 6, tilt: 2, push: 1.08, seed: 77),
+  _grindMain.but(ringBy: 5, tilt: -7, push: 1.3, seed: 303),
   _grindMain.but(
     ringBy: 4,
     bodyBy: 5,
@@ -1542,7 +1567,7 @@ final _grindGrooves = [
       [
         ..._on([0, 4, 8]),
         ..._cut([12], 2, tone: 3),
-        ..._cut([14, 14.5, 15, 15.5], 0.5),
+        ..._cut([14, 15], 1),
       ],
     ],
     bigFills: [
@@ -1619,7 +1644,7 @@ final _grindGrooves = [
       ],
       [
         ..._on([0, 4]),
-        _long(8, 2, bend: KickBend.dive),
+        _long(8, 2),
       ],
     ],
   ),
@@ -1637,14 +1662,15 @@ final _grindGrooves = [
         ..._cut([0, 2], 1.5), //
         ..._cut([4], 2.5, tone: 3),
         ..._cut([8], 1.5),
-        ..._cut([10, 11, 12, 14], 0.75),
+        ..._cut([10, 11], 1),
+        ..._cut([12, 14], 2),
       ],
     ],
     smallFills: [
       [
         ..._on([0, 4]),
         ..._cut([8, 9.5, 11], 1.25, tone: 1),
-        ..._cut([12, 13, 14, 15], 0.75),
+        ..._cut([12, 13, 14, 15], 1),
       ],
       [
         ..._cut([0, 2, 4, 6], 1.5),
@@ -1664,12 +1690,13 @@ final _grindGrooves = [
       ],
       [
         ..._cut([0, 4], 2.5),
-        ..._cut([8, 10, 11, 12, 13, 14, 15], 0.75),
+        ..._cut([8], 2),
+        ..._cut([10, 11, 12, 13, 14, 15], 1),
       ],
       [
         ..._on([0, 4]),
         ..._cut([8, 10], 1.5, tone: 3),
-        ..._cut([12, 14], 0.75),
+        ..._cut([12, 14], 2),
       ],
     ],
   ),
@@ -1682,9 +1709,11 @@ final _grindKick = KickFlavor(
   bpm: _bpm,
   // For a full song with little singing.
   fit: (f) => 0.51 + 0.06 * f.energy + 0.05 * (1 - f.vocals),
+  stopsClean: true,
   strike: (s) =>
       _grindStrike(s, _grindAll[s.variation.clamp(0, _grindAll.length - 1)]),
   lowest: _grindLowest,
+  ownMetal: true,
   variations: _grindAll.length,
   // Behind its beat there is only a quiet low left.
   len: const KickLen(most: 1.5, rest: 1, tap: 1, fill: 0.7, stopFade: 0.06),
@@ -1695,11 +1724,12 @@ final _grindKick = KickFlavor(
   grooves: _grindGrooves,
 );
 
-// ---- the pipe: it rings on over the whole beat, and its low comes twice: a
-// solid thump on the 1, and a clipped surge on the half beat. Its strongest
-// tone stands on the note of the bar or on its fifth, whichever is nearer to
-// where it sounds best; the others keep their distance to it. Part of the ring
-// goes around the clip, so that it stays clear while the low is loud.
+// ---- the pipe: it rings on after the crash, and its low comes twice: a weak
+// one behind the crash, and a clipped surge on the half beat. Its ring is one
+// piece of metal and stands where it is in every song, on every chord and in
+// every tone of it; its low falls onto the note of the bar with the hit and
+// stays there. Part of the ring goes around the clip, so that it stays clear
+// while the low is loud.
 
 /// The bands of the noise, Hz.
 const _pipeBands = <double>[
@@ -1711,29 +1741,28 @@ const _pipeBands = <double>[
 /// what is before [_pipeCrash] takes as long as written, the rest stretches.
 const _pipeBeat = 375.0, _pipeCrash = 60.0;
 
-/// The lowest note of its home octave: C sharp.
-const _pipeLowest = 34.65;
+/// The lowest note of its home octave.
+const _pipeLowest = 36.7;
 
-/// Where the strongest tone of the pipe sounds best, Hz.
-const _pipeRing = 1346.0;
+/// How far over its note the low starts, Hz, and how long it takes to come
+/// down, ms: a tenth of a second after the hit it is there.
+const _pipeFall = 43.0, _pipeFallMs = 48.0;
 
-/// The tones of the pipe: semitones over the strongest one, how loud, dB, and
-/// which way of [_PipeTone.ring] they go: 0 the strongest, 1 the round one
-/// under it, 2 the body, 3 the thin ones on top. The pairs beat slowly; a long
-/// kick leaves the second of a pair out (true).
+/// The tones of the pipe: Hz, how loud, dB, and which way of [_PipeTone.ring]
+/// they go: 0 the strongest, 1 the round ones under it, 2 the body, 3 the thin
+/// ones on top. Those that stand close together beat slowly; a long kick has
+/// one of them only (true: left out).
 const _pipeTones = <(double, double, int, bool)>[
-  (0, 0, 0, false), (0.09, -6, 0, true), //
-  (-9, 0, 1, false), (-9.3, -3, 1, true), (-8.74, -3, 1, true), //
-  (-7, -9, 1, false), //
-  (-24, 0, 2, false), (-24.35, -2, 2, true), //
-  (5.92, 0, 3, false), (12.49, -7, 3, false), (15.17, -9, 3, false), //
-  (18.63, -8, 3, false), (22.5, -5, 3, false), (25.4, -11, 3, false), //
-  (28.03, -15, 3, false),
+  (1346.6, -0.5, 0, false), (1342.4, -14.8, 0, true), (1354, -16.5, 0, true), //
+  (1378, -10.4, 0, false), //
+  (811.5, -6.5, 1, false), (801, -5.6, 1, true), (783, -3, 1, true), //
+  (822, -11.6, 1, true), (926, -5.9, 1, false), //
+  (326.6, 0, 2, false), (303.5, -1.6, 2, true), (488, -2.6, 2, false), //
+  (582.5, -6, 2, false), //
+  (1894, -2.4, 3, false), (2770, -4.5, 3, false), (3945, -6.8, 3, false), //
+  (4940, -5.2, 3, false), (5838, -6, 3, false), (6790, -6, 3, false), //
+  (10485, -6, 3, false),
 ];
-
-/// One more tone of the body: the chord under the strongest one is another one
-/// when that stands on the note than when it stands on the fifth.
-const _pipeUnderNote = -17.0, _pipeUnderFifth = -19.0;
 
 /// Moments of the noise and the ring, ms, and those of the low wave.
 const _pipeAt = <double>[
@@ -1745,13 +1774,22 @@ const _pipeLowAt = <double>[
   235, 265, 300, 335, 365, 385, 410, 450, 495, 540,
 ];
 
-/// The way of the low wave down to its note: ms, semitones.
-const _pipeFallAt = <double>[0, 5, 12, 25, 45, 75, 110, 145, 175];
-const _pipeFall = <double>[27, 19, 13, 8.5, 5.2, 3, 1.5, 0.5, 0];
-
-/// How the thump on the 1 comes and goes, ms and share.
-const _pipeThumpAt = <double>[0, 3, 48, 80, 125, 160, 187];
-const _pipeThump = <double>[0.7, 1, 0.95, 0.62, 0.5, 0.35, 0];
+/// How the first low comes and goes, ms and share: weak under the crash, at
+/// its strongest behind it.
+const _pipeThumpAt = <double>[0, 6, 22, 45, 80, 103, 120, 145, 158, 172, 187];
+const _pipeThump = <double>[
+  0.1,
+  0.4,
+  0.75,
+  0.75,
+  0.85,
+  1,
+  0.8,
+  0.6,
+  0.4,
+  0.6,
+  0,
+];
 
 /// Behind the first clip there is a hole in the noise around here, Hz: the
 /// ring of the pipe is over and its hiss has not begun.
@@ -1781,21 +1819,16 @@ class _PipeTone {
   final double wander, uneven;
 
   /// How loud the noise on the sides is against that in the middle: up to
-  /// 700 Hz and over it.
+  /// 2 kHz and over it.
   final double wideLow, wide;
 
   /// How high all of it stands behind the first clip, and how deep the hole
   /// at [_pipeHole] is there, dB.
   final double height, hole;
 
-  /// Where the pipe sounds best against [_pipeRing], semitones, and whether
-  /// its strongest tone stands at the second of its two places.
-  final double aim;
-  final bool other;
-
-  /// What the highs get on top, dB: at 600 Hz nothing, this much at 4 kHz,
-  /// with a straight line between.
-  final double tilt;
+  /// How much sooner than the typical one the noise and the ring are gone once
+  /// the crash is over, dB per second.
+  final double sooner;
 
   /// The long kick: the noise by band, the four ways of the ring, the low
   /// wave.
@@ -1819,21 +1852,16 @@ class _PipeTone {
     required this.bedHold,
     required this.ringHold,
     required this.lowHold,
-    this.aim = 0,
-    this.other = false,
-    this.tilt = 0,
+    this.sooner = 0,
     this.seed = 1,
   });
 
   /// The same kick with some of it changed.
   _PipeTone but({
-    double aim = 0,
-    bool other = false,
-    double tilt = 0,
+    double sooner = 0,
     double ringBy = 0,
     double bedBy = 0,
     double drive = 1,
-    double? thump,
     int? seed,
   }) => _PipeTone(
     bed: [
@@ -1843,7 +1871,7 @@ class _PipeTone {
       for (final r in ring) [for (final v in r) v + ringBy],
     ],
     low: [for (final v in low) v * drive],
-    thump: thump ?? this.thump,
+    thump: thump * drive,
     around: around,
     clear: clear,
     wander: wander,
@@ -1855,18 +1883,18 @@ class _PipeTone {
     bedHold: [for (final v in bedHold) v + bedBy],
     ringHold: [for (final v in ringHold) v + ringBy],
     lowHold: lowHold * drive,
-    aim: aim,
-    other: other,
-    tilt: tilt,
+    sooner: sooner,
     seed: seed ?? this.seed,
   );
 }
 
 /// How hard the whole kick goes into the last clip.
-const _pipeLast = 1.3;
+const _pipeLast = 1.55;
 
-/// How much softer its noise is where a voice is strongest, dB.
-const _pipeRoom = 3.0;
+/// How far its ring and the body of its noise go down behind the hit, dB, and
+/// how fast the ring is gone from [_pipeRings] seconds on, dB per second.
+const _pipeRingShut = 10.0, _pipeBedShut = 8.0;
+const _pipeRings = 0.2, _pipeRingGone = 60.0;
 
 /// A hole in a sound: [db] deep around [hz].
 class _PipeDip {
@@ -1892,17 +1920,6 @@ class _PipeDip {
   }
 }
 
-/// Where the strongest tone of the pipe stands over the note [home], and
-/// whether that is the fifth.
-(double, bool) _pipeMain(double home, _PipeTone tone) {
-  final aim = _pipeRing * math.pow(2, tone.aim / 12);
-  double near(double hz) => foldHome(hz, lowest: aim / math.sqrt2);
-  final a = near(home), b = near(home * math.pow(2, 7 / 12));
-  final onFifth =
-      (math.log(b / aim).abs() < math.log(a / aim).abs()) != tone.other;
-  return (onFifth ? b : a, onFifth);
-}
-
 /// A short kick ends in the middle of its low wave: what that leaves on one
 /// side ([finishStrike] takes only a part of it) goes out as one slow wave
 /// under its first [long] samples.
@@ -1915,13 +1932,34 @@ void _pipeLevel(Float64List x, int long, int sr) {
   }
 }
 
+/// The clips are over, but what they put into the low of the sides goes again
+/// ([finishStrike]), and that leaves single peaks which would turn the whole
+/// kick down. Here the sides give way to the middle where both together stick
+/// out.
+void _pipeTight(Float64List mid, Float64List side, int sr) {
+  final k = 1 - math.exp(-2 * math.pi * 60 / sr);
+  for (var pass = 0; pass < 3; pass++) {
+    var a = 0.0, b = 0.0;
+    for (var i = 0; i < mid.length; i++) {
+      var s = side[i];
+      a += k * (s - a);
+      s -= a;
+      b += k * (s - b);
+      s -= b;
+      final room = math.max(0.04, 1 - mid[i].abs());
+      side[i] = s.clamp(-room, room);
+    }
+  }
+}
+
 /// Strikes the kick.
 Float32List _pipeStrike(BeatStrike s, _PipeTone tone) {
   s.check();
   final n = s.frames, sr = s.sr, ms = 1000 / sr;
   final beat = s.beat * 1000, harder = s.stepUp.clamp(0, 2).toDouble();
-  final home = foldHome(s.homeHz, lowest: _pipeLowest);
-  final note = home * math.pow(2, s.interval / 12);
+  // (The ring knows nothing of the note, only of where the user moves it.)
+  final moved = math.pow(2, s.interval / 12).toDouble();
+  final note = foldHome(s.homeHz, lowest: _pipeLowest) * moved;
   // A kick before a close one is the same kick over a little before the next:
   // short ones have air behind them.
   final room = s.cut.beats * beat, short = !s.held && s.cut.beats < 0.9;
@@ -1956,18 +1994,17 @@ Float32List _pipeStrike(BeatStrike s, _PipeTone tone) {
   double shut(double t) => ((until - t) / 9).clamp(0.0, 1.0);
   // Behind the last moment it dies away.
   double after(int j, double perMs) =>
-      s.held ? 0 : math.max(0, at[j] - _pipeAt.last - 90) * perMs;
+      math.max(0, at[j] - _pipeCrash) * tone.sooner / 1000 * (1 - held[j]) +
+      (s.held ? 0 : math.max(0, at[j] - _pipeAt.last - 90) * perMs);
+
+  // Once it has hit it gets out of the way of the song.
+  double closed(int j) => ((at[j] - 45) / 85).clamp(0.0, 1.0);
 
   // ---- the noise, middle and side
   double level(int k, int j) {
     var v = _along(_pipeAt, tone.bed[k], at[j]) - after(j, 0.033);
+    if (_pipeBands[k] < 3000) v -= _pipeBedShut * closed(j);
     v += (tone.bedHold[k] - v) * held[j];
-    final hz = _pipeBands[k];
-    if (tone.tilt != 0) {
-      v += tone.tilt * (math.log(hz / 600) / 1.897).clamp(0.0, 1.4);
-    }
-    // The song and its singing are here too.
-    if (hz > 300 && hz < 1000) v -= _pipeRoom;
     return v + harder;
   }
 
@@ -1980,35 +2017,33 @@ Float32List _pipeStrike(BeatStrike s, _PipeTone tone) {
     sr,
     tone.seed + 71,
     s.take,
-    (k, j) => level(k, j) + (_pipeBands[k] < 700 ? wl : wh),
+    (k, j) => level(k, j) + (_pipeBands[k] < 2000 ? wl : wh),
   );
 
-  // ---- the ring: on the note of the bar, wherever the low wave goes
+  // ---- the ring
   final ringM = Float64List(n), ringS = Float64List(n);
   final ways = [
-    for (final way in tone.ring)
+    for (final (i, way) in tone.ring.indexed)
       () {
-        final o = Float64List(steps),
-            hold = tone.ringHold[tone.ring.indexOf(way)];
+        final o = Float64List(steps), hold = tone.ringHold[i];
+        // (Its strongest tone stays the one that is heard.)
+        final closes = i == 0 ? _pipeRingShut : _pipeRingShut + 3;
         for (var j = 0; j < steps; j++) {
-          var v = _along(_pipeAt, way, at[j]) - after(j, 0.03);
+          var v =
+              _along(_pipeAt, way, at[j]) - after(j, 0.03) - closes * closed(j);
           v += (hold - v) * held[j] + 0.7 * harder;
+          v -= _pipeRingGone * math.max(0, j * _look / sr - _pipeRings);
           o[j] = _lin(v);
         }
         return o;
       }(),
   ];
-  final (main, onFifth) = _pipeMain(home, tone);
-  final tones = [
-    ..._pipeTones,
-    (onFifth ? _pipeUnderFifth : _pipeUnderNote, 1.0, 2, false),
-  ];
-  for (final (i, (semis, db, way, pair)) in tones.indexed) {
-    final hz = main * math.pow(2, semis / 12);
+  for (final (i, (own, db, way, pair)) in _pipeTones.indexed) {
+    final hz = own * moved;
     if (hz > 0.45 * sr || (pair && s.held)) continue;
     final w = 2 * math.pi * hz / sr, c = 2 * math.cos(w);
     // Every tone starts somewhere else and stands a little to one side.
-    final p = 2.4 * i * i + 0.7, a = _lin(db + (way == 3 ? tone.tilt : 0));
+    final p = 2.4 * i * i + 0.7, a = _lin(db);
     final l = a * (i.isEven ? 1 : 0.62), r = a * (i.isEven ? 0.62 : 1);
     final m = (l + r) / 2, d = (l - r) / 2;
     final e = ways[way];
@@ -2033,19 +2068,19 @@ Float32List _pipeStrike(BeatStrike s, _PipeTone tone) {
   final cl = _RoundClip(), cr = _RoundClip();
   final cl2 = _RoundClip(), cr2 = _RoundClip();
   final cl3 = _RoundClip(), cr3 = _RoundClip();
-  final sideLow = 1 - math.exp(-2 * math.pi * 210 / sr);
+  final sideLow = 1 - math.exp(-2 * math.pi * 100 / sr);
   var s1 = 0.0, s2 = 0.0;
   final dl = _PipeDip(_pipeHole, tone.hole, sr);
   final dr = _PipeDip(_pipeHole, tone.hole, sr);
   final hard = 1 + 0.15 * harder;
-  double pitch(double t, double u) {
-    var v = _along(_pipeFallAt, _pipeFall, short ? u * 1.25 : u);
-    // From a higher note it falls less far.
-    if (s.interval > 0) v *= (1 - s.interval / 30).clamp(0.0, 1.0);
-    if (s.bend.points.isNotEmpty) v += s.bend.at(t / beat);
-    return note * math.exp(v * math.ln2 / 12);
+  double pitch(int j) {
+    final t = j * _look * ms, down = t / _pipeFallMs;
+    final bent = math.exp(s.bend.at(t / beat) * math.ln2 / 12);
+    return note * bent + moved * _pipeFall * math.exp(-down * down);
   }
 
+  // (The shorter it is, the more of its low has to come from the first one.)
+  final shorter = short ? 1 + 0.2 / s.cut.beats : 1.0;
   final low = Float64List(steps), thump = Float64List(steps);
   final rise = Float64List(steps), past = Float64List(steps);
   for (var j = 0; j < steps; j++) {
@@ -2055,10 +2090,7 @@ Float32List _pipeStrike(BeatStrike s, _PipeTone tone) {
     }
     low[j] = (v + (tone.lowHold - v) * held[j]) * hard;
     thump[j] =
-        tone.thump *
-        (short ? 1.12 : 1) *
-        _along(_pipeThumpAt, _pipeThump, at[j]) *
-        hard;
+        tone.thump * shorter * _along(_pipeThumpAt, _pipeThump, at[j]) * hard;
     past[j] = tone.around * ((at[j] - 150) / 37).clamp(0.0, 1.0);
     // Uneven from the surge on, half as much in a long one.
     rise[j] = short
@@ -2066,12 +2098,12 @@ Float32List _pipeStrike(BeatStrike s, _PipeTone tone) {
         : ((at[j] - 160) / 22).clamp(0.0, 1.0) * (1 - 0.6 * held[j]);
   }
   final straight = 1 - tone.clear, clear = tone.clear, h = tone.height;
-  var turn = 0.0, f = pitch(0, 0), step = 0.0;
+  var turn = 0.0, f = pitch(0), step = 0.0;
   for (var i = 0; i < n; i++) {
     final j = i ~/ _look;
     if (i % _look == 0) {
-      f = pitch(i * ms, at[j]);
-      step = (pitch((j + 1) * _look * ms, at[j + 1]) - f) / _look;
+      f = pitch(j);
+      step = (pitch(j + 1) - f) / _look;
     }
     final g = i % _look / _look;
     double now(Float64List x) => x[j] + (x[j + 1] - x[j]) * g;
@@ -2117,129 +2149,129 @@ Float32List _pipeStrike(BeatStrike s, _PipeTone tone) {
     mid[i] = (left + right) / 2;
     side[i] = (left - right) / 2;
   }
+  _pipeTight(mid, side, sr);
   if (n * ms < 600) _pipeLevel(mid, math.min(n, until * sr ~/ 1000), sr);
-  return finishStrike(mid, side, sr, monoBelow: 140);
+  return finishStrike(mid, side, sr, monoBelow: 90);
 }
 
 /// The typical one.
 const _pipeMetal = _PipeTone(
   bed: [
     [
-      -60, -60, -60, -60, -48.3, -60, -60, -26.4, -30.5, -60, -46.6, //
-      -60, -52.7, -60,
-    ],
-    [
-      -28.7, -12.8, -2.3, 1.4, -6.3, -20.8, -27.5, -24.2, -7, -60, -16.7, //
-      -27.7, -28.4, -31.1,
-    ],
-    [
-      -26.6, -20.5, -8.9, 0.3, 2, 2, -5.7, -9.3, -13.3, -7.6, -12.4, //
-      -16.5, -16.4, -25,
-    ],
-    [
-      -3.8, -0.5, -4.3, -5.7, -2.4, -19.7, -38.5, -7, -15.3, -13.9, -26.8, //
-      -26.6, -25.3, -14.8,
-    ],
-    [
-      -7, -9.2, 1.6, 0.5, 1, -15.2, -38.5, -60, -41.7, -30.1, -15.4, //
-      -18.3, -15.7, -31,
-    ],
-    [
-      -60, -30, -18.2, -17.4, -20.6, -4.2, -6.9, -34.3, -60, -53.4, -51.2, //
-      -55, -42.6, -60,
-    ],
-    [
-      -41.2, -41.8, -60, -60, -60, -60, -60, -60, -60, -60, -60, //
+      -53.7, -52.3, -60, -60, -53.2, -60, -60, -24.3, -29.5, -39, -54.5, //
       -60, -60, -60,
     ],
     [
-      -38.8, -47.2, -60, -47.5, -60, -60, -60, -60, -60, -60, -60, //
-      -52.6, -60, -60,
+      -26, -4.1, 1.6, 1, -9.5, -17.9, -24.4, -23.8, -6.9, -60, -25.8, //
+      -31, -33.6, -36.8,
     ],
     [
-      2, -9.4, -25.6, -32.7, -35.6, -43.5, -60, -60, -60, -60, -35.6, //
-      -29, -30.4, -26.3,
+      -18.5, -11.9, -3, 2, 0.2, 0, -6, -7.2, -12.3, -7.4, -13, //
+      -18.7, -22.9, -31.3,
     ],
     [
-      -1.2, -5, -14.6, -13.8, -16.6, -23.5, -27.4, -35, -41.8, -42.3, -37.4, //
-      -29.7, -29, -30.7,
+      -3.5, 2, -2.6, -6.3, -0.7, -21.5, -35.4, -16.3, -16.9, -16, -28.2, //
+      -30.9, -25.8, -13.6,
     ],
     [
-      2, -3.6, -16.2, -30.2, -41.2, -48.3, -60, -60, -60, -60, -60, //
+      -7.5, -4.2, 1, 2, 1.5, -17.8, -36.8, -60, -48, -31.9, -18.3, //
+      -15.8, -17.3, -29.3,
+    ],
+    [
+      -60, -28.1, -17.5, -13.4, -11, -5.4, -9.1, -32.6, -60, -60, -60, //
+      -53.8, -42.8, -54.2,
+    ],
+    [
+      -60, -41.9, -60, -60, -49.6, -60, -60, -60, -60, -60, -60, //
+      -60, -60, -51.4,
+    ],
+    [
+      -48.2, -45.5, -60, -51.3, -60, -60, -60, -60, -60, -60, -60, //
+      -53.2, -48.3, -51,
+    ],
+    [
+      2, -8.8, -23.3, -31.8, -38.6, -48.5, -60, -60, -48, -54.1, -33.6, //
+      -28.1, -28.6, -28.9,
+    ],
+    [
+      1.6, -7.8, -14.4, -14.9, -17.6, -26, -33.4, -34.5, -40.2, -42.5, -36.7, //
+      -29.6, -28.1, -27,
+    ],
+    [
+      2, -4.4, -18.4, -35.2, -45.2, -52.7, -60, -60, -60, -60, -60, //
       -60, -60, -60,
     ],
     [
-      2, 2, -5.3, -8.9, -10.6, -14.8, -30.3, -39, -22, -29.2, -36.9, //
-      -39.4, -36.2, -34.3,
+      2, 2, -6.8, -10.2, -16.1, -21.5, -31.4, -36.8, -19.1, -28.9, -37.9, //
+      -41.8, -37.5, -30.2,
     ],
     [
-      2, 2, 2, 2, 2, -2.5, -9.8, -13.6, -23.8, -20, -18.7, //
-      -18.8, -25.8, -32.3,
+      2, 2, 2, 2, 2, -3, -9.9, -11.9, -21.4, -17, -19.3, //
+      -19.1, -25, -28.2,
     ],
   ],
   ring: [
     [
-      -9.8, -3.5, -6.7, -9.7, -7.1, -4.4, -10.8, -14.1, -19.9, -18.3, -23.3, //
-      -21.2, -17.5, -22.3,
+      -8.8, -2.6, -2.6, -6.5, -9.8, -12, -9.5, -11.6, -19.1, -15.5, -21.4, //
+      -24.8, -19.9, -23.7,
     ],
     [
-      -11.9,
-      -2.8,
-      -1.2,
-      -3.8,
-      -10.9,
-      -15.9,
-      -26.4,
-      -27.7,
-      -21.2,
-      -16.2,
-      -21.8, //
-      -20.2, -19.2, -21.2,
+      -17.6,
+      -9.7,
+      -8.5,
+      -11.6,
+      -11.4,
+      -15,
+      -22.4,
+      -28.6,
+      -21.3,
+      -15.4,
+      -19.3, //
+      -17.7, -20.5, -22.6,
     ],
     [
-      -2, -2, -2, -6.8, -20.5, -30.9, -34.8, -36.7, -44.2, -44, -39.1, //
-      -30.8, -27.3, -29.8,
+      -2, -2.9, -2, -5.8, -12.3, -21, -25.5, -28.5, -29.3, -23.7, -26.4, //
+      -27.9, -19.8, -30.1,
     ],
     [
-      -5.5, -6, -8.4, -10.2, -20.3, -23.1, -32.5, -36.6, -32.6, -30, -33.9, //
-      -35.2, -37.4, -59.2,
+      -8.8, -9.5, -12.7, -12, -23.1, -30.5, -36.7, -37.9, -32.1, -31.3, -35, //
+      -35.9, -35.6, -48.9,
     ],
   ],
   low: [
-    0.05, 0.05, 0.05, 0.08, 0.05, 0.19, 0.33, 0.08, 0.68, 0.71, 1.56, //
-    1.84, 1.45, 1.19, 1.21, 1.11, 0.55, 0.42, 0.32, 0.26, 0.22,
+    0.05, 0.08, 0.05, 0.68, 0.05, 0.05, 0.05, 0.05, 0.49, 0.38, 1.93, //
+    1.5, 1.27, 1.05, 1.18, 0.94, 0.54, 0.24, 0.5, 0.23, 0.05,
   ],
-  thump: 1.3,
-  around: 0.11,
-  clear: 0.77,
+  thump: 0.62,
+  around: 0.15,
+  clear: 0.8,
   wander: 0.021,
-  uneven: 0.14,
-  wideLow: 1.08,
-  wide: 0.63,
-  height: 0.85,
-  hole: 12.4,
+  uneven: 0.05,
+  wideLow: 1.05,
+  wide: 0.35,
+  height: 0.86,
+  hole: 13.5,
   bedHold: [
-    -36.4, -12.6, -11.3, -17.3, -19.5, -53.9, -60, -56.8, -34.1, -34.6, -60, //
-    -27.1, -19.9,
+    -35.1, -12.8, -11.2, -19.2, -19.8, -57.4, -60, -57.1, -33, -34.4, -60, //
+    -24.6, -18.9,
   ],
   ringHold: [
-    -15.3, -16.3, -35.9, -32.5, //
+    -26, -30, -34, -40, //
   ],
   lowHold: 1.6,
-  seed: 1219,
+  seed: 284,
 );
 
-/// The typical one, the pipe at its other place in the chord, a longer pipe
-/// that is darker, and a harder hit.
+/// The typical one, one that rings on more, a shorter one, and a harder hit. All
+/// of them are the same pipe.
 final _pipeAll = <_PipeTone>[
   _pipeMetal,
-  _pipeMetal.but(other: true, ringBy: 2, seed: 1207),
-  _pipeMetal.but(aim: -5, tilt: -6, ringBy: 1.5, seed: 303),
-  _pipeMetal.but(bedBy: 3, ringBy: 2, drive: 1.3, tilt: 2, seed: 640),
+  _pipeMetal.but(bedBy: -1.5, ringBy: 1.5),
+  _pipeMetal.but(sooner: 14),
+  _pipeMetal.but(bedBy: 1.5, ringBy: 1, drive: 1.15),
 ];
 
-// (A machine that tolls: the pipe rings on, and a pipe of another length
-// answers.)
+// (A machine that tolls: the pipe rings on, and other strikes on it answer.)
 final _pipeGrooves = [
   KickGroove(
     'pipe_toll',
@@ -2289,10 +2321,13 @@ final _pipeGrooves = [
       ],
     ],
     bigFills: [
-      _on([0], tone: 1),
+      [
+        ..._on([0]),
+        ..._on([4], tone: 1),
+      ],
       [
         ..._cut([0, 2], 2),
-        ..._cut([4], 2, tone: 3),
+        ..._on([4], tone: 3),
         ..._cut([8, 9, 10, 11], 1),
         ..._cut([12], 2, tone: 1),
       ],
@@ -2333,8 +2368,8 @@ final _pipeGrooves = [
       ],
       [
         ..._on([0, 4]),
-        ..._cut([8, 9.5, 11], 1.5, tone: 3),
-        ..._cut([12.5, 14], 1.5),
+        ..._cut([8, 10], 1.5, tone: 3),
+        ..._cut([12, 14], 1.5),
       ],
       [
         ..._cut([0, 2], 2),
@@ -2349,12 +2384,13 @@ final _pipeGrooves = [
       ],
       [
         ..._on([0, 4]),
-        _long(8, 2, bend: KickBend.dive),
+        _long(8, 2),
       ],
       [
         ..._cut([0, 2], 2),
         ..._on([4], tone: 3),
-        ..._cut([8, 10, 11], 1),
+        ..._cut([8], 1.5),
+        ..._cut([10, 11], 1),
         ..._cut([12, 14], 1.5, tone: 1),
       ],
     ],
@@ -2363,57 +2399,54 @@ final _pipeGrooves = [
     'pipe_axis',
     [
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2, tone: 1),
+        ..._on([0]),
+        ..._cut([4, 6], 2),
+        ..._on([8, 12]),
+      ],
+      _floor,
+      [
+        ..._on([0]),
+        ..._cut([4, 6], 2),
         ..._on([8, 12]),
       ],
       [
         ..._on([0, 4]),
-        ..._cut([8, 11], 3),
-        ..._cut([14], 2, tone: 1),
-      ],
-      [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2, tone: 1),
-        ..._on([8, 12]),
-      ],
-      [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2, tone: 2),
-        ..._cut([8, 9], 1),
-        ..._cut([10], 2, tone: 1),
-        ..._cut([12, 14], 1),
+        ..._cut([8], 2),
+        ..._cut([10, 11], 1),
+        ..._cut([12], 2, tone: 1),
+        ..._cut([14], 2, tone: 2),
       ],
     ],
     smallFills: [
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2),
+        ..._cut([0, 2], 2),
+        ..._on([4]),
         ..._on([8], tone: 1),
         ..._cut([12, 13, 14], 1),
       ],
       [
         ..._on([0]),
-        ..._cut([4, 7, 10], 3, tone: 2),
-        ..._cut([13, 14, 15], 1),
+        ..._cut([4, 6], 2, tone: 2),
+        ..._on([8, 12]),
       ],
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2, tone: 1),
+        ..._cut([0, 2], 2),
+        ..._on([4], tone: 1),
       ],
     ],
     bigFills: [
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 3, tone: 1),
+        ..._on([0]),
+        ..._on([4], tone: 1),
       ],
       [
         ..._on([0]),
-        _long(4, 3),
+        _long(4, 2),
+        ..._on([12]),
       ],
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2, tone: 3),
+        ..._cut([0, 2], 2),
+        ..._on([4], tone: 3),
         ..._cut([8, 9, 10, 11], 1),
         ..._on([12], tone: 1),
       ],
@@ -2421,23 +2454,31 @@ final _pipeGrooves = [
   ),
 ];
 
-/// 0 to 1: how low the song's note stands in the home octave.
-double _pipeLow(SongFacts f) =>
-    (1 -
-            math.log(foldHome(f.homeHz, lowest: _pipeLowest) / _pipeLowest) /
-                math.ln2)
-        .clamp(0.0, 1.0);
+/// 0 to 1: how many of the strongest tones of the pipe, near E, G and B, are
+/// notes of the key.
+double _pipeFits(SongFacts f) {
+  final root = (12 * math.log(f.homeHz / 32.7032) / math.ln2).round();
+  final own = f.minor
+      ? const {0, 2, 3, 5, 7, 8, 10}
+      : const {0, 2, 4, 5, 7, 9, 11};
+  return const [4, 7, 11].where((n) => own.contains((n - root) % 12)).length /
+      3;
+}
 
 final _pipeKick = KickFlavor(
   id: 'industrial_pipe',
   label: 'Pipe',
-  help: 'A struck pipe that rings on, with a deep surge on every half beat.',
+  help:
+      'A struck pipe that rings after the hit, with a deep surge on every '
+      'half beat.',
   bpm: _bpm,
-  // The lower the note and the calmer the song, the more there is of it.
-  fit: (f) => 0.58 + 0.1 * _pipeLow(f) + 0.06 * (1 - f.energy),
+  // For a calm song whose notes are those of its ring. (It comes by itself in
+  // few others: the rest of the kicks leave more room for the song.)
+  fit: (f) => 0.44 + 0.05 * _pipeFits(f) + 0.02 * (1 - f.energy),
   strike: (s) =>
       _pipeStrike(s, _pipeAll[s.variation.clamp(0, _pipeAll.length - 1)]),
   lowest: _pipeLowest,
+  ownMetal: true,
   variations: _pipeAll.length,
   // The pipe rings on where the kicks stop; its low is gone after a beat.
   len: const KickLen(
@@ -2449,7 +2490,9 @@ final _pipeKick = KickFlavor(
     ringsOut: true,
   ),
   mix: _mix,
-  gainDb: 0,
+  gainDb: -0.6,
+  rings: true,
+  roomFrom: 2 * kTicksPerBeat,
   hardness: 0.65,
   grooves: _pipeGrooves,
 );

@@ -39,6 +39,13 @@ class DjEdges {
   /// Bar [b] is in the intro or the outro.
   bool edge(int b) => b < intro || (b >= outroFrom && b < outroTo);
 
+  /// Bar [b] is in the bridge from song A to song B, where the kicks play
+  /// alone.
+  bool bridge(int b) {
+    final to = songB ?? 0;
+    return to > 0 && b >= to - 4 && b < to + 4;
+  }
+
   /// For the saved analysis (the editor plans with it again).
   List<Object> toJson() => [
     intro,

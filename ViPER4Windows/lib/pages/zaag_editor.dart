@@ -18,6 +18,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
+import 'package:viper4windows/services/zaag/zaag_even_song.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_hit_preview.dart';
@@ -34,6 +35,8 @@ import 'package:viper4windows/services/zaag/zaag_piano.dart';
 import 'package:viper4windows/services/zaag/zaag_piano_sound.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_song_room.dart'
+    show heardKickDb;
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/ui_kit.dart';
@@ -715,11 +718,19 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     player.setLive(null);
   }
 
-  /// What the kicks of [plan] are per bar, their parts' levels included.
+  /// How far the file turned the kicks of its breaks down, where [plan] still
+  /// has no drop.
+  List<KickDown> _downsIn(ZaagPlan plan) => downsOutside(
+    c.result?.stats.kickDowns ?? const [],
+    [for (final s in plan.kickSections) (s.start, s.end)],
+  );
+
+  /// What the kicks of [plan] are per bar, their levels included.
   List<String> _barKeys(ZaagPlan plan) {
     final a = c.a;
     final keys = barKeys(plan.hits, a.bars, a.barStart, a.duration);
-    if (plan.partKickDb.isEmpty) return keys;
+    final downs = _downsIn(plan);
+    if (plan.partKickDb.isEmpty && downs.isEmpty) return keys;
     return [
       for (var b = 0; b < keys.length; b++)
         () {
@@ -728,6 +739,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           final db = [
             for (final s in plan.partKickDb)
               if (s.start < t1 && s.end > t0) s.db,
+            // (Where from and to as well: a drop can start inside a bar.)
+            for (final s in downs)
+              if (s.start < t1 && s.end > t0) (s.start, s.end, s.db),
           ];
           return db.isEmpty ? keys[b] : '${keys[b]}|$db';
         }(),
@@ -890,13 +904,24 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     await player.playHit(pcm);
   }
 
+  /// Whether kick and song of these drops are pressed into one: they are as
+  /// loud as they can be, in the finished edit as in the live sound.
+  bool get _pressed => (c.result?.stats.pressDb ?? 0) > 0;
+
   /// [layer] (the kicks from [from] seconds on, at the player's rate) at
-  /// the levels of [plan]'s parts.
+  /// the levels of [plan]'s parts, and in its breaks as far down as the file
+  /// has them.
   Float32List? _leveled(Float32List? layer, ZaagPlan plan, double from) {
-    if (layer == null || plan.partKickDb.isEmpty) return layer;
+    if (layer == null) return layer;
+    turnKicks(layer, ZaagPlayer.sr, _downsIn(plan), from: from);
+    if (plan.partKickDb.isEmpty) return layer;
     applyPartKickDb(layer, ZaagPlayer.sr, [
       for (final s in plan.partKickDb)
-        (start: s.start - from, end: s.end - from, db: s.db),
+        (
+          start: s.start - from,
+          end: s.end - from,
+          db: heardKickDb(s.db, pressed: _pressed),
+        ),
     ]);
     return layer;
   }
@@ -2220,7 +2245,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                 Tooltip(
                   message:
                       'How loud the kicks of this part are (1 dB a press, '
-                      'from 9 dB quieter to 6 dB louder).',
+                      'from 9 dB quieter to 6 dB louder).'
+                      '${_pressed ? ' These drops are already as loud as '
+                                'they can be: louder adds only a little.' : ''}',
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -3063,7 +3090,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         // Up or down from the bar's note where it was clicked.
         final k = c.selectedKicks.firstOrNull;
         if (k != null) {
-          final d = note - (k.hit.step + k.hit.rise + k.hit.shift);
+          // (One that keeps its pitch does so wherever it was clicked.)
+          final d = k.keeps ? 0 : note - k.at;
           if (d != 0) c.nudgeKickNoteBy(c.snapSemi(k, d));
           final again = c.selectedKicks.firstOrNull;
           if (again != null) _hear(again);
@@ -3203,20 +3231,13 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         k,
         ((at.dy - p.dy) / TimelineLanes.semiPx).round(),
       );
-      final note =
-          noteNames[((c.a.key.root +
-                          k.rel +
-                          k.hit.shift -
-                          k.planned.shift +
-                          semi) %
-                      12 +
-                  12) %
-              12];
+      final note = c.noteName(k, by: semi);
       _kickUi.value = _kickUi.value.copyWith(
         hover: -1,
         drag: Offset(beats * _pxPerBeat, -semi * TimelineLanes.semiPx),
         dragLabel:
-            '$note${semi == 0 ? '' : ' (${semi > 0 ? '+' : ''}$semi st)'}'
+            '$note'
+            '${semi == 0 ? '' : ' (${semi > 0 ? '+' : ''}$semi st)'}'
             '${beats == 0 ? '' : ' · ${beats > 0 ? '+' : '−'}${_beatsLabel(beats.abs())}'}',
       );
     } else if (box != null) {
@@ -3526,7 +3547,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
               ? ' · ${z.options.melody.label.toLowerCase()}'
               : z.options.followChords
               ? ' · follows the chords'
-              : ''}',
+              : ''}'
+          '${c.ownMetal ? ' · the metal keeps its own pitch' : ''}',
           style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
         ),
       ],
@@ -5183,10 +5205,11 @@ class TimelinePainter extends CustomPainter {
       } else if (e.mark == KickMark.bad) {
         _cross(canvas, Offset(x, top - 4), _badColor);
       }
-      if (e.semi != 0 && sixteenthPx >= 12) {
+      final by = e.movedBy(keeps: k.keeps);
+      if (by != 0 && sixteenthPx >= 12) {
         _text(
           canvas,
-          '${e.semi > 0 ? '+' : ''}${e.semi}',
+          '${by > 0 ? '+' : ''}$by',
           h.hold != null
               ? Offset(x + 6, r.top - 13)
               : Offset(r.right + (picked ? 8 : 2), r.top - 3),
@@ -5302,7 +5325,7 @@ double kickWidth(ZaagEditorController c, TimelineGeometry g) =>
 /// at its note; a long kick's goes on for as long as it rings.
 Rect kickRect(ZaagEditorController c, TimelineGeometry g, PlanKick k) {
   final h = k.hit;
-  final note = (h.step + h.rise + h.shift).clamp(-12, 24);
+  final note = k.at.clamp(-12, 24);
   final w = kickWidth(c, g);
   final r = Rect.fromCenter(
     center: Offset(g.timeToX(h.t), TimelineLanes.kickY(note)),

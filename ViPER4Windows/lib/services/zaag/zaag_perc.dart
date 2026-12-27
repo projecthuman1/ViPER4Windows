@@ -9,6 +9,8 @@
 //   phrases, a short fill at a phrase's end and a snare roll up each build;
 //   [Percussion.industrial] instead has an anvil that answers 2 and 4 half a
 //   beat later, a hiss, clinks and steam: never metal on the kicks' metal.
+//   (As the kit of its style it leaves anvil and clinks out of a drop whose
+//   kicks ring themselves, see [PercPart.kicksRing].)
 //
 // Synthesis: drum-machine voices made from seeded noise, sines and square
 // oscillator banks, so every render sounds the same and nothing has to ship
@@ -24,6 +26,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:viper4windows/services/zaag/zaag_kick_industrial.dart'
+    show kMetalHz;
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 
 /// The sounds of the percussion layer: the latin layer's ([snare] .. [conga],
@@ -47,6 +51,9 @@ enum PercVoice {
   /// One of the latin layer's voices (kept clear of the kicks, see
   /// [planPerc]).
   bool get latin => index <= conga.index;
+
+  /// Struck metal with a pitch.
+  bool get struck => this == clink || this == anvil;
 
   /// A kit's backbeat voices (claps, snares: their fills and rolls too).
   bool get backbeat => this == clap || this == snare909;
@@ -100,6 +107,11 @@ class PercHit {
   /// The tuned part's pitch: the snare's body, the conga's note.
   final double pitchHz;
 
+  /// Whether struck metal ([PercVoice.struck]) stays at one pitch in every song
+  /// and both its takes, as the metal of the kicks it plays with does (else it
+  /// goes with the key).
+  final bool steady;
+
   /// Seconds the hit may ring (choked at the next hit of its voice).
   final double maxLen;
   const PercHit(
@@ -109,6 +121,7 @@ class PercHit {
     this.variant = 0,
     this.recording,
     this.pitchHz = 0,
+    this.steady = false,
     this.maxLen = 0.25,
   });
 
@@ -119,6 +132,7 @@ class PercHit {
     variant: variant ?? this.variant,
     recording: recording,
     pitchHz: pitchHz,
+    steady: steady,
     maxLen: maxLen ?? this.maxLen,
   );
 }
@@ -718,17 +732,19 @@ Float64List _struck(
 }
 
 /// A clink: two small pieces of steel, inharmonic modes from 2.9 kHz up that
-/// are gone in about 60 ms, and a tiny click. [variant] 1 is a smaller piece.
-Float32List clink(int variant, {int sr = 44100}) {
+/// are gone in about 60 ms, and a tiny click. [variant] 1 is struck harder: the
+/// same pitch with more of the upper modes (not [steady]: a smaller piece).
+Float32List clink(int variant, {bool steady = true, int sr = 44100}) {
   final n = (0.17 * sr).round();
-  final by = variant.isEven ? 1.0 : 1.122;
+  final up = variant.isEven || !steady ? 1.0 : 1.5;
+  final by = variant.isEven || steady ? 1.0 : 1.122;
   final x = _struck(
     n,
     [
       (2930 * by, 1, 0.030),
-      (4270 * by, 0.7, 0.022),
-      (5810 * by, 0.6, 0.016),
-      (8060 * by, 0.4, 0.010),
+      (4270 * by, 0.7 * up, 0.022),
+      (5810 * by, 0.6 * up, 0.016),
+      (8060 * by, 0.4 * up, 0.010),
     ],
     31,
     sr,
@@ -744,11 +760,12 @@ Float32List clink(int variant, {int sr = 44100}) {
   return _matched(x, sr, 20);
 }
 
-/// An anvil: a dull clang that stands on [pitchHz] in the octave from 520 Hz
-/// up (a note of the song's key), its other modes inharmonic over it and
-/// shorter, the hammer's noise in front. -20 dB at about 250 ms. [variant]
-/// 1 is struck nearer to the edge: more of the upper modes.
-Float32List anvil(int variant, {double pitchHz = 195, int sr = 44100}) {
+/// An anvil: a dull clang at [kMetalHz], where the kicks of its style have
+/// their metal, the same in every song; with other kicks on [pitchHz], a note of
+/// the song's key, in the octave from 520 Hz up. Its other modes are inharmonic
+/// over it and shorter, the hammer's noise in front. -20 dB at about 250 ms.
+/// [variant] 1 is struck nearer to the edge: more of the upper modes.
+Float32List anvil(int variant, {double pitchHz = kMetalHz, int sr = 44100}) {
   final n = (0.5 * sr).round();
   var f = pitchHz;
   while (f < 520) {
@@ -990,7 +1007,7 @@ Float32List Function(PercHit h) percKit({
     final hz = h.pitchHz * ratio;
     final v = h.variant & 1;
     return cache.putIfAbsent(
-      '${h.voice.index}:$v:${hz.toStringAsFixed(1)}',
+      '${h.voice.index}:$v:${hz.toStringAsFixed(1)}${h.steady ? ':=' : ''}',
       () => switch (h.voice) {
         PercVoice.snare => dembowSnare(v, pitchHz: hz > 0 ? hz : 195, sr: sr),
         PercVoice.rim => rim(v, sr: sr),
@@ -1003,8 +1020,16 @@ Float32List Function(PercHit h) percKit({
         PercVoice.crash => crash(v, sr: sr),
         PercVoice.snare909 => snare909(v, pitchHz: hz > 0 ? hz : 195, sr: sr),
         PercVoice.hiss => hissHat(v, sr: sr),
-        PercVoice.clink => clink(v, sr: sr),
-        PercVoice.anvil => anvil(v, pitchHz: hz > 0 ? hz : 195, sr: sr),
+        PercVoice.clink => clink(v, steady: h.steady, sr: sr),
+        PercVoice.anvil => anvil(
+          v,
+          pitchHz: h.steady
+              ? kMetalHz
+              : hz > 0
+              ? hz
+              : 195,
+          sr: sr,
+        ),
         PercVoice.steam => steam(v, sr: sr),
       },
     );
@@ -1111,6 +1136,22 @@ class PercPart {
   /// Where the build into this part starts (null: it has none). A kit
   /// plays a snare roll up its last bars (see [planPerc]).
   final double? buildStart;
+
+  /// Whether its kicks ring on as a tone (see [KickFlavor.rings]): the struck
+  /// metal of a kit ([PercVoice.struck]) keeps out of its drop, and its hat
+  /// takes over the backbeat. Noise marks its phrases instead: a run of hats
+  /// at the end of every fourth bar, and the crash on the next one, softer
+  /// between two of the kit's own. (Not for a kit the user picked by name: that
+  /// plays all of it.)
+  final bool kicksRing;
+
+  /// Whether the metal of its kicks has one pitch in every song: then so has the
+  /// struck metal of a kit (see [PercHit.steady]).
+  final bool steadyMetal;
+
+  /// Where a kit's steam falls in the break before the part, quieter, seconds.
+  /// (Nothing does with a kit that has a cymbal there.)
+  final List<double> breakCrashes;
   const PercPart({
     required this.start,
     required this.end,
@@ -1127,6 +1168,9 @@ class PercPart {
     required this.seed,
     this.script,
     this.buildStart,
+    this.kicksRing = false,
+    this.steadyMetal = false,
+    this.breakCrashes = const [],
   });
 }
 
@@ -1571,6 +1615,7 @@ const percKits = <Percussion, PercKitSpec>{
 const kBackGain = 2.24, kKitGhostGain = 0.32;
 const _dropCrashGain = 1.0,
     _phraseCrashGain = 0.71,
+    _breakCrashGain = 0.5,
     _fillFrom = 0.5,
     _fillTo = 0.8,
     _rollFrom = 0.25,
@@ -1696,14 +1741,19 @@ List<PercHit> _planKit(
         gain,
         v,
         recording: recording,
-        pitchHz: v == PercVoice.snare909 || v == PercVoice.anvil ? snareHz : 0,
+        pitchHz:
+            v == PercVoice.snare909 || v == PercVoice.anvil && !part.steadyMetal
+            ? snareHz
+            : 0,
+        steady: part.steadyMetal && v.struck,
         maxLen: v.maxRing,
       ),
     );
   }
 
   // The drop, bar by bar.
-  final crashes = <double>[];
+  final phrase = part.kicksRing ? 4 : 8;
+  final crashes = <double>[], soft = <double>{};
   for (var bar = 0; ; bar++) {
     final barBeat = part.b0 + 4 * bar;
     final t0 = beatTime(barBeat.toDouble());
@@ -1736,18 +1786,28 @@ List<PercHit> _planKit(
       }
     }
 
-    play(kit.backSteps, kit.back, kit.backGain, offKicks: kit.offKicks);
+    bool still(PercVoice v) => part.kicksRing && v.struck;
+    if (still(kit.back)) {
+      play(kit.backSteps, hat, kit.hatGain);
+    } else {
+      play(kit.backSteps, kit.back, kit.backGain, offKicks: kit.offKicks);
+    }
     play(kit.hatSteps, hat, kit.hatGain);
-    if (kit.ghostSteps.isNotEmpty && kit.ghostsIn(bar)) {
+    if (kit.ghostSteps.isNotEmpty && kit.ghostsIn(bar) && !still(kit.ghost)) {
       play(kit.ghostSteps, kit.ghost, kit.ghostGain, offKicks: kit.offKicks);
     }
     // A phrase's crash, on its first kick.
-    if (bar > 0 && bar % crashEvery == 0) {
+    if (bar > 0 && bar % (part.kicksRing ? phrase : crashEvery) == 0) {
       final k = kickAt(t0);
-      if (k != null && !inStop(k)) crashes.add(k);
+      if (k != null && !inStop(k)) {
+        crashes.add(k);
+        if (bar % crashEvery != 0) soft.add(k);
+      }
     }
     // The fill on the last beat of every 8th bar (not the drop's last).
-    if (fills && bar % 8 == 7 && t1 < cut - 1e-3) {
+    // (Noise, where nothing struck may play beside the kicks.)
+    final filler = still(kit.fill ?? kit.back) ? hat : kit.fill ?? kit.back;
+    if (fills && bar % phrase == phrase - 1 && t1 < cut - 1e-3) {
       final steps = const [13, 14, 15];
       final ps = percPositions(steps, bar, part.perBar);
       // (At x2 and 3:2 a song bar holds more than one kick bar: the fill
@@ -1762,8 +1822,8 @@ List<PercHit> _planKit(
           // Recorded: down the toms, the last one hard.
           add(
             t,
-            kit.fill ?? kit.back,
-            kit.backGain * g,
+            filler,
+            (filler == hat ? 1.6 * kit.hatGain : kit.backGain) * g,
             drum: live ? const ['tom_14', 'tom_15', 'tom_18'][j % 3] : null,
             layer: live ? (j == last.length - 1 ? 'hard' : 'medium') : null,
           );
@@ -1790,7 +1850,24 @@ List<PercHit> _planKit(
     if (t - lastCrash < 4 * kb - 1e-3) continue;
     lastCrash = t;
     final drop = t == first && (t - part.start).abs() < 4 * kb;
-    add(t, kit.crash, drop ? _dropCrashGain : _phraseCrashGain);
+    add(
+      t,
+      kit.crash,
+      drop
+          ? _dropCrashGain
+          : soft.contains(t)
+          ? _breakCrashGain
+          : _phraseCrashGain,
+    );
+  }
+
+  for (final t in part.breakCrashes) {
+    if (kit.crash == PercVoice.steam &&
+        t > part.prevEnd &&
+        t < part.start &&
+        !inStop(t)) {
+      add(t, kit.crash, _breakCrashGain);
+    }
   }
 
   // The snare roll up the build: its last [kRollBeats] kick beats at most,

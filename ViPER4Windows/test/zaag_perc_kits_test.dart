@@ -122,12 +122,14 @@ Section? _partOf(ZaagPlan p, double t) {
 /// silent gap, never after the end, rings no longer than its voice may,
 /// sorted; in a kick part it sits on a kick or between two kicks at most
 /// [maxGapBeats] kick beats apart; outside one, only the build's snare roll
-/// ([roll]) plays (inside a build). Returns the hits checked.
+/// ([roll]) plays (inside a build), and [inBreaks] before it. Returns the hits
+/// checked.
 int _expectKitSane(
   ZaagPlan p,
   String why, {
   double maxGapBeats = 1.6,
   PercVoice roll = PercVoice.snare909,
+  PercVoice? inBreaks,
 }) {
   final kt = [for (final k in p.hits) k.t];
   for (var i = 0; i < p.perc.length; i++) {
@@ -149,6 +151,7 @@ int _expectKitSane(
     }
     if (p.endTime != null) expect(h.t, lessThan(p.endTime!), reason: at);
     if (!_inPart(p, h.t)) {
+      if (h.voice == inBreaks) continue;
       expect(h.voice, roll, reason: '$at outside the parts');
       expect(
         p.builds.any((b) => h.t >= b.start - 1e-3 && h.t < b.end + 1e-3),
@@ -374,9 +377,19 @@ void main() {
         final o = preset(name);
         expect(o.percKit, kit);
         final spec = percKits[kit]!;
+        // (Kicks that ring themselves leave the struck metal of a kit out.)
+        if (spec.back.struck) o.kickFlavor = 'industrial_grind';
         final a = _song(o.targetBpm);
         final plan = planFor(a, o);
-        expect(_expectKitSane(plan, name, roll: spec.roll), greaterThan(200));
+        expect(
+          _expectKitSane(
+            plan,
+            name,
+            roll: spec.roll,
+            inBreaks: spec.back.struck ? spec.crash : null,
+          ),
+          greaterThan(200),
+        );
         final kb = plan.kickBeat;
         final kt = [for (final k in plan.hits) k.t];
         final steps = <PercVoice, Set<int>>{};
@@ -446,12 +459,16 @@ void main() {
           );
         }
         for (final c in crashes) {
+          // (One in a break answers its kicks.)
+          if (spec.back.struck && !_inPart(plan, c)) continue;
           expect(kt.any((k) => (k - c).abs() < 0.03), isTrue, reason: name);
         }
         // A snare roll up the builds, getting louder and denser.
         final roll = [
           for (final h in plan.perc)
-            if (!_inPart(plan, h.t)) h,
+            if (!_inPart(plan, h.t) &&
+                !(spec.back.struck && h.voice == spec.crash))
+              h,
         ];
         expect(roll, isNotEmpty, reason: '$name: a roll');
         for (final b in plan.builds) {

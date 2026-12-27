@@ -228,6 +228,26 @@ class KickSnap {
     bend: bend,
   );
 
+  /// This kick on another bank of the pool.
+  KickSnap withBank(int b) => KickSnap(
+    bank: b,
+    step: step,
+    rise: rise,
+    gain: gain,
+    duck: duck,
+    cap: cap,
+    hp: hp,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+    low: low,
+    hold: hold,
+    sustain: sustain,
+    bend: bend,
+  );
+
   KickSnap withStep(int s) => KickSnap(
     bank: bank,
     step: s,
@@ -348,6 +368,12 @@ class KickEdit {
   /// The kick's own semitones, on top of the parts' pitch.
   final int semi;
 
+  /// The part of [semi] the key on the keyboard gave it, or Regenerate, to
+  /// play a note of the song: not for a kick that keeps its pitch (one it is
+  /// played with after a change of the kick sound). What the user moved it by
+  /// hand is the rest.
+  final int auto;
+
   /// Added by the user where the planner has none.
   final bool added;
 
@@ -364,6 +390,7 @@ class KickEdit {
     this.deleted = false,
     this.gen = false,
     this.semi = 0,
+    this.auto = 0,
     this.added = false,
     this.take = 0,
   });
@@ -391,6 +418,7 @@ class KickEdit {
     bool? deleted,
     bool? gen,
     int? semi,
+    int? auto,
     bool? added,
     int? take,
   }) => KickEdit(
@@ -401,6 +429,7 @@ class KickEdit {
     deleted: deleted ?? this.deleted,
     gen: gen ?? this.gen,
     semi: semi ?? this.semi,
+    auto: auto ?? this.auto,
     added: added ?? this.added,
     take: take ?? this.take,
   );
@@ -413,9 +442,15 @@ class KickEdit {
     if (deleted) 'd': 1,
     if (gen) 'g': 1,
     if (semi != 0) 'n': semi,
+    // (Always next to a note, or it would read as an old one.)
+    if (auto != 0 || semi != 0) 'k': auto,
     if (added) 'a': 1,
     if (take > 0) 't': take,
   };
+
+  /// How far the user moved it, for a kick that keeps its pitch ([keeps]),
+  /// or how far it is from the note of its bar.
+  int movedBy({required bool keeps}) => keeps ? semi - auto : semi;
 
   /// null for an entry that can't be read.
   static KickEdit? fromJson(Object? j) {
@@ -430,16 +465,26 @@ class KickEdit {
     for (final m in KickMark.values) {
       if (m.name == j['m']) mark = m;
     }
+    final semi = ((j['n'] as num?)?.toInt() ?? 0).clamp(-24, 24);
+    final gen = j['g'] == 1 || j['g'] == true;
+    final take = snap == null ? 0 : math.max(0, (j['t'] as num?)?.toInt() ?? 0);
+    // (Edits from before [auto] was saved: what Regenerate wrote and what was
+    // played on the keyboard are notes.)
+    final auto = switch (j['k']) {
+      final num k => k.toInt().clamp(-48, 48),
+      _ => gen || take > 0 ? semi : 0,
+    };
     final e = KickEdit(
       p.toDouble(),
       mark: mark,
       snap: snap,
       from: f is num && f.isFinite ? f.toDouble() : null,
       deleted: j['d'] == 1 || j['d'] == true,
-      gen: j['g'] == 1 || j['g'] == true,
-      semi: snap == null ? 0 : ((j['n'] as num?)?.toInt() ?? 0).clamp(-24, 24),
+      gen: gen,
+      semi: snap == null ? 0 : semi,
+      auto: snap == null ? 0 : auto,
       added: snap != null && (j['a'] == 1 || j['a'] == true),
-      take: snap == null ? 0 : math.max(0, (j['t'] as num?)?.toInt() ?? 0),
+      take: take,
     );
     return e.isEmpty ? null : e;
   }
@@ -558,6 +603,7 @@ Set<double> applyKickEdits(
   Analysis a, {
   required List<bool> on,
   double? endTime,
+  bool Function(int bank)? keeps,
 }) {
   final mine = <double>{};
   if (k.isEmpty) return mine;
@@ -637,7 +683,12 @@ Set<double> applyKickEdits(
     if (endTime != null && t >= endTime - 0.005 && !planned.contains(e.tick)) {
       continue;
     }
-    final hit = s.hit(t, shift: e.semi, beatSec: a.beatSec);
+    final own = keeps?.call(s.bank) ?? false;
+    final hit = s.hit(
+      t,
+      shift: e.movedBy(keeps: own),
+      beatSec: a.beatSec,
+    );
     if (e.take > 0) mine.add(hit.t);
     kept.add(hit);
   }
@@ -664,4 +715,36 @@ void clearStopsIn(List<Pause> pauses, Set<int> bars, Analysis a) {
           return p.start < to - 0.01 && p.end > from + 0.01;
         }),
   );
+}
+
+/// Saved edits [j] whose kicks play the banks [was], with the numbers these have
+/// in [now].
+Map<String, dynamic>? editsOnBanks(
+  Map<String, dynamic>? j,
+  List<String> was,
+  List<String> now,
+) {
+  final at = [for (final n in was) now.indexOf(n)];
+  var same = true;
+  for (final (i, k) in at.indexed) {
+    if (k >= 0 && k != i) same = false;
+  }
+  if (j == null || same) return j;
+  Object? moved(Object? x) {
+    if (x is Map) {
+      return <String, dynamic>{
+        for (final e in x.entries)
+          '${e.key}': switch (e.value) {
+            // (A snapshot starts with its bank, see [KickSnap.toJson].)
+            [final int b, ...final rest]
+                when e.key == 's' && b >= 0 && b < at.length && at[b] >= 0 =>
+              [at[b], ...rest],
+            final v => moved(v),
+          },
+      };
+    }
+    return x is List ? [for (final v in x) moved(v)] : x;
+  }
+
+  return {...j, 'hits': moved(j['hits'])};
 }

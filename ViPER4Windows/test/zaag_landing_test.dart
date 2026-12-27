@@ -4,6 +4,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
+import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
@@ -175,6 +176,23 @@ void main() {
           if (p.kickSections.any(
             (s) => h.t >= s.start - 0.02 && h.t < s.end + 0.02,
           )) {
+            continue;
+          }
+          // (One that rings through the gap before a drop is on the note of
+          // the drop: no song plays there.)
+          if (p.pauses.any(
+            (x) => x.cutMusic && h.t > x.start - 1e-3 && h.t < x.end - 1e-3,
+          )) {
+            continue;
+          }
+          // (And so are the last two of them, in the last half of a beat.)
+          if (ownKicks[style]?.intoDrop != null &&
+              p.kickSections.any(
+                (s) =>
+                    h.t < s.start &&
+                    h.t > s.start - 0.51 * p.kickBeat &&
+                    h.step == p.hits.firstWhere((x) => x.t >= s.start).step,
+              )) {
             continue;
           }
           var bar = 0;

@@ -516,6 +516,14 @@ void main() {
                   tekk && s.end - s.start < 63.9 * p.kickBeat) {
                 continue;
               }
+              // (Metal that rings at one pitch of its own sings no other.)
+              final here = p.hits.where(
+                (h) => h.t > s.start - 0.01 && h.t < s.end,
+              );
+              if (here.any((h) => p.flavorOf(h)?.rings ?? false)) {
+                expect(here.any(_sings), isFalse, reason: style);
+                continue;
+              }
               expect(
                 p.hits.any(
                   (h) => _sings(h) && h.t > s.start - 0.01 && h.t < s.end,

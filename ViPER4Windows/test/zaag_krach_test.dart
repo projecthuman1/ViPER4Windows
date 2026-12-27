@@ -1,5 +1,5 @@
 // KRACH: long kicks that ring over the bar line. One hit each, struck again
-// only where the chord changes, one sound per 8 bars. (What the style shares
+// only where their note has to move, one sound per 8 bars. (What the style shares
 // with the others that have flavors is in zaag_flavor_test.dart.)
 import 'dart:io';
 import 'dart:math' as math;
@@ -18,6 +18,7 @@ import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
+import 'package:viper4windows/services/zaag/zaag_pedal.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -60,6 +61,9 @@ Analysis _song({
 
 /// A minor, F, C, G: a new chord on every bar.
 const _moving = [9, 5, 0, 7];
+
+/// A minor and G, eight bars of each (with `every: 8`).
+const _slow = [9, 7];
 
 OwnKick get _own => ownKicks[kKrachStyle]!;
 
@@ -118,8 +122,8 @@ void main() {
       }
     });
 
-    test('seven sounds, six ways through them', () {
-      expect(_own.flavors.length, 7);
+    test('eight sounds, six ways through them', () {
+      expect(_own.flavors.length, 8);
       expect(_own.plans.length, 6);
       expect(_own.between, isEmpty);
       expect(_own.longHolds, isTrue);
@@ -168,6 +172,39 @@ void main() {
     });
   });
 
+  group('the kicks into a drop', () {
+    test('a build is made of the falling kicks, the drop is not', () {
+      final into = _own.intoDrop!;
+      final sounds = SynthBank.of(_own);
+      final tones = <int>{};
+      for (final plan in _own.plans) {
+        for (var take = 0; take < 4; take++) {
+          final p = _plan(plan.id, take: take);
+          for (final h in p.hits) {
+            final why = '${plan.id}|$take: ${h.t}';
+            final inDrop = p.kickSections.any(
+              (s) => h.t > s.start - 1e-3 && h.t < s.end - 1e-3,
+            );
+            if (p.flavorOf(h)?.id == into.id) {
+              expect(inDrop, isFalse, reason: why);
+              expect(h.hold, isNull, reason: why);
+              tones.add(sounds[h.bank].local);
+            }
+          }
+        }
+      }
+      expect(tones, {0, 1, 2});
+    });
+
+    test('no other style has them', () {
+      for (final own in ownKicks.values) {
+        if (own.voice != kKrachStyle) expect(own.intoDrop, isNull);
+      }
+      expect(_own.flavors, isNot(contains(_own.intoDrop)));
+      expect(_own.choices.map((c) => c.id), isNot(contains('krach_drop')));
+    });
+  });
+
   group('the long kicks', () {
     test('ring over the bar line, with no hit inside them', () {
       for (final plan in _own.plans) {
@@ -195,38 +232,76 @@ void main() {
           }
         }
         expect(over, greaterThan(20), reason: plan.id);
-        expect(longest, inInclusiveRange(6.5, 7.01), reason: plan.id);
+        expect(longest, inInclusiveRange(5.9, 7.01), reason: plan.id);
       }
     });
 
-    test('are struck again on the 1 where the chord changes', () {
+    test('stay on one note while the chords of the song go round', () {
       final a = _song(chords: _moving);
+      for (final plan in _own.plans) {
+        // (Its home, or in A, where that is too high, the note that is under
+        // all of them.)
+        for (final (on, step) in [(a.scaled(1, semitones: -2), 0), (a, -2)]) {
+          final p = _plan(
+            plan.id,
+            on: on,
+            set: (o) => o.highZaag = HighZaag.off,
+          );
+          expect(
+            {
+              for (final s in p.kickSections)
+                for (final h in hitsOf(p, s)) h.step,
+            },
+            {step},
+            reason: plan.id,
+          );
+        }
+      }
+      // (Another style goes with them, bar by bar.)
+      final o = fresh(kIndustrialStyle)..highZaag = HighZaag.off;
+      final p = planOf(o, take: 1, on: a);
+      expect(
+        {
+          for (final s in p.kickSections)
+            for (final h in hitsOf(p, s)) h.step,
+        }.length,
+        greaterThan(2),
+      );
+    });
+
+    test('are struck again on the 1 where another chord comes to stay', () {
+      final a = _song(chords: _slow, every: 8);
       for (final plan in _own.plans) {
         final still = _plan(plan.id, set: (o) => o.highZaag = HighZaag.off);
         final p = _plan(plan.id, on: a, set: (o) => o.highZaag = HighZaag.off);
-        var again = 0;
+        final notes = <int>{};
         for (final (si, s) in p.kickSections.indexed) {
           final was = [
             for (final h in hitsOf(still, still.kickSections[si])) h.t,
           ];
           for (final h in hitsOf(p, s)) {
-            expect(_over(p, s, h), isFalse, reason: '${plan.id} at ${h.t}');
+            final from = _at(p, s, h.t), to = _at(p, s, h.t + h.maxLen);
+            expect(
+              (to - 0.05) ~/ 32,
+              (from + 0.01) ~/ 32,
+              reason: '${plan.id} at ${h.t}',
+            );
             if (was.any((t) => (t - h.t).abs() < 1e-3)) continue;
             // (Only there, and on the note of the bar.)
-            again++;
-            expect((_at(p, s, h.t) + 1e-4) % 4, closeTo(0, 1e-3));
+            expect((_at(p, s, h.t) + 1e-4) % 32, closeTo(0, 1e-3));
             expect(h.hold, isNotNull);
           }
           for (final h in hitsOf(p, s)) {
             final bar = (h.t / (4 * p.kickBeat) + 1e-4).floor();
+            notes.add(h.step);
             expect(
               ((h.step + 9) % 12 + 12) % 12,
-              _moving[bar % 4],
+              pedalNote(_slow[bar ~/ 8 % 2]),
               reason: '${plan.id} bar $bar',
             );
           }
         }
-        expect(again, greaterThan(5), reason: plan.id);
+        expect(notes, {-5, -2}, reason: plan.id);
       }
       // A chord every two bars: only the ones that ring into a new one.
       final two = _plan('krach_long', on: _song(chords: _moving, every: 2));
@@ -278,11 +353,81 @@ void main() {
           }
           expect(
             held / all,
-            inInclusiveRange(0.35, 0.8),
+            inInclusiveRange(0.5, 0.9),
             reason: '${plan.id} $chords',
           );
         }
       }
+    });
+
+    test('leave the song alone only now and then', () {
+      for (final plan in _own.plans) {
+        var alone = 0.0, all = 0.0, stops = 0;
+        for (var take = 0; take < 8; take++) {
+          final p = _plan(plan.id, take: take);
+          for (final s in p.kickSections) {
+            all += s.end - s.start;
+            final hits = hitsOf(p, s);
+            for (final (i, h) in hits.indexed) {
+              final next = i + 1 < hits.length ? hits[i + 1].t : s.end;
+              final gap = (next - h.t - h.maxLen) / p.kickBeat;
+              expect(
+                gap,
+                lessThan(1.6),
+                reason: '${plan.id} $take after ${_at(p, s, h.t)}',
+              );
+              if (gap < 0.2) continue;
+              alone += next - h.t - h.maxLen;
+              stops++;
+            }
+          }
+        }
+        // (But a drop has a stop.)
+        expect(alone / all, inInclusiveRange(0.002, 0.05), reason: plan.id);
+        expect(stops, greaterThan(20), reason: plan.id);
+      }
+    });
+
+    test('a drop never starts as the one before it', () {
+      final ways = <String>{};
+      var held = 0, all = 0;
+      for (final plan in _own.plans) {
+        for (var take = 0; take < 12; take++) {
+          final p = _plan(plan.id, take: take);
+          var before = '';
+          for (final s in p.kickSections) {
+            final why = '${plan.id} $take at ${s.start}';
+            final bar = [
+              for (final h in hitsOf(p, s))
+                if (_at(p, s, h.t) < 4 - 1e-3) h,
+            ];
+            expect(bar.first.t, closeTo(s.start, 1e-3), reason: why);
+            // No stop in its first bar.
+            for (var i = 1; i < bar.length; i++) {
+              final h = bar[i - 1];
+              expect(
+                (bar[i].t - h.t - h.maxLen) / p.kickBeat,
+                lessThan(0.1),
+                reason: why,
+              );
+            }
+            // Where its kicks are in its first two beats, and which are long.
+            final way = [
+              for (final h in bar)
+                if (_at(p, s, h.t) < 2.01)
+                  '${_at(p, s, h.t).toStringAsFixed(2)}'
+                      '${h.hold == null ? '' : 'h'}',
+            ].join(' ');
+            expect(way, isNot(before), reason: why);
+            before = way;
+            ways.add(way);
+            if (bar.first.hold != null) held++;
+            all++;
+          }
+        }
+      }
+      expect(ways.length, greaterThan(6));
+      expect(held / all, inInclusiveRange(0.1, 0.5));
     });
 
     test('without stops nothing waits for a kick that is not there', () {
@@ -426,6 +571,27 @@ void main() {
       ]);
       expect(ticks(plain, 1), [72]);
       expect(plain.heldOver(1), isFalse);
+    });
+
+    test('a drop is never muffled by itself, only when asked', () {
+      Iterable<DropOpen> openers(void Function(ZaagOptions o) set) sync* {
+        for (var take = 0; take < 40; take++) {
+          final o = fresh(kKrachStyle);
+          set(o);
+          final p = planOf(o, take: take, on: _song(bpm: 170));
+          yield* p.openers.map((x) => x.kind);
+        }
+      }
+
+      expect(openers((o) {}), isNot(contains(DropOpen.filtered)));
+      expect(
+        openers((o) => o.opener = DropOpen.filtered),
+        contains(DropOpen.filtered),
+      );
+      expect(
+        openers((o) => o.variation = Variation.wild),
+        isNot(contains(DropOpen.filtered)),
+      );
     });
 
     test('an opening ends on a full kick, whatever rings over it', () {
@@ -582,6 +748,7 @@ void main() {
           analysis: _song().toJson(),
           options: o.toJson(),
           envelope: const [],
+          banks: _own.banks.length,
           bankNames: [for (final b in SynthBank.of(_own)) b.name],
           take: 1,
         );
@@ -594,7 +761,7 @@ void main() {
         tmp.deleteSync(recursive: true);
       });
       final long = c.kicks.firstWhere(
-        (k) => c.plan.ownHold(k.hit) && c.lengthOf(k) >= 6,
+        (k) => c.plan.ownHold(k.hit) && c.lengthOf(k) >= 3.9,
       );
       final end = long.hit.t + long.hit.maxLen;
       final n = c.kicks.length;
@@ -768,6 +935,41 @@ void main() {
       expect(hard.longKicks, LongKicks.off);
     });
 
+    test('struck beside each other they are the same samples', () async {
+      final p = _plan('krach_all'), banks = SynthBank.of(_own);
+      final striker = BankStriker(
+        fresh(kKrachStyle),
+        kickBeat: p.kickBeat,
+        sr: 22050,
+      );
+      final jobs = <String, StrikeAhead>{};
+      for (final h in [
+        ...p.hits.take(40),
+        ...p.hits.where((h) => h.hold != null && p.ownHold(h)).take(4),
+      ]) {
+        final b = banks[h.bank];
+        final frames = p.ownHold(h) ? (h.maxLen * 22050).round() : null;
+        final id = frames == null
+            ? striker.id(b, h, 0, 9)
+            : striker.heldId(b, h, 9, frames);
+        jobs[id] = (bank: b.name, hit: h, semis: 0, note: 9, frames: frames);
+      }
+      expect(jobs.length, greaterThan(5));
+      expect(jobs.values.any((j) => j.frames != null), isTrue);
+      final made = await strikeBeside(striker, jobs, workers: 3);
+      expect(made.keys.toSet(), jobs.keys.toSet());
+      for (final MapEntry(key: id, value: j) in jobs.entries) {
+        final b = SynthBank.named(j.bank)!;
+        expect(
+          made[id],
+          j.frames == null
+              ? striker.strike(b, j.hit, 0, 9)
+              : striker.held(b, j.hit, 0, 9, j.frames!),
+          reason: id,
+        );
+      }
+    });
+
     test('are as loud before a near kick as before a far one', () {
       final p = _plan('krach_long');
       final long = p.hits.firstWhere((h) => p.ownHold(h));
@@ -777,7 +979,8 @@ void main() {
         sr: 44100,
       );
       for (final (i, b) in SynthBank.of(_own).indexed) {
-        if (p.flavors[i]?.id == _own.breakDrop!.id) continue;
+        // (These play once, or in front of a drop: never held.)
+        if ([_own.breakDrop, _own.intoDrop].contains(p.flavors[i])) continue;
         final far = long.withCut(KickCut.double);
         for (final cut in [KickCut.half, KickCut.third]) {
           final near = long.withCut(cut);
@@ -896,23 +1099,57 @@ void main() {
       for (final plan in _own.plans) {
         for (var take = 0; take < 8; take++) {
           final p = _plan(plan.id, take: take, on: _song(every: 8));
-          for (final h in p.hits) {
-            if (!p.ownHold(h) || h.hold!.beats < 4.5) continue;
-            for (final x in p.pauses) {
-              if (x.cutMusic || x.start < h.t + 0.1) continue;
-              if ((x.start - h.t - 4 * p.kickBeat).abs() < 0.02) {
-                expect(
-                  x.start,
-                  greaterThan(h.t + h.hold!.len - 0.05),
-                  reason: '${plan.id}, take $take at ${h.t}',
-                );
-              }
-              if (x.start < h.t + h.hold!.len + 0.05) into++;
-            }
+          for (final x in p.pauses) {
+            if (x.cutMusic || x.end > p.kickSections.last.end - 0.5) continue;
+            final before = p.hits.lastWhere((h) => h.t < x.start - 0.01);
+            if (!p.ownHold(before)) continue;
+            into++;
+            expect(
+              before.t + before.hold!.len,
+              closeTo(x.start, 0.05),
+              reason: '${plan.id}, take $take at ${x.start}',
+            );
           }
         }
       }
       expect(into, greaterThan(0));
+    });
+
+    test('the stop before the last kick is only half a beat', () {
+      for (final plan in _own.plans) {
+        final p = _plan(plan.id, on: _song(every: 8));
+        final last = p.hits.last;
+        final stops = p.pauses.where((x) => (x.end - last.t).abs() < 0.05);
+        expect(stops, isNotEmpty, reason: plan.id);
+        for (final x in stops) {
+          expect(last.t - x.start, closeTo(0.5 * p.kickBeat, 0.02));
+        }
+      }
+    });
+
+    test('the run before a drop is made of short kicks, however it opens', () {
+      var runs = 0;
+      for (final plan in _own.plans) {
+        for (var take = 0; take < 4; take++) {
+          final p = _plan(plan.id, take: take);
+          for (final s in p.kickSections.skip(1)) {
+            for (final h in p.hits) {
+              if (h.shift == 0 || h.t > s.start - 0.05) continue;
+              if (p.kickSections.any((o) => h.t >= o.start && h.t < o.end)) {
+                continue;
+              }
+              runs++;
+              expect(h.hold, isNull, reason: '${plan.id} at ${h.t}');
+              expect(
+                h.gate,
+                closeTo(0.43 * p.kickBeat, 0.01),
+                reason: '${plan.id} at ${h.t}',
+              );
+            }
+          }
+        }
+      }
+      expect(runs, greaterThan(0));
     });
 
     test('in the editor: taken away, kept, or made new around', () {
@@ -926,9 +1163,11 @@ void main() {
       final long = kicks.firstWhere(
         (k) => k.hit.t > s.start + 1 && _over(was, s, k.hit),
       );
-      List<(double, double)> but(ZaagPlan p, double from, double to) => [
+      // (In millionths: one that ends where the next one starts.)
+      List<(int, int)> but(ZaagPlan p, double from, double to) => [
         for (final h in p.hits)
-          if (h.t + h.maxLen < from + 1e-3 || h.t > to - 1e-3) (h.t, h.maxLen),
+          if (h.t + h.maxLen < from + 1e-3 || h.t > to - 1e-3)
+            ((h.t * 1e6).round(), (h.maxLen * 1e6).round()),
       ];
       final from = long.hit.t, to = from + long.hit.maxLen;
       // Away: nothing else moves, and nothing takes its place.
@@ -989,35 +1228,36 @@ void main() {
       expect(sings.any(p.ownHold), isFalse);
     });
 
-    test('one hit that stays: steady for as long as it is held', () {
+    test('one hit that stays: its low is steady for as long as it is held', () {
       const sr = 44100;
       final o = fresh(kKrachStyle);
       final p = _plan('krach_long');
       final striker = BankStriker(o, kickBeat: p.kickBeat, sr: sr);
       final banks = SynthBank.of(_own);
       final long = p.hits.firstWhere(
-        (h) => p.ownHold(h) && h.maxLen > 6.5 * p.kickBeat,
+        (h) => p.ownHold(h) && h.maxLen > 5.5 * p.kickBeat,
       );
       final frames = (long.maxLen * sr).round();
       final x = striker.held(banks[long.bank], long, 55, 9, frames)!;
       expect(x.length, 2 * frames);
+      // (The metal over it moves with every beat.)
       double level(double from, double to) {
-        var sum = 0.0, n = 0;
+        var re = 0.0, im = 0.0, n = 0;
         for (var i = (from * sr).round(); i < to * sr; i++) {
-          final v = x[2 * i] + x[2 * i + 1];
-          sum += v * v;
+          final v = x[2 * i] + x[2 * i + 1], at = 2 * math.pi * 55 * i / sr;
+          re += v * math.cos(at);
+          im += v * math.sin(at);
           n++;
         }
-        return 10 * math.log(sum / n) / math.ln10;
+        return 10 * math.log((re * re + im * im) / n / n) / math.ln10;
       }
 
-      // (Over four turns of its note, so that where they start is the same.)
-      const turns = 4 / 55;
+      const turns = 1 / 55;
       final all = [
         for (var t = 0.42; t + turns < long.maxLen - 0.02; t += turns)
           level(t, t + turns),
       ];
-      expect(all.reduce(math.max) - all.reduce(math.min), lessThan(1));
+      expect(all.reduce(math.max) - all.reduce(math.min), lessThan(1.5));
     });
 
     test('the song under them does not dip on the beats', () {

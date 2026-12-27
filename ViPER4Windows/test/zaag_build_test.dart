@@ -383,7 +383,9 @@ void main() {
                   .where((h) => h.t >= b.start - 1e-6)
                   .fold(double.infinity, (m, h) => math.min(m, h.t));
               expect(first, closeTo(b.start, 1e-6), reason: why);
-              // The gap's silence (up to the drop or its pickups).
+              // The gap's silence (up to the drop or its pickups). (Kicks
+              // with a sound for it ring through it, see [WayIn].)
+              if (ownKicks[preset.name]?.intoDrop != null) continue;
               for (final g in p.pauses) {
                 if (!g.cutMusic ||
                     g.start < b.start - 1e-6 ||

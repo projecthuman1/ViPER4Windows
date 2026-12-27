@@ -1241,6 +1241,14 @@ TakeScript scriptTake(
           k = DropOpen.full;
         }
         if (k == DropOpen.kickSolo && x.gap == GapLen.slam) k = DropOpen.full;
+        // (Muffled, the song and whoever sings in it would be lost under kicks
+        // that are pressed into one with it, or that it is to lead over.)
+        if (k == DropOpen.filtered &&
+            (main.ownKickOf(p.o)?.flavors ?? const []).any(
+              (f) => f.mix.pressK != null || f.mix.songOver != null,
+            )) {
+          k = DropOpen.full;
+        }
         x.open = _normOpen(p, k);
       }
       if (_openKind(p, x.open) == DropOpen.mutedBass) mutedUsed = true;

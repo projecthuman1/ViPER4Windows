@@ -5,6 +5,8 @@
 import 'dart:math' as math;
 
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:viper4windows/services/zaag/zaag_beat_kick.dart'
+    show kUsualDuck;
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
@@ -1256,7 +1258,14 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           (o, v) => o.sidechain = v,
           step: 0.05,
           fine: 0.01,
-          help: 'How far the song dips under each kick (sidechain pumping).',
+          help: (own?.flavors.any((f) => f.mix.songDuck < 1) ?? false)
+              ? 'The song stays level over the kicks of ${o.style}: up to '
+                    '${(kUsualDuck * 100).round()}% only its low end makes room '
+                    'for them, from there on the rest dips too.'
+              : (own?.flavors.any((f) => f.mix.shapesSong) ?? false)
+              ? 'How far the song steps back for the kicks of ${o.style}. It '
+                    'keeps one level all through a drop.'
+              : 'How far the song dips under each kick (sidechain pumping).',
           keys: const ['sidechain'],
         ),
         _combo<Pump>(
@@ -1935,8 +1944,15 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           ? 'A latin layer between the kicks: a reggaeton snare on the '
                 '16ths around the beats, coming up where the kicks stop.'
           : kit == Percussion.industrial
-          ? 'Machine sounds between the kicks: an anvil, clinks and a hiss, '
-                'with steam where a drop comes in and clinks up each build.'
+          ? o.perc == Percussion.style
+                ? 'Machine sounds between the kicks: a hiss, with steam where a '
+                      'drop comes in and clinks up each build. An anvil and '
+                      'clinks join in where the kicks are not ringing metal '
+                      'themselves. Pick the Industrial kit by name to have '
+                      'them with every kick.'
+                : 'Machine sounds between the kicks: an anvil, clinks and a '
+                      'hiss, with steam where a drop comes in and clinks up '
+                      'each build.'
           : 'Drums that play with the kicks and stop with them, a '
                 'crash where a drop comes in and a snare roll up each '
                 'build.',
@@ -2344,7 +2360,10 @@ String zaagSummary(ZaagService z, Iterable<BlockEdit> edited) {
         Percussion.uptempo => 'claps and ride',
         Percussion.studio => 'recorded snare, hats and toms',
         Percussion.metal => 'recorded rimshots and ride',
-        Percussion.industrial => 'anvil, clinks and hiss',
+        Percussion.industrial =>
+          o.perc == Percussion.style
+              ? 'machine hiss and steam'
+              : 'anvil, clinks and hiss',
         _ => 'claps and hats',
       },
     if (o.ratio != TempoRatio.classic)

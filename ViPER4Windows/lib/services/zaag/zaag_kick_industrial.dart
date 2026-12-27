@@ -5,20 +5,25 @@
 //
 // The two take turns. The crash of the metal comes first and owns the first
 // tenth of a second, with only a short thump under it. Then the low swells in
-// and carries the rest of the beat, and the metal rings on top: in the plate
-// and the press as a steady slab, which the waves of the low do not swallow.
+// and carries the rest of the beat, and the metal closes: what is left of it is
+// noise behind the low, not a tone that rings over the song. It does so in a
+// long kick and in the last one before a stop too: there only the low rings on.
 //
 // The plate is made of three things: noise in bands that each die away at
 // their own speed (the plate itself), a few steady lines that swell after the
 // strike (its tone), and a fast, even flutter of everything over 2 kHz (its
-// buzz). It is tuned to the note of the bar: its strongest line stands on the
-// fifth of the note or on the note itself, whichever is nearer to where it
-// sounds best.
+// buzz).
+//
+// All of it stands at one pitch, the same in every song, on every chord, in
+// every rhythm, fill and long kick and in every tone of a kick: a piece of
+// metal is not an instrument. The tones of a kick differ in how it is struck.
+// Only the low plays the note of the bar ([KickFlavor.ownMetal]).
 //
 // Rules it keeps: only the low tone falls, everything else stands at fixed
 // places; the low end is mono; the metal has a drive of its own and is not
-// pushed through the clip of the low; nothing is read from a file, and the
-// same strike gives the same samples.
+// pushed through the clip of the low; one line leads it, and the overtones of
+// the low stop under that line; nothing is read from a file, and the same strike
+// gives the same samples.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -47,7 +52,8 @@ double _along(List<double> at, List<double> v, double t) {
 // ---- the plate: noise in bands
 
 /// A colour of noise: level per third of an octave at the hit, dB. [size]
-/// moves all of it: under 1 is a bigger piece of metal.
+/// moves all of it: under 1 is a bigger piece of metal. (Every tone of a kick
+/// is of one size.)
 class _Plate {
   final List<double> hz, db;
   final double size;
@@ -216,9 +222,12 @@ class _Line {
 
 const _lineMs = <double>[0, 80, 160, 240, 320, 450, 600, 1000, 1700];
 
+/// The strongest line of the metal, Hz.
+const kMetalHz = 867.2;
+
 const _lines = <_Line>[
   _Line(
-    867.2,
+    kMetalHz,
     [-30, -26, -17.5, -15, -13.5, -15.5, -20, -34, -47],
     [-25, -23, -26, -23, -20.5, -21, -33, -38, -53],
   ),
@@ -273,45 +282,6 @@ const _weak = <List<double>>[
 /// apart, so it moves with them.)
 const _flutterHz = 693.2;
 
-/// The metal's two places over a note, as its size on C1 (32.7 Hz): its
-/// strongest line on the fifth, or on the note itself.
-const _onFifth = 1.011 * 32.7032 / 36.7081;
-const _onNote = 1.0105 * 32.7032 / 55;
-
-/// How far the metal is moved so that it stands in the chord of [homeHz],
-/// near [aim]. [other]: at the second of its two places, a fourth or a fifth
-/// away from the first.
-double metalRatio(double homeHz, {double aim = 1, bool other = false}) {
-  double near(double r) {
-    r *= homeHz / 32.7032;
-    while (r > aim * math.sqrt2) {
-      r /= 2;
-    }
-    while (r < aim / math.sqrt2) {
-      r *= 2;
-    }
-    return r;
-  }
-
-  final a = near(_onFifth), b = near(_onNote);
-  final first = math.log(a / aim).abs() <= math.log(b / aim).abs();
-  return first != other ? a : b;
-}
-
-/// The metal of a hit that is moved by [interval]: the same way, but never
-/// far over its own pitch.
-double _moved(double ratio, int interval, double aim) {
-  final top = math.max(1.5, 1.25 * aim);
-  var r = ratio * math.pow(2, interval / 12);
-  while (r > top) {
-    r /= 2;
-  }
-  while (r < 0.45) {
-    r *= 2;
-  }
-  return r.toDouble();
-}
-
 // ---- one kick
 
 /// One blow on the plate: when it falls (ms at a beat of 375 ms), its level,
@@ -326,10 +296,9 @@ class _Blow {
 class _Tone {
   final _Plate plate;
 
-  /// Where the metal sounds best (1: its own pitch), and whether it stands at
-  /// its second place in the chord.
-  final double aim;
-  final bool other;
+  /// The pitch of the metal: 1 is where it was struck, its strongest line at
+  /// [kMetalHz].
+  final double pitch;
 
   /// Which piece of the noise it is.
   final int piece;
@@ -384,17 +353,26 @@ class _Tone {
 
   /// How much of the plate's low half goes through the clip of the low tone,
   /// dB: its waves chop it, which makes them rough. And how loud a fixed
-  /// resonance in what comes out is, dB (near 340 Hz, on the note).
+  /// resonance in what comes out is, dB (at 340 Hz).
   final double dirtDb, bodyDb;
 
-  /// Whether its low is the long one that opens a break, which sinks onto the
-  /// note over beats ([_boomBy]).
-  final bool boom;
+  /// How far the metal goes down after a blow, dB, over time: it hits, then it
+  /// gets out of the way of the song, and the low carries the beat. [lineShut]:
+  /// what its steady lines go down on top of that. So does a long kick, and one
+  /// before a stop: there only its low rings on.
+  final List<double> shutMs, shutDb, lineShut;
+
+  /// How much louder its strongest line is in the crash, dB: over the noise by
+  /// as much as it takes to be the one pitch of the hit.
+  final double lead;
+
+  /// What is added to its noise over 6 kHz, dB. (One tone of a kick has more
+  /// air than another; under that all of them have the same colour.)
+  final double air;
 
   const _Tone({
     this.plate = _plate,
-    this.aim = 1,
-    this.other = false,
+    this.pitch = 1,
     this.piece = 0,
     this.lineDb = 0,
     this.early = 0,
@@ -424,22 +402,79 @@ class _Tone {
     this.stray = const [0],
     this.dirtDb = 4,
     this.bodyDb = _off,
-    this.boom = false,
+    this.shutMs = _shutMs,
+    this.shutDb = const [0, 0, 0],
+    this.lineShut = const [0, 0, 0],
+    this.lead = 0,
+    this.air = 0,
   });
+
+  /// Another tone of the same kick: the same piece of metal, louder or not, for
+  /// longer or not, with more or less air, over a low that is driven more or
+  /// less. Its pitch and its colour are the kick's.
+  _Tone but({
+    double level = 0,
+    double dies = 0,
+    double air = 0,
+    double push = 1,
+    double dirtDb = 0,
+    List<_Blow>? blows,
+    List<double>? shutDb,
+    List<double>? stray,
+  }) => _Tone(
+    plate: plate,
+    pitch: pitch,
+    piece: piece,
+    lineDb: lineDb,
+    early: early,
+    flutter: flutter,
+    dies: this.dies + dies,
+    deepDb: deepDb,
+    drive: drive,
+    level: this.level + level,
+    crashMs: crashMs,
+    crashDb: crashDb,
+    ringDb: ringDb,
+    partDb: partDb,
+    rise: rise,
+    wallMs: wallMs,
+    wall: wall,
+    lowTop: lowTop,
+    knee: knee,
+    blows: blows ?? this.blows,
+    fastHz: fastHz,
+    fastMs: fastMs,
+    lowMs: lowMs,
+    lowDb: lowDb,
+    push: this.push * push,
+    lean: lean,
+    lowEnd: lowEnd,
+    strayMs: strayMs,
+    stray: stray ?? this.stray,
+    dirtDb: this.dirtDb + dirtDb,
+    bodyDb: bodyDb,
+    shutMs: shutMs,
+    shutDb: shutDb ?? this.shutDb,
+    lineShut: lineShut,
+    lead: lead,
+    air: this.air + air,
+  );
 }
 
-/// The way of the low note that opens a break: kick beats, its pitch over the
-/// note, and its level.
-const _boomAt = <double>[
-  0, 0.02, 0.035, 0.05, 0.07, 0.27, 0.53, 0.8, 1.07, //
-  1.33, 1.87, 2.67, 3.47, 4.5,
-];
-const _boomBy = <double>[
-  3.6, 3.2, 2.5, 2.13, 2.04, 1.84, 1.72, 1.6, 1.5, //
-  1.41, 1.29, 1.14, 1.05, 1,
-];
-const _boomLevelAt = <double>[0, 0.67, 1.07, 1.87, 2.67, 4.27, 5.33, 6.67, 8];
-const _boomLevel = <double>[1, 1, 0.92, 0.75, 0.6, 0.39, 0.27, 0.16, 0];
+/// When the metal closes after its blow.
+const _shutMs = <double>[0, 62, 132];
+
+/// How far the lines beside the strongest one stand back, and how much further
+/// they go down when it closes: the metal has one pitch, and no kick swaps it
+/// for another of its lines.
+const _otherDb = 5.0, _otherLines = 1.8;
+
+/// Behind the beat there is no line left, only noise: how fast all of them are
+/// gone from then on, dB per second. (On its own one would be a clear tone.)
+const _linesUntil = 0.24, _linesGone = 110.0;
+
+/// Until when the strongest one leads the crash ([_Tone.lead]), ms.
+const _leadMs = <double>[0, 75, 115], _leads = <double>[1, 1, 0];
 
 /// How long the metal and the levels are worked out at once, samples.
 const _step = 32;
@@ -462,8 +497,9 @@ const _metalDb = 3.5, _wall = 1.05;
 /// around a voice, and still hits on one speaker.
 const _middle = 0.96, _wide = 1.07;
 
-/// The highest point of the low tone before it meets the metal.
-const _lowTop = 1.4;
+/// The highest point of the low tone before it meets the metal, and where its
+/// overtones stop, Hz.
+const _lowTop = 1.4, _lowStops = 330.0;
 
 Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
   s.check();
@@ -476,15 +512,17 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
   // Written time (ms at a beat of 375 ms) at [ms] after the hit.
   double written(double ms) =>
       ms <= 100 ? ms : 100 + (ms - 100) * 275 / math.max(50, beatMs - 100);
+  double shut(List<double> by, double ms) =>
+      -_along(tone.shutMs, by, written(ms));
+  // (A long kick goes on grinding, so its noise stays open halfway.)
+  double shutNoise(double ms) => shut(tone.shutDb, ms) * (s.held ? 0.5 : 1);
   double real(double ms) =>
       ms <= 100 ? ms : 100 + (ms - 100) * math.max(50, beatMs - 100) / 275;
 
   // -- the metal
-  final ratio = _moved(
-    metalRatio(s.homeHz, aim: tone.aim, other: tone.other),
-    s.interval,
-    tone.aim,
-  );
+  // (It knows nothing of the note: only the user moves it, and then all of the
+  // kick.)
+  final ratio = tone.pitch * math.pow(2, s.interval / 12);
   final noise = _noiseOf(tone.plate, sr);
   const mask = _Noise.size - 1;
   final loM = Float64List(n), loS = Float64List(n);
@@ -513,9 +551,14 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
     final from = (real(blow.at) * sr / 1000).round();
     for (var g = 0; g < _parts; g++) {
       final m = noise.mid[g], d = noise.side[g];
-      // (Another take is another piece of the noise in the highs only.)
+      // (Another take is another piece of the noise in the highs only. Another
+      // blow falls on the same metal: it stirs the noise up again, or, once the
+      // first one is over, strikes the same sound.)
       final off =
-          tone.piece * 5003 + bi * 20011 + (g < 3 ? 0 : s.take * 9973) + 1;
+          tone.piece * 5003 +
+          (g < 3 ? 0 : s.take * 9973) +
+          (blow.at < 100 ? from : 0) +
+          1;
       final toM = g < 2 ? loM : hiM, toS = g < 2 ? loS : hiS;
       double level(int i) {
         final t = i / sr, ts = s.held ? math.min(t, still) : t;
@@ -526,6 +569,7 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
         if (g == 1 && t < 0.02) db += 2;
         // The thump takes some of the highs, so they start louder.
         if (g > 1) db += 3 * math.exp(-t * t / 0.0005);
+        if (g > 3) db += tone.air;
         if (!driven) db += crash((i + _step) * 1000 / sr);
         if (tone.partDb case final more?) {
           db += _along(tone.crashMs, more[g], written((i + _step) * 1000 / sr));
@@ -557,10 +601,12 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
       }
     }
   }
-  final early = math.max(tone.early, short ? 150.0 : 0.0);
   final turns = KickNoise(31 + tone.plate.seed * 7 + tone.piece);
   void line(double f, bool pair, double Function(double ms, bool left) db) {
-    final p = math.pi * turns.next(), q = math.pi * turns.next();
+    final main = f == kMetalHz;
+    // (The strongest one stands in the middle, the others all around it.)
+    final p = math.pi * turns.next(), aside = math.pi * turns.next();
+    final q = main ? p : aside;
     f *= ratio;
     if (f > 0.45 * sr || (pair && s.held)) return;
     final w = 2 * math.pi * f / sr, c = math.cos(w), d = math.sin(w);
@@ -570,12 +616,17 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
     for (var i = 0; i < n; i += _step) {
       final end = math.min(n, i + _step);
       final t = (i + _step) / sr;
-      var ms = t * 1000 + early;
+      var ms = t * 1000 + tone.early;
       if (s.held) ms = math.min(ms, 320);
       final rise = 1 - math.exp(-t / 0.0012);
       final less =
           tone.lineDb -
-          tone.dies * math.min(t, s.held ? still : t) +
+          tone.dies * math.min(t, s.held ? still : t) -
+          _linesGone * math.max(0, t - _linesUntil) +
+          (main
+              ? shut(tone.lineShut, t * 1000) +
+                    tone.lead * _along(_leadMs, _leads, t * 1000)
+              : shut(tone.lineShut, t * 1000) * _otherLines - _otherDb) +
           (driven ? 0 : _along(tone.crashMs, tone.ringDb, written(t * 1000)));
       final r1 = _lin(db(ms, false) + less) * rise;
       final l1 = _lin(db(ms, true) + less) * rise;
@@ -642,14 +693,19 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
       tone.push * (1 + 0.25 * s.stepUp) * math.sqrt(42 / hz).clamp(0.55, 1.1);
   final dirt = tone.dirtDb > _off ? _lin(tone.dirtDb) : 0.0;
   final body = tone.bodyDb > _off ? _lin(tone.bodyDb) : 0.0;
-  // The resonance stands on the wave of the note that is nearest to 340 Hz.
-  final res = _Ring(hz * math.max(2, (170 / hz).round() * 2), 9, sr);
+  // The resonance is the machine's own, not the note's.
+  final res = _Ring(340 * math.pow(2, s.interval / 12).toDouble(), 3, sr);
   // Before a close one the low comes back sooner.
   final hurry = short ? (150 / room).clamp(1.2, 1.8) : 1.0;
   final quick = short ? math.min(1.0, room / 150) : 1.0;
   final metal = _lin(_metalDb + tone.level + 0.7 * s.stepUp);
   final gate = short ? 0.9 * room : double.infinity;
   final dull = 1 - math.exp(-2 * math.pi * tone.lowEnd / sr);
+  // Where the metal is no overtone of the low stands out: they go with its
+  // note, and the metal has a pitch of its own.
+  final rings = tone.lineDb > _off;
+  final away = rings && s.cut == KickCut.double ? 20 : 34;
+  final shade = _SlamTop(), shadeAt = math.tan(math.pi * _lowStops / sr);
   var turn = 0.0, level = 0.0, round = 0.0;
   // (The sides lose their low end here already: behind the limit that would
   // move the highest points up again.)
@@ -663,13 +719,10 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
     double low(double ms) {
       if (s.held && ms > 150) return 1;
       var db = _along(tone.lowMs, tone.lowDb, lowAt(ms));
-      if (tone.boom) {
-        return _along(_boomLevelAt, _boomLevel, ms / beatMs) *
-            _lin(ms < 150 ? db : 0);
-      }
       if (s.held) return _lin(db);
       // Over the beat it dies away.
-      if (ms > beatMs) db -= 34 * (ms - beatMs) / beatMs;
+      // (Before a stop it is all that is left of the kick.)
+      if (ms > beatMs) db -= away * (ms - beatMs) / beatMs;
       if (ms > gate) db -= 2.5 * (ms - gate);
       return _lin(math.max(_off, db));
     }
@@ -684,15 +737,15 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
         ? 0.0
         : _along(tone.strayMs, tone.stray, ms / quick);
     final bent = math.exp((stray + s.bend.at(ms / beatMs)) * math.ln2 / 12);
-    final f = tone.boom
-        ? hz * _along(_boomAt, _boomBy, ms / beatMs) / sr
-        : (hz * bent + fall) / sr;
+    final f = (hz * bent + fall) / sr;
     // While it falls it is rounder, or its overtones would fall through the
     // metal.
     final hard = push * (1 - 0.5 * math.exp(-ms / 22));
     final full = _soft(hard * (1 + tone.lean.abs()));
     final wall = _along(tone.wallMs, tone.wall, lowAt(ms));
     final bend = wall * (0.4 / _wall);
+    final open0 = _lin(shutNoise(ms));
+    final openUp = (_lin(shutNoise(after)) - open0) / _step;
     // A short one leaves air before the next.
     final air = ms > gate ? math.exp(-(ms - gate) / 6) : 1.0;
     for (var k = i; k < end; k++) {
@@ -700,17 +753,22 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
       final heart = _middle * (loM[k] + hiM[k]),
           wide = _wide * (loS[k] + hiS[k]);
       final own = metal * (heart.abs() + wide.abs());
+      final open = open0 + openUp * (k - i);
       final m =
-          metal * air * (own > bend ? _under(own, bend, wall) / own : 1.0);
+          metal *
+          air *
+          open *
+          (own > bend ? _under(own, bend, wall) / own : 1.0);
       final wave = math.sin(2 * math.pi * turn);
       final lies = hard * (wave + tone.lean), clean = _soft(lies);
       var x = clean / full;
       if (body > 0) x += body * res.run(x);
       round += dull * (x - round);
-      final grit = _soft(lies + dirt * loM[k]) - clean;
-      x = (round + grit / full) * level * tone.lowTop;
+      final grit = _soft(lies + dirt * open * loM[k]) - clean;
+      final deep = round * level * tone.lowTop;
+      final rough = grit / full * level * tone.lowTop + m * heart;
       level += dl;
-      final mid = x + m * heart;
+      final mid = deep + rough;
       var side = m * wide;
       under1 += thin * (side - under1);
       side -= under1;
@@ -719,20 +777,15 @@ Float32List _strike(BeatStrike s, _Tone tone, double lowest) {
       // The highest points of the two together are round.
       final p = mid.abs() + side.abs();
       final g = p > tone.knee ? _under(p, tone.knee, 1) / p : 1.0;
-      loM[k] = mid * g;
+      loM[k] = (rings ? shade.run(deep * g, shadeAt) : deep * g) + rough * g;
       loS[k] = side * g;
       turn += f;
       if (turn >= 1) turn -= 1;
     }
     level = next;
   }
-  if (!s.held && !tone.boom) _level(loM, sr);
-  return finishStrike(
-    loM,
-    loS,
-    sr,
-    close: tone.boom ? math.min(0.03, s.sec / 4) : 0.002,
-  );
+  if (!s.held) _level(loM, sr);
+  return finishStrike(loM, loS, sr);
 }
 
 const _knee = 0.7;
@@ -814,17 +867,20 @@ const _slabMs = <double>[0, 30, 95, 150, 375];
 const _slabDb = <double>[11.5, 9.5, 6.6, 10.7, 6.8];
 const _slabRing = <double>[2.3, 5.5, -0.7, 8.8, 9.3];
 const _slabParts = <List<double>>[
-  [-3.2, -2.4, -0.5, 0, 0],
-  [-2.4, -3, -3.5, 0, -2.3],
-  [0, 0, 0, 0.8, 0.2],
+  [2.6, 3, 2.5, 0, 0],
+  [2.4, 1.5, 0, 0, -2.3],
+  [2, 1.5, 1, 0.8, 0.2],
   [2.5, 1.5, 0.8, 0, 0],
   [0, 0, 0, 0, 0],
   [0, -0.8, -1, -1, -1],
 ];
 const _slabWallMs = <double>[0, 16, 40, 85, 125];
-const _slabWall = <double>[0.57, 0.74, 0.97, 1.04, 0.46];
+const _slabWall = <double>[0.9, 1, 1.04, 1.04, 0.46];
 const _slabLowMs = <double>[0, 18, 34, 62, 114, 340, 375];
 const _slabLowDb = <double>[0.8, 0.8, -12, -12, 0, 0, -1.5];
+
+/// How far it closes.
+const _slabShut = <double>[0, 0, 7], _slabLineShut = <double>[0, 4, 17];
 
 /// The highest point of their low, and where low and metal together begin to
 /// be rounded.
@@ -832,7 +888,7 @@ const _slabLow = 0.88, _slabKnee = 0.8;
 
 /// The metal as it is.
 const _anvil = _Tone(
-  piece: 14,
+  piece: 43,
   flutter: 1.7,
   deepDb: 4.5,
   crashMs: _slabMs,
@@ -846,96 +902,43 @@ const _anvil = _Tone(
   lowDb: _slabLowDb,
   lowTop: _slabLow,
   knee: _slabKnee,
-);
-const _anvilOther = _Tone(
-  other: true,
-  piece: 23,
-  flutter: 1.7,
-  deepDb: 5,
-  crashMs: _slabMs,
-  crashDb: _slabDb,
-  ringDb: _slabRing,
-  partDb: _slabParts,
-  rise: 2,
-  wallMs: _slabWallMs,
-  wall: _slabWall,
-  lowMs: _slabLowMs,
-  lowDb: _slabLowDb,
-  lowTop: _slabLow,
-  knee: _slabKnee,
+  shutDb: _slabShut,
+  lineShut: _slabLineShut,
+  lead: 3,
 );
 
-/// Its tone is there from the start.
-const _anvilClang = _Tone(
-  piece: 13,
-  early: 70,
-  flutter: 1.7,
-  deepDb: 4.5,
-  crashMs: _slabMs,
-  crashDb: _slabDb,
-  ringDb: _slabRing,
-  partDb: _slabParts,
-  rise: 2,
-  wallMs: _slabWallMs,
-  wall: _slabWall,
-  lowMs: _slabLowMs,
-  lowDb: _slabLowDb,
-  lowTop: _slabLow,
-  knee: _slabKnee,
-);
-
-/// A bigger piece, struck low: its own crash and parts.
-const _bigDb = <double>[11, 9.8, 4.9, 11.5, 2.4];
-const _bigRing = <double>[2, 7, -0.7, 9, 10.9];
-const _bigParts = <List<double>>[
-  [-3.2, -3.4, -2, 0.2, -5.2],
-  [-3.3, -4.4, -4, -3.2, -3.6],
-  [-0.5, 0, 1.5, 1.5, 0.6],
-  [2.5, 0.5, 0.3, 0, 0],
-  [0, 0, -1.5, -3.5, 0],
-  [-5.7, -5.5, -4.9, -3.4, 0],
-];
-const _bigWall = <double>[0.51, 0.87, 0.77, 0.95, 0.42];
-const _anvilBig = _Tone(
-  plate: _bigPlate,
-  aim: 0.68,
-  level: 2.5,
-  flutter: 1.6,
-  deepDb: 4.5,
-  crashMs: _slabMs,
-  crashDb: _bigDb,
-  ringDb: _bigRing,
-  partDb: _bigParts,
-  rise: 2,
-  wallMs: _slabWallMs,
-  wall: _bigWall,
-  lowMs: _slabLowMs,
-  lowDb: _slabLowDb,
-  lowTop: _slabLow,
-  knee: _slabKnee,
-);
+/// Struck near its edge: over sooner, with more air. One that rings on for
+/// longer. And one struck with a bigger hammer, over a harder low.
+final _anvilEdge = _anvil.but(dies: 14, air: 3);
+final _anvilLong = _anvil.but(dies: -6, air: -1.5, shutDb: const [0, 0, 4]);
+final _anvilBig = _anvil.but(level: 1.5, air: -4, push: 1.25);
 
 /// Struck, and pushed again on the half beat, where the low makes room once
 /// more.
 const _pressLowMs = <double>[0, 18, 34, 60, 108, 172, 188, 204, 246, 340, 375];
-const _pressLowDb = <double>[0.8, 0.8, -12, -12, 0, 0, -11, -11, 0, 0, -2];
+const _pressLowDb = <double>[0.8, 0.8, -12, -12, 0, 0, -7, -7, 0, 0, -2];
 const _pressWallMs = <double>[0, 16, 40, 85, 118, 172, 188, 210, 246];
-const _pressWall = <double>[0.57, 0.74, 0.97, 1.04, 0.44, 0.44, 0.9, 0.9, 0.44];
+const _pressWall = <double>[0.9, 1, 1.04, 1.04, 0.44, 0.44, 0.7, 0.7, 0.44];
 const _pressMs = <double>[0, 30, 95, 150, 180, 188, 236, 272, 375];
 const _pressDb = <double>[11.5, 9.5, 6.6, 9.9, 9, 10, 8, 8.5, 6];
 const _pressRing = <double>[2.3, 5.5, -0.7, 8, 8, 4, 4, 8, 8.5];
 const _pressParts = <List<double>>[
-  [-3.2, -2.4, -0.5, 0, 0, -3, -1, 0, 0],
-  [-2.4, -3, -3.5, 0, 0, -2.5, -3, 0, -2.3],
-  [0, 0, 0, 0.8, 0.8, 0, 0, 0.8, 0.2],
-  [2.5, 1.5, 0.8, 0, 0, 2, 1, 0, 0],
-  [0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [0, -0.8, -1, -1, -1, -0.8, -1, -1, -1],
+  [2.6, 3, 2.5, 0, 0, 0, 0.5, 0, 0],
+  [2.4, 1.5, 0, 0, 0, 0, -1, 0, -2.3],
+  [1.5, 1.5, 1, 0.8, 0.8, -1, -1, 0.8, 0.2],
+  [2.5, 1.5, 0.8, 0, 0, -5, -5, 0, 0],
+  [0, 0, 0, 0, 0, -8, -8, 0, 0],
+  [0, -0.8, -1, -1, -1, -9, -9, -1, -1],
 ];
 const _pressLow = 0.92;
-const _pressBlows = [_Blow(0), _Blow(187.5, stays: 0.3, gone: 55)];
+
+/// It closes after each of its two blows.
+const _pressShutMs = <double>[0, 62, 132, 176, 188, 226, 290];
+const _pressShut = <double>[0, 0, 10, 10, 3, 4, 10];
+const _pressLineShut = <double>[0, 3, 12, 12, 12, 12, 12];
+const _pressBlows = [_Blow(0), _Blow(187.5, db: -8, stays: 0.2, gone: 40)];
 const _press = _Tone(
-  piece: 0,
+  piece: 89,
   flutter: 1.7,
   deepDb: 4.5,
   blows: _pressBlows,
@@ -953,53 +956,15 @@ const _press = _Tone(
   bodyDb: 5,
   fastHz: 170,
   fastMs: 10,
+  shutMs: _pressShutMs,
+  shutDb: _pressShut,
+  lineShut: _pressLineShut,
+  lead: 2.5,
 );
-const _pressOther = _Tone(
-  other: true,
-  piece: 11,
-  flutter: 1.7,
-  deepDb: 5,
-  blows: _pressBlows,
-  lowMs: _pressLowMs,
-  lowDb: _pressLowDb,
-  crashMs: _pressMs,
-  crashDb: _pressDb,
-  ringDb: _pressRing,
-  partDb: _pressParts,
-  rise: 2,
-  wallMs: _pressWallMs,
-  wall: _pressWall,
-  lowTop: _pressLow,
-  knee: _slabKnee,
-  bodyDb: 5,
-  fastHz: 170,
-  fastMs: 10,
-);
-const _pressSteam = _Tone(
-  piece: 10,
-  flutter: 1.7,
-  deepDb: 4.5,
-  blows: [
-    _Blow(0, stays: 0.85, gone: 60),
-    _Blow(187.5, db: 2, stays: 0.15, gone: 30),
-  ],
-  lowMs: _pressLowMs,
-  lowDb: _pressLowDb,
-  crashMs: _pressMs,
-  crashDb: _pressDb,
-  ringDb: _pressRing,
-  partDb: _pressParts,
-  rise: 2,
-  wallMs: _pressWallMs,
-  wall: _pressWall,
-  lowTop: _pressLow,
-  knee: _slabKnee,
-  push: 3.5,
-  dirtDb: 6,
-  bodyDb: 6,
-  fastHz: 170,
-  fastMs: 10,
-);
+
+/// The same for a shorter time, and one with more air over a harder low.
+final _pressDry = _press.but(dies: 14, air: -3);
+final _pressSteam = _press.but(air: 3, push: 1.2, dirtDb: 2);
 
 /// Small pieces that rattle, over a low that is short and tight.
 const _chainMs = <double>[0, 80, 130, 375];
@@ -1007,6 +972,17 @@ const _chainDb = <double>[11.5, 11.5, 10, 8];
 const _chainRing = <double>[4, 4, 6, 6];
 const _chainLowMs = <double>[0, 22, 36, 58, 108, 220, 375];
 const _chainLowDb = <double>[-1.5, -1.5, -12, -12, 0, 0, -7];
+
+/// (Small pieces have little body of their own.)
+const _chainParts = <List<double>>[
+  [8, 8, 5, 3],
+  [6, 6, 3, 1],
+  [3, 3, 1, 0],
+  [0, 0, 0, 0],
+  [0, 0, 0, 0],
+  [0, 0, 0, 0],
+];
+const _chainShut = <double>[0, 0, 2.5], _chainLineShut = <double>[0, 5, 22];
 const _chainBlows = [
   _Blow(0, stays: 0.3, gone: 11),
   _Blow(28, db: 1, stays: 0, gone: 11),
@@ -1014,7 +990,8 @@ const _chainBlows = [
 ];
 const _chain = _Tone(
   plate: _smallPlate,
-  aim: 1.32,
+  piece: 83,
+  pitch: 1.32,
   lineDb: -1,
   flutter: 1.3,
   early: 40,
@@ -1025,53 +1002,38 @@ const _chain = _Tone(
   ringDb: _chainRing,
   lowMs: _chainLowMs,
   lowDb: _chainLowDb,
-);
-const _chainOther = _Tone(
-  plate: _smallPlate,
-  aim: 1.32,
-  lineDb: -1,
-  flutter: 1.3,
-  other: true,
-  piece: 1,
-  early: 40,
-  blows: _chainBlows,
-  dies: 5,
-  crashMs: _chainMs,
-  crashDb: _chainDb,
-  ringDb: _chainRing,
-  lowMs: _chainLowMs,
-  lowDb: _chainLowDb,
+  partDb: _chainParts,
+  shutDb: _chainShut,
+  lineShut: _chainLineShut,
+  lead: 5.5,
 );
 
-/// A longer rattle.
-const _chainLong = _Tone(
-  plate: _smallPlate,
-  aim: 1.32,
-  lineDb: -1,
-  flutter: 1.3,
-  piece: 2,
-  early: 40,
-  blows: [
+/// Its links fall further apart, or there are more of them.
+final _chainLoose = _chain.but(
+  air: 2,
+  blows: const [
+    _Blow(0, stays: 0.3, gone: 14),
+    _Blow(41, db: 2, stays: 0, gone: 18),
+  ],
+);
+final _chainLong = _chain.but(
+  dies: -5,
+  air: -2,
+  blows: const [
     _Blow(0, stays: 0.3, gone: 8),
     _Blow(19, stays: 0, gone: 9),
     _Blow(40, db: 2, stays: 0, gone: 11),
     _Blow(66, db: 2, stays: 0, gone: 16),
   ],
-  dies: 5,
-  crashMs: _chainMs,
-  crashDb: _chainDb,
-  ringDb: _chainRing,
-  lowMs: _chainLowMs,
-  lowDb: _chainLowDb,
 );
 
 /// Driven by itself, over a low that strays before it finds its note.
 const _rustMs = <double>[0, 104, 150, 375];
-const _rustDb = <double>[6, 6, 1, -1];
+const _rustDb = <double>[6, 6, -1, -3];
 const _rustLowMs = <double>[0, 24, 40, 74, 130, 330, 375];
 const _rustLowDb = <double>[-0.5, -0.5, -12, -12, 0, 0, -2];
 const _rust = _Tone(
-  piece: 6,
+  piece: 75,
   drive: 16,
   level: -3,
   flutter: 1.4,
@@ -1087,76 +1049,65 @@ const _rust = _Tone(
   dirtDb: 14,
   strayMs: [0, 90, 120, 148, 172, 192],
   stray: [0, 0, 1.9, -1.7, 0.7, 0],
+  shutDb: _rustShut,
+  lineShut: _rustLineShut,
 );
-const _rustOther = _Tone(
-  piece: 7,
-  other: true,
-  drive: 16,
-  level: -3,
-  flutter: 1.4,
-  early: 60,
-  lineDb: 2,
-  crashMs: _rustMs,
-  crashDb: _rustDb,
-  lowMs: _rustLowMs,
-  lowDb: _rustLowDb,
-  push: 5,
-  lean: 0.2,
-  lowEnd: 420,
-  dirtDb: 14,
-  strayMs: [0, 85, 116, 146, 172, 192],
-  stray: [0, 0, -1.9, 1.5, -0.6, 0],
+
+const _rustShut = <double>[0, 0, 5], _rustLineShut = <double>[0, 4, 19];
+
+/// Over a harder low that strays the other way.
+final _rustDeep = _rust.but(
+  air: -3,
+  push: 1.1,
+  stray: const [0, 0, -1.9, 1.5, -0.6, 0],
 );
 
 const _lowest = 36.7, _breakLowest = 34.6;
 
-/// The hit that opens a break: a big piece over a long, sinking low.
+/// The hit that opens a break: a short crash without a tone, over a low that is
+/// on its note at once and dies away in the dark. (No lines: what rings alone
+/// in a break stands against the song.)
 const _breakHit = _Tone(
   plate: _bigPlate,
-  aim: 0.75,
   piece: 2,
-  dies: -7,
-  push: 1.6,
-  boom: true,
+  lineDb: _off,
+  flutter: 0,
+  crashMs: [0, 38, 110, 230, 375],
+  crashDb: [10, 8, -8, -22, -34],
+  lowMs: [0, 30, 200, 375],
+  lowDb: [0, 0, -1, -4],
+  push: 2,
+  lowEnd: 120,
+  dirtDb: 0,
+  fastHz: 90,
+  fastMs: 32,
 );
 
 StrikeFn _of(List<_Tone> tones, double lowest) =>
     (s) => _strike(s, tones[s.variation % tones.length], lowest);
 
 // ---- the rhythms: one machine in different gears. A place is a 16th of the
-// bar (0 to 15), a cut kick's length is in 16ths too.
+// bar (0 to 15), a cut kick's length is in 16ths too. (No step has a note:
+// these kicks never play a tune.)
 
 /// Kicks that ring up to the next one.
-List<KickStep> _on(List<num> at, {int? tone, int rise = 0}) => [
-  for (final s in at) KickStep((s * 6).round(), variation: tone, rise: rise),
+List<KickStep> _on(List<num> at, {int? tone}) => [
+  for (final s in at) KickStep((s * 6).round(), variation: tone),
 ];
 
 /// The same kick cut short, with a little air before the next one.
-List<KickStep> _cut(List<num> at, num length, {int? tone, int rise = 0}) => [
+List<KickStep> _cut(List<num> at, num length, {int? tone}) => [
   for (final s in at)
     KickStep(
       (s * 6).round(),
       beats: length / 4 * (length <= 1 ? 0.8 : 0.88),
       variation: tone,
-      rise: rise,
     ),
 ];
 
 /// One long note of [beats] kick beats.
-KickStep _long(
-  num at,
-  double beats, {
-  int? tone,
-  int rise = 0,
-  KickBend bend = KickBend.none,
-}) => KickStep(
-  bend: bend,
-  (at * 6).round(),
-  beats: beats,
-  held: true,
-  variation: tone,
-  rise: rise,
-);
+KickStep _long(num at, double beats, {int? tone}) =>
+    KickStep((at * 6).round(), beats: beats, held: true, variation: tone);
 
 /// Four on the floor.
 final _floor = _on([0, 4, 8, 12]);
@@ -1203,16 +1154,17 @@ final _anvilGrooves = [
     smallFills: [
       [
         ..._on([0]),
-        _long(4, 3, tone: 1),
+        _long(4, 2, tone: 1),
+        ..._on([12]),
       ],
       [
-        ..._cut([8], 2),
+        ..._on([0]),
+        ..._on([8]),
         ..._cut([12], 2, tone: 1),
       ],
       [
         ..._on([0, 4]),
-        ..._cut([8], 3),
-        ..._cut([11], 1),
+        ..._cut([8, 10], 2),
         ..._on([12], tone: 1),
       ],
       [
@@ -1225,8 +1177,11 @@ final _anvilGrooves = [
       ],
     ],
     bigFills: [
-      [_long(0, 4)],
-      _cut([0, 4], 2),
+      [
+        _long(0, 2),
+        ..._on([8, 12]),
+      ],
+      _on([0, 4]),
       [
         ..._on([0, 4]),
         _long(8, 2, tone: 3),
@@ -1281,10 +1236,11 @@ final _anvilGrooves = [
     bigFills: [
       [_long(0, 2), _long(8, 2, tone: 1)],
       [
-        ..._cut([0], 2),
+        ..._on([0]),
         ..._cut([4], 2, tone: 1),
       ],
       [
+        ..._on([0]),
         ..._cut([8, 10], 2),
         ..._on([12], tone: 1),
       ],
@@ -1296,39 +1252,46 @@ final _anvilGrooves = [
       _floor,
       [
         ..._on([0, 4]),
-        ..._cut([8, 10, 12, 14], 1.25),
+        ..._cut([8, 10, 12, 14], 1.5),
       ],
       _floor,
       [
-        ..._cut([0, 2], 1.25),
-        ..._cut([4], 2.5),
-        ..._cut([7], 0.85),
-        ..._cut([8], 2.5),
-        ..._cut([11], 0.85),
-        ..._cut([12, 14], 0.85, tone: 1),
+        ..._cut([0, 2], 1.5),
+        ..._on([4]),
+        ..._cut([8], 1.5),
+        ..._cut([10, 11], 1),
+        ..._cut([12, 14], 1.5, tone: 1),
       ],
     ],
     smallFills: [
-      _cut([0, 2, 4, 6], 1.25),
+      [
+        ..._cut([0, 2, 4, 6], 1.5),
+        ..._on([8, 12]),
+      ],
       [
         ..._on([0]),
-        ..._cut([4, 6], 1.25),
+        ..._cut([4, 6], 1.5),
         _long(8, 2),
       ],
       [
-        ..._cut([0], 2),
-        ..._cut([4, 8, 12], 1.25),
+        ..._on([0]),
+        ..._on([4, 8]),
+        ..._cut([12], 1.5),
       ],
     ],
     bigFills: [
-      [_long(0, 3)],
       [
-        ..._cut([0], 2),
-        ..._cut([4], 1.25),
+        _long(0, 2),
+        ..._on([8, 12]),
       ],
       [
-        ..._cut([8, 10], 1.25),
-        ..._cut([12, 13, 14], 0.85, tone: 1),
+        ..._on([0]),
+        ..._on([4]),
+      ],
+      [
+        ..._on([0]),
+        ..._cut([8, 10], 1.5),
+        ..._cut([12, 13, 14], 1, tone: 1),
       ],
     ],
   ),
@@ -1375,15 +1338,19 @@ final _pressGrooves = [
         ..._on([12], tone: 1),
       ],
       [
-        ..._cut([8], 2),
+        ..._on([0]),
+        ..._on([8]),
         ..._on([12]),
       ],
     ],
     bigFills: [
-      [_long(0, 4)],
       [
-        ..._on([0]),
-        ..._cut([4], 2),
+        _long(0, 2),
+        ..._on([8, 12]),
+      ],
+      [
+        ..._cut([0, 2], 2),
+        ..._on([4]),
       ],
       [
         _long(0, 2),
@@ -1423,7 +1390,8 @@ final _pressGrooves = [
       ],
       [
         ..._on([0]),
-        _long(4, 3),
+        _long(4, 2),
+        ..._on([12]),
       ],
       [
         ..._cut([0, 2, 4, 6], 2),
@@ -1436,8 +1404,12 @@ final _pressGrooves = [
         ..._cut([0, 2, 4, 6], 2),
         _long(8, 2, tone: 1),
       ],
-      [_long(0, 3)],
       [
+        _long(0, 2),
+        ..._on([8, 12]),
+      ],
+      [
+        ..._on([0]),
         ..._cut([8, 10], 2),
         ..._on([12]),
       ],
@@ -1475,11 +1447,18 @@ final _pressGrooves = [
       ],
     ],
     bigFills: [
-      [_long(0, 4)],
-      _on([0]),
+      [
+        _long(0, 2),
+        ..._on([8, 12]),
+      ],
+      [
+        ..._cut([0, 2], 2),
+        ..._on([4]),
+      ],
       [
         ..._on([0]),
-        _long(4, 3, tone: 1),
+        _long(4, 2, tone: 1),
+        ..._on([12]),
       ],
     ],
   ),
@@ -1502,7 +1481,7 @@ final _chainGrooves = [
         ..._cut([4], 2),
         ..._cut([6, 7], 1),
         ..._on([8]),
-        ..._cut([12, 13], 1, tone: 1),
+        ..._cut([12], 2, tone: 1),
         ..._cut([14], 2, tone: 2),
       ],
       _floor,
@@ -1511,7 +1490,7 @@ final _chainGrooves = [
         ..._cut([4], 2),
         ..._cut([6, 7], 1),
         ..._on([8]),
-        ..._cut([12, 13], 1, tone: 1),
+        ..._cut([12], 2, tone: 1),
         ..._cut([14], 2, tone: 2),
       ],
       _floor,
@@ -1535,11 +1514,12 @@ final _chainGrooves = [
       ],
       [
         ..._on([0]),
-        ..._cut([4, 5], 1),
-        ..._cut([6], 2),
+        ..._cut([4], 2),
+        ..._cut([6, 7], 1),
         _long(8, 2),
       ],
       [
+        ..._on([0]),
         ..._cut([8], 2),
         ..._cut([10, 11], 1),
         ..._cut([12], 2, tone: 1),
@@ -1550,63 +1530,60 @@ final _chainGrooves = [
       [
         ..._cut([0], 2),
         ..._cut([2, 3], 1),
-        _long(4, 3),
+        _long(4, 2),
+        ..._on([12]),
       ],
-      _cut([0, 2], 1),
       [
-        ..._cut([0, 1], 1),
-        ..._cut([2], 2),
+        ..._cut([0, 2], 2),
         ..._on([4]),
-        ..._cut([8, 9], 1),
-        ..._cut([10], 2),
+      ],
+      [
+        ..._cut([0], 2),
+        ..._cut([2, 3], 1),
+        ..._on([4]),
+        ..._cut([8], 2),
+        ..._cut([10, 11], 1),
         ..._on([12], tone: 1),
       ],
     ],
   ),
+  // (It had a gallop once. Its name stays: edits are saved with it.)
   KickGroove(
     'chain_gallop',
     [
       [
-        ..._cut([0], 3),
-        ..._cut([3], 1),
-        ..._on([4]),
-        ..._cut([8], 3),
-        ..._cut([11], 1),
-        ..._on([12]),
+        ..._on([0]),
+        ..._cut([4, 6], 2),
+        ..._on([8, 12]),
       ],
       _floor,
       [
-        ..._cut([0], 3),
-        ..._cut([3], 1),
-        ..._on([4]),
-        ..._cut([8], 3),
-        ..._cut([11], 1),
-        ..._on([12]),
+        ..._on([0]),
+        ..._cut([4, 6], 2),
+        ..._on([8, 12]),
       ],
       [
         ..._on([0, 4]),
-        ..._cut([8], 3),
-        ..._cut([11], 1),
+        ..._cut([8], 2),
+        ..._cut([10, 11], 1),
         ..._cut([12], 2, tone: 1),
         ..._cut([14], 2, tone: 2),
       ],
     ],
     smallFills: [
       [
-        ..._cut([0], 3),
-        ..._cut([3], 1),
+        ..._cut([0, 2], 2),
         ..._on([4], tone: 1),
       ],
       [
-        ..._cut([0], 3),
-        ..._cut([3], 1),
-        _long(4, 3, tone: 1),
+        ..._cut([0, 2], 2),
+        _long(4, 2, tone: 1),
+        ..._on([12]),
       ],
       [
-        ..._cut([0], 3),
-        ..._cut([3], 1),
-        ..._cut([4], 3),
-        ..._cut([7], 1),
+        ..._cut([0, 2], 2),
+        ..._cut([4], 2),
+        ..._cut([6, 7], 1),
         ..._on([8]),
         ..._cut([12, 14], 2, tone: 1),
       ],
@@ -1614,13 +1591,11 @@ final _chainGrooves = [
     bigFills: [
       [_long(0, 2, tone: 1)],
       [
-        ..._cut([0], 3),
-        ..._cut([3], 1),
-        ..._cut([4], 2),
+        ..._cut([0, 2], 2),
+        ..._on([4]),
       ],
       [
-        ..._cut([0], 3),
-        ..._cut([3], 1),
+        ..._cut([0, 2], 2),
         ..._on([4]),
         _long(8, 2),
       ],
@@ -1629,38 +1604,32 @@ final _chainGrooves = [
   KickGroove(
     'chain_links',
     [
+      _floor,
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2),
-        ..._cut([8, 11], 3),
-        ..._cut([14], 2),
+        ..._on([0, 4, 8]),
+        ..._cut([12], 2, tone: 1),
+        ..._cut([14], 2, tone: 2),
       ],
       _floor,
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2),
-        ..._cut([8, 11], 3),
-        ..._cut([14], 2),
-      ],
-      [
-        ..._on([0, 4]),
-        ..._cut([8, 9], 1),
-        ..._cut([10], 2, tone: 1),
-        ..._cut([12, 13], 1),
+        ..._cut([0, 2], 2),
+        ..._on([4]),
+        ..._cut([8], 2),
+        ..._cut([10, 11], 1),
+        ..._cut([12], 2, tone: 1),
         ..._cut([14], 2, tone: 2),
       ],
     ],
     smallFills: [
       [
-        ..._cut([0, 1], 1),
-        ..._cut([2], 2),
-        ..._cut([4], 2, tone: 1),
+        ..._cut([0], 2),
+        ..._cut([2, 3], 1),
+        ..._on([4], tone: 1),
       ],
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2),
+        ..._on([0, 4]),
         ..._cut([8, 9, 10, 11], 1),
-        ..._on([12], rise: 12),
+        ..._on([12], tone: 2),
       ],
       [
         ..._on([0]),
@@ -1671,14 +1640,18 @@ final _chainGrooves = [
     ],
     bigFills: [
       [
-        ..._cut([0, 3], 3),
-        ..._cut([6], 2),
+        ..._on([0, 4]),
         _long(8, 2, tone: 1),
       ],
-      _cut([0, 3], 3),
       [
-        ..._cut([8, 9], 1),
-        ..._cut([10], 2),
+        ..._cut([0], 2),
+        ..._cut([2, 3], 1),
+        ..._on([4]),
+      ],
+      [
+        ..._on([0]),
+        ..._cut([8], 2),
+        ..._cut([10, 11], 1),
         ..._cut([12], 2, tone: 1),
         ..._cut([14], 2, tone: 2),
       ],
@@ -1718,7 +1691,8 @@ final _rustGrooves = [
     smallFills: [
       [
         ..._on([0]),
-        _long(4, 3),
+        _long(4, 2),
+        ..._on([12]),
       ],
       [
         ..._on([0]),
@@ -1731,12 +1705,15 @@ final _rustGrooves = [
       ],
     ],
     bigFills: [
-      [_long(0, 4)],
-      [_long(0, 1.5)],
+      [
+        _long(0, 2),
+        ..._on([8, 12]),
+      ],
+      [_long(0, 2)],
       [
         ..._on([0, 4]),
         _long(8, 1),
-        _long(12, 1, tone: 1, rise: 3),
+        _long(12, 1, tone: 1),
       ],
     ],
   ),
@@ -1762,13 +1739,13 @@ final _rustGrooves = [
         ..._cut([4], 2),
         ..._cut([6, 7], 1),
         ..._cut([8, 10], 1.5),
-        ..._cut([12, 14], 1, tone: 1),
+        ..._cut([12, 14], 1.5, tone: 1),
       ],
     ],
     smallFills: [
       [
         ..._cut([0, 2], 2),
-        ..._cut([4], 1),
+        ..._on([4]),
       ],
       [
         ..._on([0]),
@@ -1776,21 +1753,25 @@ final _rustGrooves = [
         _long(8, 2),
       ],
       [
+        ..._on([0]),
         ..._cut([8, 10], 1.5),
         ..._on([12]),
       ],
     ],
     bigFills: [
-      [_long(0, 3, tone: 1)],
+      [
+        _long(0, 2, tone: 1),
+        ..._on([8, 12]),
+      ],
       [
         ..._cut([0, 2], 1.5),
-        ..._cut([4, 6], 1),
+        ..._on([4]),
       ],
       [
         ..._on([0]),
         ..._cut([4, 6], 2),
         ..._on([8]),
-        ..._on([12], rise: 3),
+        ..._on([12], tone: 1),
       ],
     ],
   ),
@@ -1800,14 +1781,15 @@ final _rustGrooves = [
       _floor,
       [
         ..._on([0, 4]),
-        ..._cut([8], 1.25),
+        ..._cut([8, 10], 1.5),
         ..._on([12]),
       ],
       _floor,
       [
         ..._cut([0, 1, 2, 3], 1),
         ..._on([4]),
-        ..._cut([8, 9, 10], 1, tone: 1),
+        ..._cut([8], 2, tone: 1),
+        ..._cut([10, 11], 1, tone: 1),
         ..._on([12]),
       ],
       _floor,
@@ -1819,7 +1801,8 @@ final _rustGrooves = [
       _floor,
       [
         ..._on([0, 4]),
-        ..._cut([8, 9, 10], 1),
+        ..._cut([8], 2),
+        ..._cut([10, 11], 1),
         ..._on([12]),
       ],
     ],
@@ -1830,7 +1813,7 @@ final _rustGrooves = [
       ],
       [
         ..._on([0]),
-        ..._cut([4], 1.25),
+        ..._cut([4, 6], 1.5),
         _long(8, 2),
       ],
       [
@@ -1842,12 +1825,16 @@ final _rustGrooves = [
     bigFills: [
       [
         ..._on([0]),
-        _long(4, 3, tone: 1),
+        _long(4, 2, tone: 1),
+        ..._on([12]),
       ],
-      _cut([0, 1, 2], 1),
       [
-        ..._cut([0], 2),
-        ..._cut([4, 8], 1.25),
+        ..._cut([0, 1, 2, 3], 1),
+        ..._on([4, 8]),
+      ],
+      [
+        ..._on([0]),
+        ..._on([4, 8]),
         ..._cut([12, 13, 14], 1),
       ],
     ],
@@ -1859,7 +1846,7 @@ final _rustGrooves = [
 /// The kick tempos the style can land on, however fast the user wants it.
 const _bpm = (90.0, 215.0);
 
-/// The metal rings on where the kicks stop; its low is gone after a beat.
+/// Where the kicks stop its low dies away over two beats.
 const _len = KickLen(
   most: 2,
   rest: 2,
@@ -1870,14 +1857,24 @@ const _len = KickLen(
 );
 
 /// The song stays under them, and its drums do not dip into their metal.
-const _mix = KickMixRule(
-  leadDb: 11,
+final _mix = _mixAt(11);
+
+/// The same for a kick that is to stand [lead] dB over the song: one whose
+/// middle is that much further back leaves the singing where it is.
+KickMixRule _mixAt(double lead) => KickMixRule(
+  leadDb: lead,
   midDb: 17,
   corrMaxDb: 12,
   duckStay: 0.3,
   masterDb: 1,
   roomDb: 2,
   overDb: 2,
+  // (The metal shuts after its blow: a song that ducks under it would come up
+  // in every gap. It keeps one level instead, the singing too, and leads where
+  // a break is its own.)
+  songDuck: 0,
+  songOver: 17 - lead,
+  breakUnder: 4,
 );
 
 /// The industrial kicks, the most typical first.
@@ -1885,17 +1882,20 @@ final List<KickFlavor> industrialFlavors = [
   KickFlavor(
     id: 'industrial_anvil',
     label: 'Anvil',
-    help: 'A big metal hit, then a deep, rough low while the metal rings on.',
+    help: 'A big metal hit, then a deep, rough low.',
     bpm: _bpm,
     // The sound of the style: it suits every song.
     fit: (f) => 0.94 + 0.06 * f.energy,
-    strike: _of(const [_anvil, _anvilOther, _anvilClang, _anvilBig], _lowest),
+    strike: _of([_anvil, _anvilEdge, _anvilLong, _anvilBig], _lowest),
     lowest: _lowest,
+    ownMetal: true,
     variations: 4,
     len: _len,
     mix: _mix,
     grooves: _anvilGrooves,
-    gainDb: -1.5,
+    gainDb: 1.3,
+    rings: true,
+    roomFrom: 2 * kTicksPerBeat,
     hardness: 0.8,
     main: true,
   ),
@@ -1906,13 +1906,16 @@ final List<KickFlavor> industrialFlavors = [
     bpm: _bpm,
     // It works all the time: for full songs with little singing.
     fit: (f) => 0.53 + 0.17 * f.energy + 0.08 * (1 - f.vocals),
-    strike: _of(const [_press, _pressOther, _pressSteam], _lowest),
+    strike: _of([_press, _pressDry, _pressSteam], _lowest),
     lowest: _lowest,
+    ownMetal: true,
     variations: 3,
     len: _len,
     mix: _mix,
     grooves: _pressGrooves,
-    gainDb: -1.6,
+    gainDb: 1.3,
+    rings: true,
+    roomFrom: 2 * kTicksPerBeat,
     hardness: 0.8,
   ),
   _pipeKick,
@@ -1923,13 +1926,16 @@ final List<KickFlavor> industrialFlavors = [
     bpm: _bpm,
     // It leaves room for a voice, and is heard over a dark song.
     fit: (f) => 0.52 + 0.14 * f.vocals + 0.1 * (1 - f.brightness),
-    strike: _of(const [_chain, _chainOther, _chainLong], _lowest),
+    strike: _of([_chain, _chainLoose, _chainLong], _lowest),
     lowest: _lowest,
+    ownMetal: true,
     variations: 3,
     len: _len,
     mix: _mix,
     grooves: _chainGrooves,
-    gainDb: -1.6,
+    gainDb: 0.9,
+    rings: true,
+    roomFrom: 2 * kTicksPerBeat,
     hardness: 0.6,
   ),
   KickFlavor(
@@ -1938,29 +1944,34 @@ final List<KickFlavor> industrialFlavors = [
     help: 'The metal hit driven until it is dirty, then a low that wanders.',
     bpm: _bpm,
     fit: (f) => 0.51 + 0.2 * f.energy + (f.minor ? 0.04 : 0),
-    strike: _of(const [_rust, _rustOther], _lowest),
+    strike: _of([_rust, _rustDeep], _lowest),
     lowest: _lowest,
+    ownMetal: true,
     variations: 2,
     len: _len,
     mix: _mix,
     grooves: _rustGrooves,
-    gainDb: -2.2,
+    gainDb: 2.2,
+    rings: true,
+    roomFrom: 2 * kTicksPerBeat,
     hardness: 0.85,
   ),
   _slamKick,
   _grindKick,
 ];
 
-/// The hit that opens a break: a big piece of metal that rings for seconds
-/// over a long low.
+/// The hit that opens a break.
 final KickFlavor industrialBreak = KickFlavor(
   id: 'industrial_break',
   label: 'Break hit',
-  help: 'The long metal hit that opens a break.',
+  help: 'The deep hit that opens a break.',
   bpm: (0, 1000),
   fit: (_) => 0,
   strike: _of(const [_breakHit], _breakLowest),
   lowest: _breakLowest,
+  ownMetal: true,
+  gainDb: -5,
   grooves: const [],
-  len: const KickLen(most: 16, rest: 16, stopFade: 0.05, fade: 0.02),
+  // (Gone after two beats: the rest of its break is the song's.)
+  len: const KickLen(rest: 2, stopFade: 0.2, fade: 0.02),
 );

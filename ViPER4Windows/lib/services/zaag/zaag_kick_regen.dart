@@ -24,7 +24,15 @@ class PlanKick {
   final double pos; // beats from the first downbeat
   final KickHit hit; // as it plays
   final KickHit planned; // as planned (see [ZaagPlan.planned])
-  const PlanKick(this.index, this.pos, this.hit, this.planned);
+  /// One that takes no notes but that of its bar ([KickFlavor.keepsPitch]).
+  final bool keeps;
+  const PlanKick(
+    this.index,
+    this.pos,
+    this.hit,
+    this.planned, {
+    this.keeps = false,
+  });
 
   int get tick => tickOf(pos);
   int get bar => (pos / 4).floor();
@@ -33,6 +41,25 @@ class PlanKick {
   /// Semitones from the song's root to its note, without the parts' pitch
   /// (the kick's own semitones included).
   int get rel => planned.step + planned.rise + planned.shift;
+
+  /// Where it is drawn, semitones from the song's root with everything on it:
+  /// the note it plays.
+  int get at => hit.step + hit.rise + hit.shift;
+}
+
+/// Whether the kick on bank [bank] of [p] keeps its pitch, whatever key is
+/// played for it and whatever note would fit ([KickFlavor.keepsPitch]).
+bool fixedBank(ZaagPlan p, int bank) => p.flavors[bank]?.keepsPitch ?? false;
+
+/// Another tone of the kick on [bank] of [p]: what a kick that has only one
+/// pitch is replaced by.
+int otherTone(ZaagPlan p, int bank) {
+  final f = p.flavors[bank];
+  final own = [
+    for (final e in p.flavors.entries)
+      if (identical(e.value, f)) e.key,
+  ]..sort();
+  return own.isEmpty ? bank : own[(own.indexOf(bank) + 1) % own.length];
 }
 
 /// The kicks of [p] with their positions (sorted by time, as the plan).
@@ -40,7 +67,13 @@ List<PlanKick> planKicksOf(ZaagPlan p, Analysis a) {
   final planned = p.planned.length == p.hits.length ? p.planned : p.hits;
   return [
     for (var i = 0; i < p.hits.length; i++)
-      PlanKick(i, kickPosOf(a, p.hits[i].t), p.hits[i], planned[i]),
+      PlanKick(
+        i,
+        kickPosOf(a, p.hits[i].t),
+        p.hits[i],
+        planned[i],
+        keeps: fixedBank(p, p.hits[i].bank),
+      ),
   ];
 }
 
@@ -141,6 +174,7 @@ List<PlanKick> offKeyKicks(Analysis a, List<PlanKick> kicks) {
     final sc = scaleOf(key.root, key.minor);
     final root = barStep(e.value);
     for (final k in e.value) {
+      if (k.keeps) continue; // (it has no note to be off)
       final pc = _pc(a.key.root + k.rel);
       if (sc.contains(pc)) continue;
       if (root != null &&
@@ -583,7 +617,9 @@ RegenResult regenerateKicks({
       }
       // Notes off the key move to the nearest one in it (a semitone or
       // two); the bar's note always fits.
-      _Fig inKey(_Fig x, int b) => info[b]!.ok.contains(_pc(a.key.root + x.rel))
+      _Fig inKey(_Fig x, int b) =>
+          fixedBank(plan, x.snap.bank) ||
+              info[b]!.ok.contains(_pc(a.key.root + x.rel))
           ? x
           : _Fig(
               x.at,
@@ -609,6 +645,13 @@ RegenResult regenerateKicks({
             final was = badRel[t];
             if (was == null) return x;
             fixed++;
+            if (fixedBank(plan, x.snap.bank)) {
+              return _Fig(
+                x.at,
+                x.snap.withBank(otherTone(plan, x.snap.bank)),
+                x.semi,
+              );
+            }
             if (_pc(x.rel) != _pc(was)) return x;
             return _Fig(
               x.at,
@@ -633,10 +676,19 @@ RegenResult regenerateKicks({
       if (fixedNear(t)) continue;
       // (Nor is a bad kick's note where a long one is struck again.)
       final was = badRel[t], fit = fits[(pos / 4 + 1e-6).floor()];
-      final semi = was != null && fit != null && _pc(f.rel) == _pc(was)
+      final own = fixedBank(plan, f.snap.bank);
+      final semi = !own && was != null && fit != null && _pc(f.rel) == _pc(was)
           ? f.semi + _otherNote(fit.ok, a.key.root, f.rel, fit.step)
           : f.semi;
-      next = next.put(KickEdit(pos, snap: f.snap, semi: semi, gen: true));
+      next = next.put(
+        KickEdit(
+          pos,
+          snap: f.snap,
+          semi: semi,
+          auto: own ? 0 : semi,
+          gen: true,
+        ),
+      );
     }
   }
 
@@ -766,11 +818,18 @@ RegenResult? replaceBadKicks({
         : _nearestIn(ok, a.key.root, k.rel);
     if (d == 0) d = _otherNote(ok, a.key.root, k.rel, step);
     final e = edits.at(k.tick);
+    var snap = e?.snap ?? KickSnap.of(k.planned);
+    if (k.keeps) {
+      d = 0;
+      snap = snap.withBank(otherTone(plan, snap.bank));
+    }
     next = next.put(
       KickEdit(
         k.pos,
-        snap: e?.snap ?? KickSnap.of(k.planned),
+        snap: snap,
         semi: k.planned.shift + d,
+        // (What a plan gave it as well: a run that steps up.)
+        auto: k.keeps ? 0 : (e?.snap == null ? k.planned.shift : e!.auto) + d,
         from: e?.from,
         added: (e?.take ?? 0) > 0,
         take: e?.take ?? 0,

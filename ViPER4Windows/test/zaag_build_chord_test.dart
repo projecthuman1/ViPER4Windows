@@ -237,6 +237,12 @@ void main() {
               if (h.t < b.start || h.t >= b.end - a.beatSec / 2 - 1e-6) {
                 continue;
               }
+              // (One that rings through the gap has no song under it.)
+              if (plan.pauses.any(
+                (p) => p.cutMusic && h.t > p.start - 1e-3 && h.t < p.end - 1e-3,
+              )) {
+                continue;
+              }
               final bar = ((h.t - a.beats.first) / a.beatSec / 4 + 1e-6)
                   .floor()
                   .clamp(0, a.bars - 1);

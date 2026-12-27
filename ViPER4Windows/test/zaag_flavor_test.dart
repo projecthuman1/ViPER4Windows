@@ -21,6 +21,7 @@ import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_live_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_strike.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
@@ -78,6 +79,7 @@ ZaagPlan planOf(
   ZaagEdits? edits,
   Analysis? on,
   List<ZaagOptions> mix = const [],
+  TakeScript? script,
 }) => planKicks(
   on ?? song(o.targetBpm),
   1,
@@ -91,6 +93,7 @@ ZaagPlan planOf(
   picks: picks,
   edits: edits,
   mix: mix,
+  script: script,
   styleLib: presetLibrary(),
 );
 
@@ -131,6 +134,34 @@ String hashOf(Iterable<Float32List> all) {
 }
 
 void main() {
+  test('a kick a user kept stays the one it was: the tones that came later '
+      'have the later places', () {
+    final own = ownKicks[kKrachStyle]!;
+    String name(int i) => '${own.banks[i].flavor.id} ${own.banks[i].variation}';
+    expect(
+      [for (var i = 0; i < 17; i++) name(i)],
+      [
+        for (final (id, n) in const [
+          ('krach_wall', 3),
+          ('krach_dark', 3),
+          ('krach_tone', 2),
+          ('krach_twin', 2),
+          ('krach_bark', 2),
+          ('krach_triplet', 2),
+          ('krach_high', 2),
+          ('krach_sub', 1),
+        ])
+          for (var v = 0; v < n; v++) '$id $v',
+      ],
+    );
+    for (final k in ownKicks.values) {
+      for (final (i, b) in k.banks.indexed) {
+        expect(k.bankOf(b.flavor, b.variation), i, reason: '${k.voice} $i');
+      }
+      expect(k.banks.toSet(), hasLength(k.banks.length));
+    }
+  });
+
   group('the kicks', () {
     test('every one has a name of its own, saved and shown', () {
       expect(ownKicks.keys, [
@@ -234,7 +265,9 @@ void main() {
         for (final x in [0.0, 0.3, 0.7, 1.0]) {
           final f = facts(own, x: x);
           final p = pickFlavor(own, f, take: 7);
-          expect((p.groove, p.variation), (0, 0));
+          expect(p.groove, 0);
+          // (A tone of the song's own where a style asks for it.)
+          expect(p.variation, own.turns ? inInclusiveRange(0, 5) : 0);
           // (Whatever the take is.)
           expect(pickFlavor(own, f, take: 99), p);
           if (own.plans.isNotEmpty) continue;
@@ -590,7 +623,9 @@ void main() {
         expect(o.highNotes, HighZaag.ends);
         expect(AutoLong.of(o), AutoLong.accents);
         final auto = high(planOf(o));
-        expect(auto, inInclusiveRange(1, 7), reason: style);
+        // (None over metal that rings at one pitch of its own.)
+        final rings = ownKicks[style]!.flavors.first.rings;
+        expect(auto, rings ? 0 : inInclusiveRange(1, 7), reason: style);
         expect(high(planOf(fresh(style)..highZaag = HighZaag.off)), 0);
         expect(
           high(planOf(fresh(style)..highZaag = HighZaag.lots)),

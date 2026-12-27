@@ -721,6 +721,37 @@ class SynthBank {
       synthStyleStrike(voice, hz: hz(semis), beat: beat, sr: sr, bank: local);
 }
 
+/// The bank [names] of a saved render as one made now has them: the pools of the
+/// styles with flavors as they are today, whole and in their order, the main
+/// style's first. A pool that has grown since would push every kick after it to
+/// another number.
+List<String> banksNow(List<String> names) {
+  final voices = [
+    for (final n in names) mainVoiceOf([n]),
+  ];
+  final here = {...voices.nonNulls};
+  if (here.isEmpty) return names;
+  final main = voices.first;
+  return [
+    if (main != null)
+      for (final b in SynthBank.of(ownKicks[main]!)) b.name,
+    for (final (i, n) in names.indexed)
+      if (voices[i] == null) n,
+    // (A render with one pool only has that of its style.)
+    if (main == null || here.length > 1)
+      for (final own in ownKicks.values)
+        if (own.voice != main)
+          for (final b in SynthBank.of(own)) b.name,
+  ];
+}
+
+/// The style with flavors whose pool comes first in the bank [names] (null: the
+/// main style has none).
+String? mainVoiceOf(List<String> names) {
+  final b = names.isEmpty ? null : SynthBank.named(names.first);
+  return b?.flavor == null ? null : b!.voice.name;
+}
+
 /// Which synthesized kick the Latin styles play (Latin zaag and Latin
 /// Growl: one arrangement, see [arrangeStyle]).
 enum LatinVoice {

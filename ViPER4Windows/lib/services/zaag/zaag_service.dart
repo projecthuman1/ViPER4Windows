@@ -494,6 +494,15 @@ String kickTuningSummary(ZaagResult r) {
 String kickTuneLabel(ZaagResult r) {
   final cents = r.kickCents.round();
   final off = cents == 0 ? '' : ' (${cents > 0 ? '+' : ''}$cents cents)';
+  // (Of one whose metal keeps its pitch, only the low is tuned.)
+  final metal = {
+    for (final n in r.kickName.split(' / '))
+      if (SynthBank.named(n)?.flavor case final f? when f.ownMetal) f.label,
+  };
+  if (metal.isNotEmpty) {
+    return 'the low of ${metal.join(', ')} tuned to the chords$off, '
+        'the metal always at its own pitch';
+  }
   if (r.kickTunings.length > 1 ||
       r.kickNotes > 1 ||
       r.kickName.contains(' / ')) {
@@ -980,6 +989,22 @@ Future<List<T>> cleanKicksFirst<T>(
   return out.length >= math.min(2, want) ? out : [...out, ...rest];
 }
 
+/// The song [mono] as the style of [o] wants its beats read: kicks that are held
+/// over many beats, under a song that is pressed into one with them, show every
+/// beat that is a little early or late, and so do kicks with a hard edge.
+Analysis analyzeFor(
+  ZaagOptions o,
+  Float32List mono,
+  int sr, {
+  double? bpmHint,
+}) => analyze(
+  mono,
+  sr,
+  bpmHint: bpmHint,
+  even: o.ownKickOf(o)?.pedal ?? false,
+  evenGrid: ownKicks[o.style]?.evenGrid ?? false,
+);
+
 /// The whole job. [kicks] holds one kick, or several for "Auto" (the one
 /// that needs the least re-tuning for the song is used). The edit is saved
 /// to `[output].part.mp3` first; [replaceOutput] false leaves it there for
@@ -1033,7 +1058,7 @@ Future<ZaagResult> runZaagify({
     throw StateError('The song is too short (needs at least 10 seconds).');
   }
   step('Finding the beat, key and drops', 0.12);
-  final a0 = analyze(mono, 22050, bpmHint: bpmHint);
+  final a0 = analyzeFor(o, mono, 22050, bpmHint: bpmHint);
   // A two-song remix: song B analysed too, and both on one kick tempo.
   Analysis? b0;
   if (second != null) {
@@ -1051,7 +1076,7 @@ Future<ZaagResult> runZaagify({
     if (monoB.length < 22050 * 10) {
       throw StateError('The second song is too short.');
     }
-    b0 = analyze(monoB, 22050);
+    b0 = analyzeFor(o, monoB, 22050);
   }
   final joint = b0 == null ? null : twoSongTempo(a0.bpm, b0.bpm, o);
   if (b0 != null && joint == null) {
@@ -1780,18 +1805,66 @@ Future<ZaagResult> runZaagify({
     return tidied(r.semis);
   }
 
+  // The kicks that take long to make are struck beside each other before the
+  // mix asks for them one by one: the hits go into the cache, the long ones
+  // are kept here.
+  var ahead = const <String, Float32List>{};
+  Future<void> strikeAhead(ZaagPlan plan) async {
+    final jobs = <String, StrikeAhead>{};
+    for (final h in plan.hits) {
+      final f = plan.flavorOf(h);
+      if (f == null || !f.slow) continue;
+      final k = chosen[bankOf(h)], b = SynthBank.named(k.$1.name);
+      if (b?.flavor?.id != f.id) continue;
+      final note = (a0.key.root + h.step + 12) % 12;
+      final sounds = note + pitchShift + cents / 100;
+      final semis =
+          kickSemis(
+            kickPc: k.$3,
+            notePc: note,
+            pitchShift: pitchShift,
+            h: h,
+            homePc: a0.key.root,
+          ) +
+          cents / 100;
+      jobs[striker.id(b!, h, semis, sounds)] = (
+        bank: k.$1.name,
+        hit: h,
+        semis: semis,
+        note: sounds,
+        frames: null,
+      );
+      if (h.hold == null || !plan.ownHold(h)) continue;
+      final frames = (plan.asHeld(h).maxLen * zaagSampleRate).round();
+      jobs[striker.heldId(b, h, sounds, frames)] = (
+        bank: k.$1.name,
+        hit: h,
+        semis: semis,
+        note: sounds,
+        frames: frames,
+      );
+    }
+    if (jobs.length < 4) return;
+    ahead = await strikeBeside(striker, jobs);
+    for (final e in ahead.entries) {
+      if (jobs[e.key]!.frames == null) cache[e.key] = e.value;
+    }
+    ahead.removeWhere((id, _) => jobs[id]!.frames == null);
+  }
+
   // The style's kick held (Long kick sound: Same as the kicks): P4's own,
   // one note that rings on; null for another engine (its played kick is held).
   Float32List? heldKick(KickHit h, double hz, int frames, double pulse) {
     if (!synth) return null;
     final note = (a0.key.root + h.step + 12) % 12;
-    return striker.held(
-      SynthBank.named(chosen[bankOf(h)].$1.name)!,
-      h,
-      hz,
-      note + pitchShift + cents / 100,
-      frames,
-    );
+    final b = SynthBank.named(chosen[bankOf(h)].$1.name)!;
+    final sounds = note + pitchShift + cents / 100;
+    if (ahead.isNotEmpty && b.flavor != null) {
+      final made = ahead[striker.heldId(b, h, sounds, frames)];
+      // (A copy: it is set to the level of its kick.)
+      if (made != null) return Float32List.fromList(made);
+    }
+    return striker.held(b, h, hz, sounds, frames);
   }
 
   // The note a long kick holds: the one [kickFor] tunes the hit to.
@@ -1902,6 +1975,7 @@ Future<ZaagResult> runZaagify({
       seed: takeSeed(a, take),
       cents: melodyCents,
       writing: o.melodyWriting,
+      asked: o.remixSound != RemixSound.auto,
     );
   }
   if (remixPlan != null || (ed?.melody.added.isNotEmpty ?? false)) {
@@ -1953,7 +2027,10 @@ Future<ZaagResult> runZaagify({
   // The singing, to play it over the kicks (a quarter of a second's work,
   // and the mix never fails for it), without the melodies that come next.
   SongVoice? voice;
-  if (plan.hits.isNotEmpty && VoiceLift.of(plan, o) != null) {
+  // (Also where the song steps back under the kicks: the singing must not.)
+  if (plan.hits.isNotEmpty &&
+      (VoiceLift.of(plan, o) != null ||
+          plan.hits.any((h) => plan.flavorOf(h)?.mix.shapesSong ?? false))) {
     try {
       voice = findVoice(music);
     } catch (_) {}
@@ -1990,6 +2067,7 @@ Future<ZaagResult> runZaagify({
       ? null
       : percKit(sr: zaagSampleRate, semitones: pitchShift - pitchShift.round());
   step('Mixing and mastering', 0.7);
+  if (synth) await strikeAhead(plan);
   // The same without the kicks, for the editor's live sound: mixed once more
   // (the song's level, duck and master as in the edit). First, as it tells
   // how far the song has to come up for its kicks: without the melodies, so
@@ -2071,9 +2149,13 @@ Future<ZaagResult> runZaagify({
   // MP3 encoding can push loud, dense mixes over 0 dBFS between samples.
   // Measure the saved file and, if needed, turn it down and save again.
   final peak = await measureTruePeak(ffmpeg, tmp, onPid: onPid);
-  if (peak != null && peak > -0.5) {
+  // (Kick and song pressed into one stand at the ceiling all the time: a
+  // single peak must not cost all of the drop a decibel. They stay under 0,
+  // that is all, with some room for what the second save changes.)
+  final pressed = stats.pressDb > 0;
+  if (peak != null && peak > (pressed ? -0.2 : -0.5)) {
     step('Saving (level fix)', 0.95);
-    final g = math.pow(10, (-0.8 - peak) / 20).toDouble();
+    final g = math.pow(10, ((pressed ? -0.6 : -0.8) - peak) / 20).toDouble();
     levelFix = g;
     for (var i = 0; i < music.length; i++) {
       music[i] *= g;
@@ -2161,7 +2243,7 @@ Future<ZaagResult> runZaagify({
     kickName: [
       for (final b in usedBanks.toList()..sort()) chosen[b].$1.name,
     ].join(" / "),
-    kickNotes: notes,
+    kickNotes: math.max(1, notes),
     kickSemitones: semis,
     kickTunings: [
       for (final b in usedBanks.toList()..sort())
@@ -2581,6 +2663,7 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
         for (final x in s.songUps) [x.start, x.end, x.db],
       ],
       'voiceUpDb': s.voiceUpDb,
+      'pressDb': s.pressDb,
       'masterGainDb': s.masterGainDb,
       'maxReductionDb': s.maxReductionDb,
       'outRmsDb': s.outRmsDb,
@@ -2609,6 +2692,9 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
       'rawRestGapLu': s.rawRestGapLu,
       'kickTrackDb': s.kickTrackDb,
       'restSpanCorrDb': s.restSpanCorrDb,
+      'kickDowns': [
+        for (final x in s.kickDowns) [x.start, x.end, x.db],
+      ],
       'bankTrimDb': s.bankTrimDb,
     },
     'notes': r.notes,
@@ -2655,6 +2741,7 @@ ZaagResult zaagResultFromMap(Map m) {
   Map<String, dynamic>? map(Object? v) =>
       v == null ? null : Map<String, dynamic>.from(v as Map);
   final s = m['stats'] as Map;
+  final names = [for (final x in m['bankNames'] as List? ?? const []) '$x'];
   return ZaagResult(
     output: m['output'] as String,
     bed: m['bed'] as String?,
@@ -2702,9 +2789,15 @@ ZaagResult zaagResultFromMap(Map m) {
       rawRestGapLu: d(s, 'rawRestGapLu'),
       kickTrackDb: d(s, 'kickTrackDb'),
       restSpanCorrDb: ds(s['restSpanCorrDb']),
+      kickDowns: [
+        for (final x in s['kickDowns'] as List? ?? const [])
+          if (ds(x) case [final a, final b, final db])
+            (start: a, end: b, db: db),
+      ],
       bankTrimDb: ds(s['bankTrimDb']),
       songUpDb: (s['songUpDb'] as num?)?.toDouble() ?? 0,
       voiceUpDb: (s['voiceUpDb'] as num?)?.toDouble() ?? 0,
+      pressDb: (s['pressDb'] as num?)?.toDouble() ?? 0,
       songUps: [
         for (final x in s['songUps'] as List? ?? const [])
           if (ds(x) case [final a, final b, final db])
@@ -2721,14 +2814,14 @@ ZaagResult zaagResultFromMap(Map m) {
     analysis: map(m['analysis']),
     options: map(m['options']),
     mix: [for (final x in m['mix'] as List? ?? const []) map(x)!],
-    banks: m['banks'] as int,
+    banks: ownKicks[mainVoiceOf(names)]?.banks.length ?? m['banks'] as int,
     otherBanks: {
       for (final e in (m['otherBanks'] as Map? ?? const {}).entries)
         e.key as String: e.value as int,
     },
-    bankNames: [for (final x in m['bankNames'] as List? ?? const []) '$x'],
+    bankNames: banksNow(names),
     envelope: ds(m['envelope']),
-    editsJson: map(m['editsJson']),
+    editsJson: editsOnBanks(map(m['editsJson']), names, banksNow(names)),
     editsIgnored: m['editsIgnored'] as bool,
     take: m['take'] as int,
     picks: picksFromJson(m['picks']),

@@ -11,8 +11,12 @@ import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_beat_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
+import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
+import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_industrial.dart'
+    show kMetalHz;
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
@@ -90,8 +94,12 @@ void main() {
             p.kickRatio,
           );
           expect(
-            _own.flavors.where((x) => flavorFit(x, f) >= kFlavorFits).length,
-            _own.flavors.length,
+            [
+              for (final x in _own.flavors)
+                if (flavorFit(x, f) < kFlavorFits) x.id,
+            ],
+            // (The pipe is left to those who pick it, but for a few songs.)
+            anyOf(isEmpty, ['industrial_pipe']),
             reason: '${c.label}: $bpm BPM, kicks at ${f.kickBpm}',
           );
         }
@@ -298,6 +306,105 @@ void main() {
       expect(stops, greaterThan(20));
     });
 
+    test('no drop of it starts muffled, whatever the take draws', () {
+      Set<DropOpen> starts(String style) {
+        final o = fresh(style)..kickChops = KickChops.lots;
+        final a = _song(o.targetBpm);
+        return {
+          for (var take = 1; take <= 60; take++)
+            for (final x in planOf(o, take: take, on: a).openers) x.kind,
+        };
+      }
+
+      expect(starts(kIndustrialStyle), isNot(contains(DropOpen.filtered)));
+      expect(starts(kIndustrialStyle), isNotEmpty);
+      // (Which others do.)
+      expect(starts('Terror'), contains(DropOpen.filtered));
+    });
+
+    test('the stop before the grind stays empty', () {
+      final o = fresh(kIndustrialStyle), a = _song(o.targetBpm);
+      int pickups(String id, PartScript script) {
+        final p = planOf(
+          o,
+          on: a,
+          picks: {kIndustrialStyle: FlavorPick(id)},
+          edits: ZaagEdits(
+            input: 'song',
+            blocks: blockStarts(a).length,
+            parts: {
+              for (var b = 0; b < blockStarts(a).length; b++)
+                b: BlockEdit(flavor: id),
+            },
+          ),
+          script: TakeScript(parts: [PartScript.none, script]),
+        );
+        final s = p.kickSections[1];
+        expect(flavorsIn(p, s), [id]);
+        return [
+          for (final h in p.hits)
+            if (h.t > s.start - 0.6 * p.kickBeat && h.t < s.start - 1e-3) h,
+        ].length;
+      }
+
+      const asked = PartScript(pickup: true);
+      expect(pickups('industrial_anvil', asked), 2);
+      expect(pickups('industrial_grind', asked), 0);
+      expect(pickups('industrial_anvil', PartScript.none), 2);
+      expect(pickups('industrial_grind', PartScript.none), 0);
+    });
+
+    test('a song of which only the low end is left is over', () {
+      const bar = 4 * 60 / 90.0;
+      Analysis song(double last) {
+        final a = steadySong(90, [...List.filled(20, -10.0), -40]);
+        final j = a.toJson()
+          ..['barMidDb'] = [...List.filled(19, -15.0), last, -45.0];
+        return Analysis.fromJson(j);
+      }
+
+      double? end(double last, {bool thin = true}) =>
+          runOutAt(song(last), const Section(4 * bar, 21 * bar), thin: thin);
+      expect(end(-15), closeTo(20 * bar, 1e-6));
+      expect(end(-19), closeTo(20 * bar, 1e-6));
+      expect(end(-28), closeTo(19 * bar, 1e-6));
+      expect(end(-28, thin: false), closeTo(20 * bar, 1e-6));
+      // Its edits, which end on a kick, do too.
+      final o = fresh(kIndustrialStyle);
+      Analysis whole(double last) {
+        final a = steadySong(o.targetBpm / 2, [
+          ...List.filled(8, -30.0),
+          ...List.filled(32, -10.0),
+          -40,
+        ]);
+        return Analysis.fromJson(
+          a.toJson()
+            ..['barMidDb'] = [
+              ...List.filled(8, -35.0),
+              ...List.filled(31, -15.0),
+              last,
+              -45.0,
+            ],
+        );
+      }
+
+      double over(double last) =>
+          planKicks(whole(last), 2, o, take: 1).endTime! *
+          o.targetBpm /
+          2 /
+          240;
+      expect(over(-15), closeTo(40, 1e-6));
+      expect(over(-28), closeTo(39, 1e-6));
+      // Only this style asks for it.
+      expect(
+        [
+          for (final own in ownKicks.values)
+            if (own.endsWithSong) own.voice,
+        ],
+        [kIndustrialStyle],
+      );
+    });
+
     test('its rhythms play: the preset has the pattern they stand for', () {
       final o = fresh(kIndustrialStyle);
       expect(o.pattern, ownPattern(kIndustrialStyle));
@@ -355,7 +462,7 @@ void main() {
       expect({for (final p in recent) p.id}.length, greaterThanOrEqualTo(4));
     });
 
-    test('the hit that opens a break: long, once, and no flavor to pick', () {
+    test('the hit that opens a break: deep, once, and no flavor to pick', () {
       final drop = _own.breakDrop!;
       expect(
         [..._own.choices, ..._own.partChoices].map((c) => c.id),
@@ -370,7 +477,8 @@ void main() {
       expect(low.length, p.kickSections.length - 1);
       for (final (i, h) in low.indexed) {
         expect(h.t, closeTo(p.kickSections[i].end, 1e-3));
-        expect(h.maxLen, inInclusiveRange(1.5, kBreakDropSec));
+        // (A deep one, gone after two beats.)
+        expect(h.maxLen / p.kickBeat, closeTo(2, 0.01));
       }
     });
 
@@ -414,7 +522,15 @@ void main() {
       final a = _song(o.targetBpm);
       var anvils = 0, clinks = 0;
       for (var take = 0; take < 6; take++) {
-        final p = planOf(o, take: take, on: a);
+        // (Every second one with kicks that leave room for them.)
+        final p = planOf(
+          o,
+          take: take,
+          on: a,
+          picks: take.isOdd
+              ? null
+              : {kIndustrialStyle: const FlavorPick('industrial_grind')},
+        );
         bool inDrop(double t) =>
             p.kickSections.any((s) => t > s.start - 1e-3 && t < s.end);
         for (final h in p.perc) {
@@ -462,7 +578,8 @@ void main() {
       final usual = percKits[Percussion.uptempo]!;
       final own = fresh(kIndustrialStyle), terror = fresh('Terror');
       final a = _song(own.targetBpm);
-      final mine = planOf(own, on: a), usualOne = planOf(terror, on: a);
+      final mine = planOf(own..kickFlavor = 'industrial_grind', on: a),
+          usualOne = planOf(terror, on: a);
       expect(
         loudest(mine)[PercVoice.anvil],
         lessThan(0.8 * loudest(usualOne)[PercVoice.clap]!),
@@ -496,8 +613,16 @@ void main() {
 
     test('its level is its own: another kit is as loud as in Terror', () {
       final a = _song(160);
-      Map<PercVoice, double> of(String style, Percussion kit) =>
-          loudest(planOf(fresh(style)..perc = kit, on: a));
+      Map<PercVoice, double> of(String style, Percussion kit) => loudest(
+        planOf(
+          fresh(style)
+            ..perc = kit
+            ..kickFlavor = style == kIndustrialStyle
+                ? 'industrial_grind'
+                : kAutoFlavor,
+          on: a,
+        ),
+      );
       for (final other in [
         Percussion.uptempo,
         Percussion.hardstyle,
@@ -514,7 +639,7 @@ void main() {
       );
     });
 
-    test('the anvil stands on a note and stays there', () {
+    test('the anvil and the clinks have one pitch, whatever the song is', () {
       double level(Float32List x, double hz, double from, double to) {
         final w = 2 * math.pi * hz / 44100;
         var re = 0.0, im = 0.0;
@@ -526,16 +651,27 @@ void main() {
         return re * re + im * im;
       }
 
-      for (final hz in [147.0, 195.0, 262.0]) {
-        final x = anvil(0, pitchHz: hz);
-        var f = hz;
-        while (f < 520) {
-          f *= 2;
+      for (var v = 0; v < 2; v++) {
+        for (final (x, f, times) in [
+          (anvil(v), kMetalHz, const [(0.02, 0.12), (0.12, 0.3)]),
+          (clink(v), 2930.0, const [(0.002, 0.05)]),
+        ]) {
+          for (final (a, b) in times) {
+            final on = level(x, f, a, b);
+            expect(on, greaterThan(4 * level(x, f * 1.06, a, b)), reason: '$v');
+            expect(on, greaterThan(4 * level(x, f / 1.06, a, b)), reason: '$v');
+          }
         }
-        for (final (a, b) in const [(0.02, 0.12), (0.12, 0.3)]) {
-          final on = level(x, f, a, b);
-          expect(on, greaterThan(4 * level(x, f * 1.06, a, b)), reason: '$hz');
-          expect(on, greaterThan(4 * level(x, f / 1.06, a, b)), reason: '$hz');
+      }
+      // In every key, and in every take.
+      for (var root = 0; root < 12; root++) {
+        final p = planOf(
+          fresh(kIndustrialStyle),
+          take: root,
+          on: goldenSongs.values.elementAt(root % goldenSongs.length),
+        );
+        for (final h in p.perc) {
+          expect(h.pitchHz, 0, reason: h.voice.name);
         }
       }
     });

@@ -2,6 +2,8 @@
 // render, the editor's single kicks and live sound, the keyboard and "Hear
 // it" all come here, so all of them play the same.
 
+import 'dart:io' show Platform;
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -146,6 +148,14 @@ class BankStriker {
   static double _home(double note) =>
       440 * math.pow(2, (24 + note % 12 - 69) / 12).toDouble();
 
+  /// Semitones over its home note a flavor plays [h] on. (One that keeps its
+  /// pitch knows only what the user did to it: see [KickFlavor.keepsPitch].)
+  static int _interval(KickFlavor f, KickHit h) =>
+      f.keepsPitch ? h.shift : h.rise + h.shift;
+
+  static KickBend _bend(KickFlavor f, KickHit h) =>
+      f.keepsPitch ? KickBend.none : h.bend;
+
   /// What tells the kick of [h] on bank [b] from every other: two hits with
   /// the same one play the same samples. [semis]: its tuning (see
   /// [kickSemis]); [note]: its bar's note as it sounds; [shape]: of a growl
@@ -161,9 +171,9 @@ class BankStriker {
     final f = b.flavor;
     if (f != null) {
       final beat = _beat(h);
-      return '${b.name}:${(note % 12).toStringAsFixed(3)}:${h.rise + h.shift}:'
+      return '${b.name}:${(note % 12).toStringAsFixed(3)}:${_interval(f, h)}:'
           '$take:$up:${beat.toStringAsFixed(6)}:${_cut(f, h).name}:'
-          '${h.sustain ? 'h' : ''}${h.bend.name}:'
+          '${h.sustain ? 'h' : ''}${_bend(f, h).name}:'
           '${_beats(f, h, beat).toStringAsFixed(4)}';
     }
     return '${b.name}:${semis.toStringAsFixed(3)}:$shape'
@@ -171,6 +181,10 @@ class BankStriker {
         '${h.kickBeat > 0 ? ':b${h.kickBeat.toStringAsFixed(6)}' : ''}'
         '${h.early ? ':e' : ''}';
   }
+
+  /// The same for a long kick of [frames] frames of a flavor (see [held]).
+  String heldId(SynthBank b, KickHit h, double note, int frames) =>
+      '${id(b, h, 0, note)}:held:$frames:${h.hold?.high.name}:${h.hold?.at}';
 
   /// The kick of [h] on bank [b] (see [id]).
   Float32List strike(
@@ -187,7 +201,7 @@ class BankStriker {
         f.strike(
           BeatStrike(
             homeHz: _home(note),
-            interval: h.rise + h.shift,
+            interval: _interval(f, h),
             beat: beat,
             sec: _beats(f, h, beat) * beat,
             sr: sr,
@@ -196,7 +210,7 @@ class BankStriker {
             variation: b.local % math.max(1, f.variations),
             cut: _cut(f, h),
             held: h.sustain,
-            bend: h.bend,
+            bend: _bend(f, h),
           ),
         ),
       );
@@ -244,8 +258,8 @@ class BankStriker {
         final over = hold.at >= 1 ? overtoneStep(hold.at.round()) : 0;
         up = over == 0 ? 12 : over;
       }
-      final own = h.rise + h.shift, home = _home(note);
-      Float32List at(int interval) => f.strike(
+      final own = _interval(f, h), home = _home(note);
+      Float32List at(int interval, {bool harder = false}) => f.strike(
         BeatStrike(
           homeHz: home,
           interval: interval,
@@ -253,8 +267,10 @@ class BankStriker {
           sec: frames / sr,
           sr: sr,
           take: _take(h, -1),
-          stepUp: h.stepUp.clamp(0, 2),
-          variation: b.local % math.max(1, f.variations),
+          stepUp: harder ? 2 : h.stepUp.clamp(0, 2),
+          variation: harder
+              ? f.variations - 1
+              : b.local % math.max(1, f.variations),
           cut: KickCut.double,
           held: true,
         ),
@@ -263,11 +279,17 @@ class BankStriker {
       if (up == 0) return _level(f, plain);
       // Only what is over the low note sings. The low note itself stays where
       // the bar has it: it is the bass of the song there.
-      final low =
-          foldHome(home, lowest: f.lowest) * math.pow(2, own / 12).toDouble();
+      // (One that keeps its pitch never climbs: over its low a harder hit of the
+      // same kick rings.)
+      final low = f.noteHz(home) * math.pow(2, own / 12).toDouble();
       return _level(
         f,
-        joinLowHigh(plain, at(own + up), sr, (kSingsFrom * low).clamp(80, 260)),
+        joinLowHigh(
+          plain,
+          f.keepsPitch ? at(own, harder: true) : at(own + up),
+          sr,
+          (kSingsFrom * low).clamp(80, 260),
+        ),
       );
     }
     if (b.growl != null) return null;
@@ -292,5 +314,70 @@ class BankStriker {
       x[i] *= g;
     }
     return x;
+  }
+}
+
+/// A hit of a flavor to strike ahead: what [BankStriker.strike] is asked, or
+/// with [frames] what [BankStriker.held] is.
+typedef StrikeAhead = ({
+  String bank,
+  KickHit hit,
+  double semis,
+  double note,
+  int? frames,
+});
+
+/// Strikes the [jobs] (by their id) on a few cores beside each other: the same
+/// samples as one after the other, sooner. What fails is left out.
+Future<Map<String, Float32List>> strikeBeside(
+  BankStriker striker,
+  Map<String, StrikeAhead> jobs, {
+  int? workers,
+}) async {
+  // (Those of one bank and note together: they share their metal.)
+  final ids = jobs.keys.toList()..sort();
+  final cores = workers ?? (Platform.numberOfProcessors - 2).clamp(1, 6);
+  double cost(String id) => 1.0 + (jobs[id]!.frames ?? 0) / striker.sr;
+  final share = ids.fold(0.0, (s, id) => s + cost(id)) / cores;
+  final parts = <List<(String, StrikeAhead)>>[[]];
+  var has = 0.0;
+  for (final id in ids) {
+    if (has >= share && parts.length < cores) {
+      parts.add([]);
+      has = 0;
+    }
+    parts.last.add((id, jobs[id]!));
+    has += cost(id);
+  }
+  final made = await Future.wait([
+    for (final part in parts)
+      if (part.isNotEmpty) _strikePart(striker, part),
+  ]);
+  return {
+    for (final part in made)
+      for (final (id, x) in part) id: x,
+  };
+}
+
+Future<List<(String, Float32List)>> _strikePart(
+  BankStriker striker,
+  List<(String, StrikeAhead)> jobs,
+) async {
+  try {
+    return await Isolate.run(() {
+      final out = <(String, Float32List)>[];
+      for (final (id, j) in jobs) {
+        final b = SynthBank.named(j.bank);
+        if (b == null) continue;
+        final x = switch (j.frames) {
+          null => striker.strike(b, j.hit, j.semis, j.note),
+          final n => striker.held(b, j.hit, 0, j.note, n),
+        };
+        if (x != null) out.add((id, x));
+      }
+      return out;
+    }, debugName: 'zaag kicks');
+  } catch (_) {
+    return const [];
   }
 }

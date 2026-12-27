@@ -127,7 +127,8 @@ class BeatStrike {
 }
 
 /// Strikes one hit: stereo interleaved, 2 x [BeatStrike.frames] long, the hit
-/// at sample 0, peak 0.89, no DC, closed at its end, mono in the low end.
+/// at sample 0, peak 0.89 (or as much more as [KickFlavor.gainDb] takes away
+/// again), no DC, closed at its end, mono in the low end.
 /// The same strike gives the same samples. Every shorter piece of it, from
 /// its start, is a whole kick too: the next hit cuts it anywhere.
 typedef StrikeFn = Float32List Function(BeatStrike s);
@@ -243,6 +244,10 @@ class KickLen {
   });
 }
 
+/// The ducking up to which [KickMixRule.songDuck] counts
+/// ([ZaagOptions.sidechain]).
+const kUsualDuck = 0.75;
+
 /// How a flavor sits in the mix.
 class KickMixRule {
   /// How much further than the style's older kick its hits stand over the
@@ -275,6 +280,34 @@ class KickMixRule {
   /// where somebody sings, dB.
   final double sungDb;
 
+  /// How much further back than under other kicks the song stands for as long
+  /// as a drop of these lasts, under them and between them, dB (the singing
+  /// stays where it is); and where its low end stops meanwhile, Hz (0: where it
+  /// always does).
+  final double songDownDb, songHpHz;
+
+  /// How much wider it is under them, over 300 Hz, dB.
+  final double sideDb;
+
+  /// How loud kick and song of the drops are pressed together, LUFS; null:
+  /// the limiter alone, as every other mix. (What is around them stays as
+  /// loud as it is without.)
+  final double? pressK;
+
+  /// How much of their duck the song over 250 Hz has, also under a long one (0
+  /// to 1). A kick that opens for a moment and shuts again wants 0: the song
+  /// would come up in every gap. (Who asks for more ducking than
+  /// [kUsualDuck] gets that, with any kick.)
+  final double songDuck;
+
+  /// How far the song may stand over them where somebody sings, dB over 300 to
+  /// 4000 Hz (see [levelSinging]); how far they stay under the song outside the
+  /// drops, dB (see [kicksUnderSong]); null: as it comes.
+  final double? songOver, breakUnder;
+
+  /// Whether the song makes room for them in a way of its own.
+  bool get shapesSong => songDownDb != 0 || songHpHz > 0 || sideDb > 0;
+
   const KickMixRule({
     this.leadDb,
     this.midDb,
@@ -287,6 +320,13 @@ class KickMixRule {
     this.gapUnder,
     this.kitDb = 0,
     this.sungDb = 0,
+    this.songDownDb = 0,
+    this.songHpHz = 0,
+    this.sideDb = 0,
+    this.pressK,
+    this.songDuck = 1,
+    this.songOver,
+    this.breakUnder,
   });
 }
 
@@ -342,9 +382,14 @@ class KickGroove {
   /// of 16 or of the drop. An empty bar is a stop.
   final List<List<KickStep>> smallFills, bigFills;
 
+  /// What a drop that starts with it plays in its first bar; null: the first
+  /// of [bars].
+  final List<KickStep>? opens;
+
   const KickGroove(
     this.id,
     this.bars, {
+    this.opens,
     this.smallFills = const [],
     this.bigFills = const [],
   });
@@ -391,14 +436,37 @@ class KickFlavor {
   /// The lowest note of its home octave, Hz.
   final double lowest;
 
+  /// Whether its metal has a pitch of its own: the same in every song, on every
+  /// chord, in every rhythm, run and fill, short and held, in every tone of it.
+  /// Only its low plays the note of the bar, and that is all the notes it gets:
+  /// no steps of a rhythm, no rolls that climb, no [BeatStrike.bend]. The pitch
+  /// the user sets by hand moves metal and low together
+  /// ([BeatStrike.interval] is nothing else for it).
+  final bool ownMetal;
+
+  /// Whether whoever plans or plays kicks gives it no notes of its own.
+  bool get keepsPitch => ownMetal;
+
+  /// The low note it plays, Hz, where the song's is [homeHz].
+  double noteHz(double homeHz) => foldHome(homeHz, lowest: lowest);
+
   /// How many tones of it there are (1 to 4).
   final int variations;
+
+  /// How many of these, the last ones, came after its style was released (all
+  /// of them: the flavor did). Their banks stand behind all others, so that a
+  /// kick saved with the number of its bank stays the one it was.
+  final int later;
   final KickLen len;
   final KickMixRule mix;
 
   /// Its level against the style's first flavor, dB, so that all of them are
   /// equally loud to the ear.
   final double gainDb;
+
+  /// Whether a hit takes long to make: those of an edit are struck beside
+  /// each other then ([strikeBeside]).
+  final bool slow;
 
   /// Its rhythms; the first is the typical one.
   final List<KickGroove> grooves;
@@ -419,6 +487,19 @@ class KickFlavor {
   /// it in one of them.
   final bool main;
 
+  /// Whether its metal rings on as a tone. Nothing else in its drops rings or
+  /// sings then: no struck metal between its kicks, no high notes in the long
+  /// ones, no metal lead (unless the user asks for them by name).
+  final bool rings;
+
+  /// The earliest tick of a bar at which its kicks may leave room for the song
+  /// (see [PartFlavors.breathes]): with 48 the first two beats always play.
+  final int roomFrom;
+
+  /// Whether the stop before a drop of it stays empty to the end: no pickup
+  /// kicks in it.
+  final bool stopsClean;
+
   const KickFlavor({
     required this.id,
     required this.label,
@@ -428,14 +509,20 @@ class KickFlavor {
     required this.strike,
     required this.grooves,
     this.lowest = 36.7,
+    this.ownMetal = false,
     this.variations = 1,
+    this.later = 0,
     this.len = const KickLen(),
     this.mix = const KickMixRule(),
     this.gainDb = 0,
+    this.slow = false,
     this.hardness = 0.5,
     this.melodic = false,
     this.guest = false,
     this.main = false,
+    this.rings = false,
+    this.roomFrom = 0,
+    this.stopsClean = false,
   });
 }
 
@@ -468,6 +555,11 @@ class KickPlan {
   /// The last bar of a block that ends in stabs (one of these; each one's
   /// flavor is the block's own or the next one's), and in a dive.
   final List<List<KickStep>> stabs, dives;
+
+  /// What stands in for the stabs once in every drop of 16 bars or more: the
+  /// song is alone before them, and no kick rings into it. (With them a drop
+  /// that is over ends in a fill: there is nothing to call.)
+  final List<List<KickStep>> breathers;
   const KickPlan(
     this.id,
     this.label,
@@ -475,5 +567,6 @@ class KickPlan {
     this.drops, {
     this.stabs = const [],
     this.dives = const [],
+    this.breathers = const [],
   });
 }

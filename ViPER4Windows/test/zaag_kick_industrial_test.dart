@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viper4windows/services/zaag/zaag_analysis.dart' show Fft;
 import 'package:viper4windows/services/zaag/zaag_beat_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_industrial.dart';
 
@@ -105,7 +106,7 @@ Float32List _strike(
 );
 
 double _hz(KickFlavor f, double home, [int up = 0]) =>
-    foldHome(home, lowest: f.lowest) * math.pow(2, up / 12);
+    f.noteHz(home) * math.pow(2, up / 12);
 
 /// What every strike is, whatever it was asked for.
 void _whole(Float32List x, double sec, String why) {
@@ -137,13 +138,152 @@ Iterable<(KickFlavor, int)> get _all sync* {
   }
 }
 
-/// Where the metal of a flavor sounds best in its tone [v]; null: its voice
-/// is another one.
-double? _aim(KickFlavor f, int v) => switch (f.id) {
-  'industrial_anvil' => v == 3 ? 0.68 : 1,
-  'industrial_press' || 'industrial_rust' => 1,
+/// The pitch of the metal of a flavor that is a plate, against [kMetalHz]: the
+/// same in all its tones. null: its voice is another one.
+double? _pitch(KickFlavor f) => switch (f.id) {
+  'industrial_anvil' || 'industrial_press' || 'industrial_rust' => 1,
   'industrial_chain' => 1.32,
   _ => null,
+};
+
+/// The strike [x] of [f] as loud as an edit plays it.
+Float32List _played(KickFlavor f, Float32List x) {
+  final g = math.pow(10, f.gainDb / 20).toDouble();
+  return Float32List.fromList([for (final v in x) v * g]);
+}
+
+/// The strongest line of [x] between [from] and [to] s, over 450 Hz, both sides
+/// together: its place, Hz, and how far it stands over the noise around it, dB.
+/// (Not one of the overtones of [note]: those go with the low.) And its level,
+/// dB.
+(double, double, double) _line(
+  Float32List x,
+  double from,
+  double to, [
+  double? note,
+]) {
+  const n = 32768, d = _sr / n;
+  final at = (from * _sr).round();
+  final len = math.min(((to - from) * _sr).round(), x.length ~/ 2 - at);
+  final p = Float64List(n ~/ 2);
+  for (final side in const [1, -1]) {
+    final re = Float64List(n), im = Float64List(n);
+    for (var i = 0; i < len; i++) {
+      final w = 0.5 - 0.5 * math.cos(2 * math.pi * (i + 0.5) / len);
+      re[i] = (x[2 * (at + i)] + side * x[2 * (at + i) + 1]) * w;
+    }
+    _fft.run(re, im);
+    for (var k = 0; k < p.length; k++) {
+      p[k] += re[k] * re[k] + im[k] * im[k];
+    }
+  }
+  bool low(int k) {
+    if (note == null) return false;
+    final q = k * d / note;
+    return q < 33 &&
+        (q - q.round()).abs() * note < math.max(1.3 * _sr / len, 0.006 * k * d);
+  }
+
+  var best = (450 / d).round();
+  while (low(best)) {
+    best++;
+  }
+  for (var k = best; k < 5000 / d; k++) {
+    if (p[k] > p[best] && !low(k)) best = k;
+  }
+  // What is around it: 12 % to both sides, without the line itself.
+  final own = (2.2 * _sr / len / d).ceil();
+  final far = math.max(3 * own, (best * 0.12).round());
+  final around = [
+    for (var k = best - far; k <= best + far; k += 1 + far ~/ 60)
+      if ((k - best).abs() > own && k > 0) p[k],
+  ]..sort();
+  final top = _db(p[best] * 16 / len / len);
+  return (best * d, _db(p[best]) - _db(around[around.length ~/ 2]), top);
+}
+
+final _fft = Fft(32768);
+
+double _semis(double a, double b) => 12 * math.log(a / b) / math.ln2;
+
+/// How a kick can be asked for: its cut, how many beats of it are heard, and
+/// whether it is held.
+const _asks = <(KickCut, double, bool)>[
+  (KickCut.whole, 1, false),
+  (KickCut.double, 2, false),
+  (KickCut.double, 4.4, false),
+  (KickCut.half, 0.5, false),
+  (KickCut.half, 2, false),
+  (KickCut.third, 1 / 3, false),
+  (KickCut.quarter, 0.25, false),
+  (KickCut.double, 2, true),
+  (KickCut.double, 4, true),
+];
+
+/// Every tone of [f], in every length and cut, at slow and fast beats, on the
+/// notes at the edges of its octave, softer and harder.
+Iterable<(Float32List, double sec, double home, String why)> _every(
+  KickFlavor f,
+) sync* {
+  for (var v = 0; v < f.variations; v++) {
+    for (final (home, beat, step, take) in const [
+      (36.71, 0.293, 2, 0),
+      (43.65, 0.343, 0, 1),
+      (54.0, 0.375, 2, 3),
+      (65.0, 0.42, 0, 0),
+      (65.0, 0.293, 2, 1),
+    ]) {
+      for (final (cut, beats, held) in _asks) {
+        final sec = beats * beat;
+        yield (
+          _strike(
+            f,
+            home: home,
+            beat: beat,
+            sec: sec,
+            variation: v,
+            take: take,
+            step: step,
+            cut: cut,
+            held: held,
+          ),
+          sec,
+          home,
+          '${f.id} $v ${cut.name} $beats${held ? ' held' : ''}, '
+              'beat $beat on $home, +$step, take $take',
+        );
+      }
+    }
+  }
+}
+
+/// Where the middle of the hit of [x] is between 400 Hz and 6 kHz, semitones.
+double _bright(Float32List x) {
+  const n = 32768, d = _sr / n;
+  final from = _sr * 5 ~/ 1000, len = _sr * 75 ~/ 1000;
+  var all = 0.0, sum = 0.0;
+  for (final side in const [1, -1]) {
+    final re = Float64List(n), im = Float64List(n);
+    for (var i = 0; i < len; i++) {
+      final w = 0.5 - 0.5 * math.cos(2 * math.pi * (i + 0.5) / len);
+      re[i] = (x[2 * (from + i)] + side * x[2 * (from + i) + 1]) * w;
+    }
+    _fft.run(re, im);
+    for (var k = (400 / d).round(); k < 6000 / d; k++) {
+      final p = re[k] * re[k] + im[k] * im[k];
+      all += p;
+      sum += p * _semis(k * d, 1000);
+    }
+  }
+  return sum / all;
+}
+
+/// The line that leads the metal of a kick, Hz; null: it is a crash of noise
+/// with a voice for every tone.
+double? _leads(KickFlavor f) => switch (f.id) {
+  'industrial_slam' => 784,
+  'industrial_pipe' => 1346.6,
+  _ => _pitch(f) == null ? null : kMetalHz * _pitch(f)!,
 };
 
 /// How far [hz] stands over what is around it, dB, on the louder side.
@@ -186,6 +326,8 @@ void main() {
           for (final k in bar) {
             expect(k.tick, inExclusiveRange(last, kTicksPerBar), reason: g.id);
             expect(k.variation ?? 0, lessThan(f.variations), reason: g.id);
+            // (They play no tune.)
+            expect((k.rise, k.bend), (0, KickBend.none), reason: g.id);
             last = k.tick;
           }
         }
@@ -221,8 +363,8 @@ void main() {
 
   test('the metal hits first, then the low carries the beat', () {
     for (final (f, v) in _all) {
-      if (_aim(f, v) == null) continue;
-      final x = _strike(f, variation: v), why = '${f.id} $v';
+      if (_pitch(f) == null) continue;
+      final x = _played(f, _strike(f, variation: v)), why = '${f.id} $v';
       final m = _mid(x), d = _side(x), low = _filter(m, 150);
       double lowIn(int from, int to) =>
           _db(_power(low, from * _sr ~/ 1000, to * _sr ~/ 1000));
@@ -240,50 +382,152 @@ void main() {
       expect(lowIn(125, 370), inInclusiveRange(-10, -4), reason: why);
       expect(lowIn(125, 370) - lowIn(38, 66), greaterThan(5), reason: why);
       expect(lowIn(285, 370), greaterThan(-10.5), reason: why);
-      // Both weigh about the same, and neither buries the other.
-      expect(topIn(280, 370), greaterThan(-21), reason: why);
+      // It steps back far enough for the song to be heard, but it stays.
+      expect(topIn(280, 370), inInclusiveRange(-32, -18), reason: why);
     }
   });
 
-  test('the metal rings over it, tuned to the note', () {
-    for (final (f, v) in _all) {
-      final aim = _aim(f, v);
-      if (aim == null) continue;
-      for (final home in const [36.71, 41.2, 55.0]) {
-        final x = _strike(f, home: home, variation: v);
-        final r = metalRatio(home, aim: aim, other: v == 1);
-        for (final line in const [867.2, 1560.4]) {
-          expect(
-            _over(x, line * r, 0.08, 0.28),
-            greaterThan(10),
-            reason: '${f.id} $v on $home: ${(line * r).round()} Hz',
-          );
+  group('the metal has one pitch', () {
+    for (final f in industrialFlavors) {
+      final line = _leads(f);
+      if (line == null) continue;
+
+      test('${f.label}: one line leads every hit of it', () {
+        for (final (x, sec, _, why) in _every(f)) {
+          final (hz, over, _) = _line(x, 0.005, math.min(0.08, sec - 0.004));
+          expect(_semis(hz, line), closeTo(0, 0.6), reason: '$why: $hz');
+          expect(over, greaterThan(6), reason: why);
         }
-        // Its top is as wide as it is loud, and it is loud.
-        final m = _power(_filter(_mid(x), 2000, high: true));
-        final s = _power(_filter(_side(x), 2000, high: true));
-        expect(_db(s / m), closeTo(0, 4), reason: '${f.id} $v');
-        expect(_db(m + s), greaterThan(-22), reason: '${f.id} $v');
-      }
-    }
-  });
+      });
 
-  test('the pipe rings on the note of the bar or on its fifth', () {
-    final f = industrialFlavors.firstWhere((f) => f.id == 'industrial_pipe');
-    for (final home in const [36.71, 41.2, 49.0, 55.0, 61.74]) {
-      for (final v in const [0, 1, 3]) {
-        final x = _strike(f, home: home, variation: v);
-        double best(double hz) => [
-          for (var k = foldHome(hz, lowest: 800); k < 2000; k *= 2)
-            _over(x, k, 0.02, 0.15),
-        ].reduce(math.max);
+      // (The ring of the pipe is what it is known for: see there.)
+      if (f.id == 'industrial_pipe') continue;
+      test('${f.label}: no clear tone is left behind the hit', () {
+        for (final (x, sec, home, why) in _every(f)) {
+          final (_, _, hit) = _line(x, 0.005, math.min(0.08, sec - 0.004));
+          for (final (from, to) in const [
+            (0.1, 0.33),
+            (0.33, 0.7),
+            (0.7, 1.4),
+          ]) {
+            final end = math.min(to, sec - 0.03);
+            if (end - from < 0.12) continue;
+            final (hz, over, at) = _line(x, from, end, _hz(f, home));
+            // (What is 40 dB under the hit nobody hears.)
+            if (at < hit - 40) continue;
+            expect(
+              over,
+              lessThanOrEqualTo(14),
+              reason: '$why, from $from s: $hz',
+            );
+          }
+        }
+      });
+    }
+
+    test('and one colour: its tones are equally bright', () {
+      for (final f in industrialFlavors) {
+        // (The grind is a machine that turns.)
+        if (_leads(f) == null) continue;
+        final all = [
+          for (var v = 0; v < f.variations; v++)
+            _bright(_strike(f, variation: v)),
+        ];
         expect(
-          math.max(best(home), best(home * 1.4983)),
-          greaterThan(12),
-          reason: '$v on $home',
+          all.reduce(math.max) - all.reduce(math.min),
+          lessThan(1.2),
+          reason: '${f.id} $all',
         );
       }
+    });
+
+    test('as wide as it is loud, and loud', () {
+      for (final (f, v) in _all) {
+        if (_pitch(f) == null) continue;
+        for (final home in const [36.71, 41.2, 55.0]) {
+          final x = _strike(f, home: home, variation: v);
+          final m = _power(_filter(_mid(x), 2000, high: true));
+          final s = _power(_filter(_side(x), 2000, high: true));
+          expect(_db(s / m), closeTo(0, 4), reason: '${f.id} $v');
+          expect(_db(m + s), greaterThan(-23), reason: '${f.id} $v');
+        }
+      }
+    });
+  });
+
+  test('the press: its second blow stands well under the beat', () {
+    final f = industrialFlavors.firstWhere((f) => f.id == 'industrial_press');
+    for (var v = 0; v < f.variations; v++) {
+      for (final beat in const [0.293, 0.375, 0.42]) {
+        for (final step in const [0, 2]) {
+          final x = _strike(f, variation: v, beat: beat, step: step);
+          final m = _filter(_mid(x), 2500, high: true);
+          final d = _filter(_side(x), 2500, high: true);
+          double at(double from, double to) {
+            final a = (from * _sr).round(), b = (to * _sr).round();
+            return _db(_power(m, a, b) + _power(d, a, b));
+          }
+
+          // It is still there: louder than what is left just before it.
+          final second = at(beat / 2, beat / 2 + 0.05);
+          expect(at(0, 0.05) - second, greaterThan(4), reason: '$v $beat');
+          expect(
+            second - at(beat / 2 - 0.035, beat / 2 - 0.008),
+            greaterThan(2),
+            reason: '$v $beat',
+          );
+        }
+      }
     }
+  });
+
+  group('the pipe', () {
+    final f = industrialFlavors.firstWhere((f) => f.id == 'industrial_pipe');
+
+    test('keeps its ring in all keys, over a low on their note', () {
+      expect(f.ownMetal, isTrue);
+      for (var v = 0; v < f.variations; v++) {
+        for (final home in const [36.71, 41.2, 49.0, 61.7]) {
+          for (final step in const [0, 2]) {
+            final x = _strike(f, home: home, variation: v, step: step);
+            final why = '$v on $home';
+            final (hz, _, _) = _line(x, 0.005, 0.3);
+            expect(_semis(hz, 1346.6), closeTo(0, 0.12), reason: why);
+            // The low is on its note a tenth of a second after the hit, and
+            // stays there.
+            final m = _mid(x);
+            for (final (from, to) in const [(0.1, 0.24), (0.2, 0.37)]) {
+              expect(_cents(m, home, from, to), closeTo(0, 35), reason: why);
+            }
+          }
+        }
+      }
+    });
+
+    test('falls at least 9 dB before the next kick', () {
+      for (var v = 0; v < f.variations; v++) {
+        for (final beat in const [0.343, 0.375, 0.42]) {
+          final x = _strike(f, variation: v, beat: beat);
+          double ring(double from) => _db(
+            _tone(_mid(x), 1346.6, from, 0.06).$1 +
+                _tone(_side(x), 1346.6, from, 0.06).$1,
+          );
+          expect(
+            ring(0.01) - ring(beat - 0.07),
+            greaterThan(9),
+            reason: '$v $beat',
+          );
+        }
+      }
+    });
+
+    test('moves where the user moves it, all of it', () {
+      for (final up in const [-5, 3, 12]) {
+        final by = math.pow(2, up / 12).toDouble();
+        final (hz, _, _) = _line(_strike(f, up: up), 0.005, 0.3);
+        expect(_semis(hz, 1346.6 * by), closeTo(0, 0.12));
+      }
+    });
   });
 
   test('the crashes: wide noise at full level at once, then a rough low', () {
@@ -328,26 +572,7 @@ void main() {
       cut: KickCut.quarter,
       sec: 0.09375,
     );
-    expect(_over(x, 867.2 * metalRatio(41.2), 0, 0.09), greaterThan(8));
-  });
-
-  test('the metal stands in the chord and near its own pitch', () {
-    for (final aim in const [1.0, 0.68, 1.32]) {
-      for (var n = 0; n < 12; n++) {
-        final home = 32.7032 * math.pow(2, n / 12);
-        final a = metalRatio(home, aim: aim);
-        final b = metalRatio(home, aim: aim, other: true);
-        for (final r in [a, b]) {
-          // Its strongest line: the note itself, or the fifth over it.
-          final over = 12 * math.log(867.2 * r / home) / math.ln2 % 12;
-          final off = [0, 7, 12].map((k) => (over - k).abs()).reduce(math.min);
-          expect(off, lessThan(0.3), reason: '$n');
-        }
-        expect(12 * math.log(a / aim) / math.ln2, inInclusiveRange(-3.7, 3.7));
-        expect(12 * math.log(b / aim) / math.ln2, inInclusiveRange(-6.3, 6.3));
-        expect((a - b).abs(), greaterThan(0.1));
-      }
-    }
+    expect(_over(x, kMetalHz, 0, 0.09), greaterThan(8));
   });
 
   test('the same strike is the same, another take nearly', () {
@@ -454,25 +679,28 @@ void main() {
         final sec = cut.beats * 0.375, why = '${f.id} $v ${cut.name}';
         final x = _strike(f, variation: v, cut: cut, sec: sec);
         _whole(x, sec, why);
-        expect(_peak(_filter(_mid(x), 150)), greaterThan(0.45), reason: why);
+        final low = _filter(_mid(_played(f, x)), 150);
+        expect(_peak(low), greaterThan(0.44), reason: why);
       }
-      final m = _mid(_strike(f, variation: v));
+      final m = _mid(_played(f, _strike(f, variation: v)));
       expect(_peak(m, 47 * _sr ~/ 1000), greaterThan(0.5), reason: f.id);
     }
   });
 
-  test('the hit of a break falls onto the note and rings for seconds', () {
+  test('the hit of a break: a crash, its note at once, and no tone', () {
     for (final home in const [36.71, 49.0]) {
-      final x = _strike(industrialBreak, home: home, sec: 3);
-      _whole(x, 3, 'break on $home');
-      final m = _mid(x);
-      expect(_cents(m, _hz(industrialBreak, home), 1.75, 2.6), closeTo(0, 10));
-      final top = _filter(m, 500, high: true);
-      expect(_db(_power(top, _sr, 2 * _sr)), greaterThan(-50));
-      expect(
-        _over(x, 867.2 * metalRatio(home, aim: 0.75), 0.3, 0.8),
-        greaterThan(10),
-      );
+      final x = _strike(industrialBreak, home: home, sec: 0.75);
+      _whole(x, 0.75, 'break on $home');
+      final m = _mid(x), top = _filter(m, 500, high: true);
+      expect(_cents(m, _hz(industrialBreak, home), 0.15, 0.4), closeTo(0, 25));
+      double topIn(double from, double to) =>
+          _db(_power(top, (from * _sr).round(), (to * _sr).round()));
+      expect(topIn(0, 0.04) - topIn(0.15, 0.3), greaterThan(20));
+      expect(topIn(0.3, 0.7), lessThan(-45));
+      // Nothing of it stands alone.
+      for (final hz in [kMetalHz, kMetalHz * 0.75, 1560.4]) {
+        expect(_over(x, hz, 0.05, 0.3), lessThan(10), reason: '$hz');
+      }
     }
   });
 
@@ -491,6 +719,7 @@ void main() {
 
   test('the anvil leads, and there is always something else to play', () {
     final r = math.Random(7);
+    var pipes = 0;
     for (var i = 0; i < 2000; i++) {
       final s = SongFacts(
         kickBpm: 150 + 25 * r.nextDouble(),
@@ -505,6 +734,10 @@ void main() {
       expect(fit.every((x) => x >= 0 && x <= 1), isTrue);
       expect(fit.first, fit.reduce(math.max));
       expect(fit.where((x) => x >= 0.5).length, greaterThanOrEqualTo(4));
+      // (The pipe comes by itself in few songs.)
+      expect(industrialFlavors[2].id, 'industrial_pipe');
+      if (fit[2] >= 0.5) pipes++;
     }
+    expect(pipes, inInclusiveRange(1, 600));
   });
 }

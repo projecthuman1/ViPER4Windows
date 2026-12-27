@@ -948,6 +948,8 @@ class _Taster {
   ) {
     if (plan.perc == Percussion.off) return;
     final kit = percKits[plan.perc];
+    // (As in the edit, see [PercPart.steadyMetal].)
+    final steady = o.style == kIndustrialStyle;
     final onKicks = <PercHit>[], between = <PercHit>[];
     void play(
       List<int> steps,
@@ -973,8 +975,10 @@ class _Taster {
             gain,
             voice,
             variant: i % 2,
-            // (The anvil stands on a note.)
-            pitchHz: voice == PercVoice.anvil ? snarePitch(_root) : 0,
+            pitchHz: voice == PercVoice.anvil && !steady
+                ? snarePitch(_root)
+                : 0,
+            steady: steady && voice.struck,
             maxLen: (i + 1 < at.length ? at[i + 1] : plan.seconds) - t,
           ),
         );
@@ -987,9 +991,20 @@ class _Taster {
         play(const [2, 6, 10, 14], PercVoice.shaker, 0.25);
       }
     } else {
-      play(kit.backSteps, kit.back, kit.backGain, offKicks: kit.offKicks);
+      // (Under kicks that ring as a tone, as the edit has it: [PercPart.kicksRing].)
+      final ring =
+          o.perc == Percussion.style &&
+          plan.hits.any(
+            (h) =>
+                plan.banks[h.bank % plan.banks.length].flavor?.rings ?? false,
+          );
+      if (ring && kit.back.struck) {
+        play(kit.backSteps, kit.hat, kit.hatGain);
+      } else {
+        play(kit.backSteps, kit.back, kit.backGain, offKicks: kit.offKicks);
+      }
       play(kit.hatSteps, kit.hat, kit.hatGain);
-      if (kit.ghostSteps.isNotEmpty) {
+      if (kit.ghostSteps.isNotEmpty && !(ring && kit.ghost.struck)) {
         play(
           kit.ghostSteps,
           kit.ghost,
@@ -1000,8 +1015,10 @@ class _Taster {
       }
     }
     final sound = percKit(sr: _sr);
-    Float32List of(PercHit h) =>
-        _keep('perc ${h.voice.name} ${h.variant & 1}', () => sound(h));
+    Float32List of(PercHit h) => _keep(
+      'perc ${h.voice.name} ${h.variant & 1} ${h.steady}',
+      () => sound(h),
+    );
     // The first kick's first 60 ms, 15 dB over a plain snare's.
     var p = 0.0;
     final n = (0.06 * _sr).round();

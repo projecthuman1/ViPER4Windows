@@ -64,8 +64,12 @@ void main() {
           }
         }
       }
-      expect(empty / beats, inInclusiveRange(0.03, 0.12), reason: own.voice);
-      expect(stops / beats * 64, inInclusiveRange(0.7, 3.5), reason: own.voice);
+      // (Kicks that are held most of the time have fewer: the song between them
+      // would stand out.)
+      final least = own.longHolds ? 0.01 : 0.03;
+      expect(empty / beats, inInclusiveRange(least, 0.12), reason: own.voice);
+      final few = own.longHolds ? 0.5 : 0.7;
+      expect(stops / beats * 64, inInclusiveRange(few, 3.5), reason: own.voice);
     }
   });
 
@@ -95,7 +99,11 @@ void main() {
           if (plan.flavorOf(h)?.id != own.breakDrop!.id) continue;
           expect(h.hold, isNull, reason: '${own.voice}: a break has one');
           found++;
-          expect(h.maxLen, closeTo(kBreakDropSec, 0.01));
+          // (One that is gone sooner leaves its break to the song.)
+          final sec = own.voice == kIndustrialStyle
+              ? own.breakDrop!.len.rest * plan.kickBeat
+              : kBreakDropSec;
+          expect(h.maxLen, closeTo(sec, 0.01), reason: own.voice);
           expect(
             plan.hits.where(
               (x) => x.t > h.t + 1e-3 && x.t < h.t + kBreakDropSec - 0.02,

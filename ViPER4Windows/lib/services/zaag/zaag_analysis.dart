@@ -1006,6 +1006,461 @@ List<double> smoothBeats(List<double> t, {int w = 4}) {
   return out;
 }
 
+/// How much of what is hit on the tracked beats is on one line through them
+/// all for a song made on a grid: in each quarter of it, and in all; and
+/// how much more has to be on the lines of its parts (see [_partLines]) for it
+/// to be a song that jumps between them.
+const kLineLeast = 0.35, kLineMost = 0.6, _partsOver = 1.4;
+
+/// The tracked beats [t] on even lines wherever the song is as much on them:
+/// a song made on a grid is not played, and kicks that follow every tremble of
+/// its tracking wander against it. A line holds for 32 beats or more, and only
+/// while the hits of the song ([env]) are on it as they are on the beats
+/// themselves, in all of it and in every 16 beats of it; what somebody plays
+/// by hand stays as it was tracked. (A line can begin before the song does, where
+/// that starts in the middle of a beat: those beats are left out.)
+List<double> evenBeats(
+  List<double> t,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) => _inSong(_evenBeats(t, env, frameSec, frameOffset));
+
+/// The beats [t] that do not come before the song.
+List<double> _inSong(Iterable<double> t) => [
+  for (final x in t)
+    if (x >= 0) x,
+];
+
+List<double> _evenBeats(
+  List<double> t,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  const least = 32, more = 16, near = 0.012, far = 0.045;
+  if (t.length < least) return t;
+  final one = _oneLine(t, env, frameSec, frameOffset);
+  if (_partLines(t, env, frameSec, frameOffset) case (final parts, final on)?) {
+    if (one == null || on > _partsOver * one.$3) return parts;
+  }
+  if (one case (final from, final by, _)?) {
+    return [for (var i = 0; i < t.length; i++) from + by * i];
+  }
+  double at(double x) => _envMax(env, x, near, frameSec, frameOffset);
+  final was = [for (final x in t) at(x)];
+  // (Where nothing is hit there is nothing to be beside of.)
+  final quiet = 0.25 * was.fold(0.0, (s, x) => s + x) / was.length;
+  // The best line over the beats [a] to [b], or null.
+  (double, double)? line(int a, int b) {
+    final n = b - a;
+    var sy = 0.0, sxy = 0.0;
+    final mid = (n - 1) / 2;
+    for (var i = 0; i < n; i++) {
+      sy += t[a + i];
+      sxy += (i - mid) * t[a + i];
+    }
+    final by0 = sxy / (n * (n * n - 1) / 12);
+    final from0 = sy / n - by0 * mid;
+    (double, double)? best;
+    var most = -1.0;
+    // (A little beside the fit at either end.)
+    for (var x = -3; x <= 3; x++) {
+      for (var y = -3; y <= 3; y++) {
+        final from = from0 + 0.004 * x;
+        final by = by0 + 0.004 * (y - x) / (n - 1);
+        var s = 0.0;
+        for (var i = 0; i < n; i++) {
+          s += _interp(env, (from + by * i - frameOffset) / frameSec);
+        }
+        if (s > most) {
+          most = s;
+          best = (from, by);
+        }
+      }
+    }
+    final (from, by) = best!;
+    var on = 0.0, all = 0.0;
+    for (var i = 0; i < n; i += more) {
+      var x = 0.0, y = 0.0;
+      final m = math.min(more, n - i);
+      for (var j = i; j < i + m; j++) {
+        if ((t[a + j] - from - by * j).abs() > far) return null;
+        x += at(from + by * j);
+        y += was[a + j];
+      }
+      if (x + quiet * m < 0.85 * (y + quiet * m)) return null;
+      on += x;
+      all += y;
+    }
+    return on + quiet * n < 0.95 * (all + quiet * n) ? null : best;
+  }
+
+  final out = [...t];
+  for (var a = 0; a + least <= t.length;) {
+    var b = a + least;
+    var found = line(a, b);
+    if (found == null) {
+      a += more ~/ 2;
+      continue;
+    }
+    while (b < t.length) {
+      final to = math.min(t.length, b + more);
+      final next = line(a, to);
+      if (next == null) break;
+      found = next;
+      b = to;
+    }
+    final (from, by) = found!;
+    for (var i = a; i < b; i++) {
+      out[i] = from + by * (i - a);
+    }
+    a = b;
+  }
+  // (Two lines meet in time: never a beat before the one it follows.)
+  for (var i = 1; i < out.length; i++) {
+    if (out[i] - out[i - 1] < 0.5 * (t[i] - t[i - 1])) return t;
+  }
+  return out;
+}
+
+/// The one line the beats [t] of a whole song are on, or null: where nearly
+/// as much of the song ([env]) is hit on it as on the beats as they were
+/// tracked, from one end to the other. (Over a syncopated stretch the tracking
+/// goes with its hits for a while and comes back, and the song never left the
+/// line. What somebody plays by hand is soon beside any line.) With how much of
+/// what is hit on the tracked beats is on it.
+(double, double, double)? _oneLine(
+  List<double> t,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  final n = t.length;
+  final first = math.max(0, ((t.first - frameOffset) / frameSec).floor());
+  final last = math.min(
+    env.length - 1,
+    ((t.last - frameOffset) / frameSec).ceil(),
+  );
+  if (n < 96 || last <= first) return null;
+  var all = 0.0;
+  for (var i = first; i <= last; i++) {
+    all += env[i];
+  }
+  all /= last - first + 1;
+  double at(double x) => _interp(env, (x - frameOffset) / frameSec) - all;
+  // The middle and the length of a beat, as tracked.
+  final mid = (n - 1) / 2;
+  var sxy = 0.0;
+  for (var i = 0; i < n; i++) {
+    sxy += (i - mid) * t[i];
+  }
+  final by0 = sxy / (n * (n * n - 1.0) / 12);
+  final off = [for (var i = 0; i < n; i++) t[i] - by0 * (i - mid)]..sort();
+  final from0 = off[n ~/ 2];
+  // (In steps of 5 ms, at the ends of the song too.)
+  const step = 0.005;
+  final longer = (0.006 * by0 * mid / step).ceil();
+  final later = (0.25 * by0 / step).floor();
+  var most = 0.0, from = from0, by = by0;
+  for (var y = -longer; y <= longer; y++) {
+    final b = by0 + y * step / mid;
+    for (var x = -later; x <= later; x++) {
+      final f = from0 + x * step;
+      var s = 0.0;
+      for (var i = 0; i < n; i++) {
+        s += at(f + b * (i - mid));
+      }
+      if (s > most) (most, from, by) = (s, f, b);
+    }
+  }
+  // In every quarter of the song, and in all of it.
+  var on = 0.0, was = 0.0;
+  for (var q = 0; q < 4; q++) {
+    var x = 0.0, y = 0.0;
+    for (var i = q * n ~/ 4; i < (q + 1) * n ~/ 4; i++) {
+      final line = from + by * (i - mid);
+      // (Never on another beat.)
+      if ((t[i] - line).abs() > 0.6 * by) return null;
+      x += at(line);
+      y += at(t[i]);
+    }
+    if (x < kLineLeast * y) return null;
+    on += x;
+    was += y;
+  }
+  return on < kLineMost * was ? null : (from - by * mid, by, on / was);
+}
+
+/// How much of what is hit on the tracked beats is on the lines of a song made
+/// on a grid that jumps between its parts (all of it: the tracking is free to go
+/// where the hits are, and on lines that are not the song's there are less); the
+/// beats a part has at the least; how far beside the line before a jump is
+/// (seconds); and how much slower or faster than the song a part can seem.
+const _partMost = 1.0, _partBeats = 32, _jumpSec = 0.015, _partTempo = 0.003;
+
+/// A line of beats: one of them, and from one to the next.
+typedef _Line = ({double x, double by});
+
+/// The beat of [l] nearest to [x].
+double _nearestOn(_Line l, double x) => l.x + ((x - l.x) / l.by).round() * l.by;
+
+/// How far [q] is beside [p] around [x], -0.5 to 0.5 beats.
+double _beside(_Line p, _Line q, double x) {
+  final u = _nearestOn(p, x);
+  return (_nearestOn(q, u) - u) / p.by;
+}
+
+/// The beats of a song that was made on a grid but does not stay on one line:
+/// its parts were cut together, and the hits of one lie a little beside where
+/// the one before would have had them. A line for each part, all of one tempo,
+/// and the jump between two beats, where the tracking takes many of them to get
+/// from one to the other. Null where the song is not like that ([t]: its beats
+/// as tracked, [env]: its hits); else with how much is hit on them, as in
+/// [_oneLine].
+(List<double>, double)? _partLines(
+  List<double> t,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  final n = t.length;
+  if (n < 3 * _partBeats || n > 2000) return null;
+  // The length of a beat wherever the tracking runs evenly, or near it.
+  final lengths = [for (var i = 0; i + 16 < n; i += 4) (t[i + 16] - t[i]) / 16]
+    ..sort();
+  final by0 = lengths[lengths.length ~/ 2];
+  final fast = 0.995 * by0, slow = 1.005 * by0;
+  final first = math.max(0, ((t.first - frameOffset) / frameSec).floor());
+  final last = math.min(
+    env.length - 1,
+    ((t.last - frameOffset) / frameSec).ceil(),
+  );
+  if (last <= first) return null;
+  var mean = 0.0;
+  for (var i = first; i <= last; i++) {
+    mean += env[i];
+  }
+  mean /= last - first + 1;
+  double at(double x) => _interp(env, (x - frameOffset) / frameSec) - mean;
+  double on(_Line l, double a, double b) {
+    var s = 0.0;
+    for (var x = l.x + ((a - l.x) / l.by).ceil() * l.by; x < b; x += l.by) {
+      s += at(x);
+    }
+    return s;
+  }
+
+  final was = t.fold(0.0, (s, x) => s + at(x)) / n;
+  if (was <= 0) return null;
+
+  // Lines through the song, by the length of a beat and where they start, and
+  // the best way from one to another: over windows of eight beats, with at
+  // least four of them on the same line.
+  const step = 0.004, per = 8, stay = _partBeats ~/ per;
+  final wide = per * by0;
+  final from = t.first - 0.5 * by0;
+  final windows = ((t.last + 0.5 * by0 - from) / wide).round();
+  if (windows < 2 * stay) return null;
+  const longer = 2 * step / 128;
+  final phases = (slow / step).ceil();
+  final all = [
+    for (var by = fast; by < slow + longer; by += longer)
+      for (var i = 0; i < phases; i++)
+        if (i * step < by) (x: from + i * step, by: by),
+  ];
+  final hits = [for (var w = 0; w < windows; w++) Float32List(all.length)];
+  for (final (i, l) in all.indexed) {
+    var x = l.x;
+    for (var w = 0; w < windows; w++) {
+      final end = from + (w + 1) * wide;
+      var s = 0.0;
+      for (; x < end; x += l.by) {
+        s += at(x);
+      }
+      hits[w][i] = s;
+    }
+  }
+  // (What a jump has to bring: as much as ten beats of the song.)
+  final price = 10 * was;
+  final sum = Float64List(all.length);
+  final since = Int32List(all.length);
+  final best = Float64List(windows + 1)
+    ..fillRange(0, windows + 1, double.negativeInfinity);
+  final bestLine = Int32List(windows + 1), bestSince = Int32List(windows + 1);
+  for (var w = 1; w <= windows; w++) {
+    final now = hits[w - 1], u = w - stay;
+    for (var i = 0; i < all.length; i++) {
+      sum[i] += now[i];
+      if (u < 0) continue;
+      if (u >= stay) {
+        var over = best[u] - price;
+        for (var k = u; k < w; k++) {
+          over += hits[k][i];
+        }
+        if (over > sum[i]) {
+          sum[i] = over;
+          since[i] = u;
+        }
+      }
+      if (sum[i] > best[w]) {
+        best[w] = sum[i];
+        bestLine[w] = i;
+        bestSince[w] = since[i];
+      }
+    }
+  }
+  final ends = <int>[];
+  for (var w = windows; w > 0; w = bestSince[w]) {
+    ends.add(w);
+  }
+
+  // Each part, and the lines it can be on: that one, or one beside it on which
+  // something is hit as well (the off-beats are often the louder ones).
+  final parts = [
+    for (final w in ends.reversed)
+      () {
+        final a = from + bestSince[w] * wide, b = from + w * wide;
+        final l = all[bestLine[w]];
+        final x0 = _nearestOn(l, a);
+        final lines = [
+          for (var x = 0.0; x < l.by - step / 2; x += step)
+            (x: x0 + x, by: l.by),
+        ];
+        final s = [for (final l in lines) on(l, a, b)];
+        final least = kLineLeast * s.reduce(math.max);
+        final m = lines.length;
+        final tops = [
+          for (var i = 0; i < m; i++)
+            if (s[i] >= least &&
+                s[i] >= s[(i + 1) % m] &&
+                s[i] > s[(i + m - 1) % m])
+              i,
+        ];
+        return (
+          a: a,
+          b: b,
+          by: l.by,
+          on: [
+            for (final i in tops) (lines[i], s[i]),
+            // (And a quarter, half a beat beside those.)
+            for (final i in tops)
+              for (var q = 1; q < 4; q++)
+                for (final k in [(i + (q * m / 4).round()) % m])
+                  if (s[k] >= least) (lines[k], s[k]),
+          ],
+        );
+      }(),
+  ];
+  if (parts.any((p) => p.on.isEmpty)) return null;
+  // Of those, the ones that jump the least.
+  var ways = [
+    for (final (l, s) in parts.first.on) (s, [l]),
+  ];
+  for (final p in parts.skip(1)) {
+    ways = [
+      for (final (l, s) in p.on)
+        () {
+          final by = [
+            for (final (x, way) in ways)
+              x + s - 200 * was * _beside(way.last, l, p.a).abs(),
+          ];
+          var k = 0;
+          for (var i = 1; i < by.length; i++) {
+            if (by[i] > by[k]) k = i;
+          }
+          return (by[k], [...ways[k].$2, l]);
+        }(),
+    ];
+  }
+  final way = ways.reduce((a, b) => a.$1 >= b.$1 ? a : b).$2;
+
+  // All of them at one tempo, each through the beat nearest to its middle; two
+  // parts on the same line are one.
+  var lines = [for (final (i, p) in parts.indexed) (a: p.a, b: p.b, l: way[i])];
+  for (var again = true; again;) {
+    final mid = [for (final p in lines) _nearestOn(p.l, (p.a + p.b) / 2)];
+    var top = double.negativeInfinity;
+    var fits = <_Line>[];
+    for (var by = fast; by < slow; by += 0.00002) {
+      var s = 0.0;
+      final to = <_Line>[];
+      for (final (i, p) in lines.indexed) {
+        var l = (x: mid[i], by: by);
+        var most = double.negativeInfinity;
+        for (var j = -4; j <= 4; j++) {
+          final q = (x: mid[i] + 0.003 * j, by: by);
+          final x = on(q, p.a, p.b);
+          if (x > most) (most, l) = (x, q);
+        }
+        s += most;
+        to.add(l);
+      }
+      if (s > top) (top, fits) = (s, to);
+    }
+    again = false;
+    final next = <({double a, double b, _Line l})>[];
+    for (final (i, p) in lines.indexed) {
+      final l = fits[i];
+      if (next.lastOrNull case final o?
+          when (_beside(o.l, l, p.a) * l.by).abs() < _jumpSec) {
+        next.last = (a: o.a, b: p.b, l: p.b - p.a > o.b - o.a ? l : o.l);
+        again = true;
+      } else {
+        next.add((a: p.a, b: p.b, l: l));
+      }
+    }
+    lines = next;
+  }
+  // (Not one that slows down or speeds up.)
+  final by1 = lines.first.l.by;
+  if (by1 < fast + 0.0001 || by1 > slow - 0.0001) return null;
+  for (final p in parts) {
+    if (p.b - p.a > 60 * by0 && (p.by / by1 - 1).abs() > _partTempo) {
+      return null;
+    }
+  }
+
+  // (The first beat no earlier than half of one before the first one tracked.)
+  final out = <double>[];
+  final start = lines.first.l;
+  var x = start.x + ((from - start.x) / start.by).ceil() * start.by;
+  for (final (i, p) in lines.indexed) {
+    final by = p.l.by;
+    if (i + 1 == lines.length) {
+      for (; x < t.last + 0.5 * by; x += by) {
+        out.add(x);
+      }
+      break;
+    }
+    final next = lines[i + 1];
+    final d = _beside(p.l, next.l, p.b) * by;
+    // The beat where the jump leaves the most of both on their hits.
+    final mine = <double>[];
+    for (; x < math.min(p.b + per * by, next.b); x += by) {
+      mine.add(x);
+    }
+    final theirs = [for (final y in mine) _nearestOn(next.l, y + d)];
+    var gain = 0.0, most = 0.0, cut = mine.length;
+    for (var k = mine.length - 1; k >= 0 && mine[k] > p.b - per * by; k--) {
+      gain += at(theirs[k]) - at(mine[k]);
+      if (gain > most) (most, cut) = (gain, k);
+    }
+    out.addAll(mine.take(cut));
+    x = cut < mine.length ? theirs[cut] : theirs.last + next.l.by;
+  }
+
+  // As much is hit on them as on the beats as they were tracked.
+  double hit(List<double> v, double a, double b) =>
+      v.fold(0.0, (s, x) => x < a || x >= b ? s : s + at(x));
+  for (final p in parts) {
+    if (hit(out, p.a, p.b) < kLineLeast * hit(t, p.a, p.b)) return null;
+  }
+  final most = lines.length == 1 ? kLineMost : _partMost;
+  final share = hit(out, from, t.last + by0) / (was * n);
+  return share < most ? null : (out, share);
+}
+
 /// Straight-line fit (start, beat length) through beat times, numbering
 /// them by [beatSec] so skipped or doubled beats don't bend the line.
 /// Beats more than 30 ms off the line are left out. null if too few fit.
@@ -1403,6 +1858,81 @@ bool _trackedIsBetter(
   return gridFit(tracked, peaks) >= gridFit(grid, peaks);
 }
 
+/// Whether the attacks of the song ([env], without its low band) lie on the
+/// steady [grid] as well as on the [tracked] beats, in nearly all of it: a song
+/// that really drifts leaves any grid after a while.
+bool _gridHolds(
+  List<double> tracked,
+  List<double> grid,
+  double beatSec,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  final (locked, of) = beatLockCounts(
+    grid,
+    beatSec,
+    env,
+    frameSec,
+    frameOffset,
+  );
+  if (of < 4 || locked < 0.8 * of) return false;
+  final peaks = onsetPeaks(env, frameSec, frameOffset);
+  return gridFit(grid, peaks) >= gridFit(tracked, peaks) - 0.005;
+}
+
+/// How far the ends of an even grid may move for the attacks of the song, and
+/// all of it, seconds.
+const _fitEnds = 0.04, _fitAll = 0.02;
+
+/// How much more of a song that holds one grid has to be hit on the lines of its
+/// parts (see [_partLines]) for them to be the better ones.
+const _partsOverGrid = 1.1;
+
+/// The even [grid] once more, on the attacks ([env]) of the whole song: a beat a
+/// hair too long is a few hundredths late at its end. The first beat and the
+/// length of one (the grid's own where nothing fits better).
+(double, double) refitGrid(
+  List<double> grid,
+  double beatSec,
+  Float64List env,
+  double frameSec,
+  double frameOffset,
+) {
+  final n = grid.length;
+  if (n < 32) return (grid.firstOrNull ?? 0, beatSec);
+  final mid = (n - 1) / 2;
+  final from0 = grid.first + beatSec * mid;
+  double on(double from, double by) {
+    var s = 0.0;
+    for (var i = 0; i < n; i++) {
+      s += _interp(env, (from + by * (i - mid) - frameOffset) / frameSec);
+    }
+    return s;
+  }
+
+  var from = from0, by = beatSec, most = on(from0, beatSec);
+  // (Coarse, then fine around the best.)
+  for (final (step, ends, all) in const [
+    (0.004, _fitEnds, _fitAll),
+    (0.001, 0.004, 0.004),
+  ]) {
+    final x0 = from, by0 = by;
+    final a = (all / step).round(), b = (ends / step).round();
+    for (var y = -b; y <= b; y++) {
+      final to = by0 + y * step / mid;
+      if ((to - beatSec).abs() * mid > _fitEnds + 1e-9) continue;
+      for (var x = -a; x <= a; x++) {
+        final f = x0 + x * step;
+        if ((f - from0).abs() > _fitAll + 1e-9) continue;
+        final s = on(f, to);
+        if (s > most) (most, from, by) = (s, f, to);
+      }
+    }
+  }
+  return (from - by * mid, by);
+}
+
 // ------------------------------------------------------------------- bass
 
 /// The bass line per bar (see [Analysis.bassHz], [Analysis.bassClarity]).
@@ -1612,8 +2142,19 @@ _bassAnalysis(
   );
 }
 
-/// Full analysis of a mono signal at [sr] Hz.
-Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
+/// Full analysis of a mono signal at [sr] Hz. [even]: beats that had to be
+/// tracked go on even lines where the song does (see [evenBeats]).
+///
+/// [evenGrid]: as [even], and a song whose attacks lie on one even grid from its
+/// start to its end keeps that grid, also where its low end comes late now and
+/// then and pulls the beats that are followed by ear off it.
+Analysis analyze(
+  Float32List mono,
+  int sr, {
+  double? bpmHint,
+  bool even = false,
+  bool evenGrid = false,
+}) {
   final feat = _features(mono, sr);
   final env = _whiten(feat.onset, (1.0 / feat.frameSec).round());
   final lowEnv = _whiten(feat.low, (1.0 / feat.frameSec).round());
@@ -1652,7 +2193,7 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     }
   }
   final (period, phase) = fitGrid(mixEnv, feat.frameSec, bpm0);
-  final beatSec = period * feat.frameSec;
+  var beatSec = period * feat.frameSec;
 
   // Grid over the whole song, starting at the first beat >= 0.
   var t0 = phase * feat.frameSec + feat.frameOffset;
@@ -1690,7 +2231,7 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
   var beats = grid;
   var steady = true;
   var tempoDrift = 0.0;
-  final tracked = smoothBeats([
+  var tracked = smoothBeats([
     for (final f in trackBeats(mixEnv, period, tightness: 1600))
       f * feat.frameSec + feat.frameOffset,
   ]);
@@ -1698,6 +2239,9 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
   // with the edge intervals.
   void useTracked() {
     steady = false;
+    if (even || evenGrid) {
+      tracked = evenBeats(tracked, mixEnv, feat.frameSec, feat.frameOffset);
+    }
     final first = tracked[1] - tracked[0];
     final lastGap = tracked[tracked.length - 1] - tracked[tracked.length - 2];
     beats = [
@@ -1714,8 +2258,40 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
     }
   }
 
+  final holds =
+      evenGrid &&
+      tracked.length >= 16 &&
+      _gridHolds(tracked, grid, beatSec, env, feat.frameSec, feat.frameOffset);
+  if (holds) {
+    double hit(List<double> v) => v.fold(
+      0.0,
+      (s, x) => s + _interp(env, (x - feat.frameOffset) / feat.frameSec),
+    );
+    var (t, by) = refitGrid(
+      grid,
+      beatSec,
+      env,
+      feat.frameSec,
+      feat.frameOffset,
+    );
+    beatSec = by;
+    t -= by * (t / by).floor();
+    beats = [for (var i = 0; t + i * by < duration; i++) t + i * by];
+    // (Or on a line for each of its parts, where it was cut together a little
+    // beside itself.)
+    final parts = _partLines(tracked, env, feat.frameSec, feat.frameOffset)?.$1;
+    if (parts != null && hit(parts) > _partsOverGrid * hit(beats)) {
+      steady = false;
+      beats = [
+        for (var x = parts.first - by; x >= 0; x -= by) x,
+      ].reversed.followedBy(_inSong(parts)).toList();
+      while (beats.last + by < duration) {
+        beats.add(beats.last + by);
+      }
+    }
+  }
   final tempos = <double>[];
-  for (var i = 0; i + 16 < tracked.length; i += 8) {
+  for (var i = 0; !holds && i + 16 < tracked.length; i += 8) {
     tempos.add(60 * 16 / (tracked[i + 16] - tracked[i]));
   }
   if (tempos.length >= 6) {
@@ -1743,6 +2319,7 @@ Analysis analyze(Float32List mono, int sr, {double? bpmHint}) {
   // windows and match the hits at least as well, as long as they keep a
   // plain beat (no skipped or doubled beats) on the grid's phase.
   if (steady &&
+      !holds &&
       tracked.length >= 16 &&
       _trackedIsBetter(
         tracked,

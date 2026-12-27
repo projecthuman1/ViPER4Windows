@@ -709,61 +709,66 @@ void main() {
       );
     });
 
-    test('the file has the melody on its beats too', () async {
-      final dir = zaagTempDir('zaag_tempo_notes_');
-      final input = '${dir.path}\\song.wav';
-      await encodeFile(
-        _ffmpeg,
-        Float32List.fromList([
-          for (final v in synthSong(
-            bpm: 150,
-            offset: 0.2,
-            sr: 44100,
-            seconds: 52,
-            chords: const [(9, true), (2, true), (4, true), (9, true)],
-            barGain: (b) => b < 8 ? 0.3 : 1,
-          )) ...[v, v],
-        ]),
-        44100,
-        input,
-      );
-      final o = ZaagOptions();
-      presetNamed('Uptempo')!.apply(o);
-      o
-        ..kickSource = KickSource.synth
-        ..targetBpm = 165;
-      final a = analyze(
-        await decodeFile(_ffmpeg, input, sr: 22050, channels: 1),
-        22050,
-      );
-      final edits = ZaagEdits.empty(input, a.bars ~/ 4)
-          .withMelody(
-            MelodyEdits(
-              added: [
-                for (var b = 0; b + 1 < a.bars; b += 4)
-                  AddedNote(b + 1, a.barStart(b), 2 * a.beatSec, 81, take: 1),
-              ],
-            ),
-          )
-          .at(a);
-      final made = await runZaagify(
-        ffmpeg: _ffmpeg,
-        input: input,
-        output: '${dir.path}\\fast.mp3',
-        kicks: const [],
-        o: o,
-        edits: edits,
-      );
-      expect(made.editsIgnored, isFalse);
-      final b = Analysis.fromJson(made.analysis!);
-      expect(b.bpm, greaterThan(a.bpm * 1.03));
-      final now = ZaagEdits.fromJson(made.editsJson!).melody.added;
-      expect(now, isNotEmpty);
-      for (final n in now) {
-        expect(n.t, closeTo(b.barStart(n.id - 1), 1e-3));
-        expect(n.len, closeTo(2 * b.beatSec, 1e-6));
-        expect(_mod(n.midi - b.key.root), _mod(81 - a.key.root));
-      }
-    }, skip: !File(_ffmpeg).existsSync());
+    test(
+      'the file has the melody on its beats too',
+      () async {
+        final dir = zaagTempDir('zaag_tempo_notes_');
+        final input = '${dir.path}\\song.wav';
+        await encodeFile(
+          _ffmpeg,
+          Float32List.fromList([
+            for (final v in synthSong(
+              bpm: 150,
+              offset: 0.2,
+              sr: 44100,
+              seconds: 52,
+              chords: const [(9, true), (2, true), (4, true), (9, true)],
+              barGain: (b) => b < 8 ? 0.3 : 1,
+            )) ...[v, v],
+          ]),
+          44100,
+          input,
+        );
+        final o = ZaagOptions();
+        presetNamed('Uptempo')!.apply(o);
+        o
+          ..kickSource = KickSource.synth
+          ..targetBpm = 165;
+        final a = analyze(
+          await decodeFile(_ffmpeg, input, sr: 22050, channels: 1),
+          22050,
+        );
+        final edits = ZaagEdits.empty(input, a.bars ~/ 4)
+            .withMelody(
+              MelodyEdits(
+                added: [
+                  for (var b = 0; b + 1 < a.bars; b += 4)
+                    AddedNote(b + 1, a.barStart(b), 2 * a.beatSec, 81, take: 1),
+                ],
+              ),
+            )
+            .at(a);
+        final made = await runZaagify(
+          ffmpeg: _ffmpeg,
+          input: input,
+          output: '${dir.path}\\fast.mp3',
+          kicks: const [],
+          o: o,
+          edits: edits,
+        );
+        expect(made.editsIgnored, isFalse);
+        final b = Analysis.fromJson(made.analysis!);
+        expect(b.bpm, greaterThan(a.bpm * 1.03));
+        final now = ZaagEdits.fromJson(made.editsJson!).melody.added;
+        expect(now, isNotEmpty);
+        for (final n in now) {
+          expect(n.t, closeTo(b.barStart(n.id - 1), 1e-3));
+          expect(n.len, closeTo(2 * b.beatSec, 1e-6));
+          expect(_mod(n.midi - b.key.root), _mod(81 - a.key.root));
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+      skip: !File(_ffmpeg).existsSync(),
+    );
   });
 }

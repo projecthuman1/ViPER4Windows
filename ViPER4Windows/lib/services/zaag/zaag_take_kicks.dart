@@ -38,14 +38,17 @@ double kickGrid(ZaagPlan plan, Analysis a, double pos, {double or = 1}) =>
 
 /// How little [h] is one to go by for a new kick at [t] seconds, in a style
 /// that has several kicks (0: it is; 0 in every other style). The low note
-/// that opens a break and the sounds made for the bar where one kick changes
-/// to the next play once, and a part next door may play another kick: a new
-/// one sounds like its own part.
+/// that opens a break, the kicks into a drop and the sounds made for the bar
+/// where one kick changes to the next play once, and a part next door may play
+/// another kick: a new one sounds like its own part.
 double strayFlavor(ZaagPlan plan, KickHit h, double t) {
   final f = plan.flavorOf(h);
   if (f == null) return 0;
   final once = ownKicks.values.any(
-    (k) => k.breakDrop?.id == f.id || k.between.any((b) => b.id == f.id),
+    (k) =>
+        k.breakDrop?.id == f.id ||
+        k.intoDrop?.id == f.id ||
+        k.between.any((b) => b.id == f.id),
   );
   int part(double t) => plan.kickSections.indexWhere(
     (s) => t >= s.start - 0.02 && t < s.end - 0.02,
@@ -67,7 +70,7 @@ class _Sounds {
       // (A long one of the style's own rhythm is one of its kicks.)
       if ((h.hold == null || plan.ownHold(h)) &&
           (h.hp <= 0 || h.duck > 0) &&
-          h.gate <= 0) {
+          !plan.cutShort(h)) {
         _plain.add(k);
       }
     }
@@ -189,7 +192,8 @@ List<KickEdit> landKicks({
         : 0.0;
     final snap = sounds.at(n.pos, beats, high: take.high);
     var semi = 0;
-    if (n.midi != kSongNote) {
+    // (Every key plays a kick that keeps its pitch as it is.)
+    if (n.midi != kSongNote && !fixedBank(plan, snap.bank)) {
       final m = take.inKey ? fitNote(a, plan, bar, n.midi) : n.midi;
       semi =
           _tail(m) -
@@ -202,6 +206,7 @@ List<KickEdit> landKicks({
         mark: KickMark.keep,
         snap: snap,
         semi: semi.clamp(-24, 24),
+        auto: semi.clamp(-24, 24),
         added: true,
         take: take.id,
       ),
@@ -347,13 +352,15 @@ List<KickPhrase> kickPhrases(
     for (final e in s.of) {
       final bar = (e.pos / 4 + 1e-6).floor();
       final step = sounds.stepOf(bar);
-      final (deg, off) = _degreeOf(
-        _steps(a, bar, step),
-        e.snap!.note +
-            e.semi +
-            (shiftAt?.call(math.max(0, bar) ~/ 4) ?? 0) -
-            step,
-      );
+      final (deg, off) = fixedBank(plan, e.snap!.bank)
+          ? (0, 0)
+          : _degreeOf(
+              _steps(a, bar, step),
+              e.snap!.note +
+                  e.semi +
+                  (shiftAt?.call(math.max(0, bar) ~/ 4) ?? 0) -
+                  step,
+            );
       all.add(
         _Note(
           math.max(0.0, e.pos - 4 * s.from),
@@ -601,7 +608,9 @@ RecreatedKicks recreateKicks({
           for (final k in own)
             if (k.planned.hp <= 0 || k.planned.duck > 0)
               () {
-                final (d, o) = _degreeOf(steps, k.rel - step);
+                final (d, o) = k.keeps
+                    ? (0, 0)
+                    : _degreeOf(steps, k.rel - step);
                 return _Note(k.pos - 4 * b, k.planned.hold?.beats ?? 0, d, o);
               }(),
         ];
@@ -684,7 +693,10 @@ RecreatedKicks recreateKicks({
       semi += 12;
     }
     semi -= shiftAt?.call(bar ~/ 4) ?? 0;
-    next = next.put(KickEdit(pos, snap: snap, semi: semi, gen: true));
+    if (fixedBank(base, snap.bank)) semi = 0;
+    next = next.put(
+      KickEdit(pos, snap: snap, semi: semi, auto: semi, gen: true),
+    );
   }
 
   // The first kick at or after [pos] in the target; its end where there is

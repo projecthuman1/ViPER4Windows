@@ -107,7 +107,7 @@ class KeyKicks {
       // (A long one of the style's own rhythm is one of its kicks.)
       if ((h.hold == null || plan.ownHold(h)) &&
           (h.hp <= 0 || h.duck > 0) &&
-          h.gate <= 0 &&
+          !plan.cutShort(h) &&
           cost < best) {
         best = cost;
         plain = k;
@@ -688,6 +688,13 @@ class _KickJob {
   final Map<String, Float32List> raw;
   _KickJob(this.r, this.a, this.sound, this.pc, this.kicks, this.raw);
 
+  bool get _keeps {
+    final names = ZaagKeyBank._names(r);
+    if (names.isEmpty) return false;
+    final b = SynthBank.named(names[sound.like.bank % names.length]);
+    return b?.flavor?.keepsPitch ?? false;
+  }
+
   Future<KeySound?> make() async {
     final like = sound.like;
     // (On the first beat: what the kick's place gives its sound is the same
@@ -704,7 +711,8 @@ class _KickJob {
       bank: like.bank,
       // (As a recorded kick lands: on the bar's note, moved from there.)
       step: like.step,
-      shift: _tail(pc) - _tail(a.key.root + like.step),
+      // (A kick that keeps its pitch is the same on every key.)
+      shift: _keeps ? 0 : _tail(pc) - _tail(a.key.root + like.step),
       lp: like.lp,
       low: true,
       gateFade: math.min(0.03, 0.3 * sound.short),
