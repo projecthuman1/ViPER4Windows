@@ -7,6 +7,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'zaag_analysis.dart';
+import 'zaag_design.dart';
+import 'zaag_design_registry.dart';
 import 'zaag_kick_edits.dart';
 import 'zaag_long_kick.dart' show LongKicks;
 import 'zaag_remix_notes.dart';
@@ -453,6 +455,10 @@ class ZaagEdits {
   /// How this edit ends (null: as the settings say). Saved under 'ending'
   /// only when it is set.
   final Ending? ending;
+
+  /// Full copies of the user's own kicks that parts or single kicks here
+  /// play; null: none do. Saved under 'designs' only when there are any.
+  final DesignUse? designs;
   const ZaagEdits({
     required this.input,
     required this.blocks,
@@ -465,6 +471,7 @@ class ZaagEdits {
     this.takes = const [],
     this.grid,
     this.ending,
+    this.designs,
   });
 
   factory ZaagEdits.empty(String input, int blocks, [String cut = '']) =>
@@ -484,7 +491,8 @@ class ZaagEdits {
       kicks.isEmpty &&
       melody.isEmpty &&
       takes.isEmpty &&
-      ending == null;
+      ending == null &&
+      designs == null;
   bool fits(String input, int blocks, [String cut = '']) =>
       this.input == input && this.blocks == blocks && this.cut == cut;
 
@@ -497,6 +505,7 @@ class ZaagEdits {
     List<Take>? takes,
     EditGrid? grid,
     Object? ending = _keep,
+    Object? designs = _keep,
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
@@ -511,6 +520,7 @@ class ZaagEdits {
     takes: takes ?? this.takes,
     grid: grid ?? this.grid,
     ending: identical(ending, _keep) ? this.ending : ending as Ending?,
+    designs: identical(designs, _keep) ? this.designs : designs as DesignUse?,
   );
 
   /// These edits on the song as [a] has it: at another tempo or pitch than
@@ -580,10 +590,59 @@ class ZaagEdits {
   ZaagEdits withTakes(List<Take> t) => _with(takes: t);
   ZaagEdits withEnding(Ending? e) => _with(ending: e);
 
-  /// The settings [o] as this edit plays them: with its own ending.
-  ZaagOptions settingsOf(ZaagOptions o) => ending == null || ending == o.ending
-      ? o
-      : (ZaagOptions.fromJson(o.toJson())..ending = ending!);
+  /// With copies of the user's kicks [u] beside the ones it has (null: with
+  /// none at all). Whatever puts one on a part or a single kick puts its copy
+  /// here.
+  ZaagEdits withDesigns(DesignUse? u) =>
+      _with(designs: u == null ? null : (designs?.plus(u) ?? u.as(null)));
+
+  /// Without the copies nothing here plays any more.
+  ZaagEdits sweptDesigns() {
+    final u = designs;
+    if (u == null) return this;
+    final used = {
+      for (final b in parts.values) ...[?b.style, ?b.flavor],
+      for (final k in kicks.hits.values) ?k.snap?.own,
+    };
+    bool names(String ref) {
+      final name = ownStyleName(ref);
+      return used.any((x) => x == name || x.contains(' $name '));
+    }
+
+    final packs = [
+      for (final p in u.packs)
+        if (names(p.ref)) p,
+    ];
+    final inside = {for (final p in packs) ...p.kicks.nonNulls};
+    final defs = [
+      for (final d in u.defs)
+        if (inside.contains(d.ref) || names(d.ref)) d,
+    ];
+    if (defs.length == u.defs.length && packs.length == u.packs.length) {
+      return this;
+    }
+    return _with(
+      designs: defs.isEmpty
+          ? null
+          : DesignUse(defs: defs, packs: packs, extra: u.extra),
+    );
+  }
+
+  /// The settings [o] as this edit plays them: with its own ending, and with
+  /// copies of all kicks of the user's it plays.
+  ZaagOptions settingsOf(ZaagOptions o) {
+    final u = designs;
+    final own =
+        u != null &&
+        (o.designs == null ||
+            u.defs.any((d) => o.designs!.kick(d.ref) == null) ||
+            u.packs.any((p) => o.designs!.pack(p.ref) == null));
+    if ((ending == null || ending == o.ending) && !own) return o;
+    final out = ZaagOptions.fromJson(o.toJson());
+    if (ending != null) out.ending = ending!;
+    if (own) out.designs = o.designs?.plus(u) ?? u.as(null);
+    return out;
+  }
 
   Map<String, dynamic> toJson() => {
     'v': version,
@@ -599,6 +658,7 @@ class ZaagEdits {
     if (grid != null && !(melody.isEmpty && takes.isEmpty))
       'grid': grid!.toJson(),
     if (ending != null) 'ending': ending!.name,
+    'designs': ?designs?.toJson(),
   };
 
   factory ZaagEdits.fromJson(Map j) {
@@ -632,6 +692,7 @@ class ZaagEdits {
       ],
       grid: EditGrid.fromJson(j['grid']),
       ending: Ending.values.asNameMap()[j['ending']],
+      designs: _known(DesignUse.fromJson(j['designs'])),
     );
   }
 }
@@ -828,4 +889,10 @@ List<double> loudnessDb(
     out.add((db.clamp(-60.0, 0.0) * 10).round() / 10);
   }
   return out;
+}
+
+/// [u], known in this isolate from here on.
+DesignUse? _known(DesignUse? u) {
+  DesignRegistry.use(u);
+  return u;
 }

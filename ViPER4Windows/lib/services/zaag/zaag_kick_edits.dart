@@ -10,6 +10,7 @@ import 'dart:math' as math;
 
 import 'zaag_analysis.dart';
 import 'zaag_beat_kick.dart' show KickBend;
+import 'zaag_design.dart' show HitMove;
 import 'zaag_limits.dart' show kDuckRange;
 import 'zaag_long_kick.dart' show KickHold, kHoldFade;
 import 'zaag_render.dart' show KickHit, Pause, kChokeFade, restOfHold;
@@ -105,6 +106,13 @@ class KickSnap {
   /// [KickHit.sustain]).
   final bool sustain;
   final KickBend bend;
+
+  /// See [KickHit.move]. (Saved beside the snapshot, see [KickEdit.toJson].)
+  final HitMove? move;
+
+  /// See [KickHit.own]: a kick of the user's goes by this name, whatever
+  /// [bank] says. (Saved beside the snapshot too.)
+  final String? own;
   const KickSnap({
     this.bank = 0,
     this.step = 0,
@@ -122,6 +130,8 @@ class KickSnap {
     this.hold,
     this.sustain = false,
     this.bend = KickBend.none,
+    this.move,
+    this.own,
   });
 
   /// [h] as planned ([ZaagPlan.planned]: its [KickHit.maxLen] is the cap).
@@ -142,6 +152,8 @@ class KickSnap {
     hold: h.hold,
     sustain: h.sustain,
     bend: h.bend,
+    move: h.move,
+    own: h.own,
   );
 
   /// The hit at [t] with [shift] semitones of its own; [beatSec]: the
@@ -165,6 +177,8 @@ class KickSnap {
     hold: _holdAt(beatSec),
     sustain: sustain,
     bend: bend,
+    move: move,
+    own: own,
   );
 
   KickHold? _holdAt(double? beatSec) => hold?.copyWith(beatSec: beatSec);
@@ -186,6 +200,8 @@ class KickSnap {
     lift: lift,
     low: low,
     hold: h,
+    move: h == null ? null : move,
+    own: own,
   );
 
   /// This kick with the effect [fx].
@@ -206,6 +222,8 @@ class KickSnap {
     hold: hold,
     sustain: sustain,
     bend: bend,
+    move: move,
+    own: own,
   );
 
   /// This kick at level [g] (1: as the style plays it).
@@ -226,10 +244,13 @@ class KickSnap {
     hold: hold,
     sustain: sustain,
     bend: bend,
+    move: move,
+    own: own,
   );
 
-  /// This kick on another bank of the pool.
-  KickSnap withBank(int b) => KickSnap(
+  /// This kick on another bank of the pool. [own]: its name, where that is a
+  /// kick of the user's ([SynthBank.name]; its number counts for nothing then).
+  KickSnap withBank(int b, {String? own}) => KickSnap(
     bank: b,
     step: step,
     rise: rise,
@@ -246,6 +267,30 @@ class KickSnap {
     hold: hold,
     sustain: sustain,
     bend: bend,
+    move: move,
+    own: own,
+  );
+
+  /// This kick with the movement [m] laid over it (null: none).
+  KickSnap withMove(HitMove? m) => KickSnap(
+    bank: bank,
+    step: step,
+    rise: rise,
+    gain: gain,
+    duck: duck,
+    cap: cap,
+    hp: hp,
+    lp: lp,
+    skip: skip,
+    gate: gate,
+    gateFade: gateFade,
+    lift: lift,
+    low: low,
+    hold: hold,
+    sustain: sustain,
+    bend: bend,
+    move: m,
+    own: own,
   );
 
   KickSnap withStep(int s) => KickSnap(
@@ -265,6 +310,8 @@ class KickSnap {
     hold: hold,
     sustain: sustain,
     bend: bend,
+    move: move,
+    own: own,
   );
 
   /// This kick ringing at most [seconds].
@@ -284,6 +331,8 @@ class KickSnap {
     low: low,
     sustain: sustain,
     bend: bend,
+    move: move,
+    own: own,
   );
 
   /// Semitones from the song's root to the note it plays (without the
@@ -438,6 +487,10 @@ class KickEdit {
     'p': pos,
     if (mark != KickMark.none) 'm': mark.name,
     if (snap != null) 's': snap!.toJson(),
+    // (Beside it: a version of the app that does not know it plays the kick
+    // without.)
+    if (snap?.move case final m?) 'v': m.toJson(),
+    'w': ?snap?.own,
     if (from != null) 'f': from,
     if (deleted) 'd': 1,
     if (gen) 'g': 1,
@@ -459,8 +512,11 @@ class KickEdit {
     if (p is! num || !p.isFinite) return null;
     final f = j['f'];
     final s = j['s'];
-    final snap = KickSnap.fromJson(s);
+    var snap = KickSnap.fromJson(s)?.withMove(HitMove.fromJson(j['v']));
     if (s != null && snap == null) return null;
+    if (j['w'] case final String own when own.isNotEmpty) {
+      snap = snap?.withBank(snap.bank, own: own);
+    }
     var mark = KickMark.none;
     for (final m in KickMark.values) {
       if (m.name == j['m']) mark = m;
@@ -539,8 +595,25 @@ class KickEdits {
       for (final MapEntry(key: tick, value: e) in hits.entries)
         tick: switch (e.snap) {
           final s? when at(s.bank) != s.bank => e.copyWith(
-            snap: s.withBank(at(s.bank)),
+            snap: s.withBank(at(s.bank), own: s.own),
           ),
+          _ => e,
+        },
+    },
+    owned: owned,
+    played: played,
+  );
+
+  /// The same kicks with those of the user's ([KickSnap.own]) on the bank, and
+  /// under the name, that [at] says for theirs.
+  KickEdits onNames((int, String?) Function(String name) at) => KickEdits(
+    hits: {
+      for (final MapEntry(key: tick, value: e) in hits.entries)
+        tick: switch (e.snap) {
+          final s? when s.own != null => () {
+            final (bank, own) = at(s.own!);
+            return e.copyWith(snap: s.withBank(bank, own: own));
+          }(),
           _ => e,
         },
     },

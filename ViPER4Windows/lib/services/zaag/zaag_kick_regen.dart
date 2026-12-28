@@ -62,6 +62,11 @@ int otherTone(ZaagPlan p, int bank) {
   return own.isEmpty ? bank : own[(own.indexOf(bank) + 1) % own.length];
 }
 
+/// [s] in another tone of its kick. (The tones of a kick of the user's are
+/// other kicks: it stays the one it is.)
+KickSnap _onOther(ZaagPlan p, KickSnap s) =>
+    s.own != null ? s : s.withBank(otherTone(p, s.bank));
+
 /// The kicks of [p] with their positions (sorted by time, as the plan).
 List<PlanKick> planKicksOf(ZaagPlan p, Analysis a) {
   final planned = p.planned.length == p.hits.length ? p.planned : p.hits;
@@ -646,11 +651,7 @@ RegenResult regenerateKicks({
             if (was == null) return x;
             fixed++;
             if (fixedBank(plan, x.snap.bank)) {
-              return _Fig(
-                x.at,
-                x.snap.withBank(otherTone(plan, x.snap.bank)),
-                x.semi,
-              );
+              return _Fig(x.at, _onOther(plan, x.snap), x.semi);
             }
             if (_pc(x.rel) != _pc(was)) return x;
             return _Fig(
@@ -821,7 +822,7 @@ RegenResult? replaceBadKicks({
     var snap = e?.snap ?? KickSnap.of(k.planned);
     if (k.keeps) {
       d = 0;
-      snap = snap.withBank(otherTone(plan, snap.bank));
+      snap = _onOther(plan, snap);
     }
     next = next.put(
       KickEdit(

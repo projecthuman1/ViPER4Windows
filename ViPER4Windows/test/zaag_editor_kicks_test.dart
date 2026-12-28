@@ -364,7 +364,7 @@ void main() {
     c.dispose();
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pump();
-    expect(find.textContaining('Click a green kick'), findsWidgets);
+    expect(find.textContaining('Click a kick in the bottom row'), findsWidgets);
     await t.tapAt(at(tl, k) + Offset(1.8 * beatPx, 0));
     await t.pump();
     expect(find.textContaining('long, 3 beats'), findsWidgets);
@@ -478,7 +478,7 @@ void main() {
     expect(find.byKey(const ValueKey('zaag-quick')), findsOneWidget);
     expect(find.byKey(const ValueKey('zaag-regen-section')), findsNothing);
     expect(
-      find.textContaining('Click a green kick to pick it'),
+      find.textContaining('Click a kick in the bottom row to pick it'),
       findsOneWidget,
     );
     final k = kicksNow().firstWhere((k) => (k.pos - 36).abs() < 0.01);

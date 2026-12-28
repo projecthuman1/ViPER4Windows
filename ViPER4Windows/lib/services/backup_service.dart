@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:viper4windows/app_version.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
+import 'package:viper4windows/services/zaag/zaag_design_store.dart';
 
 /// One backup file on disk.
 class BackupEntry {
@@ -21,7 +22,8 @@ class BackupEntry {
 
 /// Backs up everything you configured (settings, per-device settings,
 /// presets, EQ/Dynamic System presets, DDC and convolver files, hotkeys,
-/// the soundboard's settings) into one `.v4wbackup` file (JSON). The
+/// the soundboard's settings, the user's own kicks) into one `.v4wbackup`
+/// file (JSON). The
 /// soundboard's sound files are not backed up: sounds whose file is gone
 /// after a restore show as missing.
 ///
@@ -43,7 +45,12 @@ class BackupService extends ChangeNotifier {
   /// saved (the soundboard saves shortly after a change) is in the backup.
   void Function()? beforeCollect;
 
-  String get _base => '${Platform.environment['APPDATA'] ?? ''}\\ViPER4Windows';
+  /// Another settings folder than the user's, for tests.
+  @visibleForTesting
+  static String? folder;
+
+  String get _base =>
+      folder ?? '${Platform.environment['APPDATA'] ?? ''}\\ViPER4Windows';
   Directory get backupDir => Directory('$_base\\Backups');
 
   // Folders that are replaced on restore, and folders that are only added to.
@@ -58,6 +65,7 @@ class BackupService extends ChangeNotifier {
     'voice.json',
     'soundboard.json',
     'tts.json',
+    DesignStore.fileName,
   ];
 
   void start() {
@@ -75,6 +83,7 @@ class BackupService extends ChangeNotifier {
     try {
       beforeCollect?.call();
       TtsService.instance.flushPending();
+      DesignStore.instance.flushNow();
     } catch (e) {
       _log.warning('save before backup: ${e.runtimeType}');
     }
@@ -263,6 +272,7 @@ class BackupService extends ChangeNotifier {
       _log.error('restore: $e');
       return 'Restore failed: $e';
     }
+    if (files.containsKey(DesignStore.fileName)) DesignStore.instance.reload();
     _log.info('restored ${files.length} files (from ${doc['createdAt']})');
     notifyListeners();
     return null;

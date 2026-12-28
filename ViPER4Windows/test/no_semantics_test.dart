@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/app.dart';
+import 'package:viper4windows/pages/kick_designer.dart';
 
 Widget _app(double paneWidth) => FluentApp(
   builder: noSemanticsBuilder,
@@ -50,6 +51,15 @@ void main() {
     expect(_nodes(t), wide);
     expect(wide, lessThanOrEqualTo(2));
     t.view.reset();
+    handle.dispose();
+  });
+
+  testWidgets('nor does the kick designer in its own window', (t) async {
+    final handle = t.ensureSemantics();
+    await t.pumpWidget(KickDesigner.window.content(KickDesigner.window));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(KickDesignerPage), findsOneWidget);
+    expect(_nodes(t), lessThanOrEqualTo(2));
     handle.dispose();
   });
 }

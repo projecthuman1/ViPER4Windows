@@ -7,6 +7,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:viper4windows/app.dart';
 import 'package:viper4windows/models/viper_state.dart';
+import 'package:viper4windows/pages/kick_designer_link.dart';
 import 'package:viper4windows/services/apo_registration_service.dart';
 import 'package:viper4windows/services/autostart_service.dart';
 import 'package:viper4windows/services/backup_service.dart';
@@ -17,11 +18,13 @@ import 'package:viper4windows/services/control_pipe_server.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/latency_service.dart';
 import 'package:viper4windows/services/mixer_service.dart';
+import 'package:viper4windows/services/second_window.dart';
 import 'package:viper4windows/services/settings_service.dart';
 import 'package:viper4windows/services/shared_memory_service.dart';
 import 'package:viper4windows/services/soundboard/soundboard_service.dart';
 import 'package:viper4windows/services/update_service.dart';
 import 'package:viper4windows/services/voice_service.dart';
+import 'package:viper4windows/services/zaag/zaag_design_store.dart';
 import 'package:viper4windows/services/tts/tts_service.dart';
 import 'package:viper4windows/widgets/setup_wizard.dart';
 import 'package:window_manager/window_manager.dart';
@@ -64,6 +67,7 @@ late final bool isAutoStart;
 
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  allowSecondWindows();
   isAutoStart = args.contains('--autostart');
   _log.info('App starting, args=$args, autostart=$isAutoStart');
 
@@ -111,6 +115,9 @@ void main(List<String> args) async {
   unawaited(SoundboardService.instance.start());
   unawaited(VoiceService.instance.start());
   unawaited(TtsService.instance.init());
+  // (The user's own kicks, for the Zaagify page and the kick designer.)
+  unawaited(DesignStore.instance.load());
+  KickDesignerLink.instance.start();
 
   final dispatch = ControlDispatch(viperState);
   final pipeServer = ControlPipeServer(dispatch.dispatch);

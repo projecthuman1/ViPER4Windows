@@ -4,11 +4,16 @@
 
 import 'dart:math' as math;
 
+import 'zaag_design.dart';
+import 'zaag_design_kick.dart';
+import 'zaag_extra_moves.dart';
 import 'zaag_flavor.dart';
 import 'zaag_high.dart' show HighZaag;
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart';
+import 'zaag_move_fit.dart' show kickFitOf;
 import 'zaag_render.dart';
+import 'zaag_style_voice.dart' show KickSource;
 import 'zaag_thinker.dart' show SongShape;
 
 /// One answer: its name, its picture (assets/icons3d), what it does in plain
@@ -154,9 +159,11 @@ List<String> kickIcons(List<FlavorChoice> list) {
   ];
 }
 
-/// What the style's kick can be (empty: it has one only).
-List<FlavorChoice> _kicksOf(ZaagOptions o) =>
-    o.ownKickOf(o)?.choices ?? const [];
+/// What the style's kick can be (empty: it has one only, as a kick of the
+/// user's).
+List<FlavorChoice> _kicksOf(ZaagOptions o) => refOfStyle(o.style) != null
+    ? const []
+    : o.ownKickOf(o)?.choices ?? const [];
 
 void _tempo(ZaagOptions o, ZaagOptions base, double factor) {
   o.feel = base.feel == TempoFeel.keep ? TempoFeel.auto : base.feel;
@@ -569,6 +576,27 @@ final simpleQuestions = <SimpleQuestion>[
     songOnly: _always,
   ),
   SimpleQuestion(
+    'gallops',
+    'Extra gallops?',
+    'spring',
+    [
+      for (final (g, icon, help) in const [
+        (ExtraGallops.off, 'stop', 'Every kick stays as the style has it.'),
+        (
+          ExtraGallops.some,
+          'dice',
+          'Your favourite gallop and the quick t-t-t-t-ttt turn up in more '
+              'styles.',
+        ),
+        (ExtraGallops.often, 'bolt', 'The same, about twice as often.'),
+      ])
+        SimpleChoice(g.label, icon, help, (o, _) => o.extraGallops = g),
+    ],
+    (o, _) => o.extraGallops.index,
+    const [1, 4, 2],
+    songOnly: _always,
+  ),
+  SimpleQuestion(
     'where',
     'Where do the kicks play?',
     'target',
@@ -671,6 +699,88 @@ final simpleQuestions = <SimpleQuestion>[
     songOnly: _always,
   ),
 ];
+
+/// Why the extra gallops can't be heard with these settings and the styles
+/// [mix], in a sentence for the user; null: they can.
+String? extrasNote(ZaagOptions o, [List<String> mix = const []]) {
+  if (o.extraGallops == ExtraGallops.off) return null;
+  if (o.kickSourceUsed != KickSource.synth) {
+    return 'Recorded kicks can\'t do this. Pick the synthesized ones under '
+        'Kicks from, in Advanced.';
+  }
+  if (!o.extraFav && !o.extraRow) return 'Tick one of the two to hear it.';
+  if (o.switchUp || [o.style, ...mix].any(extraRules.containsKey)) return null;
+  if (refOfStyle(o.style) != null) {
+    return 'Your own kick plays the gallops you gave it, and no others.';
+  }
+  return o.style.isEmpty
+      ? null
+      : '${o.style} keeps its own rhythm, so nothing is added there.';
+}
+
+/// A kick to hear the extra gallops with: one of the style that plays them, as
+/// they come in a song. [mine]: this gallop in their place. null: the style
+/// has none.
+KickDesign? extrasTry(ZaagOptions o, {HitMove? mine}) {
+  if (o.kickSourceUsed != KickSource.synth) return null;
+  final rule = extraRules[o.style];
+  if (rule == null && mine == null) return null;
+  final own = o.ownKickOf(o);
+  final kicks = own == null
+      ? [KickBase.style(o.style)]
+      : [
+          for (final f in [
+            ?own.flavor(o.kickFlavor),
+            ...own.flavors.where((f) => f.id != o.kickFlavor),
+          ])
+            KickBase(own.voice, f.id),
+        ];
+  // (Its first tone that can play the row, and the first that can gallop.)
+  int? rowTone(KickBase b) {
+    if (mine != null || !o.extraRow) return null;
+    final rows = rule!.rows;
+    if (rows == null) return 0;
+    final r = rows[b.kick];
+    if (r == null) return null;
+    return int.parse((r.all.isEmpty ? r.quarters : r.all)[0]) - 1;
+  }
+
+  bool gallops(KickBase b) =>
+      mine != null ||
+      o.extraFav &&
+          (rule!.gallops?.contains(b.kick) ?? true) &&
+          !kickFitOf(b).softGallop;
+
+  ({KickBase base, bool gallop, bool row})? best;
+  int worth(bool gallop, bool row) => (gallop ? 2 : 0) + (row ? 1 : 0);
+  for (final k in kicks) {
+    final all = baseKickOf(k);
+    if (all == null) continue;
+    final row = rowTone(k);
+    for (final tone in {?row, for (var t = 0; t < all.tones; t++) t}) {
+      final b = k.withTone(tone), g = gallops(b), r = tone == row;
+      if (worth(g, r) > (best == null ? 0 : worth(best.gallop, best.row))) {
+        best = (base: b, gallop: g, row: r);
+      }
+    }
+  }
+  if (best == null) return null;
+  return KickDesign(
+    id: 'k_try',
+    base: best.base,
+    beats: best.gallop ? 4 : 1,
+    move: best.gallop ? (mine ?? kFavouriteMove).beats : const [BeatMove.own],
+    depth: mine?.depth ?? 1,
+    ticks: mine?.ticks,
+    rhythmId:
+        (best.row
+                ? KickRhythm.ttt
+                : best.gallop
+                ? KickRhythm.longOne
+                : KickRhythm.straight)
+            .id,
+  );
+}
 
 /// The question called [id].
 SimpleQuestion simpleQuestion(String id) =>

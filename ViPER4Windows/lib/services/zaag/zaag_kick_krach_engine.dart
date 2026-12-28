@@ -938,11 +938,21 @@ double _lowOut(double low, double metal, KrachKick k) {
 /// enough (its [KrachKick.lowTop] is near the clip) there is less metal.
 /// [harder]: how much more metal it is struck with. (The halves
 /// of a beat that start over, [KrachKick.halves], read the same roll.)
-List<KrachAt> _steady(KrachKick k, double harder) {
-  final roll = k.roll, dips = k.dips, top = k.lowTop;
+List<KrachAt> _steady(KrachKick k, double harder) =>
+    _steadied(k.roll, k.roll, k, harder);
+
+/// The same for [roll] in place of the one of [k], against the best of the
+/// low of [as].
+List<KrachAt> _steadied(
+  List<KrachAt> roll,
+  List<KrachAt> as,
+  KrachKick k,
+  double harder,
+) {
+  final dips = k.dips, top = k.lowTop;
   if (roll.isEmpty) return roll;
   double lowOut(double low, double metal) => _lowOut(low, metal * harder, k);
-  final best = roll.map((p) => lowOut(p.low, p.metal)).reduce(math.max);
+  final best = as.map((p) => lowOut(p.low, p.metal)).reduce(math.max);
   final least = best * _lin(-dips);
   return [
     for (final p in roll)
@@ -993,6 +1003,222 @@ double _lowFrom(_Curve hit, double beatMs, KrachKick k) {
   return i * by;
 }
 
+// ---- a long kick with another gallop
+
+/// How far the metal of a long kick gives way in its beats, in place of the
+/// kick's own roll. It goes into the clip together with the low as that one
+/// does, so the low comes up where the metal goes and stays as loud as it is.
+class KrachGallop {
+  /// One per beat from the hit on; it goes round. null: the kick's own.
+  final List<KrachGiving?> beats;
+  const KrachGallop(this.beats);
+}
+
+/// One beat of a [KrachGallop].
+class KrachGiving {
+  /// How loud the metal is on its way, for a beat of 375 ms: ms, and dB under
+  /// its loudest (0 or less); straight lines between, from 0 to 375.
+  final List<(double, double)> way;
+
+  /// In place of [way]: the roll of the kick itself.
+  final bool own;
+
+  /// How much of all that there is: 0 leaves the metal standing.
+  final double depth;
+
+  /// Whether the metal starts over on the half of the beat.
+  final bool half;
+
+  const KrachGiving(this.way, {this.depth = 1, this.half = false})
+    : own = false;
+  const KrachGiving.own({this.depth = 1, this.half = false})
+    : own = true,
+      way = const [];
+}
+
+/// The krach kick that is variation [variation] of the flavor [id], and how much
+/// of the way its metal goes along (see [strikeKrach]); null: no such flavor,
+/// or one that is never held.
+({KrachKick kick, double follows})? krachRecipe(String id, int variation) {
+  final kicks = switch (id) {
+    'krach_wall' => const [krachWall1, krachWall2, krachWall3],
+    'krach_dark' => const [krachDark1, krachDark2, krachDark3],
+    'krach_tone' => const [krachTone1, krachTone2, krachTone3],
+    'krach_twin' => const [krachTwin1, krachTwin2, krachTwin3],
+    'krach_bark' => const [krachBark1, krachBark2, krachBark3],
+    'krach_triplet' => const [krachTriplet1, krachTriplet2, krachTriplet3],
+    'krach_high' => const [krachHigh1, krachHigh2, krachHigh3],
+    'krach_roll' => const [krachRoll1, krachRoll2, krachRoll3],
+    _ => null,
+  };
+  return kicks == null
+      ? null
+      : (
+          kick: kicks[variation % kicks.length],
+          follows: id == 'krach_high' ? 0.5 : 1,
+        );
+}
+
+/// From when on another gallop than its own can move the metal of [k] in its
+/// first beat, ms (for the beat it is written for); null: only from the second
+/// one on, because its low is not there before that.
+double? krachMovesFrom(KrachKick k) {
+  k = k.held ?? k;
+  final at = math.max(52.0, _lowFrom(_Curve(k.hit), k.beatMs, k));
+  return at > 0.4 * k.beatMs ? null : at;
+}
+
+/// The most metal there is under a gallop that is not the kick's own.
+const _full = 1.1;
+
+/// The levels of a long kick with a [KrachGallop].
+class _Moved {
+  final KrachKick k;
+  final KrachGallop gallop;
+  final _Curve hit, roll;
+  final double beatMs, harder;
+
+  /// Its beats, ready to be read (null: its own).
+  late final List<_Curve?> _beats;
+
+  /// Until when the hit lasts.
+  late final double _turns;
+
+  /// Its metal where it is loudest.
+  late final double _most;
+
+  _Moved(this.k, this.gallop, this.hit, this.roll, this.beatMs, this.harder) {
+    final own = k.roll.isEmpty ? [k.hit.last] : k.roll;
+    final loud = own.reduce((a, b) => b.metal > a.metal ? b : a);
+    final still = own.reduce((a, b) => b.metal < a.metal ? b : a);
+    // (More of it than this only makes the clip fuller: it would not get quieter
+    // when it gives way.)
+    _most = math.min(
+      loud.metal,
+      gallop.beats.every((g) => g == null || g.own) ? 99 : _full,
+    );
+    final curve = own.length < 2 ? null : _Curve(own);
+    final by = <(List<(double, double)>, bool, double), _Curve>{};
+    _Curve make(KrachGiving g) => _Curve(
+      _steadied(
+        [
+          if (g.own && k.roll.isNotEmpty)
+            for (final p in k.roll)
+              g.depth == 1
+                  ? p
+                  : _level(loud, still, p, p.ms, _part(_dbOf(p.metal), g.depth))
+          else
+            for (final (ms, db) in g.way)
+              () {
+                final at = ms <= _same
+                    ? ms
+                    : _same + (ms - _same) * (k.beatMs - _same) / (375 - _same);
+                final color = curve?.read(at).$3 ?? loud.color;
+                return _level(
+                  loud,
+                  still,
+                  KrachAt(at, 0, 0, color),
+                  at,
+                  _part(db, g.depth),
+                );
+              }(),
+        ],
+        own,
+        k,
+        harder,
+      ),
+    );
+    _beats = [
+      for (final g in gallop.beats)
+        g == null
+            ? null
+            : by.putIfAbsent((g.way, g.own, g.depth), () => make(g)),
+    ];
+    final rolls = k.roll.isNotEmpty;
+    final usual = rolls && k.rollsFrom > 0
+        ? math.min(beatMs, k.rollsFrom)
+        : beatMs;
+    final first = gallop.beats.first;
+    final from = krachMovesFrom(k);
+    _turns =
+        first == null || first.own && rolls && first.depth == 1 || from == null
+        ? usual
+        : math.min(beatMs, k.hitStays ? from : _read(from));
+  }
+
+  double _dbOf(double metal) =>
+      20 * math.log(math.max(metal / _most, 1e-3)) / math.ln10;
+
+  /// [db] of a way of which there is only [depth].
+  static double _part(double db, double depth) =>
+      depth == 1 ? db : math.max(db, -40) * depth;
+
+  /// The metal [db] under its loudest, and the low that belongs to it.
+  KrachAt _level(KrachAt loud, KrachAt least, KrachAt p, double ms, double db) {
+    final m = db <= -59 ? 0.0 : _most * _lin(db);
+    final way = loud.metal - least.metal;
+    final u = way < 1e-6
+        ? 1.0
+        : ((m - least.metal) / way).clamp(0.0, 1.0).toDouble();
+    return KrachAt(ms, least.low + (loud.low - least.low) * u, m, p.color);
+  }
+
+  double get _fits => (beatMs - _same) / (k.beatMs - _same);
+
+  /// Where [ms] of the kick as it is written are in this beat.
+  double _read(double ms) => ms <= _same ? ms : _same + (ms - _same) * _fits;
+  double _written(double ms) => ms <= _same ? ms : _same + (ms - _same) / _fits;
+
+  _Curve? _curveOf(int beat) {
+    final b = _beats[beat % _beats.length];
+    return b ?? (k.roll.isEmpty ? null : roll);
+  }
+
+  bool _halfOf(int beat) =>
+      gallop.beats[beat % gallop.beats.length]?.half ??
+      k.halves.contains(beat % 8);
+
+  (double, double, double) levels(double ms) {
+    final timed = k.roll.isNotEmpty;
+    final (a, b, c) = hit.read(k.hitStays || !timed ? ms : _written(ms));
+    const joins = 12.0;
+    if (ms < _turns - joins) return (a, b * harder, c);
+    final u = ((ms - _turns) / joins + 1).clamp(0.0, 1.0);
+    final at = (ms - beatMs) % beatMs, beat = ms ~/ beatMs;
+    final now = _curveOf(beat);
+    // (A kick without a roll stays as its hit ends.)
+    var (d, e, f) = now == null ? (a, b, c) : now.read(_written(at));
+    void mix((double, double, double) to, double by) {
+      d += (to.$1 - d) * by;
+      e += (to.$2 - e) * by;
+      f += (to.$3 - f) * by;
+    }
+
+    if (now != null && _halfOf(beat)) {
+      const over = 8.0;
+      final past = at - beatMs / 2;
+      final w = math.min(past / over + 1, (beatMs - at) / over);
+      if (w > 0) mix(now.read(_written(past % beatMs)), math.min(1.0, w));
+    }
+    final next = _curveOf(beat + 1);
+    const over = 8.0;
+    if (!identical(next, now) && at > beatMs - over) {
+      mix(next == null ? (a, b, c) : next.read(0), (at - beatMs) / over + 1);
+    }
+    e *= 1 + 0.09 * math.sin(2 * math.pi * (ms / beatMs / 2.7));
+    if (u >= 1) return (d, e * harder, f);
+    return (a + (d - a) * u, (b + (e - b) * u) * harder, c + (f - c) * u);
+  }
+
+  /// How much of its figure there is: it gives way as the metal does.
+  double figureAt(double ms) {
+    if (ms < _turns) return 1;
+    final beat = ms ~/ beatMs, g = gallop.beats[beat % gallop.beats.length];
+    if (g == null || g.own && g.depth == 1) return 1;
+    return math.min(1, levels(ms).$2 / harder / _most);
+  }
+}
+
 // ---- the strike
 
 /// Before a hit closer than this, ms, a kick is quicker.
@@ -1000,8 +1226,14 @@ const _whole = 320.0;
 
 /// Strikes [k]. [follows]: how much of the way its metal goes along when the
 /// kick is on another note than the bass of the song. A long
-/// kick breathes with the beat of the edit, counted from its hit.
-Float32List strikeKrach(BeatStrike s, KrachKick k, {double follows = 1}) {
+/// kick breathes with the beat of the edit, counted from its hit; [gallop]:
+/// how, in place of its own way (a long one only).
+Float32List strikeKrach(
+  BeatStrike s,
+  KrachKick k, {
+  double follows = 1,
+  KrachGallop? gallop,
+}) {
   // (From here on all goes by what is really played, also how steady its low is
   // when it is struck harder.)
   if (s.held) k = k.held ?? k;
@@ -1043,7 +1275,11 @@ Float32List strikeKrach(BeatStrike s, KrachKick k, {double follows = 1}) {
   final fits = (beatMs - _same) / (k.beatMs - _same);
   double written(double ms) =>
       !rolls || ms <= _same ? ms : _same + (ms - _same) / fits;
+  final moves = s.held && gallop != null
+      ? _Moved(k, gallop, hit, roll, beatMs, harder)
+      : null;
   (double, double, double) levels(double ms) {
+    if (moves != null) return moves.levels(ms);
     ms = onWay(ms);
     final (a, b, c) = hit.read(k.hitStays ? ms : written(ms));
     const joins = 12.0;
@@ -1120,9 +1356,10 @@ Float32List strikeKrach(BeatStrike s, KrachKick k, {double follows = 1}) {
   List<double> plays(double ms) {
     final o = List.filled(figure?.metals.length ?? 0, 0.0);
     figure?.at(ms / beatMs, beatMs, o);
+    final gone = moves?.figureAt(ms) ?? 1;
     // (The hit is over first.)
     final comes = ((ms - _same) / 60).clamp(0.0, 1.0);
-    return [for (final x in o) x * comes];
+    return [for (final x in o) x * comes * gone];
   }
 
   // The waves that are read in this step, with their share.

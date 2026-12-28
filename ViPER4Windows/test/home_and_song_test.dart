@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/pages/home_page.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/services/app_lifecycle.dart';
+import 'package:viper4windows/services/zaag/zaag_design.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_simple.dart';
 import 'package:viper4windows/theme/app_colors.dart';
@@ -152,6 +153,21 @@ void main() {
       expect(z.busy, isFalse);
       expect(z.input, isNull);
       expect(z.result, isNull);
+      // What comes from the kick designer stands beside the button.
+      final next = find.byKey(const ValueKey('zaag-next'));
+      expect(next, findsNothing);
+      final k = readyKicks.first.copyWith(id: 'k_a');
+      final style = z.options.style;
+      z.useKick(
+        KickLibrary.empty.putKick(k).use('k_a', mode: DesignMode.only)!,
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('Next: ${k.name}, every kick'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('zaag-next-no')));
+      await t.pumpAndSettle();
+      expect(next, findsNothing);
+      expect(z.options.style, style);
       expect(find.text('Other song'), findsOneWidget);
       expect(go().onPressed, isNotNull);
       // Side by side, and still there with the page scrolled down.

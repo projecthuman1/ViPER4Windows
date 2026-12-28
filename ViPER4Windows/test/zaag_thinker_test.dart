@@ -226,6 +226,26 @@ void main() {
     }
   });
 
+  test('silence, noise and a one-part song still give an edit', () {
+    final n = mono.length, rnd = math.Random(3);
+    final o = ZaagOptions()..shape = SongShape.remix;
+    for (final x in [
+      Float32List(n),
+      Float32List.fromList([for (var i = 0; i < n; i++) rnd.nextDouble() - .5]),
+      Float32List.sublistView(mono, 0, n ~/ 3),
+    ]) {
+      final st = Float32List(2 * x.length);
+      for (var i = 0; i < x.length; i++) {
+        st[2 * i] = st[2 * i + 1] = x[i];
+      }
+      final cut = cutFor(o, x, _sr, a, st, 1);
+      expect(cut == null || cut.fits(a.bars), isTrue);
+      if (cut == null) continue;
+      final r = recutSong(st, _sr, a, cut);
+      expect(r.music.every((v) => v.isFinite), isTrue);
+    }
+  });
+
   test('settings and edits remember the song parts', () {
     final o = ZaagOptions()..shape = SongShape.remix;
     expect(ZaagOptions.fromJson(o.toJson()).shape, SongShape.remix);

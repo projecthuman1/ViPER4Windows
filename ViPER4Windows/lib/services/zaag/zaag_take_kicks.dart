@@ -124,6 +124,7 @@ class _Sounds {
       duck: s.duck,
       lift: true,
       low: true,
+      own: s.own,
     );
     if (beats <= 0) return plain;
     final like = _near(_held, pos)?.planned.hold;

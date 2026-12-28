@@ -8,11 +8,17 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import 'zaag_analysis.dart';
+import 'zaag_design.dart';
+import 'zaag_design_kick.dart' show baseOfBank;
+import 'zaag_design_pack.dart' show DesignFlavor;
+import 'zaag_design_registry.dart';
+import 'zaag_design_store.dart';
 import 'zaag_dj.dart';
 import 'zaag_edits.dart';
 import 'zaag_flavor.dart';
 import 'zaag_high.dart';
 import 'zaag_kick_regen.dart';
+import 'zaag_kick_voice.dart' show LongSound;
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart' show RemixSound, SynthTone;
 import 'zaag_remix.dart';
@@ -20,24 +26,34 @@ import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
 import 'zaag_script.dart';
 import 'zaag_service.dart';
-import 'zaag_style_voice.dart' show arrangeStyle;
+import 'zaag_style_voice.dart' show KickSource, SynthBank, arrangeStyle;
 import 'zaag_remelody.dart';
 import 'zaag_take_kicks.dart';
 import 'zaag_versions.dart';
 
+part 'zaag_editor_own.dart';
 part 'zaag_editor_takes.dart';
 
 class ZaagEditorController extends ChangeNotifier {
   /// For the parts of this class in other files.
   void _tell() => notifyListeners();
 
-  ZaagEditorController(this.service) {
+  ZaagEditorController(this.service, {DesignStore? designs})
+    : designs = designs ?? DesignStore.instance {
     service.addListener(_serviceChanged);
     final r = service.result;
     if (r != null && r.analysis != null) load(r);
   }
 
   final ZaagService service;
+
+  /// Where the user's own kicks are kept (see zaag_editor_own.dart).
+  final DesignStore designs;
+
+  // Whether the kicks are made by the app, and which kick of the user's each
+  // bank of the plan is; both until the next replan.
+  bool _synth = false;
+  final _ownBanks = <int, OwnKickAt?>{};
 
   ZaagResult? result;
   late Analysis a;
@@ -198,6 +214,8 @@ class ZaagEditorController extends ChangeNotifier {
       o = previewOptions();
     }
     plan = _planWith(edits, o);
+    _synth = o.kickSourceUsed == KickSource.synth;
+    _ownBanks.clear();
     // The notes the plan plays (they follow its sections).
     bars = barInfos(a, plan: plan);
     _autoPlans.clear();
@@ -423,7 +441,19 @@ class ZaagEditorController extends ChangeNotifier {
   /// style in turn, as [planKicks] does). '' for a part without kicks.
   String styleOfPart(Part p) {
     if (!p.kicks) return '';
-    return runEdit(edits, p.from, p.to).style ?? _turnStyle(p);
+    return runEdit(edits, p.from, p.to).style ?? _joined(p) ?? _turnStyle(p);
+  }
+
+  /// The kick of the user's that plays part [p] beside the edit's style
+  /// ([DesignMode.join]); null: it is not its turn.
+  String? _joined(Part p) {
+    if (service.options.designs?.mode != DesignMode.join) return null;
+    for (final x in plan.scriptParts) {
+      if (x.firstBlock == p.from && refOfStyle(x.o.style) != null) {
+        return x.o.style;
+      }
+    }
+    return null;
   }
 
   /// The style mix's turn for kick part [p] (the song's style without a
@@ -480,7 +510,8 @@ class ZaagEditorController extends ChangeNotifier {
     if (name != null &&
         (name.isEmpty ||
             name != service.options.style &&
-                !presetLibrary().containsKey(name))) {
+                !presetLibrary().containsKey(name) &&
+                !_know(name))) {
       return;
     }
     _perRun((b, _) => b.copyWith(style: name));
@@ -502,6 +533,7 @@ class ZaagEditorController extends ChangeNotifier {
 
   OwnKick? _ownKickOf(Part p) {
     final o = previewOptions(), style = styleOfPart(p);
+    if (refOfStyle(style) != null) return null;
     return o.ownKickOf(
       style == songStyle
           ? o
@@ -528,6 +560,7 @@ class ZaagEditorController extends ChangeNotifier {
   /// The name of the kick the user picked for part [p], or null.
   String? pickedFlavor(Part p) => switch (runEdit(edits, p.from, p.to).flavor) {
     null => null,
+    final id when refOfStyle(id) != null => styleTitle(id),
     final id =>
       _ownKickOf(p)?.partChoices
           .where((c) => c.id == id && id != kAutoFlavor)
@@ -957,7 +990,7 @@ class ZaagEditorController extends ChangeNotifier {
     if (_undo.length > 100) _undo.removeAt(0);
     _redo.clear();
     final was = parts;
-    edits = service.edits = _here(e);
+    edits = service.edits = _here(_withOwn(e));
     replan();
     // The parts may have moved: their sounds follow (see [_syncRuns]).
     final synced = _syncRuns(edits, was);
@@ -1496,7 +1529,13 @@ class ZaagEditorController extends ChangeNotifier {
   /// did with it.
   String kickInfo(PlanKick k) {
     final e = editAt(k.tick);
+    final own = ownKickOf(k);
     final state = <String>[
+      if (own != null)
+        '${own.kick.name}'
+            '${stateOf(own.style) == OwnState.onlyHere ? ' $_onlyHere' : ''}',
+      if (e?.snap?.move?.beats.first.gallop case final g?)
+        'gallop: ${g.label.toLowerCase()}',
       if (e?.mark == KickMark.keep) 'kept',
       if (e?.mark == KickMark.bad) 'marked bad',
       if (e?.added == true) 'added by you',
@@ -1663,6 +1702,7 @@ class ZaagEditorController extends ChangeNotifier {
       lp: snap.lp,
       gateFade: src.planned.hold == null ? snap.gateFade : kChokeFade,
       low: snap.low,
+      own: snap.own,
     );
     final base = rest == null ? short : short.withHold(rest.hold);
     final next = edits.kicks.put(
@@ -1940,6 +1980,8 @@ class ZaagEditorController extends ChangeNotifier {
     PlanKick? near;
     for (final x in kicks) {
       if (x.planned.hold == null) continue;
+      // (One of the user's is no measure for the others.)
+      if (x.planned.own != null && k.planned.own == null) continue;
       if (near == null || (x.pos - k.pos).abs() < (near.pos - k.pos).abs()) {
         near = x;
       }

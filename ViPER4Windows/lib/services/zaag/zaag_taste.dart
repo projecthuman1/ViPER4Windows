@@ -11,6 +11,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'zaag_beat_kick.dart';
+import 'zaag_design.dart' show DesignUse;
+import 'zaag_design_pack.dart';
+import 'zaag_design_registry.dart';
 import 'zaag_flavor.dart';
 import 'zaag_growl_bass.dart';
 import 'zaag_high.dart';
@@ -68,6 +71,8 @@ Future<Taste> makeTaste(
     ZaagOptions.fromJson(o.toJson()),
     _TastePlan(o, base, seed: seed, songBpm: songBpm),
     Map.of(_sounds),
+    // (The isolate knows none of the user's kicks yet.)
+    DesignRegistry.copies([o.style]),
   );
   final (taste, made) = await (run == null ? Isolate.run(job) : run(job));
   // (The oldest go first.)
@@ -126,13 +131,16 @@ double _tasteBpm(ZaagOptions o, double? songBpm) {
   return bpm.isFinite ? bpm.clamp(40.0, 320.0).toDouble() : 200;
 }
 
-// (On its own, so the isolate gets these three and nothing around them.)
+// (On its own, so the isolate gets these and nothing around them.)
 (Taste, Map<String, Float32List>) Function() _job(
   ZaagOptions o,
   _TastePlan plan,
   Map<String, Float32List> sounds,
-) =>
-    () => _Taster(o, plan, sounds).make();
+  DesignUse? designs,
+) => () {
+  DesignRegistry.use(designs);
+  return _Taster(o, plan, sounds).make();
+};
 
 /// What of the options a taste plays: its tempo, kicks and levels.
 class _TastePlan {
@@ -239,6 +247,8 @@ class _TastePlan {
         o.pump.name,
         // The kick's sound.
         bank.name,
+        if (bank.flavor case final DesignFlavor f)
+          for (final d in f.places) d.sound,
         if (bank.growl != null) ...[o.growlEngine.name, o.growlBass.name],
         o.kickEngine.name,
         o.kickSound.name,

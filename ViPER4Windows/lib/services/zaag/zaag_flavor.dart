@@ -482,7 +482,7 @@ FlavorPick pickFlavor(
       ? own.turns
             ? _songDice(facts) % 6
             : 0
-      : draw(math.max(1, leadFlavor.variations), 37, before?.variation);
+      : draw(leadFlavor.turning, 37, before?.variation);
   // What its other drops may play: the ones that suit the song next best at
   // first, and drawn like the lead later.
   final heard = {?last?.id, ...?last?.others};
@@ -1342,7 +1342,7 @@ List<PartFlavors> layFlavors(
   return out;
 }
 
-int _tones(KickFlavor f) => math.max(1, f.variations);
+int _tones(KickFlavor f) => f.turning;
 
 KickGroove? _groove(KickFlavor f, int i) =>
     f.grooves.isEmpty ? null : f.grooves[i % f.grooves.length];

@@ -453,6 +453,14 @@ class KickFlavor {
   /// How many tones of it there are (1 to 4).
   final int variations;
 
+  /// How many of them, the first ones, take turns where nobody asks for one:
+  /// all, but for a sound whose tones are kicks with a job each.
+  int get turning => math.max(1, variations);
+
+  /// The tone that is the harder one of [tone]: what rings over a long kick of
+  /// it that keeps its pitch.
+  int harderTone(int tone) => variations - 1;
+
   /// How many of these, the last ones, came after its style was released (all
   /// of them: the flavor did). Their banks stand behind all others, so that a
   /// kick saved with the number of its bank stays the one it was.

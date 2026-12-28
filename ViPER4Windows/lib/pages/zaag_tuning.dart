@@ -2,11 +2,16 @@
 // answer, moods for one press and a beat to hear it with. Advanced: every
 // setting there is, in groups, and further than usual when asked to.
 
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/zaag/zaag_beat_kick.dart'
     show kUsualDuck;
+import 'package:viper4windows/services/zaag/zaag_design.dart';
+import 'package:viper4windows/services/zaag/zaag_design_pack.dart'
+    show DesignFlavor;
+import 'package:viper4windows/services/zaag/zaag_design_registry.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
@@ -42,6 +47,138 @@ const _tints = <Color>[
   Color(0xFF4A86FF),
 ];
 
+/// The beat of "Hear it", which can play one thing by itself in between: a
+/// kick of the user's before it is picked, or what the extra gallops are.
+class SoloTaste {
+  final Taster taster;
+  SoloTaste(this.taster);
+
+  /// What plays by itself (null: the settings do), and the settings it was
+  /// started with.
+  String? _what;
+  String _with = '';
+
+  bool plays(String what) => taster.on && _what == what;
+  bool get alone => taster.on && _what != null;
+
+  /// Plays [what], a beat with the settings [o], or stops it.
+  void toggle(
+    String what,
+    ZaagOptions? Function() o,
+    ZaagOptions settings, {
+    double? songBpm,
+  }) {
+    if (plays(what)) return stop();
+    final own = o();
+    if (own == null) return;
+    taster.stop();
+    _what = what;
+    goesOn(settings);
+    taster.start(own, own, songBpm: songBpm);
+  }
+
+  void stop() {
+    _what = null;
+    taster.stop();
+  }
+
+  /// Whether what plays by itself goes on with the settings [now]: they are
+  /// what they were.
+  bool stays(ZaagOptions now) => alone && _with == jsonEncode(now.toJson());
+
+  /// It does with other ones: it was made anew for them.
+  void goesOn(ZaagOptions now) => _with = jsonEncode(now.toJson());
+
+  /// The settings play from here on.
+  void over() => _what = null;
+}
+
+/// The tempo of the song that is picked, once it is known.
+double? songBpmOf(ZaagService z) {
+  final song = z.picked, r = z.result;
+  if (song == null) return null;
+  return r != null && r.input == song ? r.songBpm : z.bpmHints[song];
+}
+
+/// The settings to hear the kick of the user's called [name] as a style alone
+/// with, at the tempo of [o]; null: it is not known.
+ZaagOptions? ownKickTaste(String name, ZaagOptions o) {
+  final p = presetNamed(name);
+  if (p == null) return null;
+  final t = ZaagOptions();
+  p.apply(t);
+  return t
+    ..targetBpm = o.targetBpm
+    ..minBpm = o.minBpm
+    ..maxBpm = o.maxBpm
+    ..feel = o.feel
+    ..power = o.power
+    // (Only its own rhythm: no long kicks of the app's in between.)
+    ..longKicks = LongKicks.off;
+}
+
+/// The same for a kick that is only made to be heard.
+ZaagOptions? _tryTaste(KickDesign? k, ZaagOptions o) {
+  if (k == null) return null;
+  DesignRegistry.register([k]);
+  return ownKickTaste(ownStyleName(k.ref), o);
+}
+
+/// The gallop of the kick or collection [u] is about; null: it has none, or
+/// is too short for one.
+HitMove? gallopOf(DesignUse u) =>
+    switch (DesignRegistry.own(ownStyleName(u.ref))?.flavors.first) {
+      final DesignFlavor f when f.place(0).canGallop => f.place(0).asMove,
+      _ => null,
+    };
+
+/// A row of round buttons, one or more of them on.
+class PillButton extends StatelessWidget {
+  final String label;
+  final bool on;
+  final VoidCallback? onPressed;
+  const PillButton({
+    super.key,
+    required this.label,
+    required this.on,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) => _OneButton(
+    selected: on,
+    child: HoverButton(
+      onPressed: onPressed,
+      builder: (context, states) => FocusBorder(
+        focused: states.isFocused,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            color: on
+                ? const Color(0xFF8A3DFF)
+                : Color(states.isHovered ? 0x2EFFFFFF : 0x17FFFFFF),
+            border: Border.all(
+              color: on ? const Color(0xFFB98AFF) : const Color(0x26FFFFFF),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+              color: onPressed == null && !on
+                  ? AppColors.disabledText
+                  : AppColors.enabledText,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class ZaagTuningCard extends StatefulWidget {
   final ZaagService service;
 
@@ -50,11 +187,15 @@ class ZaagTuningCard extends StatefulWidget {
 
   /// The beat of "Hear it"; tests give their own.
   final Taster? taster;
+
+  /// The same, shared with what else on the page can be heard.
+  final SoloTaste? solo;
   const ZaagTuningCard({
     super.key,
     required this.service,
     this.edited = const [],
     this.taster,
+    this.solo,
   });
 
   @override
@@ -64,7 +205,13 @@ class ZaagTuningCard extends StatefulWidget {
 class _ZaagTuningCardState extends State<ZaagTuningCard> {
   final _random = math.Random();
   final _find = TextEditingController();
-  late final Taster _taster = widget.taster ?? Taster();
+  late final SoloTaste _solo =
+      widget.solo ?? SoloTaste(widget.taster ?? Taster());
+  Taster get _taster => _solo.taster;
+
+  /// Where a kick of the user's takes turns with the style: whether the beat
+  /// plays the style now, and not the kick.
+  bool _others = false;
 
   ZaagService get _z => widget.service;
   bool get _busy => _z.busy;
@@ -80,17 +227,59 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
   void dispose() {
     _z.removeListener(_changed);
     _taster.removeListener(_redraw);
-    if (widget.taster == null) _taster.dispose();
+    if (widget.taster == null && widget.solo == null) _taster.dispose();
     _find.dispose();
     super.dispose();
   }
 
   void _changed() {
-    if (_busy) {
-      _taster.stop();
-    } else {
-      _taster.update(_z.options, _z.styleBase, songBpm: _songBpm);
+    if (_busy) return _solo.stop();
+    if (_solo.stays(_z.options)) return;
+    if (_solo.plays(_extras)) {
+      // (Another setting of them, or of the kick they are heard with.)
+      if (_tryTaste(extrasTry(_z.options), _z.options) case final t?) {
+        _solo.goesOn(_z.options);
+        return _taster.update(t, t, songBpm: _songBpm);
+      }
     }
+    _solo.over();
+    final (o, base) = _heard();
+    _taster.update(o, base, songBpm: _songBpm);
+  }
+
+  static const _extras = 'extras';
+
+  /// What "Hear it" plays: the settings, and a kick of the user's that is only
+  /// for some of the edit as it plays there.
+  (ZaagOptions, ZaagOptions) _heard() {
+    final o = _z.options, u = o.designs;
+    final t = switch (u?.mode) {
+      DesignMode.join when !_others => ownKickTaste(ownStyleName(u!.ref), o),
+      DesignMode.gallop => switch (gallopOf(u!)) {
+        final m? => _tryTaste(extrasTry(o, mine: m), o),
+        null => null,
+      },
+      _ => null,
+    };
+    return t == null ? (o, _z.styleBase) : (t, t);
+  }
+
+  bool get _joins => _z.options.designs?.mode == DesignMode.join;
+
+  void _hear() {
+    if (_solo.alone) return _solo.stop();
+    _solo.over();
+    final (o, base) = _heard();
+    _taster.toggle(o, base, songBpm: _songBpm);
+  }
+
+  void _next() {
+    if (!_joins) {
+      return _taster.next(_z.options, _z.styleBase, songBpm: _songBpm);
+    }
+    _others = !_others;
+    final (o, base) = _heard();
+    _taster.next(o, base, songBpm: _songBpm);
   }
 
   void _redraw() {
@@ -102,12 +291,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
   /// An answer of the simple view.
   void _answer(void Function(ZaagOptions o) change) => _z.updateSimple(change);
 
-  /// The tempo of the song that is picked, once it is known.
-  double? get _songBpm {
-    final song = _z.picked, r = _z.result;
-    if (song == null) return null;
-    return r != null && r.input == song ? r.songBpm : _z.bpmHints[song];
-  }
+  double? get _songBpm => songBpmOf(_z);
 
   @override
   Widget build(BuildContext context) {
@@ -330,7 +514,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        _hearIt(o, base, big: true),
+        _hearIt(big: true),
         Tooltip(
           message: 'Every answer at random. You can\'t break anything.',
           child: GradientButton(
@@ -359,6 +543,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           ),
         ),
         if (_taster.failed) _hearFailed,
+        if (_joins && _taster.on && !_solo.alone) _heardKick(o),
       ],
     );
     return Container(
@@ -388,31 +573,28 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
   }
 
   /// "Hear it", in both views.
-  Widget _hearIt(ZaagOptions o, ZaagOptions base, {bool big = false}) =>
-      Tooltip(
-        message:
-            'A short beat with these kicks, without your song. Leave it on '
-            'and hear what you change. The tune, the new melodies and the '
-            'ending you hear after Zaagify!',
-        child: GradientButton(
-          key: const ValueKey('zaag-taste'),
-          label: _taster.making
-              ? 'One moment…'
-              : _taster.on
-              ? 'Stop'
-              : 'Hear it',
-          icon: _taster.on ? 'stop' : 'play',
-          colors: AppColors.goGradient,
-          big: big,
-          onPressed: _busy
-              ? null
-              : () => _taster.toggle(o, base, songBpm: _songBpm),
-        ),
-      );
+  Widget _hearIt({bool big = false}) => Tooltip(
+    message:
+        'A short beat with these kicks, without your song. Leave it on '
+        'and hear what you change. The tune, the new melodies and the '
+        'ending you hear after Zaagify!',
+    child: GradientButton(
+      key: const ValueKey('zaag-taste'),
+      label: _taster.making
+          ? 'One moment…'
+          : _taster.on
+          ? 'Stop'
+          : 'Hear it',
+      icon: _taster.on ? 'stop' : 'play',
+      colors: AppColors.goGradient,
+      big: big,
+      onPressed: _busy ? null : _hear,
+    ),
+  );
 
   /// Which kick the beat plays where the app chooses it, and the way to the
   /// next one.
-  Widget _heardKick(ZaagOptions o, ZaagOptions base) => Wrap(
+  Widget _heardKick(ZaagOptions o) => Wrap(
     spacing: 10,
     runSpacing: 6,
     crossAxisAlignment: WrapCrossAlignment.center,
@@ -424,7 +606,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           const SizedBox(width: 7),
           Flexible(
             child: Text(
-              'You hear: ${flavorLabel(o.style, _taster.flavor) ?? ''}',
+              'You hear: ${_heardName(o)}',
               style: const TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -436,9 +618,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
       ),
       Button(
         key: const ValueKey('zaag-taste-next'),
-        onPressed: _busy
-            ? null
-            : () => _taster.next(o, base, songBpm: _songBpm),
+        onPressed: _busy ? null : _next,
         child: const Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -451,6 +631,19 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
     ],
   );
 
+  String _heardName(ZaagOptions o) => _joins && !_others
+      ? styleTitle(ownStyleName(o.designs!.ref))
+      : flavorLabel(o.style, _taster.flavor) ?? styleTitle(o.style);
+
+  /// Whether there is another kick to hear, and the way to it is to be shown.
+  bool get _more =>
+      !_solo.alone &&
+      (_joins
+          ? _taster.on
+          : _taster.flavor != null &&
+                _z.options.designs?.mode != DesignMode.gallop &&
+                refOfStyle(_z.options.style) == null);
+
   static const _hearFailed = Text(
     'That beat could not be made. Your settings are fine.',
     style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
@@ -459,6 +652,9 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
   /// Whether the beat that plays can't let this question be heard.
   bool _unheard(SimpleQuestion q, ZaagOptions o) =>
       _taster.on &&
+      !_solo.alone &&
+      // (Those have a beat of their own.)
+      q.id != 'gallops' &&
       ((q.songOnly?.call(o) ?? false) ||
           q.id == 'speed' && o.feel == TempoFeel.keep && _songBpm == null);
 
@@ -590,9 +786,9 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
             [choices[now].help, ...why].join(' '),
             style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
           ),
-          if (q.byStyle != null && _taster.flavor != null) ...[
+          if (q.byStyle != null && _more && !_joins) ...[
             const SizedBox(height: 7),
-            _heardKick(o, base),
+            _heardKick(o),
           ],
           if (_unheard(q, o)) ...[
             const SizedBox(height: 5),
@@ -613,6 +809,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               ],
             ),
           ],
+          if (q.id == 'gallops') ..._extrasBelow(o),
           if (q.id == 'melodies' && o.remixParts) ...[
             const SizedBox(height: 8),
             Row(
@@ -625,6 +822,72 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// Under the question of the extra gallops: which of the two, and a beat
+  /// that has them.
+  List<Widget> _extrasBelow(ZaagOptions o) {
+    if (o.extraGallops == ExtraGallops.off) return const [];
+    final note = extrasNote(o, _z.styleMix);
+    return [
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          PillButton(
+            key: const ValueKey('zaag-extra-fav'),
+            label: 'Favourite gallop',
+            on: o.extraFav,
+            onPressed: _busy
+                ? null
+                : () => _set((o) => o.extraFav = !o.extraFav),
+          ),
+          PillButton(
+            key: const ValueKey('zaag-extra-row'),
+            label: 't-t-t-t-ttt',
+            on: o.extraRow,
+            onPressed: _busy
+                ? null
+                : () => _set((o) => o.extraRow = !o.extraRow),
+          ),
+          ?_hearExtras(o),
+        ],
+      ),
+      if (note != null) ...[
+        const SizedBox(height: 7),
+        Text(
+          note,
+          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
+        ),
+      ],
+    ];
+  }
+
+  /// "Hear one": a beat of nothing but them.
+  Widget? _hearExtras(ZaagOptions o) {
+    if (extrasTry(o) == null) return null;
+    final on = _solo.plays(_extras);
+    return Button(
+      key: const ValueKey('zaag-extra-hear'),
+      onPressed: _busy
+          ? null
+          : () => _solo.toggle(
+              _extras,
+              () => _tryTaste(extrasTry(o), o),
+              o,
+              songBpm: _songBpm,
+            ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon3D(on ? 'stop' : 'play', size: 18),
+          const SizedBox(width: 6),
+          Text(on ? 'Stop' : 'Hear one'),
         ],
       ),
     );
@@ -709,9 +972,9 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
                 _z.setTuneOpen(all ? const {} : {for (final g in groups) g.id}),
             child: Text(all ? 'Close all' : 'Open all'),
           ),
-          _hearIt(o, _z.styleBase),
+          _hearIt(),
           if (_taster.failed) _hearFailed,
-          if (_taster.flavor != null) _heardKick(o, _z.styleBase),
+          if (_more) _heardKick(o),
         ],
       ),
       if (_z.tuneWide) ...[
@@ -1260,11 +1523,11 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           step: 0.05,
           fine: 0.01,
           help: (own?.flavors.any((f) => f.mix.songDuck < 1) ?? false)
-              ? 'The song stays level over the kicks of ${o.style}: up to '
+              ? 'The song stays level over the kicks of ${styleTitle(o.style)}: up to '
                     '${(kUsualDuck * 100).round()}% only its low end makes room '
                     'for them, from there on the rest dips too.'
               : (own?.flavors.any((f) => f.mix.shapesSong) ?? false)
-              ? 'How far the song steps back for the kicks of ${o.style}. It '
+              ? 'How far the song steps back for the kicks of ${styleTitle(o.style)}. It '
                     'keeps one level all through a drop.'
               : 'How far the song dips under each kick (sidechain pumping).',
           keys: const ['sidechain'],
@@ -1330,7 +1593,8 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               (o, v) => o.kickSound = v,
               help: o.kickSound.help,
             ),
-            if (own != null) ...[
+            // (A kick of the user's is one: there is nothing to pick.)
+            if (own != null && refOfStyle(o.style) == null) ...[
               _flavorRow(o, own),
               _check(
                 'The kick\'s own rhythm',
@@ -1486,7 +1750,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               '${o.longSound.help} The four synthesized sounds are made for '
               'each kick\'s own note, length and tempo: one punch at the '
               'start, then a growl that opens on every kick beat.'
-              '${(o.ownKickOf(o)?.longHolds ?? false) ? ' ${o.style} always '
+              '${(o.ownKickOf(o)?.longHolds ?? false) ? ' ${styleTitle(o.style)} always '
                         'holds its own kick: this is for the long kicks that '
                         'are added to it.' : ''}'
               '${o.style == kHighStyle
@@ -1642,6 +1906,33 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
             help:
                 '${o.stepUp.help} From drop to drop the synthesized kick also '
                 'gets louder in the mids and brighter.',
+          ),
+          _combo<ExtraGallops>(
+            'Extra gallops',
+            'spring',
+            o.extraGallops,
+            ExtraGallops.values,
+            (g) => g.label,
+            (o, v) => o.extraGallops = v,
+            help:
+                extrasNote(o, _z.styleMix) ??
+                'Your favourite gallop and the quick t-t-t-t-ttt turn up in '
+                    'more styles.',
+            words: 'favourite row fast kicks',
+          ),
+          _check(
+            'Favourite gallop',
+            'star',
+            o.extraFav,
+            (o, v) => o.extraFav = v,
+            on: o.extraGallops != ExtraGallops.off,
+          ),
+          _check(
+            't-t-t-t-ttt',
+            'bolt',
+            o.extraRow,
+            (o, v) => o.extraRow = v,
+            on: o.extraGallops != ExtraGallops.off,
           ),
           _check(
             'Switch up: each drop a different kick style (rolls, muffled, '
@@ -2335,6 +2626,13 @@ String zaagSummary(ZaagService z, Iterable<BlockEdit> edited) {
             AutoLong.of(o, z.styleMix) == AutoLong.drops)
       'long kicks in every drop',
     if (o.switchUp) 'a new kick style each drop',
+    ?switch (o.designs) {
+      final u? when u.mode == DesignMode.gallop =>
+        'the gallop of "${styleTitle(ownStyleName(u.ref))}"',
+      _ => null,
+    },
+    if (o.extraGallops != ExtraGallops.off && extrasNote(o, z.styleMix) == null)
+      'extra gallops ${o.extraGallops.label.toLowerCase()}',
     if (o.pauses != Pauses.off)
       switch (o.pauses) {
         Pauses.lots => 'lots of stops',

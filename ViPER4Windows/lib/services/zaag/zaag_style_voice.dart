@@ -8,6 +8,8 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'zaag_beat_kick.dart' show KickFlavor;
+import 'zaag_design.dart' show refOfStyle;
+import 'zaag_design_registry.dart';
 import 'zaag_flavor.dart';
 import 'zaag_kick_voice.dart';
 
@@ -49,6 +51,26 @@ class StyleVoice {
     this.decay,
     this.rebound,
   );
+
+  /// The same voice under another name.
+  StyleVoice called(String name) => StyleVoice(
+    name,
+    bpm,
+    bright,
+    depth,
+    throat,
+    edge,
+    grit,
+    punch,
+    knockHz,
+    body,
+    drive,
+    cutoff,
+    ring,
+    decay,
+    rebound,
+  );
+
   Map<String, double> settings([int bank = 0]) {
     final b = bank % 3;
     final v = b == 1
@@ -537,6 +559,7 @@ const familyDefaults = {
 };
 StyleVoice styleVoice(String name, {String? family, double bpm = 200}) =>
     _byName[name] ??
+    DesignRegistry.voice(name) ??
     _byName[familyDefaults[family] ?? (bpm < 140 ? 'Slowtempo' : 'Uptempo')]!;
 
 double _smooth(double t) {
@@ -692,7 +715,8 @@ class SynthBank {
       voice.name == latinGrowl.name ? growlBanks[local % 3].name : null;
 
   /// What the bank is called where a recorded kick has its file's name.
-  String get name => flavor == null
+  /// (A kick of the user's goes by its id: its name is only shown.)
+  String get name => flavor == null || refOfStyle(voice.name) != null
       ? '$_bankMark · ${voice.name} · ${local + 1}'
       : '$_bankMark · ${voice.name} · ${flavor!.label} · ${local + 1}';
 
@@ -707,7 +731,14 @@ class SynthBank {
           : SynthBank(v, n - 1, f);
     }
     if (p.length != 3 || p[0] != _bankMark) return null;
-    final v = _byName[p[1]], n = int.tryParse(p[2]);
+    final n = int.tryParse(p[2]);
+    if (refOfStyle(p[1]) != null) {
+      final own = DesignRegistry.own(p[1]);
+      return own == null || n == null || n < 1
+          ? null
+          : SynthBank(styleVoice(p[1]), n - 1, own.flavors.first);
+    }
+    final v = _byName[p[1]];
     return v == null || n == null || n < 1 ? null : SynthBank(v, n - 1);
   }
 
@@ -827,12 +858,13 @@ const kLongStyle = 'Long zaag';
 const kHighStyle = 'High zaag';
 
 /// The style [style] is arranged and mixed as: Latin Growl is Latin zaag
-/// with another kick, High zaag is Long zaag with one.
-String arrangeStyle(String style) => style == latinGrowl.name
-    ? kLatinStyle
-    : style == kHighStyle
-    ? kLongStyle
-    : style;
+/// with another kick, High zaag is Long zaag with one, and the user's own
+/// kicks are what they are made from.
+String arrangeStyle(String style) => switch (DesignRegistry.soundsLike(style)) {
+  final s when s == latinGrowl.name => kLatinStyle,
+  kHighStyle => kLongStyle,
+  final s => s,
+};
 
 /// Bank [i] of the synthesized pool of a part in [style]: the style's
 /// voice in its variation [i], or for the Latin styles with a growl picked

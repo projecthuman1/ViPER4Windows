@@ -507,6 +507,13 @@ final Map<String, Model Function()> models = {
         box((i % 3 - 1) * .6, (1 - i ~/ 3) * .6, .02, .24, .24, .18, .09),
       ),
   ]),
+  'wand': () => Model([
+    dark(turn(can(0, -.42, 0, .13, .62, .05), rz: -40).at(.02, -.02)),
+    white(turn(can(0, .3, 0, .15, .16, .05), rz: -40).at(.02, -.02)),
+    yel(turn(puff(starShape(5, .5, .25), .26), rz: 14).at(.42, .46, .06)),
+    pink(puff(_sparkle(-.5, .56, .36), .16)),
+    cyan(puff(_sparkle(.68, -.5, .3), .14)),
+  ], yaw: -14),
   'sparkles': () => Model([
     yel(puff(_sparkle(-.14, -.1, .95), .3)),
     pink(puff(_sparkle(.66, .66, .42), .18)),

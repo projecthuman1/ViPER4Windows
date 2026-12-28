@@ -22,6 +22,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import 'zaag_analysis.dart';
+import 'zaag_design.dart' show DesignUse;
+import 'zaag_design_registry.dart';
 import 'zaag_edits.dart' show blockAt;
 import 'zaag_editor_controller.dart';
 import 'zaag_high.dart' show HighTone;
@@ -164,6 +166,7 @@ class KeyKicks {
                 (perBeat - (c.result?.kickRatio ?? perBeat)).abs() > 1e-6
             ? a.beatSec / perBeat
             : 0,
+        own: src?.own,
       ),
       hold: KickHold(
         1,
@@ -184,7 +187,8 @@ class KeyKicks {
   /// kick on the beat.)
   String get _key =>
       '${like.bank} ${like.lp} ${like.stepUp} ${like.kickBeat} '
-      '${hold.copyWith(beats: 1).toJson()} ${hold.beatSec} $sub $short';
+      '${hold.copyWith(beats: 1).toJson()} ${hold.beatSec} $sub $short'
+      '${like.own == null ? '' : ' ${like.own}'}';
 }
 
 /// What the melody keys play: notes as the editor adds them (a lead, which
@@ -382,7 +386,7 @@ class ZaagKeyBank extends ChangeNotifier {
         if (ZaagKick(n, n, null).kind == KickKind.long) i,
     ];
     final recorded = {
-      if (names.isNotEmpty)
+      if (names.isNotEmpty && sound.like.own == null)
         for (final bank in [
           sound.like.bank,
           if (longs.isNotEmpty) longs[sound.like.bank % longs.length],
@@ -686,16 +690,23 @@ class _KickJob {
   final int pc;
   final List<ZaagKick> kicks;
   final Map<String, Float32List> raw;
-  _KickJob(this.r, this.a, this.sound, this.pc, this.kicks, this.raw);
+
+  /// The kicks of the user's it may play: the isolate knows none of them yet.
+  final DesignUse? own;
+  _KickJob(this.r, this.a, this.sound, this.pc, this.kicks, this.raw)
+    : own = DesignRegistry.copies([...r.bankNames, ?sound.like.own]);
 
   bool get _keeps {
     final names = ZaagKeyBank._names(r);
-    if (names.isEmpty) return false;
-    final b = SynthBank.named(names[sound.like.bank % names.length]);
+    if (names.isEmpty && sound.like.own == null) return false;
+    final b = SynthBank.named(
+      sound.like.own ?? names[sound.like.bank % names.length],
+    );
     return b?.flavor?.keepsPitch ?? false;
   }
 
   Future<KeySound?> make() async {
+    DesignRegistry.use(own);
     final like = sound.like;
     // (On the first beat: what the kick's place gives its sound is the same
     // for all keys.)
@@ -718,6 +729,7 @@ class _KickJob {
       gateFade: math.min(0.03, 0.3 * sound.short),
       stepUp: like.stepUp,
       kickBeat: like.kickBeat,
+      own: like.own,
     );
     final beats = math.min(kKeyHoldBeats, kKeyKickSec / a.beatSec);
     final hold = sound.hold.copyWith(beats: beats, beatSec: a.beatSec);

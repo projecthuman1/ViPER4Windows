@@ -16,8 +16,10 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_design.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
+import 'package:viper4windows/services/zaag/zaag_editor_strikes.dart';
 import 'package:viper4windows/services/zaag/zaag_even_song.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
@@ -29,6 +31,13 @@ import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_remix_notes.dart';
+import 'package:viper4windows/pages/kick_designer.dart';
+import 'package:viper4windows/pages/kick_designer_link.dart';
+import 'package:viper4windows/pages/kick_designer_use.dart';
+import 'package:viper4windows/pages/kick_designer_shape.dart'
+    show beatsText, kickColor;
+import 'package:viper4windows/pages/kick_designer_side.dart' show KickThumb;
+import 'package:viper4windows/pages/zaag_editor_mine.dart';
 import 'package:viper4windows/pages/zaag_melody_lane.dart';
 import 'package:viper4windows/pages/zaag_piano.dart';
 import 'package:viper4windows/services/zaag/zaag_piano.dart';
@@ -201,8 +210,9 @@ const _stylePalette = [
 ];
 
 /// A colour per style name, the same on every run (not [String.hashCode],
-/// which may change between runs).
+/// which may change between runs). A kick of the user's has its own.
 Color styleColor(String name) {
+  if (refOfStyle(name) != null) return ownColor(name);
   var h = 0;
   for (final u in name.codeUnits) {
     h = (h * 31 + u) & 0x7fffffff;
@@ -368,10 +378,13 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     c = ZaagEditorController(z)..addListener(_changed);
+    c.designs.addListener(_mineChanged);
+    KickDesignerLink.placing.addListener(_mineChanged);
+    _mineNeeded();
     player = widget.player ?? ZaagPlayer();
     player.addListener(_playerChanged);
     player.setVolume(z.editorVolume, apply: false);
-    _preview = widget.preview ?? ZaagHitPreview(z);
+    _preview = widget.preview ?? EditorPreview(z);
     _blink = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 450),
@@ -431,6 +444,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     _life.dispose();
     _focus.removeListener(_focusChanged);
     c.removeListener(_changed);
+    c.designs.removeListener(_mineChanged);
+    KickDesignerLink.placing.removeListener(_mineChanged);
+    if (_preview case final EditorPreview p) p.close();
     _piano.removeListener(_pianoChanged);
     // (Another page was opened in the middle of a recording: it is kept, once
     // this frame is done.)
@@ -481,8 +497,27 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (c.ready && playhead.value > c.a.duration) playhead.value = 0;
     _queueLive();
     _piano.refresh(playhead.value);
+    _mineNeeded();
     setState(() {});
   }
+
+  /// The user's saved kicks are read once a kick of theirs plays here (what
+  /// became of it under Mine is shown), or they want to pick one.
+  void _mineNeeded() {
+    if (c.ready && c.hasOwnKicks && !c.designs.isLoaded) c.designs.load();
+  }
+
+  void _mineChanged() {
+    _placeMiss = null;
+    if (mounted) setState(() {});
+  }
+
+  /// The row that a kick from the designer waits to be put in; null: none.
+  TimelineLane? get _waitingRow => switch (KickDesignerLink.placing.value) {
+    final u? when c.canOwnKicks && !z.busy =>
+      u.way == KickUseWay.one ? TimelineLane.kicks : TimelineLane.parts,
+    _ => null,
+  };
 
   /// Says [s] in the status line for a while.
   void _tell(String s) {
@@ -1361,16 +1396,16 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   bool _soloing = false;
 
   /// Plays kick [k] on its own, as the plan has it now.
-  Future<void> _hear(PlanKick k) async {
+  Future<void> _hear(PlanKick k) => _hearHit(k.hit);
+
+  Future<void> _hearHit(KickHit hit) async {
     final r = c.result;
     if (r == null) return;
     final id = ++_hearId;
-    final sub = c.plan.subSpans.any(
-      (s) => k.hit.t >= s.start && k.hit.t < s.end,
-    );
+    final sub = c.plan.subSpans.any((s) => hit.t >= s.start && hit.t < s.end);
     Float32List? pcm;
     try {
-      pcm = await _preview.hit(r, c.a, k.hit, sub: sub);
+      pcm = await _preview.hit(r, c.a, hit, sub: sub);
     } catch (_) {
       pcm = null;
     }
@@ -1388,18 +1423,18 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final live = _live;
     if (live != null && _liveReady) {
       try {
-        final len = math.min(heardLen(k.hit), 4.0);
+        final len = math.min(heardLen(hit), 4.0);
         final own = await _preview.layer(
           r,
           c.a,
-          [k.hit],
-          k.hit.t,
-          k.hit.t + len,
+          [hit],
+          hit.t,
+          hit.t + len,
           subSpans: c.plan.subSpans,
         );
         if (!mounted || id != _hearId) return;
         if (own != null && own.isNotEmpty) {
-          _leveled(own, c.plan, k.hit.t);
+          _leveled(own, c.plan, hit.t);
           var peak = 0.0;
           for (final v in own) {
             peak = math.max(peak, v.abs() * live.gain);
@@ -1656,7 +1691,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final remaking = z.busy && z.remaking;
     final name = r.output.split(RegExp(r'[\\/]')).last;
     final header = [
-      if (r.style.isNotEmpty) r.style,
+      if (r.style.isNotEmpty) styleTitle(r.style),
       name,
       'song ${_bpm(r.songBpm)} → kicks ${_bpm(r.kickBpm)} BPM '
           '(${r.ratioLabel})',
@@ -1755,8 +1790,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                 'Click a part to change it: kicks or a break, kick pitch, the '
                 'stop at its end. Drag across the top row to pick several '
                 'blocks; click the waveform to play from there. Click a '
-                'green kick to hear it: keep the good ones (K), mark the bad '
-                'ones (X), then Regenerate. Auto-complete fills in the rest '
+                'kick in the bottom row to hear it: keep the good ones (K), '
+                'mark the bad ones (X), then Regenerate. Auto-complete fills '
+                'in the rest '
                 'around your changes, Remake renders it.',
                 style: const TextStyle(
                   fontSize: 11,
@@ -1764,6 +1800,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                 ),
               ),
             const SizedBox(height: 10),
+            if (KickDesignerLink.placing.value case final u?) _placeBar(u),
             if (c.tempoStale)
               const Padding(
                 padding: EdgeInsets.only(bottom: 8),
@@ -1865,7 +1902,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         ),
         (
           'Change it, or play your own notes',
-          'You hear quick changes right away. In the green row: click a kick '
+          'You hear quick changes right away. In the bottom row: click a kick '
               'to pick it, drag it to move it, drag its white handle for '
               'longer or shorter. Undo takes anything back.',
         ),
@@ -2021,11 +2058,254 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   /// A kick of the picked part's style by its id; with Auto, what plays now
   /// where that is short enough to say.
   String _flavorName(String id) {
+    if (refOfStyle(id) != null) return _styleName(id);
     if (id != kAutoFlavor) {
       return c.partFlavorChoices.firstWhere((f) => f.id == id).label;
     }
     final now = c.partFlavor == kAutoFlavor ? c.shownFlavors : const <String>[];
     return now.isEmpty || now.length > 2 ? 'Auto' : 'Auto (${now.join(', ')})';
+  }
+
+  // --------------------------------------------------------- the user's kicks
+
+  /// A style, or a kick of the user's, in a list.
+  String _styleName(String name) =>
+      refOfStyle(name) == null ? name : 'Mine: ${c.ownLabel(name)}';
+
+  void _setStyle(String v) => refOfStyle(v) == null
+      ? c.setPartStyle(v.isEmpty ? null : v)
+      : c.useMyKickOnPart(v);
+
+  /// The kick of the part: one of its style's, or one of the user's in the
+  /// rhythm of the part.
+  String get _flavorNow => switch (c.shownRun.flavor) {
+    final id? when refOfStyle(id) != null => id,
+    _ => c.partFlavor,
+  };
+
+  List<String> _flavorIds(List<OwnChoice> mine) {
+    final now = _flavorNow;
+    final has = c.partFlavorChoices;
+    // (A part that plays a kick of the user's in that kick's own rhythm has
+    // no other ones.)
+    final add = refOfStyle(c.shownRun.style) != null
+        ? const <String>[]
+        : [for (final x in mine) x.name];
+    if (has.isEmpty && add.isEmpty && now == kAutoFlavor) return const [];
+    return [
+      if (has.isEmpty) kAutoFlavor else for (final f in has) f.id,
+      ...add,
+      if (now != kAutoFlavor &&
+          !add.contains(now) &&
+          has.every((f) => f.id != now))
+        now,
+    ];
+  }
+
+  String _flavorHelp(List<FlavorChoice> flavors, String id) =>
+      refOfStyle(id) != null
+      ? 'Your own kick, in the rhythm of this part.'
+      : flavors.where((f) => f.id == id).firstOrNull?.help ??
+            'Auto: the kick of its style.';
+
+  void _setFlavor(String v) => refOfStyle(v) == null
+      ? c.setPartFlavor(v)
+      : c.useMyKickOnPart(v, rhythmHere: true);
+
+  static const _whyNoMine =
+      'Your own kicks play where the app makes the kicks. This edit plays '
+      'recorded ones: pick another kick sound for it first.';
+
+  Widget _small(
+    String label,
+    IconData? icon,
+    String tip,
+    VoidCallback? f, {
+    required String key,
+  }) => Tooltip(
+    message: tip,
+    child: Button(
+      key: ValueKey(key),
+      onPressed: f,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[Icon(icon, size: 12), const SizedBox(width: 6)],
+          Flexible(child: Text(label, overflow: TextOverflow.ellipsis)),
+        ],
+      ),
+    ),
+  );
+
+  Widget _mineButton(String label, String tip, String key, VoidCallback f) =>
+      Tooltip(
+        message: c.canOwnKicks ? tip : _whyNoMine,
+        child: Button(
+          key: ValueKey(key),
+          onPressed: c.canOwnKicks && !z.busy ? f : null,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon3D('drum', size: 18),
+              const SizedBox(width: 6),
+              Text(label),
+            ],
+          ),
+        ),
+      );
+
+  Widget _minePartButton() => _mineButton(
+    'My kicks',
+    'This part plays a kick you made',
+    'zaag-part-mine',
+    _useMineOnPart,
+  );
+
+  Future<void> _useMineOnPart() async {
+    if (!_aim()) {
+      _tell('Pick a part with kicks first.');
+      return;
+    }
+    final first = c.firstKickHere;
+    final pick = await pickMyKick(
+      context,
+      c,
+      part: true,
+      onHear: (d, _) {
+        if (first != null) _hearHit(c.hitWith(first, d, itsLength: true));
+      },
+      onDesigner: () => _openDesigner(),
+    );
+    if (pick == null || !mounted) return;
+    await _quick(() => c.useMyKickOnPart(pick.name, rhythmHere: !pick.asMade));
+  }
+
+  Future<void> _useMine() async {
+    final k = c.selectedKicks.firstOrNull;
+    if (k == null) return;
+    final pick = await pickMyKick(
+      context,
+      c,
+      part: false,
+      onHear: (d, whole) => _hearHit(c.hitWith(k, d, itsLength: whole)),
+      onDesigner: () => _openDesigner(),
+    );
+    if (pick == null || !mounted) return;
+    c.useMyKick(pick.kick, itsLength: pick.asMade);
+    _hearSelected();
+  }
+
+  /// Shows [kick] in the kick designer (null: what is open there).
+  Future<void> _openDesigner([KickDesign? kick]) => KickDesigner.open(kick);
+
+  /// Which kick of the user's it is, and what can be done with it.
+  /// [name]: the kick or collection; [kick]: the one of it that plays (null:
+  /// all of it).
+  List<Widget> _ownTools(String name, OwnKickAt? kick) {
+    final state = c.stateOf(name);
+    final shown = kick?.kick ?? c.mainKickOf(name);
+    if (shown == null) return const [];
+    final id = kick == null ? 'part' : 'kick';
+    return [
+      Tooltip(
+        message: 'Your own kick. Click to open it in the Kick designer.',
+        child: Button(
+          key: ValueKey('zaag-$id-open'),
+          onPressed: () => _openDesigner(c.kickToOpen(shown)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              KickThumb(shown, width: 44, height: 18),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 230),
+                child: Text(c.ownLabel(name), overflow: TextOverflow.ellipsis),
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (state == OwnState.onlyHere)
+        _small(
+          'Keep it in Mine',
+          FluentIcons.heart,
+          'Only this edit has it. Keep it with your saved kicks, so you can '
+              'use it in other songs too.',
+          () => c.keepInMine(name),
+          key: 'zaag-$id-keep-mine',
+        ),
+      if (state == OwnState.changed)
+        _small(
+          'Use the new one',
+          FluentIcons.refresh,
+          'You changed this kick since. The edit still plays the one from '
+              'before; click to let it play the new one everywhere.',
+          () {
+            c.useNewVersion(name);
+            if (kick != null) _hearSelected();
+          },
+          key: 'zaag-$id-renew',
+        ),
+    ];
+  }
+
+  /// What the selected kicks can do with the user's own ones, and the gallop
+  /// of a long one.
+  List<Widget> _mineControls(List<PlanKick> sel) {
+    final own = c.selectedOwn;
+    final long = sel.where(c.canGallop).firstOrNull;
+    final gallop = long == null ? null : c.gallopOf(long) ?? Gallop.own;
+    return [
+      if (sel.isNotEmpty)
+        _mineButton(
+          'Use my kick',
+          'The picked ${sel.length == 1 ? 'kick plays' : 'kicks play'} one '
+              'you made',
+          'zaag-kick-mine',
+          _useMine,
+        ),
+      if (own != null) ..._ownTools(own.style, own),
+      if (c.canGiveBack)
+        _small(
+          sel.length == 1
+              ? 'Give it back its own kick'
+              : 'Give them back their own kicks',
+          FluentIcons.undo,
+          'It plays the kick it had before yours again',
+          () {
+            c.giveBackKicks();
+            _hearSelected();
+          },
+          key: 'zaag-kick-giveback',
+        ),
+      if (gallop != null)
+        Tooltip(
+          message: 'How the picked long kick gallops',
+          child: SizedBox(
+            width: 172,
+            child: ComboBox<Gallop>(
+              key: const ValueKey('zaag-kick-gallop'),
+              isExpanded: true,
+              value: gallop,
+              items: [
+                for (final g in Gallop.values)
+                  ComboBoxItem(
+                    value: g,
+                    child: Text(
+                      'Gallop: ${g.label.toLowerCase()}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (g) {
+                if (g == null) return;
+                c.setKickGallop(g);
+                _hearSelected();
+              },
+            ),
+          ),
+        ),
+    ];
   }
 
   Widget _modeSwitch() => Row(
@@ -2059,10 +2339,12 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     // (Narrow windows: the menus shrink, nothing runs off the side.)
     final menuW = (width - 150).clamp(70.0, 168.0);
     final run = c.shownRun;
-    final styles = ['', ...presetLibrary().keys];
+    final mine = c.canOwnKicks ? c.ownChoices : const <OwnChoice>[];
+    final styles = ['', ...presetLibrary().keys, for (final x in mine) x.name];
     final style = run.style ?? '';
     if (!styles.contains(style)) styles.add(style);
-    final flavors = c.partFlavorChoices, flavor = c.partFlavor;
+    final flavors = c.partFlavorChoices, flavor = _flavorNow;
+    final flavorIds = _flavorIds(mine);
     final patterns = [-1, for (final p in KickPattern.values) p.index];
     final grooves = [-1, for (final g in Groove.values) g.index];
     String short(String label) => label.split(' (').first;
@@ -2185,22 +2467,33 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                   style,
                   styles,
                   (v) => v.isNotEmpty
-                      ? v
+                      ? _styleName(v)
                       : z.sectionStyles.isEmpty
                       ? 'Same as the song'
-                      : 'Style mix (${c.autoPartStyle})',
-                  (v) => c.setPartStyle(v.isEmpty ? null : v),
+                      : 'Style mix (${styleTitle(c.autoPartStyle)})',
+                  _setStyle,
                 ),
-                if (flavors.isNotEmpty)
+                if (flavorIds.isNotEmpty)
                   swap<String>(
                     'Kick flavor',
-                    'Which of the style\'s kicks this part plays. '
-                        '${flavors.firstWhere((f) => f.id == flavor).help}',
+                    'Which kick this part plays, in the rhythm it has. '
+                        '${_flavorHelp(flavors, flavor)}',
                     flavor,
-                    [for (final f in flavors) f.id],
+                    flavorIds,
                     _flavorName,
-                    (v) => c.setPartFlavor(v),
+                    _setFlavor,
                   ),
+                _minePartButton(),
+                if (c.partOwn case final own?) ...[
+                  ..._ownTools(own, null),
+                  _small(
+                    'Give it back its own kicks',
+                    FluentIcons.undo,
+                    'This part plays the kicks of its style again',
+                    () => _quick(c.giveBackPart),
+                    key: 'zaag-part-giveback',
+                  ),
+                ],
                 if (all)
                   swap<int>(
                     'Feel',
@@ -2619,7 +2912,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final sel = c.selectedKicks;
     if (sel.isEmpty) {
       return const Text(
-        'Click a green kick to pick it. Drag it to move it; drag the white '
+        'Click a kick in the bottom row to pick it. Drag it to move it; drag the white '
         'handles at its start and end to make it longer or shorter. Once '
         'it is picked, hold it down and turn the mouse wheel to change its '
         'effect.',
@@ -2653,6 +2946,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         ..._lenControls(sel),
         ..._levelControls(sel),
         _fxControl(sel),
+        ..._mineControls(sel),
         if (sel.any((k) => k.hit.hold != null))
           Tooltip(
             message: 'How the picked long kick ends',
@@ -2753,6 +3047,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         item(_stopColor, 'Kick stop', outline: true),
         item(_stopColor, 'Silence'),
         item(_kickColor, 'Kicks (higher = higher note; click to hear)'),
+        if (c.kicks.map(c.ownKickOf).nonNulls.firstOrNull case final own?)
+          item(kickColor(own.kick.base), 'Your own kicks'),
         if (c.longestRing > 0) _longLegend(),
         _markLegend(true, 'Kept'),
         _markLegend(false, 'Bad (to replace)'),
@@ -2959,6 +3255,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                                       fx: _fxHint,
                                       blink: _blink,
                                       piano: _piano,
+                                      waiting: _waitingRow,
                                     ),
                                   ),
                                 ),
@@ -3039,6 +3336,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       return;
     }
     final lane = TimelineGeometry.laneAt(p.dy);
+    if (KickDesignerLink.placing.value case final u? when _place(u, g, p)) {
+      return;
+    }
     if (lane == TimelineLane.parts) {
       final b = g.blockAtX(p.dx);
       final s = c.selection;
@@ -3054,6 +3354,111 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       c.clearAllSelection();
       _seek(g.xToTime(p.dx));
     }
+  }
+
+  /// Whether a kick that comes from the designer for one kick is as long as it
+  /// was made there, or as long as the kick in the edit.
+  bool _placeWhole = false;
+
+  /// Said over the timeline after a click that was beside the place.
+  String? _placeMiss;
+
+  void _placeAgain(String s) => setState(() => _placeMiss = s);
+
+  /// What waits to be put into the edit, over the timeline.
+  Widget _placeBar(KickUse u) {
+    final one = u.way == KickUseWay.one, can = c.canOwnKicks;
+    final kick = u.use.defs.first;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        key: const ValueKey('zaag-placing'),
+        padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+        decoration: BoxDecoration(
+          color: const Color(0x38FF3D9A),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFFFF8BE0), width: 1.5),
+        ),
+        child: Row(
+          children: [
+            KickThumb(kick, width: 62, height: 30),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                !can
+                    ? _whyNoMine
+                    : _placeMiss != null
+                    ? _placeMiss!
+                    : one
+                    ? 'Click a kick in the bottom row: it turns into '
+                          '${u.name}.'
+                    : 'Click a part in the top row: it plays ${u.name}.',
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.enabledText,
+                ),
+              ),
+            ),
+            if (one && can)
+              for (final whole in const [false, true])
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: ToggleButton(
+                    key: ValueKey('zaag-placing-${whole ? 'whole' : 'here'}'),
+                    checked: _placeWhole == whole,
+                    onChanged: (_) => setState(() => _placeWhole = whole),
+                    child: Text(
+                      whole
+                          ? 'The whole kick (${beatsText(kick.beats)})'
+                          : 'As long as it is here',
+                    ),
+                  ),
+                ),
+            const SizedBox(width: 10),
+            Button(
+              key: const ValueKey('zaag-placing-no'),
+              onPressed: () => KickDesignerLink.placing.value = null,
+              child: const Text('Not now'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A click while [u] waits for its place: puts it there. false: that was no
+  /// place for it, and the click is one like any other.
+  bool _place(KickUse u, TimelineGeometry g, Offset p) {
+    if (!c.canOwnKicks || z.busy) return false;
+    final lane = TimelineGeometry.laneAt(p.dy);
+    if (u.way == KickUseWay.one) {
+      if (lane != TimelineLane.kicks) {
+        _placeAgain('A little lower: click a kick in the row at the bottom.');
+        return false;
+      }
+      final i = kickIndexAt(c, g, p);
+      if (i == null) {
+        _placeAgain('Right on one of the kicks, please.');
+        return true;
+      }
+      c.selectKick(c.kicks[i].tick);
+      c.useMyKick(u.use.defs.first, itsLength: _placeWhole);
+      _hearSelected();
+    } else {
+      if (lane != TimelineLane.parts) {
+        _placeAgain('A little higher: click a part in the row at the top.');
+        return false;
+      }
+      c.selectPartAt(g.blockAtX(p.dx));
+      if (c.firstKickHere == null) {
+        _placeAgain('This part has no kicks. Click one with kicks.');
+        return true;
+      }
+      unawaited(_quick(() => c.useMyKickOnPart(ownStyleName(u.use.ref))));
+    }
+    KickDesignerLink.placing.value = null;
+    return true;
   }
 
   /// A click in the kicks row: on a kick, select it (Ctrl: add or take
@@ -3616,8 +4021,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       _section('SINGLE KICKS'),
       Text(
         bits.isEmpty
-            ? 'No kick changed by hand yet. Click a green kick on the '
-                  'timeline to hear it.'
+            ? 'No kick changed by hand yet. Click a kick in the bottom row '
+                  'of the timeline to hear it.'
             : bits.join(', '),
         style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
       ),
@@ -3834,7 +4239,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final style = run.style ?? '';
     final presets = presetLibrary().keys;
     final own = c.pinnableSongStyle;
-    final flavors = c.partFlavorChoices;
+    final flavors = c.partFlavorChoices, flavor = _flavorNow;
+    final mine = c.canOwnKicks ? c.ownChoices : const <OwnChoice>[];
+    final flavorIds = _flavorIds(mine);
     final ownSound =
         run.style != null ||
         run.flavor != null ||
@@ -3855,26 +4262,31 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           '',
           z.sectionStyles.isEmpty
               ? 'Same as the song'
-              : 'Style mix (${c.autoPartStyle})',
+              : 'Style mix (${styleTitle(c.autoPartStyle)})',
         ),
-        if (own != null) (own, '$own (the song\'s)'),
+        if (own != null) (own, '${styleTitle(own)} (the song\'s)'),
         // A style picked before the song's style changed.
-        if (style.isNotEmpty && style != own && !presets.contains(style))
-          (style, style),
+        if (style.isNotEmpty &&
+            style != own &&
+            !presets.contains(style) &&
+            mine.every((x) => x.name != style))
+          (style, _styleName(style)),
         for (final name in presets) (name, name),
-      ], (v) => c.setPartStyle(v.isEmpty ? null : v)),
-      if (flavors.isNotEmpty) ...[
+        for (final x in mine)
+          if (x.name != own) (x.name, _styleName(x.name)),
+      ], _setStyle),
+      if (flavorIds.isNotEmpty) ...[
         _partCombo<String>(
           'Kick flavor',
-          c.partFlavor,
-          [for (final f in flavors) (f.id, _flavorName(f.id))],
-          (v) => c.setPartFlavor(v),
+          flavor,
+          [for (final id in flavorIds) (id, _flavorName(id))],
+          _setFlavor,
           key: const ValueKey('zaag-part-flavor'),
         ),
         Padding(
           padding: const EdgeInsets.only(left: 70, bottom: 6),
           child: Text(
-            flavors.firstWhere((f) => f.id == c.partFlavor).help,
+            _flavorHelp(flavors, flavor),
             style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
           ),
         ),
@@ -4254,7 +4666,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                 '${names.isEmpty ? '' : ': ${names.join('; ')}${sel.length > 3 ? '…' : ''}'}';
     } else {
       info =
-          'Click a green kick to hear it and pick it · Ctrl/Shift-click or '
+          'Click a kick in the bottom row to hear it and pick it · Ctrl/Shift-click or '
           'drag a box for more · double-click to add one · drag a kick to move '
           'it (up/down = note), its right end to make it longer';
     }
@@ -4309,6 +4721,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             ..._lenControls(sel),
             ..._levelControls(sel),
             _fxControl(sel),
+            ..._mineControls(sel),
             Tooltip(
               message: _Keys.regen.tip(
                 'New kicks for $scope: kept kicks stay, bad and unmarked ones '
@@ -5021,7 +5434,7 @@ class TimelinePainter extends CustomPainter {
       if (r.width >= 36) {
         final sh = c.edits.shiftAt(p.from);
         final other = p.kicks
-            ? '${style != c.songStyle ? ' · $style' : ''}'
+            ? '${style != c.songStyle ? ' · ${styleTitle(style)}' : ''}'
                   '${switch (c.pickedFlavor(p)) {
                     final f? => ' · $f',
                     null => '',
@@ -5163,9 +5576,12 @@ class TimelinePainter extends CustomPainter {
       final picked = sel.contains(k.tick);
       final base = e?.mark == KickMark.bad
           ? _badColor
+          : c.ownKickOf(k) != null
+          ? kickColor(c.ownKickOf(k)!.kick.base)
           : (e?.gen ?? false)
           ? _genColor
           : _kickColor;
+
       kp.color = base.withValues(
         alpha: picked
             ? 1.0
@@ -5627,6 +6043,7 @@ class _OverlayPainter extends CustomPainter {
     required this.fx,
     required this.blink,
     required this.piano,
+    this.waiting,
   }) : rev = c.revision,
        selKey = Object.hashAll(c.hitSel),
        super(
@@ -5641,6 +6058,9 @@ class _OverlayPainter extends CustomPainter {
          ]),
        );
   final ZaagPiano piano;
+
+  /// The row that a click is waited for in; null: none.
+  final TimelineLane? waiting;
   final ValueNotifier<FxHint?> fx;
   final Animation<double> blink;
   final int rev, selKey;
@@ -5654,6 +6074,29 @@ class _OverlayPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (waiting case final w?) {
+      final row = w == TimelineLane.kicks
+          ? Rect.fromLTRB(
+              0,
+              TimelineLanes.kicksTop,
+              size.width,
+              TimelineLanes.kicksBottom,
+            )
+          : Rect.fromLTRB(
+              0,
+              TimelineLanes.partsTop,
+              size.width,
+              TimelineLanes.partsBottom,
+            );
+      canvas.drawRect(row, Paint()..color = const Color(0x30FF3D9A));
+      canvas.drawRect(
+        row.deflate(1),
+        Paint()
+          ..color = const Color(0xFFFF8BE0)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
     _kicks(canvas);
     _recording(canvas, size);
     // The dragged edge: where it goes and how the drop changes.
@@ -5967,5 +6410,6 @@ class _OverlayPainter extends CustomPainter {
       old.loop != loop ||
       old.rev != rev ||
       old.selKey != selKey ||
+      old.waiting != waiting ||
       !identical(old.c, c);
 }

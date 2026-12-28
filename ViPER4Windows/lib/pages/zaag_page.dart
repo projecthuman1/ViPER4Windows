@@ -1,17 +1,23 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:viper4windows/pages/kick_designer_link.dart';
 import 'package:viper4windows/pages/zaag_editor.dart';
+import 'package:viper4windows/pages/zaag_my_kicks.dart';
 import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/pages/zaag_tuning.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_design.dart';
+import 'package:viper4windows/services/zaag/zaag_design_store.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_taster.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/ui_kit.dart';
 
@@ -85,6 +91,9 @@ class _ZaagPageState extends State<ZaagPage> {
   final _editorKey = GlobalKey();
   final _scroll = ScrollController();
 
+  /// The one beat of the page: "Hear it", and the tiles that can be heard.
+  final _solo = SoloTaste(Taster());
+
   /// The editor's changed blocks (a remake plays the settings with them).
   Iterable<BlockEdit> get _editedParts =>
       _z.edits?.parts.values ?? const <BlockEdit>[];
@@ -96,18 +105,28 @@ class _ZaagPageState extends State<ZaagPage> {
     _z.load();
     _z.addListener(_changed);
     _z.hasEdits.addListener(_editsChanged);
+    KickDesignerLink.placing.addListener(_placing);
   }
 
   @override
   void dispose() {
     _z.removeListener(_changed);
     _z.hasEdits.removeListener(_editsChanged);
+    KickDesignerLink.placing.removeListener(_placing);
     _scroll.dispose();
+    _solo.taster.dispose();
     super.dispose();
   }
 
   void _editsChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// A kick of the user's waits for a click in the editor.
+  void _placing() {
+    if (!mounted || KickDesignerLink.placing.value == null) return;
+    setState(() {}); // (It may have been folded away.)
+    WidgetsBinding.instance.addPostFrameCallback((_) => _showEditor());
   }
 
   void _changed() {
@@ -357,8 +376,13 @@ class _ZaagPageState extends State<ZaagPage> {
                   PopIn(child: _result(_z.result!)),
                   const SizedBox(height: 12),
                 ],
+                MyKicksCard(
+                  service: _z,
+                  store: DesignStore.instance,
+                  solo: _solo,
+                ),
                 _styleCard(o),
-                ZaagTuningCard(service: _z, edited: _editedParts),
+                ZaagTuningCard(service: _z, edited: _editedParts, solo: _solo),
                 ZaagSfxCard(service: _z),
                 _kicksCard(),
               ],
@@ -538,7 +562,7 @@ class _ZaagPageState extends State<ZaagPage> {
         if (s.modified)
           HyperlinkButton(
             onPressed: _z.busy ? null : _z.resetStyle,
-            child: Text('Reset to ${s.base}'),
+            child: Text('Reset to ${styleTitle(s.base)}'),
           ),
       ],
     );
@@ -737,6 +761,89 @@ class _ZaagPageState extends State<ZaagPage> {
 
   /// The song and the Zaagify! button, side by side and always in sight:
   /// choose a song, set it up below, then press the button.
+  /// Up to where the button has glowed (see [KickDesignerLink.came]).
+  static int _glowed = 0;
+
+  /// [button], which glows once after something came from the kick designer.
+  Widget _glowing(Widget button) {
+    final came = KickDesignerLink.came.value;
+    return TweenAnimationBuilder<double>(
+      key: ValueKey('glow $came'),
+      tween: Tween(begin: 0, end: came > _glowed ? 1 : 0),
+      duration: const Duration(milliseconds: 2400),
+      onEnd: () => _glowed = came,
+      builder: (_, v, child) {
+        final on = math.sin(v * math.pi * 3).abs() * (v < 1 ? 1 : 0);
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: on < .01
+                ? null
+                : [
+                    BoxShadow(
+                      color: const Color(0xFFFFE27A).withValues(alpha: .8 * on),
+                      blurRadius: 30 * on,
+                      spreadRadius: 5 * on,
+                    ),
+                  ],
+          ),
+          child: child,
+        );
+      },
+      child: button,
+    );
+  }
+
+  /// The kick or collection of the user's that the next edit gets.
+  Widget _next(DesignUse u) {
+    final pack = u.pack(u.ref);
+    final first = pack?.kicks.nonNulls.firstOrNull;
+    final kick = u.kick(first ?? u.ref) ?? u.defs.firstOrNull;
+    final name = pack?.name ?? kick?.name ?? '';
+    return Container(
+      key: const ValueKey('zaag-next'),
+      padding: const EdgeInsets.fromLTRB(6, 5, 2, 5),
+      decoration: BoxDecoration(
+        color: const Color(0x55140A38),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0x66FFFFFF)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (kick != null) ...[
+            SizedBox(width: 60, height: 32, child: KickPicture(kick)),
+            const SizedBox(width: 9),
+          ],
+          Flexible(
+            child: Text(
+              'Next: $name, ${switch (u.mode) {
+                DesignMode.join => 'in turn with your styles',
+                DesignMode.gallop => 'only its gallop',
+                _ => 'every kick',
+              }}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: AppColors.enabledText,
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Stop using it',
+            child: IconButton(
+              key: const ValueKey('zaag-next-no'),
+              icon: const Icon(FluentIcons.chrome_close, size: 10),
+              onPressed: _z.stopKick,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _songBar() {
     final busy = _z.busy;
     final song = _z.picked;
@@ -818,6 +925,7 @@ class _ZaagPageState extends State<ZaagPage> {
               ],
             ),
           ),
+          if (!busy && _z.kickUsed != null) _next(_z.kickUsed!),
           if (busy)
             Row(
               mainAxisSize: MainAxisSize.min,
@@ -860,14 +968,16 @@ class _ZaagPageState extends State<ZaagPage> {
                   message:
                       'Makes a new version from scratch, with the settings '
                       'below and without your changes from the editor',
-                  child: GradientButton(
-                    label: _z.pickedIsMade ? 'Zaagify again!' : 'Zaagify!',
-                    icon: 'bolt',
-                    big: true,
-                    colors: AppColors.goGradient,
-                    onPressed: song == null || noKicks
-                        ? null
-                        : _z.zaagifyPicked,
+                  child: _glowing(
+                    GradientButton(
+                      label: _z.pickedIsMade ? 'Zaagify again!' : 'Zaagify!',
+                      icon: 'bolt',
+                      big: true,
+                      colors: AppColors.goGradient,
+                      onPressed: song == null || noKicks
+                          ? null
+                          : _z.zaagifyPicked,
+                    ),
                   ),
                 ),
                 // (Only once something was changed in the editor.)

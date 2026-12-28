@@ -8,6 +8,10 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_design.dart';
+import 'package:viper4windows/services/zaag/zaag_design_registry.dart';
+export 'package:viper4windows/services/zaag/zaag_design_registry.dart'
+    show kMyKicks, styleTitle;
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
@@ -1006,7 +1010,8 @@ Analysis analyzeFor(
   sr,
   bpmHint: bpmHint,
   even: o.ownKickOf(o)?.pedal ?? false,
-  evenGrid: ownKicks[o.style]?.evenGrid ?? false,
+  evenGrid:
+      (ownKicks[o.style] ?? DesignRegistry.own(o.style))?.evenGrid ?? false,
 );
 
 /// How the edit of a song goes through it by the thinker (see thinkPlans), for
@@ -1023,13 +1028,12 @@ SongCut? cutFor(
   int take = 0,
 }) {
   if (o.shape == SongShape.classic || a0.bars < 24) return null;
-  final SongMap map;
   try {
     SongVoice? voice;
     try {
       voice = findVoice(song);
     } catch (_) {}
-    map = SongMap.of(
+    final map = SongMap.of(
       mono,
       sr,
       a0,
@@ -1037,10 +1041,12 @@ SongCut? cutFor(
           ? null
           : (t) => voice!.sungAt((t / speed * zaagSampleRate).round()),
     );
-  } on RangeError {
+    final cut = cutOf(o, map, a0, speed, take: take);
+    return cut == null || cut.fits(a0.bars) ? cut : null;
+  } catch (_) {
+    // (Whatever a strange song does to it, there is an edit: the old way.)
     return null;
   }
-  return cutOf(o, map, a0, speed, take: take);
 }
 
 /// The same from the [map] of the song.
@@ -1133,6 +1139,7 @@ Future<ZaagResult> runZaagify({
   void step(String s, double f) => progress?.call(s, f);
   // Synthesized kicks (see zaag_style_voice.dart) need no kick library:
   // nothing below is decoded, measured or picked for them.
+  DesignRegistry.use(o.designs);
   final synth = o.kickSourceUsed == KickSource.synth;
   if (kicks.isEmpty && !synth) throw StateError('Choose a kick first.');
 
@@ -1373,7 +1380,10 @@ Future<ZaagResult> runZaagify({
   // (Its own ending; the result keeps the settings as they were asked for.)
   final settings = o;
   if (ed != null) o = ed.settingsOf(o);
+  DesignRegistry.use(o.designs);
   final styleLib = presetLibrary();
+  // The user's own kicks it plays anywhere.
+  final designs = designsOf(o, mix: mix, edits: ed);
 
   step('Tuning the kicks', 0.6);
   // Kick pools: the kicks needing the least re-tuning for this song (within
@@ -1757,6 +1767,10 @@ Future<ZaagResult> runZaagify({
     if (o.ownPools)
       for (final own in ownKicks.values)
         if (own != mainOwn) ...flavored(own),
+    // (The user's own ones behind them.)
+    if (synth)
+      for (final own in DesignRegistry.all(designs))
+        if (own != mainOwn) ...flavored(own),
   ];
   // Each chosen kick tuned by the note its tail is heard at (see
   // [heardPc]); the pools' distances were measured by the names (reading
@@ -2001,19 +2015,21 @@ Future<ZaagResult> runZaagify({
   // the editor plans a part that is switched to one as the next render will.
   // The song itself is only listened to where one plays.)
   var flavorPicks = <String, FlavorPick>{};
-  if (o.ownPools) {
+  final mine = synth ? DesignRegistry.all(designs) : const <OwnKick>[];
+  if (o.ownPools || mine.isNotEmpty) {
     final played = {
       for (final s in [
         o,
         ...mix,
-        for (final name in editStyleNames(ed)) ?styleLib[name],
+        ?joinedStyle(o, styleLib),
+        for (final name in editStyleNames(ed)) ?styleFrom(styleLib, name, o),
       ])
         ?o.ownKickOf(s),
     };
     final facts = played.isEmpty
         ? songFacts(a, tp.kickRatio)
         : songFactsOf(music, zaagSampleRate, a, tp.kickRatio);
-    for (final own in ownKicks.values) {
+    for (final own in [if (o.ownPools) ...ownKicks.values, ...mine]) {
       final chosen = own == mainOwn && own.has(o.kickFlavor)
           ? o.kickFlavor
           : kAutoFlavor;
@@ -2598,6 +2614,13 @@ Future<ZaagResult> runZaagifyInBackground({
   FlavorPicks picks = const {},
   Map<String, List<FlavorPick>> recentPicks = const {},
 }) async {
+  // (With copies of all kicks of the user's: the job knows none of them.)
+  DesignRegistry.use(options.designs);
+  final designs = designsOf(
+    options,
+    mix: mix,
+    edits: edits == null ? null : ZaagEdits.fromJson(edits),
+  );
   final args = <String, Object?>{
     'ffmpeg': ffmpeg,
     'input': input,
@@ -2606,7 +2629,7 @@ Future<ZaagResult> runZaagifyInBackground({
     'kicks': [
       for (final k in kicks) [k.path, k.name, k.keyPc, k.builtIn],
     ],
-    'options': options.toJson(),
+    'options': {...options.toJson(), 'designs': ?designs?.toJson()},
     'mix': [for (final m in mix) m.toJson()],
     'edits': edits,
     'take': take,
@@ -3049,6 +3072,14 @@ ZaagEdits? _editsFrom(Map<String, dynamic>? j) {
 
 // ---------------------------------------------------------------- service
 
+/// What a kick of the user's that plays alone took the place of.
+typedef _BeforeKick = ({
+  Map<String, dynamic> options,
+  List<String> mix,
+  bool mixOn,
+  String userStyle,
+});
+
 /// Settings, the kick library and running jobs for the Zaagify page.
 class ZaagService extends ChangeNotifier {
   ZaagService._();
@@ -3064,7 +3095,8 @@ class ZaagService extends ChangeNotifier {
     ..highZaag = HighZaag.auto
     ..kickChops = KickChops.some
     ..holdMix = HoldMix.steady
-    ..shape = SongShape.auto;
+    ..shape = SongShape.auto
+    ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
 
@@ -3254,17 +3286,19 @@ class ZaagService extends ChangeNotifier {
         sfx = SfxSettings.fromJson(j['sfx']);
         // --- end Sound FX ---
         options = ZaagOptions.fromJson(
-          withV36(
-            withLongKicks(
-              withStylePerc(
-                withTekkGroove(
-                  withHighNotes(
-                    withFastTempo(j['options'] as Map? ?? const {}),
-                    current: _highCurrent(j),
+          withExtraGallops(
+            withV36(
+              withLongKicks(
+                withStylePerc(
+                  withTekkGroove(
+                    withHighNotes(
+                      withFastTempo(j['options'] as Map? ?? const {}),
+                      current: _highCurrent(j),
+                    ),
+                    current: _tekkCurrent(j),
                   ),
-                  current: _tekkCurrent(j),
+                  current: _percCurrent(j),
                 ),
-                current: _percCurrent(j),
               ),
             ),
           ),
@@ -3290,12 +3324,15 @@ class ZaagService extends ChangeNotifier {
         tuneMore = j['tuneMore'] as bool? ?? false;
         _highLent = j['highLent'] == true && options.highZaag == HighZaag.some;
         tuneWide = j['tuneWide'] as bool? ?? false;
+        if (j['kicksAway'] case final List l) {
+          kicksAway = l.whereType<String>().toSet();
+        }
         if (j['tuneOpen'] case final List l) {
           tuneOpen = l.whereType<String>().toSet();
         }
         styleMix = [
           for (final s in (j['styleMix'] as List? ?? const []))
-            if (zaagPresets.any((p) => p.name == s)) s as String,
+            if (s is String && presetNamed(s) != null) s,
         ];
         _mixOn = j['mixOn'] as bool? ?? false;
         bpmHints = {
@@ -3338,6 +3375,25 @@ class ZaagService extends ChangeNotifier {
         userStyle = userStyles.any((u) => u.name == picked)
             ? picked as String
             : '';
+        _before = _taken = null;
+        if (j['beforeKick'] case {
+          'options': final Map o,
+          'mix': final List mix,
+          'mixOn': final bool on,
+          'userStyle': final String user,
+          'taken': final Map taken,
+        }) {
+          _before = (
+            options: o.cast<String, dynamic>(),
+            mix: [
+              for (final s in mix)
+                if (s is String && presetNamed(s) != null) s,
+            ],
+            mixOn: on,
+            userStyle: user,
+          );
+          _taken = taken.cast<String, dynamic>();
+        }
         if (renamed) save();
       }
     } catch (e) {
@@ -3354,7 +3410,7 @@ class ZaagService extends ChangeNotifier {
           'percV': kPercVersion,
           'highV': kHighVersion,
           'tekkV': kTekkVersion,
-          'options': options.toJson(),
+          'options': withExtras(options.toJson()),
           'longSoundV': kLongSoundVersion,
           'kick': kickChoice,
           'useBuiltIn': useBuiltIn,
@@ -3369,11 +3425,21 @@ class ZaagService extends ChangeNotifier {
           if (_highLent) 'highLent': true,
           'tuneWide': tuneWide,
           'tuneOpen': [...tuneOpen],
+          if (kicksAway.isNotEmpty) 'kicksAway': [...kicksAway],
           'styleMix': styleMix,
           'mixOn': _mixOn,
           'bpmHints': bpmHints,
           'userStyles': [for (final u in userStyles) u.toJson()],
           'userStyle': userStyle,
+          if (_before case final b?
+              when _taken != null && kickUsed?.mode == DesignMode.only)
+            'beforeKick': {
+              'options': b.options,
+              'mix': b.mix,
+              'mixOn': b.mixOn,
+              'userStyle': b.userStyle,
+              'taken': _taken!..remove('designs'),
+            },
           // --- Sound FX (zaag_sfx) ---
           'sfx': sfx.toJson(),
           // --- end Sound FX ---
@@ -3603,6 +3669,143 @@ class ZaagService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---------------------------------------------------- the user's kicks
+
+  /// The kick or collection of the user's that the settings play, and how;
+  /// null: none.
+  DesignUse? get kickUsed =>
+      options.designs?.mode == null ? null : options.designs;
+
+  /// The id of it ('': none).
+  String get kickUsedId => splitRef(kickUsed?.ref)?.id ?? '';
+
+  /// Plays the kick or collection [u] (full copies of it, with its way: what
+  /// KickLibrary.use gives) in what is made from now on.
+  void useKick(DesignUse u) {
+    final mode = u.mode;
+    if (mode == null) return;
+    DesignRegistry.use(u);
+    final p = presetNamed(ownStyleName(u.ref));
+    if (p == null) return;
+    if (mode == DesignMode.only) {
+      if (kickUsed?.mode != DesignMode.only) {
+        _before = (
+          options: options.toJson()..remove('designs'),
+          mix: [...styleMix],
+          mixOn: _mixOn,
+          userStyle: userStyle,
+        );
+      }
+      // (Every kick of the song: nothing takes turns with it.)
+      styleMix = [];
+      _mixOn = false;
+      applyPreset(p);
+      _taken = options.toJson();
+      return save();
+    }
+    _backToStyle();
+    update((o) {
+      o.designs = u;
+      // (Recorded kicks have none of the user's among them.)
+      if (o.kickSourceUsed != KickSource.synth) o.kickSource = KickSource.synth;
+    });
+  }
+
+  /// The style and its settings from before a kick of the user's took every
+  /// kick of the song, and the settings as that left them; null: not known.
+  _BeforeKick? _before;
+  Map<String, dynamic>? _taken;
+
+  /// A kick of the user's that plays alone makes room for the style there was
+  /// before it, as it was set (what was changed since stays changed). Where
+  /// nobody knows that one, for the style it is like.
+  void _backToStyle() {
+    if (kickUsed?.mode != DesignMode.only) return;
+    final was = _before, taken = _taken;
+    _before = _taken = null;
+    if (was == null || taken == null) {
+      final like = DesignRegistry.soundsLike(options.style);
+      return applyPreset(presetNamed(like) ?? zaagPresets.first);
+    }
+    final now = options.toJson();
+    bool same(String k) => jsonEncode(now[k]) == jsonEncode(taken[k]);
+    final back = {
+      for (final k in {...was.options.keys, ...now.keys})
+        if (k != 'designs')
+          k: k == 'style' || same(k) ? was.options[k] : now[k],
+    }..removeWhere((k, v) => v == null);
+    styleMix = [...was.mix];
+    _mixOn = was.mixOn;
+    userStyle = userStyles.any((u) => u.name == was.userStyle)
+        ? was.userStyle
+        : '';
+    replaceOptions(back);
+  }
+
+  /// The styles the edit plays, or would play without a kick of the user's
+  /// that has taken all of it, as the user knows them: the main one first.
+  List<String> get stylesOfMine {
+    final was = kickUsed?.mode == DesignMode.only ? _before : null;
+    if (was != null) {
+      final style = was.options['style'] as String? ?? '';
+      return [was.userStyle.isEmpty ? style : was.userStyle, ...was.mix];
+    }
+    final base = userStyle.isEmpty
+        ? DesignRegistry.soundsLike(options.style)
+        : userStyle;
+    return [base, ...styleMix];
+  }
+
+  /// Back to the kicks of the style.
+  void stopKick() {
+    if (kickUsed == null) return;
+    _backToStyle();
+    update((o) => o.designs = null);
+  }
+
+  /// How much of the edit the user's kick gets, 0 to 1.
+  void setKickShare(double share) {
+    if (kickUsed == null) return;
+    update((o) => o.designs = o.designs!.as(o.designs!.mode, share: share));
+  }
+
+  /// Plays [now], another version of the kick the settings play, in its place
+  /// and in the same way. Everything else stays as it is set.
+  void renewKick(DesignUse now) {
+    final was = kickUsed;
+    if (was == null) return;
+    DesignRegistry.use(now);
+    final name = ownStyleName(now.ref), old = options.style;
+    if (DesignRegistry.own(name) == null) return;
+    final next = now.as(was.mode, share: was.share);
+    if (was.mode != DesignMode.only) {
+      return update((o) => o.designs = next);
+    }
+    // (On a kick of another style now: that one's settings go with it.)
+    if (DesignRegistry.soundsLike(name) != DesignRegistry.soundsLike(old)) {
+      applyPreset(presetNamed(name)!);
+      _taken = options.toJson();
+      return save();
+    }
+    update(
+      (o) => o
+        ..style = name
+        ..designs = next,
+    );
+  }
+
+  /// The user's kicks and collections that are not to be shown on the page.
+  Set<String> kicksAway = {};
+
+  void setKickAway(String id, bool away) => _setView(
+    () => kicksAway = away
+        ? {...kicksAway, id}
+        : {
+            for (final x in kicksAway)
+              if (x != id) x,
+          },
+  );
+
   // ------------------------------------------------------------ styles
 
   /// The user's own saved styles ("My styles"), at most [maxUserStyles].
@@ -3644,6 +3847,8 @@ class ZaagService extends ChangeNotifier {
       final high = o.highZaag, chops = o.kickChops, mix = o.holdMix;
       final shape = o.shape;
       final vowel = o.kickVowel;
+      // (A kick of the user's that joins the styles joins this one too.)
+      if (o.designs?.mode == DesignMode.only) o.designs = null;
       p.apply(o);
       o.melody = melody;
       o.longSound = sound;
@@ -3684,6 +3889,7 @@ class ZaagService extends ChangeNotifier {
     // the settings are the style's again, not "modified".)
     final now = options.toJson();
     replaceOptions({
+      if (options.designs?.mode != DesignMode.only) 'designs': now['designs'],
       ..._presetOptions(p).toJson(),
       for (final k in kAppWideOptions) k: now[k],
     });
@@ -3703,9 +3909,12 @@ class ZaagService extends ChangeNotifier {
 
   /// Whether [startOver] would change nothing.
   bool get asItComes {
-    final now = options.toJson(), want = _asItComes;
+    final now = options.toJson();
+    // (Written the same way: what the app leaves out is not another choice.)
+    final want = ZaagOptions.fromJson(_asItComes).toJson();
     final u = activeUserStyle;
     return _sameOptions(now, want) &&
+        jsonEncode(now['designs']) == jsonEncode(want['designs']) &&
         kAppWideOptions.every((k) => now[k] == want[k]) &&
         (u == null || listEquals(styleMix, _presetsOnly(u.styleMix)));
   }
@@ -3714,11 +3923,13 @@ class ZaagService extends ChangeNotifier {
     // (What goes with every style is only a saved style's where it names it:
     // one from before says nothing about it.)
     final own = activeUserStyle?.options.keys ?? const <String>[];
-    return withV36({
-      for (final e in styleBase.toJson().entries)
-        if (!kAppWideOptions.contains(e.key) || own.contains(e.key))
-          e.key: e.value,
-    }).cast<String, dynamic>();
+    return withExtraGallops(
+      withV36({
+        for (final e in withExtras(styleBase.toJson()).entries)
+          if (!kAppWideOptions.contains(e.key) || own.contains(e.key))
+            e.key: e.value,
+      }),
+    ).cast<String, dynamic>();
   }
 
   UserStyle? _userNamed(String name) {
@@ -3762,7 +3973,7 @@ class ZaagService extends ChangeNotifier {
     final error = userStyleNameError(name);
     if (error != null) return error;
     final n = name.trim();
-    final opts = options.toJson();
+    final opts = withExtras(options.toJson());
     // Settings from before the style's name was kept: the style they match.
     if (presetNamed(options.style) == null) {
       opts['style'] = styleStateOf(options, const []).base;
@@ -3846,13 +4057,7 @@ class ZaagService extends ChangeNotifier {
       ? switchUpStyles(options, take)
       : [
           for (final name in styleMix)
-            for (final p in zaagPresets)
-              if (p.name == name)
-                (() {
-                  final s = ZaagOptions();
-                  p.apply(s);
-                  return s;
-                })(),
+            if (presetNamed(name) case final p?) _presetOptions(p),
         ];
 
   /// "Song (Terror Zaag Edit).mp3" next to the song ([tag]: the style, see
@@ -4913,7 +5118,15 @@ class UserStyle {
   ZaagOptions get zaagOptions => ZaagOptions.fromJson(options);
 
   /// Whether [o] still has exactly this style's options.
-  bool matches(ZaagOptions o) => _sameOptions(zaagOptions.toJson(), o.toJson());
+  bool matches(ZaagOptions o) {
+    // (Which kick of the user's plays, and how much of the edit; not whether
+    // the copies of it are the same ones.)
+    (DesignMode?, String, double)? use(DesignUse? u) =>
+        u?.mode == null ? null : (u!.mode, u.ref, u.share);
+    final mine = zaagOptions;
+    return use(mine.designs) == use(o.designs) &&
+        _sameOptions(mine.toJson(), o.toJson());
+  }
 
   Map<String, dynamic> toJson() => {
     'name': name,
@@ -4935,17 +5148,22 @@ class UserStyle {
     }
     return UserStyle(
       name,
-      ZaagOptions.fromJson(
-          withLongKicks(
-            withStylePerc(
-              withTekkGroove(
-                withHighNotes(withFastTempo(options), current: _highCurrent(j)),
-                current: _tekkCurrent(j),
+      withExtras(
+          ZaagOptions.fromJson(
+            withLongKicks(
+              withStylePerc(
+                withTekkGroove(
+                  withHighNotes(
+                    withFastTempo(options),
+                    current: _highCurrent(j),
+                  ),
+                  current: _tekkCurrent(j),
+                ),
+                current: _percCurrent(j),
               ),
-              current: _percCurrent(j),
             ),
-          ),
-        ).toJson()
+          ).toJson(),
+        )
         // (What it never said about the options every style shares.)
         ..removeWhere(
           (k, _) => kAppWideOptions.contains(k) && !options.containsKey(k),
@@ -5079,6 +5297,30 @@ Map withFastTempo(Map options) {
   };
 }
 
+/// How often the extra gallops and quick rows turn up in settings that say
+/// nothing about it: those of someone new, or from before there was a choice.
+/// (Not in what was made before: a saved edit that says nothing has none, see
+/// [ExtraGallops.named]. A saved style that says nothing leaves the choice
+/// where it is, as with everything in [kAppWideOptions].)
+const kMainExtraGallops = ExtraGallops.some;
+
+/// The options [json], written by the app, with all it leaves out about the
+/// extra gallops: in settings and saved styles Off is a choice too, and
+/// nothing at all is none.
+Map<String, dynamic> withExtras(Map<String, dynamic> json) => {
+  ...json,
+  'extraGallops': json['extraGallops'] ?? ExtraGallops.off.name,
+  'extraFav': json['extraFav'] ?? true,
+  'extraRow': json['extraRow'] ?? true,
+};
+
+/// The app's settings [options] from before there were extra gallops, with
+/// them as they come.
+Map withExtraGallops(Map options) => {
+  'extraGallops': kMainExtraGallops.name,
+  ...options,
+};
+
 /// Settings [options] from before v3.6 with its sound, the default since:
 /// the Studio kick finish, the drop moves and the step-up; and the written
 /// tune, the landing, the tight short kicks, the high long kicks, the kick
@@ -5126,7 +5368,7 @@ Map _withKickPower(Map options) => options.containsKey('power')
         },
       };
 
-/// The names in [mix] that are built-in styles.
+/// The names in [mix] that are built-in styles, or kicks of the user's.
 List<String> _presetsOnly(Object? mix) => [
   for (final s in (mix is List ? mix : const []))
     if (s is String && presetNamed(s) != null) s,
@@ -5143,12 +5385,29 @@ typedef StyleState = ({
   bool user,
 });
 
-/// The built-in style called [name], or null.
+/// The built-in style called [name], or a kick of the user's by the name it
+/// has as a style ([ownStyleName]); null: neither.
 ZaagPreset? presetNamed(String name) {
   for (final p in zaagPresets) {
     if (p.name == name) return p;
   }
-  return null;
+  if (DesignRegistry.own(name) == null) return null;
+  return ZaagPreset(name, 'Your own kicks.', (o) {
+    final like = DesignRegistry.soundsLike(name);
+    zaagPresets
+        .firstWhere((p) => p.name == like, orElse: () => zaagPresets.first)
+        .apply(o);
+    final own = packOptions(name, o);
+    o
+      ..style = name
+      ..latinVoice = own.latinVoice
+      ..pattern = own.pattern
+      ..groove = own.groove
+      ..fills = own.fills
+      ..designs = DesignRegistry.copies([
+        name,
+      ])?.as(DesignMode.only, ref: refOfStyle(name)!);
+  });
 }
 
 ZaagOptions _presetOptions(ZaagPreset p) {
@@ -5173,11 +5432,16 @@ const kAppWideOptions = {
   'kickChops',
   'holdMix',
   'shape',
+  'extraGallops',
+  'extraFav',
+  'extraRow',
 };
 
 bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
   for (final k in {...a.keys, ...b.keys}) {
     if (k == 'style' || kAppWideOptions.contains(k)) continue;
+    // (Which kicks of the user's play is not a change of the style.)
+    if (k == 'designs') continue;
     if (k == 'perc' && _samePerc(a, b)) continue;
     final x = a[k], y = b[k];
     if (x is num && y is num) {
@@ -5264,6 +5528,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'holdMix': (o) => 'Long kick mix: ${o.holdMix.label}',
   'shape': (o) => 'Song parts: ${o.shape.label}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
+  'extraGallops': (o) => 'Extra gallops: ${o.extraGallops.label}',
   'synthTone': (o) => 'Synth sound: ${o.synthTone.label}',
   'vocalDb': (o) =>
       o.vocalDb == 0 ? 'Vocals: off' : 'Vocals ${_signedDb(o.vocalDb)}',
@@ -5306,13 +5571,22 @@ List<String> _diff(ZaagOptions o, ZaagOptions from) {
 /// switch-up is on (its own parts take turns then).
 StyleState styleStateOf(ZaagOptions o, List<String> mix, {UserStyle? user}) {
   final m = o.switchUp ? const <String>[] : List<String>.unmodifiable(mix);
+  // (A kick of the user's that joins them is one of the mix to look at.)
+  final joins = switch (o.designs) {
+    final u? when u.mode == DesignMode.join => [ownStyleName(u.ref)],
+    _ => const <String>[],
+  };
   if (user != null) {
     // The saved mix is part of the saved style; another mix changes it.
     final sameMix = o.switchUp || listEquals(m, _presetsOnly(user.styleMix));
     return (
       base: user.name,
       modified: !user.matches(o) || !sameMix,
-      mix: sameMix ? const <String>[] : m,
+      mix: sameMix
+          ? joins
+          : joins.isEmpty
+          ? m
+          : [...m, ...joins],
       user: true,
     );
   }
@@ -5325,8 +5599,9 @@ StyleState styleStateOf(ZaagOptions o, List<String> mix, {UserStyle? user}) {
       }
     }
   }
-  if (p == null) return (base: '', modified: false, mix: m, user: false);
-  return (base: p.name, modified: !presetMatches(p, o), mix: m, user: false);
+  final all = joins.isEmpty ? m : [...m, ...joins];
+  if (p == null) return (base: '', modified: false, mix: all, user: false);
+  return (base: p.name, modified: !presetMatches(p, o), mix: all, user: false);
 }
 
 /// The style as the app shows it: 'Terror', 'Terror (modified)', 'Custom',
@@ -5335,9 +5610,9 @@ String styleDisplay(StyleState s) {
   final name = s.base.isEmpty
       ? 'Custom'
       : s.modified
-      ? '${s.base} (modified)'
-      : s.base;
-  return [name, ...s.mix].join(' → ');
+      ? '${styleTitle(s.base)} (modified)'
+      : styleTitle(s.base);
+  return [name, ...s.mix.map(styleTitle)].join(' → ');
 }
 
 /// The style's tag in the file name and the title: 'Terror', 'Custom
@@ -5345,14 +5620,16 @@ String styleDisplay(StyleState s) {
 /// Hard +1' (two mixed in), or a saved style's name. Safe in a file name,
 /// at most 48 characters.
 String styleTag(StyleState s) {
+  String tag(String style) => refOfStyle(style) == null ? style : kMyKicks;
   final name = s.base.isEmpty
       ? 'Custom'
       : s.modified
-      ? 'Custom ${s.base}'
-      : s.base;
+      ? 'Custom ${tag(s.base)}'
+      : tag(s.base);
   final mix = s.mix.isEmpty
       ? ''
-      : ' x ${s.mix.first}${s.mix.length > 1 ? ' +${s.mix.length - 1}' : ''}';
+      : ' x ${tag(s.mix.first)}'
+            '${s.mix.length > 1 ? ' +${s.mix.length - 1}' : ''}';
   return _fileSafe('$name$mix');
 }
 
@@ -5390,7 +5667,7 @@ String twoSongTempoRefusal(double aBpm, double bBpm, String style) {
     p.apply(o);
     if (twoSongTempo(aBpm, bBpm, o) != null) fit.add(p.name);
   }
-  final name = style.isEmpty ? 'this style' : style;
+  final name = style.isEmpty ? 'this style' : styleTitle(style);
   final list = fit.length <= 1
       ? fit.join()
       : '${fit.take(fit.length - 1).join(', ')} and ${fit.last}';

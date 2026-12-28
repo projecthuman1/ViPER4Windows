@@ -9,6 +9,11 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_design.dart';
+import 'package:viper4windows/services/zaag/zaag_design_kick.dart'
+    show baseOfBank;
+import 'package:viper4windows/services/zaag/zaag_design_pack.dart';
+import 'package:viper4windows/services/zaag/zaag_design_registry.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_beat_kick.dart'
@@ -23,6 +28,7 @@ import 'package:viper4windows/services/zaag/zaag_beat_kick.dart'
         kTicksPerBar,
         kUsualDuck;
 import 'package:viper4windows/services/zaag/zaag_even_song.dart';
+import 'package:viper4windows/services/zaag/zaag_extra_moves.dart';
 import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
@@ -1181,7 +1187,11 @@ class ZaagOptions {
   /// [Percussion.style].
   Percussion get percKit => perc != Percussion.style
       ? perc
-      : styleKit(style, targetBpm: targetBpm, kicks: kicks);
+      : styleKit(
+          DesignRegistry.soundsLike(style),
+          targetBpm: targetBpm,
+          kicks: kicks,
+        );
 
   /// Percussion level on top of where it sits against the kicks, dB
   /// (see [kPercDbRange]).
@@ -1226,8 +1236,10 @@ class ZaagOptions {
       arrangeStyle(style) == kLatinStyle && latinVoice.isLong;
 
   /// Where the kicks really come from: a growl is always synthesized (no
-  /// recording of it exists), whatever [kickSource] says.
-  KickSource get kickSourceUsed => growls ? KickSource.synth : kickSource;
+  /// recording of it exists), whatever [kickSource] says, and so is a kick of
+  /// the user's.
+  KickSource get kickSourceUsed =>
+      growls || refOfStyle(style) != null ? KickSource.synth : kickSource;
 
   /// Which synthesized kick the Latin styles play (the original in
   /// anything saved before there was a choice).
@@ -1292,6 +1304,16 @@ class ZaagOptions {
   /// picked wins either way.
   bool flavorRhythm;
 
+  /// The user's own kicks this edit uses, with full copies of them; null: it
+  /// uses none.
+  DesignUse? designs;
+
+  /// How often the extra gallops and the quick rows turn up in the kicks of
+  /// the app, and which of the two do (see zaag_extra_moves.dart). Off in
+  /// everything saved before there was a choice.
+  ExtraGallops extraGallops;
+  bool extraFav, extraRow;
+
   /// Set by the planner on a part that plays the rhythms of its flavor: its
   /// [pattern] is a groove over four bars then, for everything that goes by
   /// it. Not a setting.
@@ -1300,9 +1322,10 @@ class ZaagOptions {
   /// The kicks a part in the style of [part] has of its own in an edit with
   /// these settings, or null.
   OwnKick? ownKickOf(ZaagOptions part) {
-    if (kickSourceUsed != KickSource.synth || kickSound != KickSound3.style) {
-      return null;
-    }
+    if (kickSourceUsed != KickSource.synth) return null;
+    // (A kick of the user's is what it is, whatever makes the others.)
+    if (DesignRegistry.own(part.style) case final own?) return own;
+    if (kickSound != KickSound3.style) return null;
     final own = ownKicks[kickVoiceOf(part, kickEngine, kickSound)];
     return own != null && kickEngine.forStyle(own.voice) == KickEngine.p44
         ? own
@@ -1437,6 +1460,10 @@ class ZaagOptions {
     this.power = KickPower.balanced,
     this.kickFlavor = kAutoFlavor,
     this.flavorRhythm = true,
+    this.designs,
+    this.extraGallops = ExtraGallops.off,
+    this.extraFav = true,
+    this.extraRow = true,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
        maxBpm = maxBpm ?? targetBpm * 1.06;
 
@@ -1519,6 +1546,10 @@ class ZaagOptions {
     'power': power.name,
     if (kickFlavor != kAutoFlavor) 'kickFlavor': kickFlavor,
     if (!flavorRhythm) 'flavorRhythm': false,
+    'designs': ?designs?.toJson(),
+    if (extraGallops != ExtraGallops.off) 'extraGallops': extraGallops.name,
+    if (!extraFav) 'extraFav': false,
+    if (!extraRow) 'extraRow': false,
   };
 
   factory ZaagOptions.fromJson(Map j) => ZaagOptions(
@@ -1702,7 +1733,17 @@ class ZaagOptions {
         ? j['kickFlavor'] as String
         : kAutoFlavor,
     flavorRhythm: j['flavorRhythm'] != false,
+    designs: _known(DesignUse.fromJson(j['designs'])),
+    extraGallops: ExtraGallops.named(j['extraGallops']),
+    extraFav: j['extraFav'] != false,
+    extraRow: j['extraRow'] != false,
   ).._readRange(j);
+
+  /// Makes the user's kicks in [u] known here: they are found by name.
+  static DesignUse? _known(DesignUse? u) {
+    DesignRegistry.use(u);
+    return u;
+  }
 
   /// The saved kick tempo range. Settings saved before ranges existed, or a
   /// range that doesn't hold the kick tempo, get +-6 % (like a tempo picked
@@ -1720,6 +1761,91 @@ class ZaagOptions {
       maxBpm = hi;
     }
   }
+}
+
+/// The settings of [like], a style of the app, for the kick or collection of
+/// the user's called [name] ([ownStyleName]): everything that style does,
+/// around the user's own kicks in their own rhythms.
+ZaagOptions packOptions(String name, ZaagOptions like) {
+  final o = ZaagOptions.fromJson(like.toJson())
+    ..style = name
+    ..kickFlavor = kAutoFlavor
+    ..flavorRhythm = true
+    ..latinVoice = LatinVoice.original
+    ..pattern = ownPattern(name)
+    ..groove = Groove.onBeat
+    ..designs = null;
+  if (o.fills == Fills.phrase) o.fills = Fills.some;
+  return o;
+}
+
+/// The settings of the style [name] in the library [lib] ([presetLibrary]), or
+/// of a kick of the user's by the style there it sounds like (in none of them:
+/// by [or]). null: there is no such style.
+ZaagOptions? styleFrom(
+  Map<String, ZaagOptions> lib,
+  String name,
+  ZaagOptions or,
+) =>
+    lib[name] ??
+    (DesignRegistry.own(name) == null
+        ? null
+        : packOptions(name, lib[DesignRegistry.soundsLike(name)] ?? or));
+
+/// The style of the user's kick that plays some of the drops of an edit with
+/// the settings [o] ([DesignMode.join]); null: none does.
+ZaagOptions? joinedStyle(ZaagOptions o, Map<String, ZaagOptions> lib) =>
+    switch (o.designs) {
+      final u? when u.mode == DesignMode.join => styleFrom(
+        lib,
+        ownStyleName(u.ref),
+        o,
+      ),
+      _ => null,
+    };
+
+/// Which of [n] drops such a style plays, for its [share] of them: one at
+/// least, not all of them unless it is to, and spread over the edit.
+Set<int> joinedDrops(int n, double share, int take) {
+  if (n <= 0) return const {};
+  var count = math.max(1, (share * n).round());
+  if (share < 1 && n > 1) count = math.min(count, n - 1);
+  // (Dice of its own: the planner's stay where they are.)
+  final at = take == 0
+      ? 0.5
+      : (runSeed(take, n, 0x6B1C) % 1000).toDouble() / 1000;
+  return {for (var i = 0; i < count; i++) ((i + at) * n / count).floor()};
+}
+
+/// All kicks of the user's an edit has: those of its settings [o], of the
+/// styles mixed into it, and of its changes. null: none.
+DesignUse? designsOf(
+  ZaagOptions o, {
+  List<ZaagOptions> mix = const [],
+  ZaagEdits? edits,
+}) {
+  var out = o.designs;
+  void add(DesignUse? u) {
+    if (u != null) out = out?.plus(u) ?? u.as(null);
+  }
+
+  for (final m in mix) {
+    add(m.designs);
+  }
+  add(edits?.designs);
+  // (One that is only named: it is known here, or it is not there.)
+  add(
+    DesignRegistry.copies([
+      o.style,
+      for (final m in mix) m.style,
+      if (edits != null) ...[
+        ...editStyleNames(edits),
+        for (final b in edits.parts.values) ?b.flavor,
+        for (final k in edits.kicks.hits.values) ?k.snap?.own,
+      ],
+    ]),
+  );
+  return out;
 }
 
 // ---------------------------------------------------------------- tempo
@@ -3381,6 +3507,8 @@ const kHoldDuck = 0.15;
 /// -2.4 dB at 350 ms (the reference: -8.6, -6.8 and about -3).
 const kHoldRelease = 0.95;
 
+const _sameMove = Object();
+
 class KickHit {
   final double t; // seconds
   final double gain;
@@ -3465,6 +3593,15 @@ class KickHit {
   /// its low note goes meanwhile.
   final bool sustain;
   final KickBend bend;
+
+  /// A movement laid over the kick for as long as it is held, counted from its
+  /// hit (see shapeKick); null: the kick as it is.
+  final HitMove? move;
+
+  /// The name of its bank where that is a kick of the user's
+  /// ([SynthBank.name]), null for every other one: which banks an edit has of
+  /// these changes with what it uses, so it goes by the name.
+  final String? own;
   const KickHit(
     this.t,
     this.gain,
@@ -3488,6 +3625,8 @@ class KickHit {
     this.cut = KickCut.whole,
     this.sustain = false,
     this.bend = KickBend.none,
+    this.move,
+    this.own,
   });
 
   KickHit _copy({
@@ -3506,12 +3645,15 @@ class KickHit {
     KickCut? cut,
     KickBend? bend,
     double? gate,
+    Object? move = _sameMove,
+    int? bank,
+    Object? own = _sameMove,
   }) => KickHit(
     t ?? this.t,
     gain ?? this.gain,
     maxLen ?? this.maxLen,
     duck,
-    bank: bank,
+    bank: bank ?? this.bank,
     step: step ?? this.step,
     rise: rise ?? this.rise,
     hp: hp,
@@ -3529,7 +3671,13 @@ class KickHit {
     cut: cut ?? this.cut,
     sustain: sustain,
     bend: bend ?? this.bend,
+    move: identical(move, _sameMove) ? this.move : move as HitMove?,
+    own: identical(own, _sameMove) ? this.own : own as String?,
   );
+
+  /// This hit on another bank; [own]: its name, if it is a kick of the user's.
+  KickHit onBank(int bank, String? own) =>
+      bank == this.bank && own == this.own ? this : _copy(bank: bank, own: own);
 
   /// This hit without the notes a rhythm, a roll or a figure gave it, for a
   /// kick that keeps its pitch ([KickFlavor.keepsPitch]). ([step] stays: it says
@@ -3538,6 +3686,9 @@ class KickHit {
   KickHit get asItIs => rise == 0 && bend == KickBend.none
       ? this
       : _copy(rise: 0, bend: KickBend.none);
+
+  /// This hit with the movement [m] laid over it (null: none).
+  KickHit withMove(HitMove? m) => m == move ? this : _copy(move: m);
 
   /// This hit with [early] set, or not.
   KickHit withEarly(bool early) =>
@@ -3575,6 +3726,7 @@ class KickHit {
     kickBeat: kickBeat,
     early: early,
     bend: bend,
+    own: own,
   );
 
   /// This hit as a long kick (its length with it).
@@ -6250,7 +6402,7 @@ Map<double, _Touch> _phraseTouches(
 /// The pattern a style with kicks of its own comes with: only over this one
 /// its flavors play their own rhythms (any other is the user's).
 KickPattern ownPattern(String voice) =>
-    mixRefs[voice]?.pattern ?? KickPattern.straight;
+    mixRefs[DesignRegistry.soundsLike(voice)]?.pattern ?? KickPattern.straight;
 
 /// What the analysis says about a song for [pickFlavor], with [kicksPerBeat]
 /// (see [planKicks]); the rest (0 to 1, half where nobody knows) is measured
@@ -6305,6 +6457,12 @@ ZaagPlan planKicks(
   FlavorPicks? picks,
   List<String> bankNames = const [],
 }) {
+  DesignRegistry.use(o.designs);
+  DesignRegistry.use(edits?.designs);
+  for (final m in mix) {
+    DesignRegistry.use(m.designs);
+  }
+  final designs = designsOf(o, mix: mix, edits: edits);
   final mainOwn = o.ownKickOf(o);
   if (mainOwn != null && bankNames.isEmpty) banks = mainOwn.banks.length;
   final kpb = math.max(1, (4 * kicksPerBeat).round()) / 4;
@@ -6797,7 +6955,36 @@ ZaagPlan planKicks(
   // in turn. A mixed-in style keeps the song's speed but sets its own kick
   // tempo (one or two kicks per song beat), pattern, fills, rolls, ducking
   // and level.
+  // (A kick of the user's that is to join them takes its share of the drops of
+  // the song: bars to mix in or out are none, unless there is nothing else.)
+  final joined = joinedStyle(o, styleLib);
+  final joins = joined == null
+      ? const <int>{}
+      : () {
+          bool toMix(Section s) {
+            final first = blockAt(starts, s.start + 1e-3);
+            final last = math.max(first, blockAt(starts, s.end - 0.05));
+            return dj != null &&
+                [
+                  for (var bar = 4 * first; bar < 4 * last + 4; bar++) bar,
+                ].every(dj.edge);
+          }
+
+          var own = [
+            for (final (si, s) in sections.indexed)
+              if (s.start != outroDrop &&
+                  (si == 0 || drops.contains(s.start)) &&
+                  !toMix(s))
+                si,
+          ];
+          if (own.isEmpty) own = [for (var i = 0; i < sections.length; i++) i];
+          return {
+            for (final i in joinedDrops(own.length, designs!.share, take))
+              own[i],
+          };
+        }();
   ZaagOptions styleOf(int si) {
+    if (joins.contains(si)) return joined!;
     final n = si % (mix.length + 1);
     return n == 0 ? o : mix[n - 1];
   }
@@ -6839,7 +7026,7 @@ ZaagPlan planKicks(
         if (r.style case final name?) {
           if (name == o.style) {
             so = o;
-          } else if (styleLib[name] case final lib?) {
+          } else if (styleFrom(styleLib, name, o) case final lib?) {
             so = ZaagOptions.fromJson(lib.toJson());
           }
         }
@@ -6962,17 +7149,40 @@ ZaagPlan planKicks(
         if (own.voice != mainOwn?.voice)
           own.voice: (nextBank += own.banks.length) - own.banks.length,
   };
+  // Then the user's own kicks (behind all others, also behind those a render
+  // has that does not know them yet).
+  final packs = <String, OwnKick>{
+    if (mainOwn != null && refOfStyle(mainOwn.voice) != null)
+      mainOwn.voice: mainOwn,
+    if (o.kickSourceUsed == KickSource.synth)
+      for (final own in DesignRegistry.all(designs)) own.voice: own,
+  };
+  if (packs.isNotEmpty) {
+    if (bankNames.isNotEmpty) nextBank = math.max(nextBank, bankNames.length);
+    for (final own in packs.values) {
+      if (own == mainOwn && (bankNames.isEmpty || made(own) != null)) continue;
+      ownStart[own.voice] = (nextBank += own.banks.length) - own.banks.length;
+    }
+  }
+  OwnKick ownOf(String voice) => packs[voice] ?? ownKicks[voice]!;
   for (final voice in ownStart.keys.toList()) {
-    if (made(ownKicks[voice]!) case final i?) ownStart[voice] = i;
+    if (made(ownOf(voice)) case final i?) ownStart[voice] = i;
   }
   final flavors = <int, KickFlavor>{
     for (final MapEntry(key: voice, value: from) in ownStart.entries)
-      for (final (i, b) in ownKicks[voice]!.banks.indexed) from + i: b.flavor,
+      for (final (i, b) in ownOf(voice).banks.indexed) from + i: b.flavor,
   };
+  // The names of the user's banks, and where they are.
+  final packNames = <int, String>{
+    for (final own in packs.values)
+      for (final (i, b) in SynthBank.of(own).indexed)
+        ownStart[own.voice]! + i: b.name,
+  };
+  final packBanks = {for (final e in packNames.entries) e.value: e.key};
   // Which of them each part plays, bar by bar (null: another kind of kick).
   final usedPicks = <String, FlavorPick>{};
   final partFlavors = List<PartFlavors?>.filled(runs.length, null);
-  for (final own in ownKicks.values) {
+  for (final own in [...ownKicks.values, ...packs.values]) {
     if (!runs.any((r) => r.kick == own)) continue;
     // (With the parts the user switched to another style: see
     // [FlavorPart.guest].)
@@ -9830,7 +10040,12 @@ ZaagPlan planKicks(
       bool opens(KickHit h) =>
           flavors[h.bank] != null &&
           ownKicks.values.any((k) => k.breakDrop == flavors[h.bank]);
-      final bank = hits.where((h) => !opens(h)).lastOrNull?.bank ?? 0;
+      var bank = hits.where((h) => !opens(h)).lastOrNull?.bank ?? 0;
+      if (flavors[bank] case final DesignFlavor f when !f.single) {
+        // (A collection has a kick for it.)
+        final own = packs[f.id]!;
+        bank = ownStart[own.voice]! + own.bankOf(f, KickJob.last.index);
+      }
       // The tone of the last whole kick (not a rolling 16th's darker one).
       final whole = hits.lastWhere(
         (h) => h.skip == 0 && !opens(h),
@@ -10148,6 +10363,43 @@ ZaagPlan planKicks(
       );
     }
   }
+  // The parts that keep their style and its rhythm but play a kick of the
+  // user's.
+  for (final (si, run) in runs.indexed) {
+    final own = packs[run.edit.flavor];
+    if (own == null || si >= sections.length) continue;
+    final sec = sections[si], f = own.flavors.first as DesignFlavor;
+    final from = si == 0 ? 0.0 : sections[si - 1].end + 1e-3;
+    // (With the last part goes the kick the edit ends on.)
+    final to = si == sections.length - 1 ? double.infinity : sec.end - 1e-3;
+    final mine = [
+      for (final (i, h) in hits.indexed)
+        if (h.t >= from && h.t < to) i,
+    ];
+    for (final i in mine) {
+      final h = hits[i];
+      final next = i + 1 < hits.length ? hits[i + 1].t : sec.end;
+      final beats = h.hold?.beats ?? (next - h.t) / a.beatSec;
+      final job = f.single
+          ? KickJob.main
+          : h.t < sec.start - 1e-3
+          ? KickJob.fill
+          : i == mine.last
+          ? KickJob.last
+          : beats * run.k < 0.7
+          ? KickJob.quick
+          : h.hold != null && beats * run.k >= 3
+          ? KickJob.long
+          : KickJob.main;
+      final to = h.onBank(
+        ownStart[own.voice]! + own.bankOf(f, job.index),
+        null,
+      );
+      hits[i] = h.hold == null || h.hold!.own
+          ? to
+          : to.withHold(h.hold!.copyWith(own: true));
+    }
+  }
   // A kick that keeps its pitch climbs in no roll, falls in no dive and goes to
   // no other note before a drop. What the plan moved goes back to the note of
   // its bar, where only its low is. (From here on a shift is the user's.)
@@ -10164,7 +10416,171 @@ ZaagPlan planKicks(
   }
   // The user's changes to single kicks (deleted, added, moved, kept and
   // regenerated ones): last, so they land exactly where the user put them.
-  final ke = e?.kicks;
+  var ke = e?.kicks;
+  // The user's own kicks among them are where this plan has them. (One that
+  // nobody has any more is a kick like those around it.)
+  if (ke != null && ke.hits.values.any((x) => x.snap?.own != null)) {
+    final usual = hits.isEmpty ? 0 : hits.first.bank;
+    ke = ke.onNames(
+      (name) => switch (packBanks[name]) {
+        final i? => (i, name),
+        null => (usual, null),
+      },
+    );
+  }
+  // The extra gallops and quick rows, and the gallop of a kick of the user's.
+  final what = ExtraMoves(
+    amount: o.extraGallops,
+    favourite: o.extraFav,
+    row: o.extraRow,
+    mine: designs?.mode == DesignMode.gallop
+        ? DesignRegistry.kick(designs!.ref)?.asMove ??
+              switch (DesignRegistry.own(ownStyleName(designs.ref))) {
+                final own? =>
+                  (own.flavors.first as DesignFlavor).place(0).asMove,
+                null => null,
+              }
+        : null,
+    share: designs?.share ?? 0.5,
+  );
+  if (!what.isNothing && o.kickSourceUsed == KickSource.synth) {
+    // Which kick of the app each bank is a tone of.
+    final own = {...ownStart}..removeWhere((v, _) => packs.containsKey(v));
+    SynthBank? bankAt(int bank) {
+      for (final MapEntry(key: voice, value: from) in own.entries) {
+        final all = SynthBank.of(ownKicks[voice]!);
+        if (bank >= from && bank < from + all.length) return all[bank - from];
+      }
+      if (packNames.containsKey(bank)) return null;
+      if (bankNames.isNotEmpty) {
+        return bank < bankNames.length
+            ? SynthBank.named(bankNames[bank])
+            : null;
+      }
+      // (The one kick of the main style, in its tones.)
+      return mainOwn == null && bank < banks
+          ? synthBankFor(o.style, o.latinVoice, bank)
+          : null;
+    }
+
+    final count = [
+      banks,
+      nextBank,
+      bankNames.length,
+      for (final h in hits) h.bank + 1,
+    ].reduce(math.max);
+    final bases = {
+      for (var i = 0; i < count; i++)
+        if (bankAt(i) case final b?) i: ?baseOfBank(b),
+    };
+    final ofBase = {
+      for (final x in bases.entries.toList().reversed) x.value: x.key,
+    };
+    var drop = 0;
+    // The last kick beats of all, and where the song fades: what lands there
+    // would only take the last hits away.
+    final endsAt = sections.isEmpty ? a.duration : sections.last.end;
+    final tail = Section(
+      math.min(
+        endsAt - 4 * a.beatSec / (runs.isEmpty ? 1 : runs.last.k),
+        o.ending == Ending.fade
+            ? a.duration - math.min(barSec * fadeBars, a.duration * 0.3)
+            : double.infinity,
+      ),
+      math.max(endsAt, a.duration) + 1,
+    );
+    final parts = [
+      for (final (si, r) in runs.indexed)
+        if (si < sections.length)
+          () {
+            final from = beatIndex(sections[si].start);
+            final none =
+                r.edge ||
+                sections[si].start == outroDrop ||
+                si > 0 && !songDrops.contains(sections[si].start);
+            return ExtraPart(
+              index: si,
+              drop: none ? null : drop++,
+              style: r.o.style,
+              from: from.toDouble(),
+              beats: (beatIndex(sections[si].end) - from) * r.k,
+              perBeat: r.k,
+              holdsKick:
+                  holdSound(o.kickSourceUsed, o.longSound) == LongSound.kick ||
+                  (r.kick?.longHolds ?? false),
+              mayHold: (r.edit.longKicks ?? o.longKicks) != LongKicks.off,
+            );
+          }(),
+    ];
+    List<KickHit> lay(List<double> changed) => layExtraMoves(
+      hits,
+      what: what,
+      parts: parts,
+      baseOf: (bank) => bases[bank],
+      bankOf: (base) => ofBase[base],
+      beatTime: beatTime,
+      keepOut: [
+        ...pauses,
+        ...builds,
+        ...sweeps,
+        ...pickupSpans,
+        ...rests,
+        ...teases,
+        ...breakdowns,
+        ...kickFree,
+        for (final x in openers) Section(x.start, x.end),
+        tail,
+        if (dj != null)
+          for (var bar = 0; bar < a.bars; bar++)
+            if (dj.edge(bar))
+              Section(
+                beatTime(a.downbeat + 4.0 * bar),
+                beatTime(a.downbeat + 4.0 * bar + 4),
+              ),
+        for (final pos in changed)
+          Section(
+            kickTimeOf(a, pos) - 0.01,
+            kickTimeOf(a, pos) + a.beatSec / 4,
+          ),
+        if (ke != null)
+          for (final bar in {...ke.owned, ...ke.played})
+            Section(kickTimeOf(a, 4.0 * bar), kickTimeOf(a, 4.0 * bar + 4)),
+      ],
+      noRows: figures,
+      mutes: mutes,
+      seed: baseSeed,
+    );
+    var laid = lay(const []);
+    // A change to a single kick was made on the kicks as they are here, with
+    // the extras in them, and they stay where they are whatever is changed. One
+    // from before there were any (its kick is gone now, or is a long one) keeps
+    // them away from its place.
+    if (ke != null && !identical(laid, hits)) {
+      Map<int, KickHit> at(List<KickHit> l) => {
+        for (final h in l) tickOf(kickPosOf(a, h.t)): h,
+      };
+      final before = at(hits), now = at(laid);
+      final old = [
+        for (final x in ke.hits.values)
+          if ((x.snap != null || x.deleted) && !x.added)
+            for (final pos in [x.from ?? x.pos])
+              if (before[tickOf(pos)] case final h?)
+                if (now[tickOf(pos)] case final n
+                    when n == null ||
+                        !x.deleted &&
+                            h.hold == null &&
+                            n.hold != null &&
+                            x.snap!.hold == null)
+                  pos,
+      ];
+      if (old.isNotEmpty) laid = lay(old);
+    }
+    if (!identical(laid, hits)) {
+      hits
+        ..clear()
+        ..addAll(laid);
+    }
+  }
   final shaped = <double>{}; // the kicks the user's changes made or kept
   var mine = const <double>{}; // the ones played on the keyboard
   final louder = <double, double>{}; // by when they strike (see [ownKickDb])
@@ -10204,6 +10620,11 @@ ZaagPlan planKicks(
   // (Nor do the ones the user's changes brought.)
   for (var h = 0; h < hits.length; h++) {
     if (keeps(hits[h].bank)) hits[h] = hits[h].asItIs;
+  }
+  if (packNames.isNotEmpty) {
+    for (var h = 0; h < hits.length; h++) {
+      hits[h] = hits[h].onBank(hits[h].bank, packNames[hits[h].bank]);
+    }
   }
   // The hits as planned, before the parts' pitch and their lengths (what
   // the editor keeps of a kick, see [ZaagPlan.planned]).
@@ -10490,7 +10911,8 @@ ZaagPlan planKicks(
             kicksRing:
                 run.o.perc == Percussion.style &&
                 (partFlavors[si]?.rings ?? false),
-            steadyMetal: run.o.style == kIndustrialStyle,
+            steadyMetal:
+                DesignRegistry.soundsLike(run.o.style) == kIndustrialStyle,
             breakCrashes: breakCrashes[si] ?? const [],
             b0: beatIndex(sec.start),
             perBar: (4 * run.k).round(),
@@ -11749,7 +12171,8 @@ void _denser(Float32List x, double db) {
 /// to tekk in a style that has another kick (from P4.3 on: before, the kick
 /// type changed no synthesized kick).
 String kickVoiceOf(ZaagOptions o, KickEngine engine, KickSound3 sound) =>
-    o.kickKind == KickKind.tekk &&
+    refOfStyle(o.style) == null &&
+        o.kickKind == KickKind.tekk &&
         mixRefs[arrangeStyle(o.style)]?.kind != KickKind.tekk &&
         !o.growls &&
         !o.longVoiced &&

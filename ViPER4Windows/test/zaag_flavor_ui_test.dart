@@ -15,6 +15,7 @@ import 'package:viper4windows/pages/zaag_editor.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/pages/zaag_tuning.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_design.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
@@ -587,6 +588,8 @@ void main() {
     test('a kick for one part: heard in it, undone in one step', () {
       for (final name in ownKicks.keys) {
         style(name);
+        // (A quick row is played by another kick where this one can't.)
+        z.options.extraGallops = ExtraGallops.off;
         z
           ..edits = null
           ..result = made(dir.path, name);

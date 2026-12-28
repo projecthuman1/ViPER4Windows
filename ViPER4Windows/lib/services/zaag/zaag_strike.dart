@@ -8,9 +8,14 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'zaag_beat_kick.dart';
+import 'zaag_design.dart';
+import 'zaag_design_kick.dart';
+import 'zaag_design_pack.dart';
+import 'zaag_design_registry.dart';
 import 'zaag_high.dart' show HighTone, overtoneStep;
 import 'zaag_kick_v3.dart';
 import 'zaag_latin_v2.dart';
+import 'zaag_move.dart';
 import 'zaag_render.dart';
 import 'zaag_style_voice.dart';
 
@@ -110,7 +115,9 @@ class BankStriker {
        finish = o.kickFinish,
        vowel = o.kickVowel,
        growls = o.growlEngine,
-       screech = o.screech;
+       screech = o.screech {
+    DesignRegistry.use(o.designs);
+  }
 
   KickEngine _engineOf(SynthBank b) => engine.forStyle(b.voice.name, sound);
 
@@ -156,6 +163,38 @@ class BankStriker {
   static KickBend _bend(KickFlavor f, KickHit h) =>
       f.keepsPitch ? KickBend.none : h.bend;
 
+  /// What is heard of the movement on [h]: only where it holds its sound, but
+  /// for one that also lifts it.
+  static HitMove? _moveOf(KickHit h) =>
+      h.sustain || h.hold != null || (h.move?.lifts ?? false) ? h.move : null;
+
+  /// What is laid over the kick of [h] on bank [b] by shapeKick, as a kick of
+  /// the user's: one of their own (with the hit's own movement in place of its
+  /// gallops), or a kick of the app with a movement on this hit. null: nothing,
+  /// it is the bank's own kick.
+  static KickDesign? _design(SynthBank b, KickHit h) {
+    final move = _moveOf(h);
+    KickDesign? out;
+    if (b.flavor case final DesignFlavor f) {
+      out = f.place(b.local);
+      if (move != null) out = out.withMove(move);
+    } else if (move != null && b.growl == null) {
+      if (baseOfBank(b) case final base?) out = KickDesign.moved(base, move);
+    }
+    return out == null || out.isNeutral ? null : out;
+  }
+
+  /// The piece the ids of kicks have for it (empty for none).
+  static String _designId(SynthBank b, KickHit h) {
+    final own = b.flavor is DesignFlavor
+        ? '~${(b.flavor! as DesignFlavor).place(b.local).sound}'
+        : '';
+    return switch (_moveOf(h)) {
+      final m? => '$own~${m.key}',
+      _ => own,
+    };
+  }
+
   /// What tells the kick of [h] on bank [b] from every other: two hits with
   /// the same one play the same samples. [semis]: its tuning (see
   /// [kickSemis]); [note]: its bar's note as it sounds; [shape]: of a growl
@@ -174,12 +213,12 @@ class BankStriker {
       return '${b.name}:${(note % 12).toStringAsFixed(3)}:${_interval(f, h)}:'
           '$take:$up:${beat.toStringAsFixed(6)}:${_cut(f, h).name}:'
           '${h.sustain ? 'h' : ''}${_bend(f, h).name}:'
-          '${_beats(f, h, beat).toStringAsFixed(4)}';
+          '${_beats(f, h, beat).toStringAsFixed(4)}${_designId(b, h)}';
     }
     return '${b.name}:${semis.toStringAsFixed(3)}:$shape'
         '${take > 0 ? ':t$take' : ''}${up > 0 ? ':u$up' : ''}'
         '${h.kickBeat > 0 ? ':b${h.kickBeat.toStringAsFixed(6)}' : ''}'
-        '${h.early ? ':e' : ''}';
+        '${h.early ? ':e' : ''}${_designId(b, h)}';
   }
 
   /// The same for a long kick of [frames] frames of a flavor (see [held]).
@@ -195,24 +234,35 @@ class BankStriker {
     int shape = -1,
   }) {
     if (b.flavor case final f?) {
-      final beat = _beat(h);
-      return _level(
-        f,
-        f.strike(
-          BeatStrike(
-            homeHz: _home(note),
-            interval: _interval(f, h),
-            beat: beat,
-            sec: _beats(f, h, beat) * beat,
-            sr: sr,
-            take: _take(h, shape),
-            stepUp: h.stepUp.clamp(0, 2),
-            variation: b.local % math.max(1, f.variations),
-            cut: _cut(f, h),
-            held: h.sustain,
-            bend: _bend(f, h),
-          ),
-        ),
+      final beat = _beat(h), sec = _beats(f, h, beat) * beat;
+      final home = _home(note);
+      // (What a movement is laid over is a little longer, see [kShapeAhead].)
+      BeatStrike of(double sec) => BeatStrike(
+        homeHz: home,
+        interval: _interval(f, h),
+        beat: beat,
+        sec: sec,
+        sr: sr,
+        take: _take(h, shape),
+        stepUp: h.stepUp.clamp(0, 2),
+        variation: b.local % math.max(1, f.variations),
+        cut: _cut(f, h),
+        held: h.sustain,
+        bend: _bend(f, h),
+      );
+      final design = _design(b, h);
+      if (design == null) return _level(f, f.strike(of(sec)));
+      if (f is DesignFlavor || movesInRecipe(design.base)) {
+        return strikeDesign(design, of(sec));
+      }
+      return shapeKick(
+        _level(f, f.strike(of(sec + kShapeAhead))),
+        design,
+        beat: beat,
+        hz: f.noteHz(home) * math.pow(2, _interval(f, h) / 12),
+        frames: of(sec).frames,
+        sr: sr,
+        held: h.sustain,
       );
     }
     if (shape >= 0 && growls == GrowlEngine.v2 && b.growl != null) {
@@ -249,7 +299,49 @@ class BankStriker {
     double note,
     int frames,
   ) {
+    final design = _design(b, h);
+    if (design == null) return _held(b, h, hz, note, frames, null);
+    final f = b.flavor;
+    // (Joined first where it sings, then shaped once.)
+    final raw = _held(
+      b,
+      h,
+      hz,
+      note,
+      frames + (kShapeAhead * sr).ceil(),
+      f is DesignFlavor || movesInRecipe(design.base)
+          ? (s) => strikeRaw(design, s)
+          : null,
+    );
+    return raw == null
+        ? null
+        : shapeKick(
+            raw,
+            design,
+            beat: _beat(h),
+            hz: f == null
+                ? hz
+                : baseNoteHz(design.base, _home(note)) *
+                      math.pow(2, _interval(f, h) / 12),
+            frames: frames,
+            sr: sr,
+          );
+  }
+
+  /// [held] as the bank has it. [by]: strikes in place of its flavor, at the
+  /// level the kick has in the app.
+  Float32List? _held(
+    SynthBank b,
+    KickHit h,
+    double hz,
+    double note,
+    int frames,
+    StrikeFn? by,
+  ) {
     if (b.flavor case final f?) {
+      final strike = by ?? f.strike;
+      Float32List level(Float32List x) => by == null ? _level(f, x) : x;
+      final int tone = b.local % math.max(1, f.variations);
       final hold = h.hold;
       // One that sings plays the flavor itself higher: on the note its synth
       // would sing over the kick's, or an octave up.
@@ -259,7 +351,7 @@ class BankStriker {
         up = over == 0 ? 12 : over;
       }
       final own = _interval(f, h), home = _home(note);
-      Float32List at(int interval, {bool harder = false}) => f.strike(
+      Float32List at(int interval, {bool harder = false}) => strike(
         BeatStrike(
           homeHz: home,
           interval: interval,
@@ -268,22 +360,23 @@ class BankStriker {
           sr: sr,
           take: _take(h, -1),
           stepUp: harder ? 2 : h.stepUp.clamp(0, 2),
-          variation: harder
-              ? f.variations - 1
-              : b.local % math.max(1, f.variations),
+          variation: harder ? f.harderTone(tone) : tone,
           cut: KickCut.double,
           held: true,
         ),
       );
       final plain = at(own);
-      if (up == 0) return _level(f, plain);
+      if (up == 0) return level(plain);
       // Only what is over the low note sings. The low note itself stays where
       // the bar has it: it is the bass of the song there.
       // (One that keeps its pitch never climbs: over its low a harder hit of the
       // same kick rings.)
-      final low = f.noteHz(home) * math.pow(2, own / 12).toDouble();
-      return _level(
-        f,
+      final low =
+          (f is DesignFlavor
+              ? baseNoteHz(f.place(tone).base, home)
+              : f.noteHz(home)) *
+          math.pow(2, own / 12).toDouble();
+      return level(
         joinLowHigh(
           plain,
           f.keepsPitch ? at(own, harder: true) : at(own + up),
@@ -349,9 +442,11 @@ Future<Map<String, Float32List>> strikeBeside(
     parts.last.add((id, jobs[id]!));
     has += cost(id);
   }
+  // (The other isolates know none of the user's kicks yet.)
+  final own = DesignRegistry.copies({for (final j in jobs.values) j.bank});
   final made = await Future.wait([
     for (final part in parts)
-      if (part.isNotEmpty) _strikePart(striker, part),
+      if (part.isNotEmpty) _strikePart(striker, part, own),
   ]);
   return {
     for (final part in made)
@@ -362,9 +457,11 @@ Future<Map<String, Float32List>> strikeBeside(
 Future<List<(String, Float32List)>> _strikePart(
   BankStriker striker,
   List<(String, StrikeAhead)> jobs,
+  DesignUse? own,
 ) async {
   try {
     return await Isolate.run(() {
+      DesignRegistry.use(own);
       final out = <(String, Float32List)>[];
       for (final (id, j) in jobs) {
         final b = SynthBank.named(j.bank);

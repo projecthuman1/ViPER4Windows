@@ -65,6 +65,9 @@ https://www.youtube.com/watch?v=Xlun8SlVJRY
     *Advanced* has every setting, and can go past the usual limits.
   - Kicks can be recorded or synthesized, with long held kicks and three kick melody
     modes (follow the song, own melody, low motion).
+  - *Kick designer*: make your own kick by pulling, drawing or letting the magic do it,
+    then use it alone or together with the styles.
+  - *Extra gallops* add a galloping kick or a quick t-t-t-t-ttt to most styles.
   - Use your own kick samples, save your own styles, and change single kicks and parts
     afterwards in the editor.
   - Play your own notes on a keyboard in the editor, and one button builds the song

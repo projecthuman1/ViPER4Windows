@@ -130,7 +130,7 @@ class ZaagHitPreview {
         : r.kickName.split(' / ');
     final synth = names.isEmpty
         ? null
-        : SynthBank.named(names[h.bank % names.length]);
+        : SynthBank.named(h.own ?? names[h.bank % names.length]);
     if (synth != null) {
       final beat = h.kickBeat > 0 ? h.kickBeat : a.beatSec / r.kickRatio;
       final root = (a.key.root - r.songSemitones.round()) % 12;

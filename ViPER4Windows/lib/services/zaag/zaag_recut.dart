@@ -242,7 +242,7 @@ const _fade = 0.010;
     final p = plays[k];
     final to = (p.at * sr).round(), len = (beat * sr).round();
     final from = to - len;
-    if (from < 0) continue;
+    if (from < 0 || to > frames) continue;
     for (var c = 0; c < 2; c++) {
       final x = Float32List(len);
       for (var i = 0; i < len; i++) {

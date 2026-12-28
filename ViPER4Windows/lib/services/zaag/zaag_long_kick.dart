@@ -7,6 +7,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'zaag_design_registry.dart' show styleTitle;
 import 'zaag_figures.dart';
 import 'zaag_high.dart';
 import 'zaag_kick_voice.dart';
@@ -847,10 +848,10 @@ enum AutoLong {
     const rest = 'Off keeps the ones it is made of.';
     return switch (of(o, mix)) {
       accents when long =>
-        '${o.style} is made of long kicks. Auto only adds one high zaag at '
+        '${styleTitle(o.style)} is made of long kicks. Auto only adds one high zaag at '
             'the end of every 16 bars. Always adds more in every drop. $rest',
       beat when long =>
-        '${o.style} is made of long kicks, so Auto adds no more. Always adds '
+        '${styleTitle(o.style)} is made of long kicks, so Auto adds no more. Always adds '
             'more in every drop. $rest',
       drops when _flavored(o) =>
         'The remix is made of them: they play in every drop, whatever is '
@@ -865,10 +866,10 @@ enum AutoLong {
         'High notes ask for them: Auto puts them in every drop.',
       drops => 'With High notes on A lot Auto puts them in every drop.',
       accents =>
-        'In ${o.style} the kick has a bass of its own, so Auto only puts one '
+        'In ${styleTitle(o.style)} the kick has a bass of its own, so Auto only puts one '
             'high zaag at the end of every 16 bars. $always',
       beat =>
-        'In ${o.style} the kick has a bass of its own, so Auto puts in '
+        'In ${styleTitle(o.style)} the kick has a bass of its own, so Auto puts in '
             'none. $always',
       takes => 'Auto puts them in most drops of every take; $always',
       some => 'Auto lets Randomize put them in some takes; $always',
