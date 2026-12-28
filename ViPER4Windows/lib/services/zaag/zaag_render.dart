@@ -10946,7 +10946,7 @@ Float32List tidyKick(
 
 class _Biquad {
   double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-  final _x1 = [0.0, 0.0], _x2 = [0.0, 0.0], _y1 = [0.0, 0.0], _y2 = [0.0, 0.0];
+  final _s = Float64List(8); // x1, x2, y1, y2 per channel
 
   _Biquad.highpass(double f, double q, int sr) {
     final w = 2 * math.pi * math.min(f, 0.45 * sr) / sr;
@@ -11045,12 +11045,13 @@ class _Biquad {
   }
 
   double run(int ch, double x) {
-    final y =
-        b0 * x + b1 * _x1[ch] + b2 * _x2[ch] - a1 * _y1[ch] - a2 * _y2[ch];
-    _x2[ch] = _x1[ch];
-    _x1[ch] = x;
-    _y2[ch] = _y1[ch];
-    _y1[ch] = y;
+    final s = _s, o = 4 * ch;
+    final x1 = s[o], x2 = s[o + 1], y1 = s[o + 2], y2 = s[o + 3];
+    final y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    s[o + 1] = x1;
+    s[o] = x;
+    s[o + 3] = y1;
+    s[o + 2] = y;
     return y;
   }
 }
@@ -11737,23 +11738,81 @@ double _spansDb(
   return 10 * math.log(ss * gain * gain / n + 1e-20) / math.ln10;
 }
 
-/// Per-frame K-weighted power (left + right) of [x].
-Float32List _kPower(Float32List x, int sr) {
+/// Per-frame K-weighted power (left + right) of [x]. [into]: where it goes, for
+/// one the caller has at hand.
+Float32List _kPower(Float32List x, int sr, {Float32List? into}) {
   final frames = x.length ~/ 2;
-  final p = Float32List(frames);
-  final fs = _kWeight(sr);
-  for (var i = 0; i < frames; i++) {
-    var s = 0.0;
+  final p = into ?? Float32List(frames);
+  // (Both filters at once, one channel after the other: every edit goes
+  // through this a few times.)
+  final [f, g] = _kWeight(sr);
+  final fb0 = f.b0, fb1 = f.b1, fb2 = f.b2, fa1 = f.a1, fa2 = f.a2;
+  final gb0 = g.b0, gb1 = g.b1, gb2 = g.b2, ga1 = g.a1, ga2 = g.a2;
+  final left = Float64List(math.min(frames, 4096));
+  final state = Float64List(12);
+  for (var from = 0; from < frames; from += left.length) {
+    final n = math.min(left.length, frames - from);
     for (var c = 0; c < 2; c++) {
-      var v = x[2 * i + c].toDouble();
-      for (final f in fs) {
-        v = f.run(c, v);
+      final o = 6 * c;
+      var x1 = state[o], x2 = state[o + 1];
+      var y1 = state[o + 2], y2 = state[o + 3];
+      var z1 = state[o + 4], z2 = state[o + 5];
+      for (var j = 0, i = 2 * from + c; j < n; j++, i += 2) {
+        final v = x[i];
+        final y = fb0 * v + fb1 * x1 + fb2 * x2 - fa1 * y1 - fa2 * y2;
+        final z = gb0 * y + gb1 * y1 + gb2 * y2 - ga1 * z1 - ga2 * z2;
+        x2 = x1;
+        x1 = v;
+        y2 = y1;
+        y1 = y;
+        z2 = z1;
+        z1 = z;
+        if (c == 0) {
+          left[j] = z * z;
+        } else {
+          p[from + j] = left[j] + z * z;
+        }
       }
-      s += v * v;
+      state[o] = x1;
+      state[o + 1] = x2;
+      state[o + 2] = y1;
+      state[o + 3] = y2;
+      state[o + 4] = z1;
+      state[o + 5] = z2;
     }
-    p[i] = s;
   }
   return p;
+}
+
+/// The value of [v] that [n] others come before in order. It puts [v] in some
+/// other order.
+double nthSmallest(Float32List v, int n) {
+  var from = 0, to = v.length - 1;
+  while (from < to) {
+    final pivot = v[(from + to) >> 1];
+    var i = from, j = to;
+    while (i <= j) {
+      while (v[i] < pivot) {
+        i++;
+      }
+      while (v[j] > pivot) {
+        j--;
+      }
+      if (i <= j) {
+        final x = v[i];
+        v[i++] = v[j];
+        v[j--] = x;
+      }
+    }
+    if (n <= j) {
+      to = j;
+    } else if (n >= i) {
+      from = i;
+    } else {
+      break;
+    }
+  }
+  return v[n];
 }
 
 /// Loudness (dB) of the frames of [p] (per-frame power) that [take] picks,
@@ -11993,6 +12052,18 @@ void snareDip(Float32List x, int sr, List<double> times, double k) {
 /// The deepest [snareDip]: 10 dB at 1.9 kHz.
 const kSnareDipMaxK = 0.684;
 
+/// Whether the live sound of [plan] can be made beside the edit (see
+/// [renderZaag]). Not where a percussion snare may dip the kicks ([snareDip])
+/// and a later step hears them alone: the press, and the one that keeps the
+/// kicks of the breaks under the song. The edit has them there as they were
+/// before the dip, its live sound as they are after it.
+bool bedBeside(ZaagPlan plan) =>
+    !plan.perc.any((h) => h.voice == PercVoice.snare) ||
+    !plan.hits.any((h) {
+      final mix = plan.flavorOf(h)?.mix;
+      return mix?.pressK != null || mix?.breakUnder != null;
+    });
+
 /// Mixes the kicks into [music] (interleaved stereo at [sr]), in place.
 ///
 /// [adaptiveMix] (on in the app) fits the mix to the song: the high-pass
@@ -12033,6 +12104,10 @@ RenderStats renderZaag(
   // master): what the editor plays its live kicks over. The kicks are in it
   // up to the limiter, so every level is the edit's.
   bool bed = false,
+  // Gets that one as well, made beside the mix with the kicks: all but the last
+  // steps are the same for both. Only where [bedBeside] says so. It fails for
+  // itself: then it is not called.
+  void Function(Float32List bed)? onBed,
   // The song's singing, for playing it over the kicks ([VoiceLift]); null:
   // it stays as it is.
   SongVoice? voice,
@@ -12041,6 +12116,7 @@ RenderStats renderZaag(
   SongLift? songLift,
 }) {
   final frames = music.length ~/ 2;
+  final both = bed || onBed != null;
   // The percussion layer: does the song already play a dembow snare in the
   // drops (read before anything changes the song)? Then the layer's snare
   // goes down, so it doesn't double the song's own.
@@ -12561,11 +12637,10 @@ RenderStats renderZaag(
       if (hpRamps.any((g) => !identical(g, f) && joins(f, g))) f,
   };
 
-  final hpX = [0.0, 0.0, 0.0, 0.0], hpY = [0.0, 0.0, 0.0, 0.0];
-  final lpY = [0.0, 0.0, 0.0, 0.0];
+  final hpX = Float64List(4), hpY = Float64List(4), lpY = Float64List(4);
   FilterRamp? lastHp, lastLp, prevHp;
 
-  final swX = [0.0, 0.0, 0.0, 0.0], swY = [0.0, 0.0, 0.0, 0.0];
+  final swX = Float64List(4), swY = Float64List(4);
   double sweep(int c, double x, double fc) {
     final rc = 1 / (2 * math.pi * fc);
     final a = rc / (rc + 1 / sr);
@@ -12686,7 +12761,7 @@ RenderStats renderZaag(
   // The same without the long kicks' duck: they are set against the song
   // as it plays next to them, or its stepping back would turn them down.
   var openSum = 0.0;
-  final out = [0.0, 0.0];
+  final out = Float64List(2);
   // How much each frame belongs to the parts without kicks (1 - weight),
   // left out where the plan makes the music quiet on purpose (the intro
   // ramps): the breakdown level rule (step 4) works only on these.
@@ -13086,11 +13161,11 @@ RenderStats renderZaag(
     final hpOn = h.hp > 0;
     final rc = hpOn ? 1 / (2 * math.pi * math.min(h.hp, 0.45 * sr)) : 0.0;
     final ha = hpOn ? rc / (rc + 1 / sr) : 0.0;
-    final kx = [0.0, 0.0, 0.0, 0.0], ky = [0.0, 0.0, 0.0, 0.0];
+    final kx = Float64List(4), ky = Float64List(4);
     // Per-hit low-pass (two one-pole sections), after the high-pass.
     final lpOn = h.lp > 0 && h.lp < 0.45 * sr;
     final la = lpOn ? 1 - math.exp(-2 * math.pi * h.lp / sr) : 0.0;
-    final ly = [0.0, 0.0, 0.0, 0.0];
+    final ly = Float64List(4);
     for (var n = 0; n < len; n++) {
       final i = s0 + n;
       if (i >= frames) break;
@@ -13980,7 +14055,7 @@ RenderStats renderZaag(
   for (var i = 0; i < music.length; i++) {
     music[i] += kickTrack[i] * kickGain;
   }
-  // (With [bed]: the kicks as they are in the mix.)
+  // (With [bed] or [onBed]: the kicks as they are in the mix.)
   var inMix = kickTrack;
 
   // 3b. The percussion layer, after the kicks are set (nothing above heard
@@ -14185,7 +14260,7 @@ RenderStats renderZaag(
       }
       // The dip under the drops' snares that need it (over the drop and a
       // little after: its last snares ring on).
-      if (bed && dip.isNotEmpty) inMix = Float32List.fromList(kickTrack);
+      if (both && dip.isNotEmpty) inMix = Float32List.fromList(kickTrack);
       for (final e in dip.entries) {
         final a = math.max(0, ((e.key.start - 0.05) * sr).floor());
         final b = math.min(frames, ((e.key.end + 0.2) * sr).ceil());
@@ -14197,7 +14272,7 @@ RenderStats renderZaag(
                 h.t < e.key.end)
               h.t - a / sr,
         ];
-        for (final x in [music, if (bed) inMix]) {
+        for (final x in [music, if (both) inMix]) {
           snareDip(
             Float32List.sublistView(x, 2 * a, 2 * b),
             sr,
@@ -14337,7 +14412,12 @@ RenderStats renderZaag(
   // no more than 1 dB, or the reference's own amount if that is more.
   // Also no louder to the ear than [kMasterMaxK] (see there): that part of
   // the change is not the limiter's, so not in [RenderStats.masterTrimDb].
-  Float32List? trial;
+  // (One copy for all of them, and for the press after them: a long song fills
+  // the memory otherwise.)
+  late final spare = Float32List(2 * frames);
+  late final power = Float32List(frames);
+  final gains = Float32List(frames);
+  var tried = false; // whether [spare] is the mix at [trialMaster]
   var trialMaster = 0.0;
   var loudCutDb = 0.0;
   if (ref != null && enough) {
@@ -14357,18 +14437,22 @@ RenderStats renderZaag(
       );
     }
     for (var round = 0; round < 4; round++) {
-      final gains = Float32List(frames);
-      trial = Float32List.fromList(music);
+      spare.setAll(0, music);
       if (sungTrack != null) {
         for (var i = 0; i < frames; i++) {
-          trial[2 * i] += sungTrack[i];
-          trial[2 * i + 1] += sungTrack[i];
+          spare[2 * i] += sungTrack[i];
+          spare[2 * i + 1] += sungTrack[i];
         }
       }
-      _limit(trial, sr, master, ceiling, gains: gains);
+      _limit(spare, sr, master, ceiling, gains: gains);
+      tried = true;
       trialMaster = master;
       final red = onHitRed(gains);
-      final loud = _gatedDb(_kPower(trial, sr), sr, (i) => inKicks[i] == 1);
+      final loud = _gatedDb(
+        _kPower(spare, sr, into: power),
+        sr,
+        (i) => inKicks[i] == 1,
+      );
       final limitCut = red > allowed + 0.1 ? red - allowed : 0.0;
       final cut = math.max(
         limitCut,
@@ -14530,11 +14614,11 @@ RenderStats renderZaag(
     final capped = List<bool>.filled(nb + 3, false);
     final globalOn = restFrames >= 4 * sr;
     for (var round = 0; round < 2; round++) {
-      if (round > 0 || trial == null || trialMaster != master) {
-        trial = Float32List.fromList(music);
-        _limit(trial, sr, master, ceiling);
+      if (round > 0 || !tried || trialMaster != master) {
+        spare.setAll(0, music);
+        _limit(spare, sr, master, ceiling);
       }
-      final kp = _kPower(trial, sr);
+      final kp = _kPower(spare, sr, into: power);
       var on = globalOn;
       double gap;
       if (round == 0 || !capped.contains(true)) {
@@ -14685,29 +14769,39 @@ RenderStats renderZaag(
         // and the cut-music pauses) may get 1.5 dB of reduction most of the
         // time (95 %) and 3 dB at its peak; a part over that comes down by
         // the difference, and stays at most there.
-        final gains = Float32List(frames);
-        trial = Float32List.fromList(music);
-        _limit(trial, sr, master, ceiling, gains: gains);
-        final red = [for (var r = 0; r < nb + 2; r++) <double>[]];
-        var bk = 0;
-        for (var i = 0; i < frames; i++) {
-          if (i >= restEnd || part[i] == 1 || rest[i] < 0.5 || skip[i] == 1) {
-            continue;
+        spare.setAll(0, music);
+        _limit(spare, sr, master, ceiling, gains: gains);
+        // (The gains of each, all in one list: first how many it has.)
+        final count = List<int>.filled(nb + 2, 0);
+        void each(void Function(int region, double gain) of) {
+          var bk = 0;
+          for (var i = 0; i < math.min(frames, restEnd); i++) {
+            if (part[i] == 1 || rest[i] < 0.5 || skip[i] == 1) continue;
+            final t = i / sr;
+            while (bk < nb && t >= breaks[bk].end) {
+              bk++;
+            }
+            final at = regionAt(t, bk);
+            if (at < nb + 2) of(at, gains[i]);
           }
-          final t = i / sr;
-          while (bk < nb && t >= breaks[bk].end) {
-            bk++;
-          }
-          final at = regionAt(t, bk);
-          if (at < nb + 2) red[at].add(-db(gains[i]));
         }
+
+        each((at, _) => count[at]++);
+        final red = [for (final n in count) Float32List(n < sr ? 0 : n)];
+        final filled = List<int>.filled(nb + 2, 0);
+        each((at, gain) {
+          if (red[at].isNotEmpty) red[at][filled[at]++] = gain;
+        });
         final lower = List<double>.of(corr);
         for (var r = 0; r < nb + 2; r++) {
           final v = red[r];
-          if (v.length < sr) continue;
-          v.sort();
-          final p95 = v[((v.length - 1) * 0.95).round()];
-          final cut = math.max(0.0, math.max(p95 - 1.5, v.last - 3));
+          if (v.isEmpty) continue;
+          // (The reduction 95 % of them stay under: the gain so many places
+          // before the largest.)
+          final n = v.length - 1;
+          final p95 = -db(nthSmallest(v, n - (n * 0.95).round()));
+          final top = -db(v.reduce(math.min));
+          final cut = math.max(0.0, math.max(p95 - 1.5, top - 3));
           if (cut < 0.1) continue;
           lower[r] = math.max(-9.0, corr[r] - cut);
           most[r] = math.min(most[r], lower[r]);
@@ -14726,7 +14820,6 @@ RenderStats renderZaag(
     }
     breakCorr.setAll(0, corr.sublist(0, nb));
   }
-  trial = null;
   // Kicks that leave the breaks to the song.
   var kickDowns = const <KickDown>[];
   if (rule?.breakUnder case final below? when enough) {
@@ -14803,7 +14896,8 @@ RenderStats renderZaag(
               (o.vocalDb > kVocalSetDb ? o.vocalDb - kVocalSetDb : 0),
         );
   var pressDb = 0.0;
-  Float32List? pressed;
+  Float32List? pressed; // what of it is no kick
+  late final other = Float32List(2 * frames);
   if (press != null) {
     // (Kicks past the limits are pressed harder, and only a little louder:
     // there is not much left over it.)
@@ -14827,23 +14921,26 @@ RenderStats renderZaag(
       }
     }
     // What of it is no kick: it is as loud between them as under them.
-    final rest = Float32List(2 * frames);
+    final rest = pressed = spare;
     for (var i = 0; i < 2 * frames; i++) {
       rest[i] = music[i] - inMix[i] * kickGain;
     }
-    final power = Float32List(frames);
-    late Float32List last;
     double loud(double drive) {
-      final x = last = press.of(
+      final x = press.of(
         music,
         drive,
         song: rest,
         voiceDb: drive,
         fine: false,
         parts: false,
+        into: other,
       );
       for (final (a, b) in spans) {
-        power.setAll(a, _kPower(Float32List.sublistView(x, 2 * a, 2 * b), sr));
+        _kPower(
+          Float32List.sublistView(x, 2 * a, 2 * b),
+          sr,
+          into: Float32List.sublistView(power, a, b),
+        );
       }
       return db(master) + _gatedDb(power, sr, (i) => part[i] == 1);
     }
@@ -14864,7 +14961,7 @@ RenderStats renderZaag(
     }
     // The kick that rings on after a drop starts as loud as that ends.
     final lands = press.landings(
-      last,
+      other,
       music,
       rest,
       pressDb,
@@ -14887,7 +14984,7 @@ RenderStats renderZaag(
     // Now the parts the user turned up or down: the other ones are as loud as
     // they were.
     if (plan.partKickDb.isNotEmpty) {
-      final was = Float32List.fromList(kickTrack);
+      final was = other..setAll(0, kickTrack);
       applyPartKickDb(kickTrack, sr, plan.partKickDb);
       if (!identical(inMix, kickTrack)) {
         applyPartKickDb(inMix, sr, plan.partKickDb);
@@ -14896,41 +14993,122 @@ RenderStats renderZaag(
         music[i] += (kickTrack[i] - was[i]) * kickGain;
       }
     }
-    pressed = bed ? Float32List.fromList(music) : rest;
   }
 
-  // The editor's own kicks play in place of these.
-  if (bed) {
+  // 5. Ending, after mastering so it doesn't change the loudness. How many
+  //    frames of [x] are left.
+  int endOf(Float32List x) {
+    var keep = frames;
+    final endT = plan.endTime;
+    if (o.ending == Ending.fade) {
+      final len = math.min(plan.barSec * plan.fadeBars, frames / sr * 0.3);
+      final a = ((frames / sr - len) * sr).round();
+      for (var i = math.max(0, a); i < frames; i++) {
+        final u = 1 - (i - a) / (frames - a);
+        final g = u * u; // fades like a fader, not a ramp
+        x[2 * i] *= g;
+        x[2 * i + 1] *= g;
+      }
+    } else if (o.ending == Ending.tapeStop && endT != null) {
+      // The last kick bar (at most 2 s) slows from full speed to a halt:
+      // speed 1 -> 0, so pitch drops with it; level follows the speed.
+      final tape = math.min(2.0, plan.kickBeat * 4);
+      final ts = endT - tape;
+      final src = Float32List.fromList(x);
+      final i0 = (ts * sr).round();
+      final n = (tape * sr).round();
+      for (var j = 0; j < n && i0 + j < frames; j++) {
+        final u = j / n;
+        final pos = i0 + (j - j * u / 2); // integral of speed (1 - u)
+        final p0 = pos.floor();
+        final fr = pos - p0;
+        final g = math.sqrt(1 - u);
+        for (var c = 0; c < 2; c++) {
+          final x0 = src[2 * p0 + c];
+          final x1 = src[2 * math.min<int>(frames - 1, p0 + 1) + c];
+          x[2 * (i0 + j) + c] = ((x0 + (x1 - x0) * fr) * g).toDouble();
+        }
+      }
+      keep = math.min(frames, i0 + n);
+    } else if ((o.ending == Ending.lastKick || plan.endsOnKick) &&
+        endT != null) {
+      // The music is already fading out (see cutAt); keep the last kick's
+      // ring (as long as the kick sample, at most 4 s) plus a moment, and the
+      // music's fade, whichever is longer, then a short fade.
+      final ring = math.min(
+        math.max(
+          kickFor(hits.last).length ~/ 2,
+          ((hits.last.hold == null ? 0 : hits.last.maxLen) * sr).round(),
+        ),
+        4 * sr,
+      );
+      keep = math.min(
+        frames,
+        (endT * sr).round() +
+            math.max(
+              ring + (0.25 * sr).round(),
+              ((cutLen + 0.05) * sr).round(),
+            ),
+      );
+      final f = (0.3 * sr).round();
+      for (var i = math.max(0, keep - f); i < keep; i++) {
+        final g = (keep - i) / f;
+        x[2 * i] *= g;
+        x[2 * i + 1] *= g;
+      }
+    } else if (o.ending == Ending.natural) {
+      naturalEndFade(x, sr, plan.barSec, outroStart: secOrder.lastOrNull?.end);
+    }
+    return keep;
+  }
+
+  // [x] as it is saved. [alone]: without the kicks.
+  double mastered(Float32List x, {required bool alone}) {
+    // The drums of the song under the long kicks, not over them. (Pressed into
+    // one with them they cannot be.)
+    if (steady && press == null) {
+      steadyHolds(
+        x,
+        kickTrack,
+        sr,
+        gain: kickGain,
+        room: ceiling / master,
+        spans: holdSpans,
+        bed: alone,
+      );
+    }
+    return _limit(x, sr, master, ceiling, gains: gains);
+  }
+
+  // The mix without its kicks, in [x]: the editor's own play in place of them.
+  void withoutKicks(Float32List x) {
     for (var i = 0; i < 2 * frames; i++) {
-      music[i] -= inMix[i] * kickGain;
+      x[i] = music[i] - inMix[i] * kickGain;
+    }
+    press?.partOf(x, music, pressDb, voiceDb: pressDb, into: x);
+  }
+
+  if (onBed != null) {
+    try {
+      withoutKicks(other);
+      mastered(other, alone: true);
+      endOf(other);
+      onBed(other);
+    } catch (_) {
+      // (The edit itself is there without it.)
     }
   }
-
-  if (press != null) {
-    music.setAll(
-      0,
-      bed
-          ? press.partOf(music, pressed!, pressDb, voiceDb: pressDb)
-          : press.of(music, pressDb, song: pressed, voiceDb: pressDb),
-    );
+  if (bed) {
+    if (press == null) {
+      withoutKicks(music);
+    } else {
+      withoutKicks(other);
+      music.setAll(0, other);
+    }
+  } else {
+    press?.of(music, pressDb, song: pressed, voiceDb: pressDb, into: music);
   }
-
-  // The drums of the song under the long kicks, not over them. (Pressed into
-  // one with them they cannot be.)
-  if (steady && press == null) {
-    steadyHolds(
-      music,
-      kickTrack,
-      sr,
-      gain: kickGain,
-      room: ceiling / master,
-      spans: holdSpans,
-      bed: bed,
-    );
-  }
-
-  final gains = Float32List(frames);
-  final maxRed = _limit(music, sr, master, ceiling, gains: gains);
+  final maxRed = mastered(music, alone: bed);
 
   // The balance as it came out (for the stats).
   final limOnHit = enough ? onHitRed(gains) : 0.0;
@@ -14946,7 +15124,7 @@ RenderStats renderZaag(
     }
     if (k > 0) limOnPerc = s / k;
   }
-  final outK = _kPower(music, sr);
+  final outK = _kPower(music, sr, into: power);
   // The ordinary parts without kicks, or with too few of them all of them.
   final restGap = restFrames >= 8 * sr
       ? gapLu(outK)
@@ -14975,69 +15153,7 @@ RenderStats renderZaag(
     if (on.isNotEmpty) punch = _powerDb(outK, on) - _powerDb(outK, off);
   }
 
-  // 5. Ending, after mastering so it doesn't change the loudness.
-  var keep = frames;
-  final endT = plan.endTime;
-  if (o.ending == Ending.fade) {
-    final len = math.min(plan.barSec * plan.fadeBars, frames / sr * 0.3);
-    final a = ((frames / sr - len) * sr).round();
-    for (var i = math.max(0, a); i < frames; i++) {
-      final x = 1 - (i - a) / (frames - a);
-      final g = x * x; // fades like a fader, not a ramp
-      music[2 * i] *= g;
-      music[2 * i + 1] *= g;
-    }
-  } else if (o.ending == Ending.tapeStop && endT != null) {
-    // The last kick bar (at most 2 s) slows from full speed to a halt:
-    // speed 1 -> 0, so pitch drops with it; level follows the speed.
-    final tape = math.min(2.0, plan.kickBeat * 4);
-    final ts = endT - tape;
-    final src = Float32List.fromList(music);
-    final i0 = (ts * sr).round();
-    final n = (tape * sr).round();
-    for (var j = 0; j < n && i0 + j < frames; j++) {
-      final u = j / n;
-      final pos = i0 + (j - j * u / 2); // integral of speed (1 - u)
-      final p0 = pos.floor();
-      final fr = pos - p0;
-      final g = math.sqrt(1 - u);
-      for (var c = 0; c < 2; c++) {
-        final x0 = src[2 * p0 + c];
-        final x1 = src[2 * math.min<int>(frames - 1, p0 + 1) + c];
-        music[2 * (i0 + j) + c] = ((x0 + (x1 - x0) * fr) * g).toDouble();
-      }
-    }
-    keep = math.min(frames, i0 + n);
-  } else if ((o.ending == Ending.lastKick || plan.endsOnKick) && endT != null) {
-    // The music is already fading out (see cutAt); keep the last kick's
-    // ring (as long as the kick sample, at most 4 s) plus a moment, and the
-    // music's fade, whichever is longer, then a short fade.
-    final ring = math.min(
-      math.max(
-        kickFor(hits.last).length ~/ 2,
-        ((hits.last.hold == null ? 0 : hits.last.maxLen) * sr).round(),
-      ),
-      4 * sr,
-    );
-    keep = math.min(
-      frames,
-      (endT * sr).round() +
-          math.max(ring + (0.25 * sr).round(), ((cutLen + 0.05) * sr).round()),
-    );
-    final f = (0.3 * sr).round();
-    for (var i = math.max(0, keep - f); i < keep; i++) {
-      final g = (keep - i) / f;
-      music[2 * i] *= g;
-      music[2 * i + 1] *= g;
-    }
-  } else if (o.ending == Ending.natural) {
-    naturalEndFade(
-      music,
-      sr,
-      plan.barSec,
-      outroStart: secOrder.lastOrNull?.end,
-    );
-  }
+  final keep = endOf(music);
   var peak = 0.0;
   for (final v in music) {
     peak = math.max(peak, v.abs());
@@ -15316,82 +15432,105 @@ double _limit(
   // Peak of frame i including the peaks between it and the next sample
   // (4x Catmull-Rom interpolation): true-peak limiting, so the file does not
   // clip once it is converted back to analog or encoded.
-  double at(int k, int c) => x[2 * k.clamp(0, frames - 1) + c];
+  final last = frames - 1;
+  // (Between samples it is at most 1.25 times what they are: under this
+  // nothing can go over the ceiling.)
+  final quiet = ceiling / preGain / 1.26;
   double need(int i) {
     if (i >= frames) return 1;
+    final i0 = 2 * (i > 0 ? i - 1 : 0), i1 = 2 * i;
+    final i2 = 2 * (i < last ? i + 1 : last);
+    final i3 = 2 * (i + 1 < last ? i + 2 : last);
     var p = 0.0;
     for (var c = 0; c < 2; c++) {
-      final y0 = at(i - 1, c),
-          y1 = at(i, c),
-          y2 = at(i + 1, c),
-          y3 = at(i + 2, c);
-      p = math.max(p, y1.abs());
-      for (final f in const [0.25, 0.5, 0.75]) {
-        final v =
-            y1 +
-            0.5 *
-                f *
-                (y2 -
-                    y0 +
-                    f *
-                        (2 * y0 -
-                            5 * y1 +
-                            4 * y2 -
-                            y3 +
-                            f * (3 * (y1 - y2) + y3 - y0)));
-        p = math.max(p, v.abs());
+      final y0 = x[i0 + c], y1 = x[i1 + c], y2 = x[i2 + c], y3 = x[i3 + c];
+      if (y0.abs() <= quiet &&
+          y1.abs() <= quiet &&
+          y2.abs() <= quiet &&
+          y3.abs() <= quiet) {
+        continue;
       }
+      final a = y2 - y0, b = 2 * y0 - 5 * y1 + 4 * y2 - y3;
+      final d = 3 * (y1 - y2) + y3 - y0;
+      final v0 = y1.abs();
+      final v1 = (y1 + 0.125 * (a + 0.25 * (b + 0.25 * d))).abs();
+      final v2 = (y1 + 0.25 * (a + 0.5 * (b + 0.5 * d))).abs();
+      final v3 = (y1 + 0.375 * (a + 0.75 * (b + 0.75 * d))).abs();
+      if (v0 > p) p = v0;
+      if (v1 > p) p = v1;
+      if (v2 > p) p = v2;
+      if (v3 > p) p = v3;
     }
     p *= preGain;
     return p > ceiling ? ceiling / p : 1;
   }
 
-  final dq = <int>[]; // indices with increasing need values
-  final needs = Float64List(look + 1);
-  var head = 0;
-  // Ring of the upcoming needs, so values are read before being changed.
+  // The frames ahead with increasing need values, and a ring of the upcoming
+  // needs, so values are read before being changed.
+  final size = look + 1;
+  final needs = Float64List(size), at = Int32List(size);
+  final dq = Int32List(size); // the frame of each, in a ring as well
+  var head = 0, count = 0, now = 0; // now: the place of frame i in [needs]
+  void enter(int k, int place) {
+    final v = needs[place];
+    while (count > 0) {
+      var j = head + count - 1;
+      if (j >= size) j -= size;
+      if (needs[at[j]] < v) break;
+      count--;
+    }
+    var j = head + count;
+    if (j >= size) j -= size;
+    dq[j] = k;
+    at[j] = place;
+    count++;
+  }
+
   for (var k = 0; k <= look; k++) {
-    needs[k % (look + 1)] = need(k);
+    needs[k] = need(k);
   }
   var g = 1.0;
   var maxRed = 1.0;
   for (var k = 0; k <= look; k++) {
-    while (dq.length > head &&
-        needs[dq.last % (look + 1)] >= needs[k % (look + 1)]) {
-      dq.removeLast();
-    }
-    dq.add(k);
+    enter(k, k);
   }
   for (var i = 0; i < frames; i++) {
     while (dq[head] < i) {
-      head++;
+      if (++head == size) head = 0;
+      count--;
     }
-    final target = needs[dq[head] % (look + 1)];
+    final target = needs[at[head]];
     if (target < g) {
       g = target + (g - target) * atkCoef;
       if (g > target && dq[head] == i) g = target; // reached the peak itself
     } else {
       g = target + (g - target) * relCoef;
     }
-    maxRed = math.min(maxRed, g);
+    if (g < maxRed) maxRed = g;
     if (gains != null) gains[i] = g;
     final gg = preGain * g;
     final l = x[2 * i] * gg;
     final r = x[2 * i + 1] * gg;
-    x[2 * i] = l.clamp(-ceiling, ceiling);
-    x[2 * i + 1] = r.clamp(-ceiling, ceiling);
-    // Slide the window: frame i + look + 1 enters (still unprocessed).
-    final nxt = i + look + 1;
-    needs[nxt % (look + 1)] = need(nxt);
-    while (dq.length > head &&
-        needs[dq.last % (look + 1)] >= needs[nxt % (look + 1)]) {
-      dq.removeLast();
+    x[2 * i] = l > ceiling
+        ? ceiling
+        : l < -ceiling
+        ? -ceiling
+        : l;
+    x[2 * i + 1] = r > ceiling
+        ? ceiling
+        : r < -ceiling
+        ? -ceiling
+        : r;
+    // Slide the window: frame i + look + 1 enters (still unprocessed), in
+    // the place of this one.
+    final nxt = i + size;
+    if (dq[head] == i) {
+      if (++head == size) head = 0;
+      count--;
     }
-    dq.add(nxt);
-    if (head > 4096) {
-      dq.removeRange(0, head);
-      head = 0;
-    }
+    needs[now] = need(nxt);
+    enter(nxt, now);
+    if (++now == size) now = 0;
   }
   return 20 * math.log(maxRed) / math.ln10;
 }

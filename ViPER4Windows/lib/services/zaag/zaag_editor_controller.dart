@@ -23,6 +23,7 @@ import 'zaag_service.dart';
 import 'zaag_style_voice.dart' show arrangeStyle;
 import 'zaag_remelody.dart';
 import 'zaag_take_kicks.dart';
+import 'zaag_versions.dart';
 
 part 'zaag_editor_takes.dart';
 
@@ -83,82 +84,38 @@ class ZaagEditorController extends ChangeNotifier {
     final n = starts.length;
     final e = service.edits;
     _loadPlannedNotes();
-    _renderedEdits = _here(
-      _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n),
-    );
-    final under = _newUnderLong(r, a, _renderedEdits);
-    _renderedEdits = _keepLong(_renderedEdits, under);
     if (e != null && e.fits(r.input, n)) {
-      edits = _keepLong(_here(e), under);
+      edits = _here(e);
       // (The next Remake may be at another tempo: it has to know this one.)
       if (!identical(edits, e)) service.edits = edits;
     } else {
       edits = ZaagEdits.empty(r.input, n);
     }
-    rendered = _planOf(r, a, _renderedEdits);
+    _renderedEdits = _here(
+      _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n),
+    );
+    rendered = planKicks(
+      a,
+      r.kickRatio,
+      _renderedEdits.settingsOf(
+        r.options == null ? previewOptions() : ZaagOptions.fromJson(r.options!),
+      ),
+      banks: r.banks,
+      mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
+      otherBanks: _otherBanks(r),
+      edits: _renderedEdits,
+      take: r.take,
+      picks: r.picks,
+      bankNames: r.bankNames,
+      styleLib: presetLibrary(),
+      dj: DjEdges.fromJson(r.analysis!['djEdges']),
+    );
     final sel = selection;
     if (sel != null && sel.$2 > n) selection = null;
     _undo.clear();
     _redo.clear();
     _loadMelody();
     replan();
-  }
-
-  /// The plan of render [r], on its beats [on], with changes [e].
-  ZaagPlan _planOf(ZaagResult r, Analysis on, ZaagEdits e) => planKicks(
-    on,
-    r.kickRatio,
-    e.settingsOf(
-      r.options == null ? previewOptions() : ZaagOptions.fromJson(r.options!),
-    ),
-    banks: r.banks,
-    mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
-    otherBanks: _otherBanks(r),
-    edits: e,
-    take: r.take,
-    picks: r.picks,
-    bankNames: r.bankNames,
-    styleLib: presetLibrary(),
-    dj: DjEdges.fromJson(r.analysis!['djEdges']),
-  );
-
-  /// The kicks render [r] (on its beats [on]) did not have under the long kicks
-  /// of the changes [e] it was made with, each with the long one: the rhythm of a
-  /// style can have them by now, and they would cut that short.
-  List<(KickEdit, double)> _newUnderLong(
-    ZaagResult r,
-    Analysis on,
-    ZaagEdits e,
-  ) {
-    final long = [
-      for (final k in e.kicks.hits.values)
-        if (k.snap?.hold != null && !k.deleted) k,
-    ];
-    if (long.isEmpty || r.kickTimes.isEmpty) return const [];
-    final had = {for (final t in r.kickTimes) tickOf(kickPosOf(on, t))};
-    final plays = [for (final h in _planOf(r, on, e).hits) kickPosOf(on, h.t)];
-    final there = {for (final p in plays) tickOf(p)};
-    return [
-      for (final k in long)
-        if (there.contains(k.tick))
-          for (final p in plays)
-            if (p > k.pos + 0.01 &&
-                p < k.pos + k.snap!.hold!.beats - 0.01 &&
-                !had.any((x) => (x - tickOf(p)).abs() <= 1))
-              (k, p),
-    ];
-  }
-
-  /// [e] without the kicks of [_newUnderLong], where it has that long kick.
-  static ZaagEdits _keepLong(ZaagEdits e, List<(KickEdit, double)> under) {
-    var next = e.kicks;
-    for (final (k, p) in under) {
-      if (next.at(k.tick)?.snap?.hold?.beats != k.snap!.hold!.beats) continue;
-      if (next.at(tickOf(p)) == null) {
-        next = next.put(KickEdit(p, deleted: true));
-      }
-    }
-    return identical(next, e.kicks) ? e : e.withKicks(next);
   }
 
   ZaagEdits? _editsOf(Map<String, dynamic>? j) {
@@ -1322,11 +1279,9 @@ class ZaagEditorController extends ChangeNotifier {
     if (cur == null || r.input != cur.input || r.take != cur.take) return;
     var p = _editsOf(r.editsJson) ?? ZaagEdits.empty(cur.input, blocks);
     if (!p.fits(cur.input, blocks)) return;
-    // (Saved before the edits knew their beat: it is that render's.)
-    if (r.analysis != null) {
-      final was = Analysis.fromJson(r.analysis!);
-      if ((p.grid?.beats.isEmpty ?? true) && !p.melody.isEmpty) p = p.at(was);
-      p = _keepLong(p, _newUnderLong(r, was, p));
+    // (Where they don't say on which beat they are: it is that render's.)
+    if (p.grid == null && !p.melody.isEmpty && r.analysis != null) {
+      p = p.at(Analysis.fromJson(r.analysis!));
     }
     p = _here(p);
     if (jsonEncode(p.toJson()) == jsonEncode(edits.toJson())) {

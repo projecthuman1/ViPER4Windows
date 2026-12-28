@@ -2023,7 +2023,14 @@ Future<ZaagResult> runZaagify({
       outroFrom: djFrame == null ? null : a.barStart(djFrame.edges.outroFrom),
     );
   }
-  final bedMusic = bed == null ? null : Float32List.fromList(music);
+  // (Without a melody it is the edit itself but for the last steps: it is made
+  // beside it then, see [renderZaag].)
+  final beside = melodyTrack == null && bedBeside(plan);
+  final bedMusic = bed == null
+      ? null
+      : beside
+      ? music
+      : Float32List.fromList(music);
   // The singing, to play it over the kicks (a quarter of a second's work,
   // and the mix never fails for it), without the melodies that come next.
   SongVoice? voice;
@@ -2068,14 +2075,14 @@ Future<ZaagResult> runZaagify({
       : percKit(sr: zaagSampleRate, semitones: pitchShift - pitchShift.round());
   step('Mixing and mastering', 0.7);
   if (synth) await strikeAhead(plan);
-  // The same without the kicks, for the editor's live sound: mixed once more
-  // (the song's level, duck and master as in the edit). First, as it tells
-  // how far the song has to come up for its kicks: without the melodies, so
-  // that notes in one drop don't push the song back there. A failure only
-  // leaves the editor without it.
+  // The same without the kicks, for the editor's live sound, where it is not
+  // made beside the edit: mixed once more (the song's level, duck and master as
+  // in the edit). First, as it tells how far the song has to come up for its kicks:
+  // without the melodies, so that notes in one drop don't push the song back
+  // there. A failure only leaves the editor without it.
   SongLift? songLift;
-  var bedMixed = false;
-  if (bedMusic != null) {
+  Float32List? bedMixed;
+  if (bedMusic != null && !beside) {
     try {
       songLift = renderZaag(
         bedMusic,
@@ -2094,7 +2101,7 @@ Future<ZaagResult> runZaagify({
         bed: true,
         voice: voice,
       ).songLift;
-      bedMixed = true;
+      bedMixed = bedMusic;
     } on ZaagJobError {
       rethrow;
     } catch (_) {}
@@ -2118,7 +2125,9 @@ Future<ZaagResult> runZaagify({
     // --- end Sound FX ---
     voice: voice,
     songLift: songLift,
+    onBed: bed == null || !beside ? null : (x) => bedMixed = x,
   );
+  final bedDone = bedMixed;
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) bankOf(h)};
   final notes = {for (final h in plan.hits) h.step}.length;
@@ -2165,29 +2174,31 @@ Future<ZaagResult> runZaagify({
   if (replaceOutput) replaceWithPart(output);
   // The live sound, at the edit's level.
   String? bedMade;
-  if (bed != null && bedMusic != null && bedMixed) {
+  if (bed != null && bedDone != null) {
     step('Getting the editor\'s live sound ready', 0.96);
     try {
       if (levelFix != 1) {
-        for (var i = 0; i < bedMusic.length; i++) {
-          bedMusic[i] *= levelFix;
+        for (var i = 0; i < bedDone.length; i++) {
+          bedDone[i] *= levelFix;
         }
       }
       if (bedInRms > 0) {
-        melodyGain = (kickPartsRms(bedMusic) / bedInRms).clamp(0.05, 8.0);
+        melodyGain = (kickPartsRms(bedDone) / bedInRms).clamp(0.05, 8.0);
       }
       if (bedInTop > 0) {
-        ownGain = (remixTopRms(bedMusic, zaagSampleRate, plan) / bedInTop)
-            .clamp(0.05, 8.0);
+        ownGain = (remixTopRms(bedDone, zaagSampleRate, plan) / bedInTop).clamp(
+          0.05,
+          8.0,
+        );
       }
       File(bed).parent.createSync(recursive: true);
       final part = '$bed.part.mp3';
       await encodeFile(
         ffmpeg,
         Float32List.sublistView(
-          bedMusic,
+          bedDone,
           0,
-          math.min(bedMusic.length, stats.frames * 2),
+          math.min(bedDone.length, stats.frames * 2),
         ),
         zaagSampleRate,
         part,
@@ -2741,7 +2752,6 @@ ZaagResult zaagResultFromMap(Map m) {
   Map<String, dynamic>? map(Object? v) =>
       v == null ? null : Map<String, dynamic>.from(v as Map);
   final s = m['stats'] as Map;
-  final names = [for (final x in m['bankNames'] as List? ?? const []) '$x'];
   return ZaagResult(
     output: m['output'] as String,
     bed: m['bed'] as String?,
@@ -2814,14 +2824,14 @@ ZaagResult zaagResultFromMap(Map m) {
     analysis: map(m['analysis']),
     options: map(m['options']),
     mix: [for (final x in m['mix'] as List? ?? const []) map(x)!],
-    banks: ownKicks[mainVoiceOf(names)]?.banks.length ?? m['banks'] as int,
+    banks: m['banks'] as int,
     otherBanks: {
       for (final e in (m['otherBanks'] as Map? ?? const {}).entries)
         e.key as String: e.value as int,
     },
-    bankNames: banksNow(names),
+    bankNames: [for (final x in m['bankNames'] as List? ?? const []) '$x'],
     envelope: ds(m['envelope']),
-    editsJson: editsOnBanks(map(m['editsJson']), names, banksNow(names)),
+    editsJson: map(m['editsJson']),
     editsIgnored: m['editsIgnored'] as bool,
     take: m['take'] as int,
     picks: picksFromJson(m['picks']),
@@ -3800,12 +3810,25 @@ class ZaagService extends ChangeNotifier {
   String? freshNote;
 
   /// Keeps the changes [e] a new edit left out as a version, so they can be
-  /// brought back. Whether the edit shown now lists it.
-  bool _keepLeftOut(ZaagEdits? e) {
+  /// brought back; [on]: the render they were made on. Whether the edit shown
+  /// now lists it.
+  bool _keepLeftOut(ZaagEdits? e, ZaagResult? on) {
     if (e == null || e.isEmpty) return false;
     final now = jsonEncode(e.toJson());
     if (!versions.of(e).any((v) => jsonEncode(v.edits) == now)) {
-      versions.add(e, DateTime.now(), auto: true);
+      versions.add(
+        e,
+        DateTime.now(),
+        kicks: on == null || on.input != e.input || on.analysis == null
+            ? KeptKicks.none
+            : KeptKicks.onRender(
+                e,
+                on.bankNames,
+                Analysis.fromJson(on.analysis!),
+                on.kickTimes,
+              ),
+        auto: true,
+      );
     }
     final a = result?.analysis;
     return a != null &&
@@ -4054,13 +4077,13 @@ class ZaagService extends ChangeNotifier {
       _saved = true;
       final r = result = made;
       _rememberPicks(r);
-      if (_keepLeftOut(leftOut)) {
+      if (_keepLeftOut(leftOut, before.result)) {
         freshNote =
             'This one is new, without your changes. They are kept under '
             'Versions.';
       }
       if (r.editsIgnored) {
-        final listed = _keepLeftOut(edits);
+        final listed = _keepLeftOut(edits, before.result);
         edits = null;
         editsNote =
             'Your changes did not fit this version of the song and were left '

@@ -4664,7 +4664,11 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             leading: const Icon(FluentIcons.save, size: 12),
             text: const Text('Keep this version'),
             onPressed: () {
-              final v = z.versions.add(c.edits, DateTime.now());
+              final v = z.versions.add(
+                c.edits,
+                DateTime.now(),
+                kicks: c.keptKicks,
+              );
               _tell('Kept as ${v.name}. Find it under Versions.');
             },
           ),
@@ -4673,7 +4677,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             MenuFlyoutItem(
               leading: const Icon(FluentIcons.history, size: 12),
               text: Text('Go to ${v.label}'),
-              onPressed: () => c.goTo(ZaagEdits.fromJson(v.edits), v.name),
+              onPressed: () => c.goToVersion(v),
             ),
           if (list.isNotEmpty) ...[
             const MenuFlyoutSeparator(),

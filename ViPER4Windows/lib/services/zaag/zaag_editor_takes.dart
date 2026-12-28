@@ -71,13 +71,51 @@ extension ZaagTakes on ZaagEditorController {
     return e.copyWith(len: e.len * math.max(0.06, len + sec) / len);
   }, (x) => x.copyWith(len: math.max(0.06, x.len + sec)));
 
-  /// The changes are [e] (a version kept before); Undo takes it back.
-  void goTo(ZaagEdits e, String name) {
+  /// What a version of the changes as they are now keeps of its kicks.
+  KeptKicks get keptKicks =>
+      KeptKicks.of(edits, result!.bankNames, [for (final k in kicks) k.pos]);
+
+  /// The changes are those of the version [v]; Undo takes it back.
+  void goToVersion(EditVersion v) {
+    final names = result!.bankNames;
+    final e = v.editsOn(names);
+    goTo(e, v.name, long: v.longOf(e, names));
+  }
+
+  /// The changes are [e] (a version kept before); Undo takes it back. [long]:
+  /// how long its long kicks rang (see [KeptKicks.long]).
+  void goTo(ZaagEdits e, String name, {Map<int, double> long = const {}}) {
     if (!e.fits(edits.input, blocks)) return;
-    final to = _here(e);
-    if (jsonEncode(to.toJson()) != jsonEncode(edits.toJson())) _commit(to);
+    final to = _here(e), was = jsonEncode(edits.toJson());
+    if (jsonEncode(to.toJson()) != was) {
+      _commit(to);
+      _clearUnder(long);
+      // (Here already, without the kicks that were just taken out again.)
+      if (jsonEncode(edits.toJson()) == was) _undo.removeLast();
+    }
     _say('Back to $name (Undo takes it back).');
     _tell();
+  }
+
+  /// Takes out the kicks of the rhythm that play now while a kick of [long]
+  /// still rang: the next kick cuts a long one, so they were not there. (The
+  /// style has another rhythm by now, or this is another take of it.)
+  void _clearUnder(Map<int, double> long) {
+    var next = edits.kicks;
+    for (final MapEntry(key: tick, value: beats) in long.entries) {
+      final k = kickAt(tick);
+      if (k == null) continue;
+      for (final x in kicks) {
+        if (x.pos > k.pos + kUnderLong &&
+            x.pos < k.pos + beats - kUnderLong &&
+            next.at(x.tick) == null) {
+          next = next.put(KickEdit(x.pos, deleted: true));
+        }
+      }
+    }
+    if (identical(next, edits.kicks)) return;
+    edits = service.edits = edits.withKicks(next);
+    replan();
   }
 
   /// What the live sound can't play: it is heard after a Remake.

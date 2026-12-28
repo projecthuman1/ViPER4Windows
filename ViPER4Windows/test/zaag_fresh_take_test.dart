@@ -12,6 +12,7 @@ import 'package:viper4windows/pages/zaag_page.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
+import 'package:viper4windows/services/zaag/zaag_long_kick.dart' show KickHold;
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_versions.dart';
@@ -119,7 +120,15 @@ void main() {
       expect(z.freshNote, isNull);
 
       // Cancelled: the edit and its changes are as they were.
-      final mine = _changed(first, 2);
+      final mine = _changed(first, 2).withKicks(
+        const KickEdits().put(
+          const KickEdit(
+            33,
+            mark: KickMark.keep,
+            snap: KickSnap(hold: KickHold(2)),
+          ),
+        ),
+      );
       z.edits = mine;
       expect(z.hasEdits.value, isTrue);
       Future<void>? cancelled;
@@ -156,7 +165,11 @@ void main() {
       expect(z.edits, isNull);
       expect(z.hasEdits.value, isFalse);
       // They wait under Versions, and the editor says so.
-      expect(z.versions.of(mine).single.edits['pitch'], 2);
+      final kept = z.versions.of(mine).single;
+      expect(kept.edits['pitch'], 2);
+      // (With what is to be known of their kicks: of the edit before.)
+      expect(kept.kicks!.banks, {0: first.bankNames.first});
+      expect(kept.kicks!.long.keys, [tickOf(33)]);
       expect(z.freshNote, contains('Versions'));
 
       // The small button: a new take too, with them.
@@ -218,9 +231,18 @@ void main() {
   test('versions kept by the app never push out the user\'s own', () {
     final v = z.versions;
     ZaagEdits e(int p) => ZaagEdits.empty('a.mp3', 8).withPitch(p);
-    final mine = v.add(e(1), DateTime(2026, 1, 1, 19, 5));
+    final mine = v.add(
+      e(1),
+      DateTime(2026, 1, 1, 19, 5),
+      kicks: KeptKicks.none,
+    );
     for (var i = 2; i <= 12; i++) {
-      v.add(e(i), DateTime(2026, 1, 1, 20, i), auto: true);
+      v.add(
+        e(i),
+        DateTime(2026, 1, 1, 20, i),
+        kicks: KeptKicks.none,
+        auto: true,
+      );
     }
     final list = v.of(e(1));
     expect(list, contains(mine));
@@ -236,7 +258,8 @@ void main() {
     z.load(force: true);
     final again = EditVersions(v.path).of(e(1));
     expect(again.map((x) => x.auto), list.map((x) => x.auto));
-    expect(v.add(e(3), DateTime(2026)).name, 'Version 2');
+    final next = v.add(e(3), DateTime(2026), kicks: KeptKicks.none);
+    expect(next.name, 'Version 2');
   });
 
   test('an ending of its own: saved, undone, in the plan only', () {

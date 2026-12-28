@@ -400,6 +400,9 @@ typedef _Shares = ({
   Float32List top,
 });
 
+/// Parts of a sound (interleaved), each from its frame on.
+typedef _Band = List<({int from, Float32List x})>;
+
 /// Kick and song of the kick parts pressed into one: [drive] dB louder, and
 /// bent at the ceiling together, so that the loud one of the two always wins.
 /// The parts without kicks stay as they are.
@@ -497,11 +500,6 @@ class DropPress {
     (b * sr / _step).round().clamp(0, _on.length),
   );
 
-  double _at(int i) {
-    final k = i ~/ _step;
-    return _on[k] + (_on[k + 1] - _on[k]) * (i % _step) / _step;
-  }
-
   /// All of that with the voice [gain] louder.
   /// [song]: what plays [up] times as loud in between (null: nothing).
   _Shares _share(
@@ -509,6 +507,28 @@ class DropPress {
     Float32List? song,
     double up, {
     bool parts = true,
+  }) {
+    // (Asked for once more with the same: the landings after the last trial.)
+    final of = (gain, song, up, parts || partDb.isEmpty);
+    if (_shared case (final was, final known)
+        when was.$1 == of.$1 &&
+            identical(was.$2, of.$2) &&
+            was.$3 == of.$3 &&
+            was.$4 == of.$4) {
+      return known;
+    }
+    final made = _makeShare(gain, song, up, parts: parts);
+    _shared = (of, made);
+    return made;
+  }
+
+  ((double, Float32List?, double, bool), _Shares)? _shared;
+
+  _Shares _makeShare(
+    double gain,
+    Float32List? song,
+    double up, {
+    required bool parts,
   }) {
     final n = _on.length;
     int at(double t) => (t * sr / _step).round().clamp(0, n);
@@ -624,20 +644,27 @@ class DropPress {
   /// How loud the singing is per step, [gain] times as loud, as a share of the
   /// ceiling: never under what plays there.
   Float32List _loudness(double gain) {
-    final v = sung;
-    final loud = Float32List(_on.length);
-    if (v == null) return loud;
-    final peak = Float32List(loud.length);
-    for (var i = 0; i < frames; i++) {
-      final k = i ~/ _step;
-      peak[k] = math.max(peak[k], v[i].abs());
-    }
-    _around(peak, loud);
+    final loud = Float32List.fromList(_sungLoud);
+    if (sung == null) return loud;
     for (var k = 0; k < loud.length; k++) {
       loud[k] *= gain * master / ceiling;
     }
     return loud;
   }
+
+  /// How loud the singing itself is, per step.
+  late final Float32List _sungLoud = () {
+    final v = sung;
+    final loud = Float32List(_on.length);
+    if (v == null) return loud;
+    final peak = Float32List(loud.length);
+    for (var i = 0; i < frames; i++) {
+      final k = i ~/ _step, a = v[i].abs();
+      if (a > peak[k]) peak[k] = a;
+    }
+    _around(peak, loud);
+    return loud;
+  }();
 
   /// The loudest around each step of [peak], then the mean of those.
   static void _around(Float32List peak, Float32List out) {
@@ -720,9 +747,9 @@ class DropPress {
     return share;
   }
 
-  /// [song] as it plays on top of the press, [top] times as loud as before it.
-  Float32List _onTop(Float32List song, Float32List top) {
-    final band = _openOf(song).band;
+  /// How loud [song] plays on top of the press per step, [top] times as loud as
+  /// before it.
+  Float32List _topLevel(Float32List top) {
     final n = _on.length;
     final level = Float32List(n);
     for (var k = 0; k < n; k++) {
@@ -730,34 +757,56 @@ class DropPress {
       level[k] =
           _on[k] * _calm[k] * top[k] * (1 - _quietAt(quiet, k * _step / sr));
     }
-    final out = Float32List(2 * frames);
-    final most = ceiling / master * kSongMost;
-    for (var k = 0; k + 1 < n; k++) {
-      var g = level[k];
-      final more = (level[k + 1] - g) / _step;
-      if (g == 0 && more == 0) continue;
-      final end = math.min(frames, (k + 1) * _step);
-      for (var i = k * _step; i < end; i++, g += more) {
-        out[2 * i] = _bend(band[2 * i] * g, most);
-        out[2 * i + 1] = _bend(band[2 * i + 1] * g, most);
-      }
-    }
-    return out;
+    return level;
   }
 
-  (Float32List, ({Float32List band, Float32List loud}))? _known;
+  /// The step [k] of the [band] that plays on top, as loud as [level] says, in
+  /// [out]; false: nothing plays there.
+  bool _topStep(_Band band, Float32List level, int k, Float32List out) {
+    var g = level[k];
+    final more = (level[k + 1] - g) / _step;
+    if (g == 0 && more == 0) return false;
+    final most = ceiling / master * kSongMost;
+    final from = k * _step, n = math.min(frames, from + _step) - from;
+    if (n <= 0) return false;
+    final (x, at) = _bandAt(band, from);
+    for (var j = 0; j < n; j++, g += more) {
+      out[2 * j] = _bend(x[2 * (at + j)] * g, most);
+      out[2 * j + 1] = _bend(x[2 * (at + j) + 1] * g, most);
+    }
+    return true;
+  }
+
+  /// Adds it all to [x].
+  void _addTop(Float32List x, Float32List song, Float32List top) {
+    final band = _openOf(song).band, level = _topLevel(top);
+    final some = Float32List(2 * _step);
+    for (var k = 0; k + 1 < level.length; k++) {
+      if (!_topStep(band, level, k, some)) continue;
+      final from = 2 * k * _step;
+      final n = math.min(2 * frames, from + 2 * _step) - from;
+      for (var j = 0; j < n; j++) {
+        x[from + j] += some[j];
+      }
+    }
+  }
+
+  (Float32List, ({_Band band, Float32List loud}))? _known;
 
   /// [song] without its low end, and how loud it is per step. (The same song is
   /// asked for again and again.)
-  ({Float32List band, Float32List loud}) _openOf(Float32List song) {
+  ({_Band band, Float32List loud}) _openOf(Float32List song) {
     if (_known case (final of, final known) when identical(of, song)) {
       return known;
     }
+    _known = null;
     final band = _open(song);
     final peak = Float32List(_on.length), loud = Float32List(_on.length);
-    for (var i = 0; i < 2 * frames; i++) {
-      final k = i ~/ (2 * _step);
-      peak[k] = math.max(peak[k], band[i].abs());
+    for (final (:from, :x) in band) {
+      for (var i = 0; i < x.length; i++) {
+        final k = (2 * from + i) ~/ (2 * _step), a = x[i].abs();
+        if (a > peak[k]) peak[k] = a;
+      }
     }
     _around(peak, loud);
     final made = (band: band, loud: loud);
@@ -765,33 +814,57 @@ class DropPress {
     return made;
   }
 
-  /// [song] without its low end in the drops, a little before them on.
-  Float32List _open(Float32List song) {
-    final out = Float32List(2 * frames);
-    for (final d in drops) {
-      final from = ((d.start - 0.05) * sr).round().clamp(0, frames);
-      final to = ((d.gone + 0.02) * sr).round().clamp(0, frames);
-      out.setRange(2 * from, 2 * to, song, 2 * from);
+  /// Where the frames from [i] on are in [band].
+  static (Float32List, int) _bandAt(_Band band, int i) {
+    for (final (:from, :x) in band) {
+      if (i >= from && i < from + x.length ~/ 2) return (x, i - from);
+    }
+    throw StateError('nothing plays there');
+  }
+
+  /// [song] without its low end in the drops, a little before them on. Only
+  /// there: around them none of it is asked for.
+  _Band _open(Float32List song) {
+    // (Whole steps, and drops that touch as one.)
+    final spans = [
+      for (final d in drops)
+        (
+          from: ((d.start - 0.05) * sr).round().clamp(0, frames),
+          to: ((d.gone + 0.02) * sr).round().clamp(0, frames),
+        ),
+    ];
+    final all = <({int from, int to})>[];
+    for (final s in [...spans]..sort((a, b) => a.from.compareTo(b.from))) {
+      final from = s.from ~/ _step * _step;
+      final to = math.min(frames, (s.to ~/ _step + 1) * _step);
+      if (all.isNotEmpty && from <= all.last.to) {
+        final last = all.removeLast();
+        all.add((from: last.from, to: math.max(last.to, to)));
+      } else if (to > from) {
+        all.add((from: from, to: to));
+      }
+    }
+    final band = [
+      for (final s in all) (from: s.from, x: Float32List(2 * (s.to - s.from))),
+    ];
+    for (final (:from, :to) in spans) {
+      if (to <= from) continue;
+      final (out, at) = _bandAt(band, from);
+      final n = to - from;
+      out.setRange(2 * at, 2 * (at + n), song, 2 * from);
       // (There and back: in step with the song under the press, or the two would
       // take from each other.)
       for (final back in const [false, true]) {
-        final cut = [
-          Biquad.highpass(kSongLowHz, sr),
-          Biquad.lowpass(kSongHighHz, sr),
-        ];
-        for (var j = from; j < to; j++) {
-          final i = back ? from + to - 1 - j : j;
-          for (var c = 0; c < 2; c++) {
-            var x = out[2 * i + c];
-            for (final f in cut) {
-              x = f.run(c, x);
-            }
-            out[2 * i + c] = x;
-          }
+        final low = Biquad.highpass(kSongLowHz, sr);
+        final high = Biquad.lowpass(kSongHighHz, sr);
+        for (var j = 0; j < n; j++) {
+          final i = 2 * (at + (back ? n - 1 - j : j));
+          out[i] = high.run(0, low.run(0, out[i]));
+          out[i + 1] = high.run(1, low.run(1, out[i + 1]));
         }
       }
     }
-    return out;
+    return band;
   }
 
   /// What is left of the song under the press as a mean, per step, and what it
@@ -949,22 +1022,6 @@ class DropPress {
     return y;
   }
 
-  /// [whole] with its [song] played with [gain].
-  Float32List _with(Float32List whole, Float32List song, Float32List gain) {
-    final out = Float32List.fromList(whole);
-    for (var k = 0; k + 1 < gain.length; k++) {
-      if (gain[k] == 1 && gain[k + 1] == 1) continue;
-      final from = k * _step, end = math.min(frames, from + _step);
-      var g = gain[k] - 1;
-      final more = (gain[k + 1] - gain[k]) / _step;
-      for (var i = from; i < end; i++, g += more) {
-        out[2 * i] += g * song[2 * i];
-        out[2 * i + 1] += g * song[2 * i + 1];
-      }
-    }
-    return out;
-  }
-
   /// How loud the kick that rings on after each of [drops] has to be so that it
   /// starts as loud as that drop is where it ends: a factor (1: none does).
   /// [pressed]: what [of] made of the [whole].
@@ -980,7 +1037,7 @@ class DropPress {
     final up = _gain(drive);
     final (:room, :voice, words: _, :top) = _share(_gain(voiceDb), song, up);
     final gain = _even(whole, room, up, voice).gain;
-    final over = _onTop(song, top);
+    final band = _openOf(song).band, tops = _topLevel(top);
     double level(int from, int to, double Function(int i, int c) of) {
       var s = 0.0;
       for (var i = from; i < to; i++) {
@@ -1006,6 +1063,19 @@ class DropPress {
             );
             // (Past its knock.)
             final a = at(d.end + 0.01), b = at(d.end + kLandOver * beat);
+            // (What plays on top there, from the step of [a] on.)
+            final first = a ~/ _step;
+            final over = Float32List(
+              2 * _step * math.max(1, b ~/ _step + 1 - first),
+            );
+            for (var k = first; k * _step < b; k++) {
+              _topStep(
+                band,
+                tops,
+                k,
+                Float32List.sublistView(over, 2 * _step * (k - first)),
+              );
+            }
             var lo = -kLandMaxDb, hi = kLandMaxDb;
             for (var round = 0; round < 9; round++) {
               final g = _gain(0.5 * (lo + hi));
@@ -1014,7 +1084,7 @@ class DropPress {
                 final v = own * gain[k] + (whole[2 * i + c] - own) * g;
                 final on = _on[k];
                 return _bend(v * master * (1 + on * (up - 1)), room[k]) +
-                    over[2 * i + c] * master +
+                    over[2 * (i - first * _step) + c] * master +
                     (sung == null ? 0 : sung![i] * voice[k] * master);
               });
               if (now < want) {
@@ -1035,7 +1105,8 @@ class DropPress {
   /// rate, so that the bend makes no false tones (a level can be told without).
   /// [voiceDb]: how much louder the voice gets. [parts]: with what is asked of
   /// single parts ([partDb]). [song]: what of it is not a kick, which is as loud
-  /// between the kicks as under them then.
+  /// between the kicks as under them then. [into]: where it goes, for one the
+  /// caller has at hand; it may be the [whole] itself.
   Float32List of(
     Float32List whole,
     double drive, {
@@ -1043,6 +1114,7 @@ class DropPress {
     double voiceDb = 0,
     bool fine = true,
     bool parts = true,
+    Float32List? into,
   }) {
     final up = _gain(drive);
     final (:room, :voice, :words, :top) = _share(
@@ -1051,39 +1123,114 @@ class DropPress {
       up,
       parts: parts,
     );
-    final mix = _under(
-      song == null
-          ? whole
-          : _with(whole, song, _even(whole, room, up, voice).gain),
-      words,
-    );
-    final out = Float32List.fromList(mix);
-    // One short stretch at a time.
-    for (var from = 0; from < frames; from += _block) {
-      final end = math.min(frames, from + _block);
-      var any = false;
-      for (var k = from ~/ _step; k <= end ~/ _step && !any; k++) {
-        any = _on[k] > 0;
+    final gain = song == null ? null : _even(whole, room, up, voice).gain;
+    final out = _in(into, whole);
+    // One short stretch at a time, with what is next to it: what plays there
+    // before the press, the last [_reach] frames before it and all of the next
+    // one.
+    final early = _early(words);
+    final middle = Biquad.bandpass(1100, sr, 0.45);
+    final mix = Float32List(2 * (_reach + 2 * _block));
+    final next = Float32List.sublistView(mix, 2 * (_reach + _block));
+    final blocks = (frames + _block - 1) ~/ _block;
+    var ready = -1; // the stretch that is in [next]
+    for (var b = 0; b < blocks; b++) {
+      final from = b * _block, end = math.min(frames, from + _block);
+      final press = _any(_on, from ~/ _step, end ~/ _step + 1);
+      if (!press && !_changes(b, gain, early)) continue;
+      if (ready != b) {
+        // (Nothing was changed right before it.)
+        final a = math.max(0, from - _reach);
+        mix.setRange(2 * (_reach - from + a), 2 * _reach, out, 2 * a);
+        _mixed(whole, song, gain, words, early, middle, b, next);
+      } else {
+        mix.setRange(0, 2 * _reach, mix, 2 * _block);
       }
-      if (any) _press(mix, out, room, from, end, up, fine);
+      mix.setRange(2 * _reach, 2 * (_reach + _block), next);
+      if (b + 1 < blocks) {
+        _mixed(whole, song, gain, words, early, middle, b + 1, next);
+      }
+      ready = b + 1;
+      out.setRange(2 * from, 2 * end, mix, 2 * _reach);
+      if (press) _press(mix, out, room, from, end, up, fine);
     }
-    if (song != null) _plus(out, _onTop(song, top));
+    if (song != null) _addTop(out, song, top);
     _sing(out, voice);
     return out;
   }
 
-  static void _plus(Float32List x, Float32List more) {
-    for (var i = 0; i < x.length; i++) {
-      x[i] += more[i];
+  static Float32List _in(Float32List? into, Float32List x) => into == null
+      ? Float32List.fromList(x)
+      : identical(into, x)
+      ? into
+      : (into..setAll(0, x));
+
+  static bool _any(Float32List x, int from, int to) {
+    for (var k = from; k < math.min(to, x.length); k++) {
+      if (x[k] > 0) return true;
+    }
+    return false;
+  }
+
+  /// Whether stretch [b] is another one before the press already.
+  bool _changes(int b, Float32List? gain, Uint8List? early) {
+    const steps = _block ~/ _step;
+    for (
+      var k = b * steps;
+      k < math.min((b + 1) * steps, _on.length - 1);
+      k++
+    ) {
+      if (gain != null && (gain[k] != 1 || gain[k + 1] != 1)) return true;
+      if (early != null && early[k] != 0) return true;
+    }
+    return false;
+  }
+
+  /// Stretch [b] of the [whole] before the press, in [out]: its [song] played with
+  /// [gain], and the middle of both down under the [words].
+  void _mixed(
+    Float32List whole,
+    Float32List? song,
+    Float32List? gain,
+    Float32List words,
+    Uint8List? early,
+    Biquad middle,
+    int b,
+    Float32List out,
+  ) {
+    const steps = _block ~/ _step;
+    final start = b * _block, stop = math.min(frames, start + _block);
+    out.setRange(0, 2 * (stop - start), whole, 2 * start);
+    for (
+      var k = b * steps;
+      k < math.min((b + 1) * steps, _on.length - 1);
+      k++
+    ) {
+      final from = 2 * (k * _step - start);
+      final n = 2 * (math.min(stop, (k + 1) * _step) - k * _step);
+      if (n <= 0) break;
+      if (gain != null && (gain[k] != 1 || gain[k + 1] != 1)) {
+        var g = gain[k] - 1;
+        final more = (gain[k + 1] - gain[k]) / _step;
+        for (var j = 0; j < n; j += 2, g += more) {
+          out[from + j] += g * song![2 * start + from + j];
+          out[from + j + 1] += g * song[2 * start + from + j + 1];
+        }
+      }
+      if (early != null && early[k] != 0) {
+        _dip(Float32List.sublistView(out, from, from + n), middle, words, k);
+      }
     }
   }
 
   static const _reach = 8, _block = 512;
   static const _room = _block + 2 * _reach + 2;
   final _loud = Float64List(_room), _lim = Float64List(_room);
+  final _ons = Float64List(_room);
   final _less = Float32x4List(_room);
 
-  /// The frames [from] to [end] of [mix], [up] times as loud, bent into [room].
+  /// The frames [from] to [end], [up] times as loud, bent into [room]. [mix]: how
+  /// they play before it, from [_reach] frames before [from] on.
   void _press(
     Float32List mix,
     Float32List out,
@@ -1094,12 +1241,13 @@ class DropPress {
     bool fine,
   ) {
     const reach = _reach;
-    final loud = _loud, lim = _lim, less = _less;
+    final loud = _loud, lim = _lim, less = _less, ons = _ons;
     final n = end - from + 2 * reach + 2;
     for (var j = 0; j < n; j++) {
       final i = (from - reach + j).clamp(0, frames - 1);
-      final k = i ~/ _step;
-      lim[j] = room[k] + (room[k + 1] - room[k]) * (i % _step) / _step;
+      final k = i ~/ _step, u = i % _step;
+      lim[j] = room[k] + (room[k + 1] - room[k]) * u / _step;
+      ons[j] = _on[k] + (_on[k + 1] - _on[k]) * u / _step;
     }
     for (var c = 0; c < 2; c++) {
       var peak = 0.0;
@@ -1109,10 +1257,10 @@ class DropPress {
           loud[j] = 0;
           continue;
         }
-        final on = _at(i);
-        final v = mix[2 * i + c] * master * (1 + on * (up - 1));
+        final v = mix[2 * j + c] * master * (1 + ons[j] * (up - 1));
         loud[j] = v;
-        peak = math.max(peak, v.abs() / lim[j]);
+        final p = v.abs() / lim[j];
+        if (p > peak) peak = p;
       }
       // (Between two samples it may be a little higher.)
       final bent = peak > kPressFrom * 0.8;
@@ -1121,7 +1269,7 @@ class DropPress {
       }
       for (var i = from; i < end; i++) {
         final j = i - from + reach;
-        final on = _at(i);
+        final on = ons[j];
         if (on == 0) continue;
         var d = 0.0;
         if (bent && fine) {
@@ -1134,40 +1282,28 @@ class DropPress {
     }
   }
 
-  /// [x] with its middle down under the [words].
-  Float32List _under(Float32List x, Float32List words) {
-    if (words.every((w) => w == 0)) return x;
-    final out = Float32List.fromList(x);
-    final middle = Biquad.bandpass(1100, sr, 0.45);
-    final most = 1 - _gain(-kWordDb);
-    // (The filter starts a few steps before a word.)
+  /// The steps in which the middle goes down under the [words], and a few before
+  /// each of them, where the filter starts; null: none.
+  static Uint8List? _early(Float32List words) {
     const early = 12;
-    var next = 0;
-    for (var k = 0; k + 1 < words.length; k++) {
-      next = math.max(next, k);
-      while (next < words.length && words[next] == 0) {
-        next++;
-      }
-      if (next >= words.length) break;
-      if (next - k > early) continue;
-      final w = words[k], more = (words[k + 1] - w) / _step;
-      _dip(out, x, middle, k * _step, most * w, most * more);
+    Uint8List? x;
+    for (var k = 0; k < words.length; k++) {
+      if (words[k] == 0) continue;
+      (x ??= Uint8List(
+        words.length,
+      )).fillRange(math.max(0, k - early), k + 1, 1);
     }
-    return out;
+    return x;
   }
 
-  void _dip(
-    Float32List out,
-    Float32List x,
-    Biquad middle,
-    int from,
-    double by,
-    double more,
-  ) {
-    final end = math.min(frames, from + _step);
-    for (var i = from; i < end; i++, by += more) {
-      out[2 * i] -= by * middle.run(0, x[2 * i]);
-      out[2 * i + 1] -= by * middle.run(1, x[2 * i + 1]);
+  /// Step [k], which is [x], with its [middle] down under the [words].
+  static void _dip(Float32List x, Biquad middle, Float32List words, int k) {
+    final most = 1 - _gain(-kWordDb);
+    final w = words[k], more = most * ((words[k + 1] - w) / _step);
+    var by = most * w;
+    for (var i = 0; i < x.length; i += 2, by += more) {
+      x[i] -= by * middle.run(0, x[i]);
+      x[i + 1] -= by * middle.run(1, x[i + 1]);
     }
   }
 
@@ -1195,17 +1331,33 @@ class DropPress {
   }
 
   /// The [song] of the [whole] alone, as it is in [of] of that: louder by the
-  /// drive and held back as much as all of it is.
+  /// drive and held back as much as all of it is. [into]: where it goes; it may
+  /// be the [song] itself.
   Float32List partOf(
     Float32List song,
     Float32List whole,
     double drive, {
     double voiceDb = 0,
+    Float32List? into,
   }) {
     final up = _gain(drive);
     final (:room, :voice, :words, :top) = _share(_gain(voiceDb), song, up);
     final (:left, :gain) = _even(whole, room, up, voice);
-    final out = Float32List.fromList(_under(song, words));
+    final out = _in(into, song);
+    if (_early(words) case final early?) {
+      final middle = Biquad.bandpass(1100, sr, 0.45);
+      for (var k = 0; k + 1 < words.length; k++) {
+        if (early[k] == 0) continue;
+        final int end = 2 * math.min(frames, (k + 1) * _step);
+        if (2 * k * _step >= end) break;
+        _dip(
+          Float32List.sublistView(out, 2 * k * _step, end),
+          middle,
+          words,
+          k,
+        );
+      }
+    }
     double by(int k) => (1 + _on[k] * (up - 1)) * gain[k] * left[k];
     for (var k = 0; k + 1 < _on.length; k++) {
       if (_on[k] == 0 && _on[k + 1] == 0) continue;
@@ -1217,8 +1369,13 @@ class DropPress {
         out[2 * i + 1] *= g;
       }
     }
-    _plus(out, _onTop(song, top));
+    _addTop(out, song, top);
     _sing(out, voice);
+    if (identical(out, song)) {
+      // (It is another sound now.)
+      _known = null;
+      _shared = null;
+    }
     return out;
   }
 }

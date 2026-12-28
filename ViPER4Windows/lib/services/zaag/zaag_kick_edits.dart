@@ -533,6 +533,21 @@ class KickEdits {
   KickEdits withPlayed(Set<int> bars) =>
       KickEdits(hits: hits, owned: owned, played: bars);
 
+  /// The same kicks where their banks have other numbers: [at] of each.
+  KickEdits onBanks(int Function(int bank) at) => KickEdits(
+    hits: {
+      for (final MapEntry(key: tick, value: e) in hits.entries)
+        tick: switch (e.snap) {
+          final s? when at(s.bank) != s.bank => e.copyWith(
+            snap: s.withBank(at(s.bank)),
+          ),
+          _ => e,
+        },
+    },
+    owned: owned,
+    played: played,
+  );
+
   /// The changes in blocks [from, to) only (a block's key for counting
   /// what changed since the render).
   String blockKey(int block) {
@@ -715,36 +730,4 @@ void clearStopsIn(List<Pause> pauses, Set<int> bars, Analysis a) {
           return p.start < to - 0.01 && p.end > from + 0.01;
         }),
   );
-}
-
-/// Saved edits [j] whose kicks play the banks [was], with the numbers these have
-/// in [now].
-Map<String, dynamic>? editsOnBanks(
-  Map<String, dynamic>? j,
-  List<String> was,
-  List<String> now,
-) {
-  final at = [for (final n in was) now.indexOf(n)];
-  var same = true;
-  for (final (i, k) in at.indexed) {
-    if (k >= 0 && k != i) same = false;
-  }
-  if (j == null || same) return j;
-  Object? moved(Object? x) {
-    if (x is Map) {
-      return <String, dynamic>{
-        for (final e in x.entries)
-          '${e.key}': switch (e.value) {
-            // (A snapshot starts with its bank, see [KickSnap.toJson].)
-            [final int b, ...final rest]
-                when e.key == 's' && b >= 0 && b < at.length && at[b] >= 0 =>
-              [at[b], ...rest],
-            final v => moved(v),
-          },
-      };
-    }
-    return x is List ? [for (final v in x) moved(v)] : x;
-  }
-
-  return {...j, 'hits': moved(j['hits'])};
 }

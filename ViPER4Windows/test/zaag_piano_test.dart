@@ -1064,7 +1064,11 @@ void main() {
     testWidgets('versions are kept, gone back to and thrown away', (t) async {
       await pump(t);
       final now = z.edits ?? ZaagEdits.empty(z.result!.input, 26);
-      final v = z.versions.add(now, DateTime(2026, 1, 1, 19, 5));
+      final v = z.versions.add(
+        now,
+        DateTime(2026, 1, 1, 19, 5),
+        kicks: KeptKicks.none,
+      );
       expect(v.label, 'Version 1 (19:05)');
       await t.tap(by('zaag-quick-louder'));
       await t.pump(const Duration(milliseconds: 100));
@@ -1084,7 +1088,7 @@ void main() {
       final again = EditVersions(z.versions.path);
       expect(again.of(now).single.name, 'Version 1');
       for (var i = 0; i < 12; i++) {
-        again.add(now, DateTime(2026));
+        again.add(now, DateTime(2026), kicks: KeptKicks.none);
       }
       expect(again.of(now).length, EditVersions.perSong);
       expect(again.of(now).first.name, 'Version 13');
