@@ -513,12 +513,12 @@ void main() {
     expect(find.text(note), findsNothing);
     await t.tap(find.text('Hear it'));
     await t.pump(const Duration(milliseconds: 50));
-    // The tune and the new melodies.
-    expect(find.text(note), findsNWidgets(2));
+    // The tune, the order of the song and the new melodies.
+    expect(find.text(note), findsNWidgets(3));
     // The song's own speed: not known yet.
     await t.tap(tile('speed', 3));
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text(note), findsNWidgets(3));
+    expect(find.text(note), findsNWidgets(4));
     // Known: it plays.
     final made = asked.length;
     z.bpmHints['C:/songs/a.wav'] = 131;
@@ -527,7 +527,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 300));
     expect(asked, hasLength(made + 1));
     expect(askedBpm.last, 131);
-    expect(find.text(note), findsNWidgets(2));
+    expect(find.text(note), findsNWidgets(3));
     await t.tap(find.text('Stop'));
     await t.pump();
     expect(find.text(note), findsNothing);
