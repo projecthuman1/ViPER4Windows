@@ -1,11 +1,11 @@
-# Builds the driver, the app and the installer on every push, and runs the
+# Builds the driver, the app and the installer on every push to main, and runs the
 # tests. The installer is kept as a build artifact (Actions tab -> run ->
 # Artifacts). Nothing is published: releases are still made by hand.
 name: Build
 
 on:
   push:
-    branches: [main, win11-fix-mixer-remaster]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
