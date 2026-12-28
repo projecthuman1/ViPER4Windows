@@ -84,15 +84,15 @@ class ZaagEditorController extends ChangeNotifier {
     final n = starts.length;
     final e = service.edits;
     _loadPlannedNotes();
-    if (e != null && e.fits(r.input, n)) {
+    if (e != null && e.fits(r.input, n, a.cut)) {
       edits = _here(e);
       // (The next Remake may be at another tempo: it has to know this one.)
       if (!identical(edits, e)) service.edits = edits;
     } else {
-      edits = ZaagEdits.empty(r.input, n);
+      edits = ZaagEdits.empty(r.input, n, a.cut);
     }
     _renderedEdits = _here(
-      _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n),
+      _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n, a.cut),
     );
     rendered = planKicks(
       a,
@@ -283,6 +283,7 @@ class ZaagEditorController extends ChangeNotifier {
       locks: edits.locks,
       dice: StructureDice.forTake(a, o, r.take),
       novelty: blockNovelty(a),
+      shape: plannedBlocks(a, o),
     ).on;
     var c = 0;
     for (var i = 0; i < auto.length && i < plan.blockOn.length; i++) {
@@ -1277,8 +1278,8 @@ class ZaagEditorController extends ChangeNotifier {
   void restoreEditsOf(ZaagResult r) {
     final cur = result;
     if (cur == null || r.input != cur.input || r.take != cur.take) return;
-    var p = _editsOf(r.editsJson) ?? ZaagEdits.empty(cur.input, blocks);
-    if (!p.fits(cur.input, blocks)) return;
+    var p = _editsOf(r.editsJson) ?? ZaagEdits.empty(cur.input, blocks, a.cut);
+    if (!p.fits(cur.input, blocks, a.cut)) return;
     // (Where they don't say on which beat they are: it is that render's.)
     if (p.grid == null && !p.melody.isEmpty && r.analysis != null) {
       p = p.at(Analysis.fromJson(r.analysis!));
@@ -1302,7 +1303,7 @@ class ZaagEditorController extends ChangeNotifier {
 
   void resetAll() {
     if (edits.isEmpty) return;
-    _commit(ZaagEdits.empty(edits.input, edits.blocks));
+    _commit(ZaagEdits.empty(edits.input, edits.blocks, edits.cut));
     _say('All changes reset (Undo brings them back).');
   }
 

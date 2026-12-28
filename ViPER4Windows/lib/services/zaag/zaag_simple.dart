@@ -9,6 +9,7 @@ import 'zaag_high.dart' show HighZaag;
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart';
 import 'zaag_render.dart';
+import 'zaag_thinker.dart' show SongShape;
 
 /// One answer: its name, its picture (assets/icons3d), what it does in plain
 /// words, and the options it sets. [base]: the options of the style picked,
@@ -522,6 +523,28 @@ final simpleQuestions = <SimpleQuestion>[
     ],
     (o, _) => o.vocalPump.index,
     const [6, 1, 0],
+  ),
+  SimpleQuestion(
+    'shape',
+    'How does the song go?',
+    'swap',
+    [
+      SimpleChoice(
+        'Like the song',
+        'forward',
+        'Drops, builds and breaks where the song has them.',
+        (o, _) => o.shape = SongShape.song,
+      ),
+      SimpleChoice(
+        'Remixed',
+        'swap',
+        'The best parts in a new order, another one every time.',
+        (o, _) => o.shape = SongShape.remix,
+      ),
+    ],
+    (o, _) => remixes(o) ? 1 : 0,
+    const [3, 2],
+    songOnly: _always,
   ),
   SimpleQuestion(
     'melodies',

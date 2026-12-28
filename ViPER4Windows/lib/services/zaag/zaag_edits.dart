@@ -423,6 +423,10 @@ class ZaagEdits {
   static const version = 1;
   final String input; // the song
   final int blocks; // 4-bar blocks of the analysis
+
+  /// How the edit goes through the song (see [Analysis.cut]): the changes are
+  /// to these bars. Saved only when it is not the song as it is.
+  final String cut;
   final int pitch; // whole song, semitones
   final Map<int, BlockEdit> parts; // only blocks with changes
   final Arrangement? arrangement; // null = arranged around the pins
@@ -452,6 +456,7 @@ class ZaagEdits {
   const ZaagEdits({
     required this.input,
     required this.blocks,
+    this.cut = '',
     this.pitch = 0,
     this.parts = const {},
     this.arrangement,
@@ -462,8 +467,8 @@ class ZaagEdits {
     this.ending,
   });
 
-  factory ZaagEdits.empty(String input, int blocks) =>
-      ZaagEdits(input: input, blocks: blocks);
+  factory ZaagEdits.empty(String input, int blocks, [String cut = '']) =>
+      ZaagEdits(input: input, blocks: blocks, cut: cut);
 
   /// Pinned kicks per block (null = automatic).
   List<bool?> get locks => [for (var i = 0; i < blocks; i++) parts[i]?.kicks];
@@ -480,8 +485,8 @@ class ZaagEdits {
       melody.isEmpty &&
       takes.isEmpty &&
       ending == null;
-  bool fits(String input, int blocks) =>
-      this.input == input && this.blocks == blocks;
+  bool fits(String input, int blocks, [String cut = '']) =>
+      this.input == input && this.blocks == blocks && this.cut == cut;
 
   ZaagEdits _with({
     int? pitch,
@@ -495,6 +500,7 @@ class ZaagEdits {
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
+    cut: cut,
     pitch: pitch ?? this.pitch,
     parts: parts ?? this.parts,
     arrangement: identical(arrangement, _keep)
@@ -583,6 +589,7 @@ class ZaagEdits {
     'v': version,
     'input': input,
     'blocks': blocks,
+    if (cut.isNotEmpty) 'cut': cut,
     'pitch': pitch,
     'parts': {for (final e in parts.entries) '${e.key}': e.value.toJson()},
     'arrangement': arrangement?.toJson(),
@@ -612,6 +619,7 @@ class ZaagEdits {
     return ZaagEdits(
       input: j['input'] as String,
       blocks: j['blocks'] as int,
+      cut: j['cut'] is String ? j['cut'] as String : '',
       pitch: ((j['pitch'] as num?)?.toInt() ?? 0).clamp(-12, 12),
       parts: parts,
       arrangement: ar is Map ? Arrangement.fromJson(ar) : null,

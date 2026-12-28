@@ -85,7 +85,7 @@ extension ZaagTakes on ZaagEditorController {
   /// The changes are [e] (a version kept before); Undo takes it back. [long]:
   /// how long its long kicks rang (see [KeptKicks.long]).
   void goTo(ZaagEdits e, String name, {Map<int, double> long = const {}}) {
-    if (!e.fits(edits.input, blocks)) return;
+    if (!e.fits(edits.input, blocks, edits.cut)) return;
     final to = _here(e), was = jsonEncode(edits.toJson());
     if (jsonEncode(to.toJson()) != was) {
       _commit(to);

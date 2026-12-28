@@ -262,7 +262,7 @@ class EditVersions {
 
   static bool _fits(EditVersion v, ZaagEdits now) {
     try {
-      return ZaagEdits.fromJson(v.edits).fits(now.input, now.blocks);
+      return ZaagEdits.fromJson(v.edits).fits(now.input, now.blocks, now.cut);
     } catch (_) {
       return false;
     }

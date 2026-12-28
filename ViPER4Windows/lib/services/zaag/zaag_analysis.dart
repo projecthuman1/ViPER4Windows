@@ -227,6 +227,11 @@ class Analysis {
   /// part (0..1; see [barHookOf]). Empty when not measured.
   final List<double> barHook;
 
+  /// How the edit goes through the song this is of (see SongCut in
+  /// zaag_recut.dart): the bars here are those it plays, in its order. Empty:
+  /// the song as it is.
+  final String cut;
+
   const Analysis({
     required this.bpm,
     required this.beats,
@@ -263,6 +268,7 @@ class Analysis {
     this.phraseBar = 0,
     this.phraseSure = 0,
     this.barHook = const [],
+    this.cut = '',
   });
 
   /// Bar [b] starts an 8-bar phrase (a phrase line).
@@ -436,6 +442,7 @@ class Analysis {
     phraseBar: phraseBar,
     phraseSure: phraseSure,
     barHook: barHook,
+    cut: cut,
   );
 
   /// The same song played [speed] times faster, moved by [semitones].
@@ -519,6 +526,7 @@ class Analysis {
     if (phraseSure > 0) 'phraseBar': phraseBar,
     if (phraseSure > 0) 'phraseSure': phraseSure,
     if (barHook.isNotEmpty) 'barHook': barHook,
+    if (cut.isNotEmpty) 'cut': cut,
   };
 
   /// Reads [toJson]'s map. Fields an older version did not write read as
@@ -554,6 +562,7 @@ class Analysis {
       phraseBar: (j['phraseBar'] as num?)?.toInt() ?? 0,
       phraseSure: n('phraseSure'),
       barHook: d('barHook'),
+      cut: j['cut'] as String? ?? '',
       bpm: (j['bpm'] as num).toDouble(),
       beats: d('beats'),
       downbeat: j['downbeat'] as int,

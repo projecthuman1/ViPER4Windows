@@ -2133,11 +2133,24 @@ SongKitParts songKitPartsOf(List<double> g) {
   return (math.cos(th) * math.sqrt2, math.sin(th) * math.sqrt2);
 }
 
+/// How a drummer would play [h]: how late (seconds; a few thousandths, never
+/// early) and how much louder (dB). The snares and claps, which everybody
+/// counts on, hardly move. The same hit always comes out the same.
+(double, double) percHand(PercHit h) {
+  final rnd = math.Random((h.t * 1000).round() * 31 + h.voice.index);
+  final wide = h.voice == PercVoice.snare || h.voice == PercVoice.clap
+      ? 0.3
+      : 1.0;
+  final late = 0.007 * wide * rnd.nextDouble() * rnd.nextDouble();
+  final db = 1.8 * wide * (rnd.nextDouble() + rnd.nextDouble() - 1);
+  return (late, db);
+}
+
 /// The percussion track for [hits] (interleaved stereo, [frames] long):
 /// each sound at its gain (the snare at [snareDb] more, and [hitDb] more
 /// where given), choked at its [PercHit.maxLen] with a 4 ms fade (a
 /// recording, still ringing there: 15 ms), then high-passed at 150 Hz so
-/// the layer adds no low end under the kicks.
+/// the layer adds no low end under the kicks. [byHand] plays it as [percHand].
 Float32List buildPercTrack(
   List<PercHit> hits,
   Float32List Function(PercHit h) percFor,
@@ -2146,6 +2159,7 @@ Float32List buildPercTrack(
   double snareDb = 0,
   double Function(PercHit h)? hitDb,
   bool pan = false,
+  bool byHand = false,
 }) {
   final track = Float32List(2 * frames);
   final fade = (0.004 * sr).round();
@@ -2153,10 +2167,11 @@ Float32List buildPercTrack(
   final snareGain = math.pow(10, snareDb / 20).toDouble();
   for (final h in hits) {
     final s = percFor(h);
-    final s0 = (h.t * sr).round();
+    final (late, handDb) = byHand ? percHand(h) : (0.0, 0.0);
+    final s0 = ((h.t + late) * sr).round();
     final len = math.min(s.length ~/ 2, (h.maxLen * sr).round());
     final f = h.recording == null ? fade : math.max(1, math.min(liveFade, len));
-    final extra = hitDb?.call(h) ?? 0.0;
+    final extra = (hitDb?.call(h) ?? 0.0) + handDb;
     final g0 =
         h.gain *
         (h.voice == PercVoice.snare ? snareGain : 1) *

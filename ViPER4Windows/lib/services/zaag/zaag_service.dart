@@ -26,12 +26,15 @@ import 'package:viper4windows/services/zaag/zaag_versions.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_own_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_song_facts.dart';
+import 'package:viper4windows/services/zaag/zaag_song_fx.dart';
+import 'package:viper4windows/services/zaag/zaag_song_map.dart';
 import 'package:viper4windows/services/zaag/zaag_strike.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_piano.dart' show PianoPrefs;
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_remix_notes.dart';
+import 'package:viper4windows/services/zaag/zaag_recut.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 // --- Sound FX (zaag_sfx) ---
@@ -39,6 +42,7 @@ import 'package:viper4windows/services/zaag/zaag_sfx_job.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
 // --- end Sound FX ---
 import 'package:viper4windows/services/zaag/zaag_stretch.dart';
+import 'package:viper4windows/services/zaag/zaag_thinker.dart';
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
 
 const _log = AppLogger('Zaag');
@@ -1005,6 +1009,92 @@ Analysis analyzeFor(
   evenGrid: ownKicks[o.style]?.evenGrid ?? false,
 );
 
+/// How the edit of a song goes through it by the thinker (see thinkPlans), for
+/// settings [o]: [mono] at [sr] and its analysis [a0], and the song as the edit
+/// has it ([song], interleaved stereo, [speed] times as fast). Null: the song as
+/// it is ([SongShape.classic], or too short a song).
+SongCut? cutFor(
+  ZaagOptions o,
+  Float32List mono,
+  int sr,
+  Analysis a0,
+  Float32List song,
+  double speed, {
+  int take = 0,
+}) {
+  if (o.shape == SongShape.classic || a0.bars < 24) return null;
+  final SongMap map;
+  try {
+    SongVoice? voice;
+    try {
+      voice = findVoice(song);
+    } catch (_) {}
+    map = SongMap.of(
+      mono,
+      sr,
+      a0,
+      sungAt: voice == null
+          ? null
+          : (t) => voice!.sungAt((t / speed * zaagSampleRate).round()),
+    );
+  } on RangeError {
+    return null;
+  }
+  return cutOf(o, map, a0, speed, take: take);
+}
+
+/// The same from the [map] of the song.
+SongCut? cutOf(
+  ZaagOptions o,
+  SongMap map,
+  Analysis a0,
+  double speed, {
+  int take = 0,
+}) {
+  if (o.shape == SongShape.classic || a0.bars < 24) return null;
+  final straight = StraightSong.of(map);
+  final beat = a0.beatSec / speed;
+  if (o.structure != Structure.off) {
+    final s = StructureShape.of(o, beat);
+    // Kicks nearly everywhere: longer drops, breaks only as long as they have
+    // to be. Only the biggest moments: shorter ones, further apart.
+    final (drop, rest) = switch (o.amount) {
+      KickAmount.whole => (s.maxDrop + s.maxDrop ~/ 4 * 2, 2),
+      KickAmount.auto => (s.maxDrop, s.breakLen),
+      KickAmount.drops => (
+        math.max(s.minDrop, s.maxDrop ~/ 4 * 2),
+        s.breakLen + 2,
+      ),
+    };
+    final remix = remixes(o);
+    final plans = thinkPlans(
+      straight.map,
+      size: (intro: s.intro, drop: drop, minDrop: s.minDrop, breakLen: rest),
+      barSec: 4 * beat,
+      remix: remix,
+      seed: takeSeed(a0, take),
+      loose: switch (o.randomize) {
+        Randomize.off => 0,
+        Randomize.some => remix ? 0.35 : 0.15,
+        Randomize.lots => remix ? 0.6 : 0.3,
+      },
+    );
+    if (plans.isNotEmpty) return SongCut.from(plans.first, straight, map);
+  }
+  // By the song itself: only its odd parts made even.
+  final even = straight.bars.length < 24
+      ? null
+      : SongCut.from(
+          SongPlan([Piece(PieceRole.intro, 0, straight.bars.length)]),
+          straight,
+          map,
+        );
+  if (even == null || (even.stretches.length == 1 && straight.lead == 0)) {
+    return null;
+  }
+  return SongCut([for (final p in even.pieces) (role: null, ranges: p.ranges)]);
+}
+
 /// The whole job. [kicks] holds one kick, or several for "Auto" (the one
 /// that needs the least re-tuning for the song is used). The edit is saved
 /// to `[output].part.mp3` first; [replaceOutput] false leaves it there for
@@ -1246,8 +1336,25 @@ Future<ZaagResult> runZaagify({
         ? djExtend(song, zaagSampleRate, aSong, p: djP)
         : null;
   }
-  final a = djFrame?.a ?? aSong;
-  final music = djFrame?.music ?? song;
+  var a = djFrame?.a ?? aSong;
+  var music = djFrame?.music ?? song;
+  // The song's parts as the thinker puts them (see [cutFor]): an edit that was
+  // changed by hand keeps those it was changed on.
+  if (djFrame == null && second == null && !o.djMode) {
+    final kept = edits != null && edits.input == input && !edits.isEmpty
+        ? edits.cut
+        : null;
+    if (kept == null && o.shape != SongShape.classic) {
+      step('Finding the best parts', 0.45);
+    }
+    final cut = kept != null
+        ? SongCut.of(kept)
+        : cutFor(o, mono, 22050, a0, song, tp.speed, take: take);
+    if (cut != null && cut.fits(a.bars)) {
+      final r = recutSong(song, zaagSampleRate, a, cut);
+      (a, music) = (r.a, r.music);
+    }
+  }
 
   // The beats need no lining up afterwards: the stretch keeps the timeline
   // exact (a hit at t plays at t / the ratio, within a fraction of a
@@ -1259,7 +1366,8 @@ Future<ZaagResult> runZaagify({
   // Read before the kick pools: a part switched to another style needs a
   // pool of that style's kicks.
   // (Made at another tempo: their melody notes move to this one's beat.)
-  final ed = second == null && edits != null && edits.fits(input, a.bars ~/ 4)
+  final ed =
+      second == null && edits != null && edits.fits(input, a.bars ~/ 4, a.cut)
       ? edits.at(a)
       : null;
   // (Its own ending; the result keeps the settings as they were asked for.)
@@ -2023,6 +2131,60 @@ Future<ZaagResult> runZaagify({
       outroFrom: djFrame == null ? null : a.barStart(djFrame.edges.outroFrom),
     );
   }
+  // The same, and the drop swelling up before it, where the thinker put the song
+  // together. (The loop rolls only in a remix.)
+  final cutHere = o.djMode || plannedBlocks(a, o) == null
+      ? null
+      : SongCut.of(a.cut);
+  if (cutHere != null) {
+    final remixed = remixes(o);
+    djTransitions(
+      music,
+      zaagSampleRate,
+      parts: plan.kickSections,
+      beat: a.beatSec,
+      rolls: [
+        if (remixed)
+          for (final (i, k) in plan.buildKinds.indexed)
+            if (const {
+              BuildStyle.short,
+              BuildStyle.roll,
+              BuildStyle.long,
+            }.contains(k))
+              plan.buildDrops[i],
+      ],
+    );
+    final roles = cutHere.roles;
+    addSwells(
+      music,
+      zaagSampleRate,
+      [
+        for (final d in plan.dropTimes)
+          if (d > 16 * a.beatSec)
+            (
+              drop: d,
+              sec:
+                  4 *
+                  a.beatSec *
+                  (() {
+                    var b = 0;
+                    while (b < a.bars && a.barStart(b) < d - 0.05) {
+                      b++;
+                    }
+                    var n = 0;
+                    while (n < 8 &&
+                        n < b &&
+                        roles[b - 1 - n] == PieceRole.build) {
+                      n++;
+                    }
+                    return n == 0 ? 2 : n;
+                  })(),
+            ),
+      ],
+      beat: a.beatSec,
+      seed: takeSeed(a, take),
+    );
+  }
   // (Without a melody it is the edit itself but for the last steps: it is made
   // beside it then, see [renderZaag].)
   final beside = melodyTrack == null && bedBeside(plan);
@@ -2094,6 +2256,7 @@ Future<ZaagResult> runZaagify({
         heldKick: heldKick,
         bassOf: ownBass,
         adaptiveMix: adaptiveMix,
+        byHand: cutHere != null,
         percFor: percOf,
         // --- Sound FX (zaag_sfx) ---
         sfx: sfxRun?.layer,
@@ -2119,6 +2282,7 @@ Future<ZaagResult> runZaagify({
     // The percussion is synthesised (tuned in the planner to the key the
     // song plays in; "sped up" adds its fractional shift), the studio and
     // metal kits' recorded (played as they are).
+    byHand: cutHere != null,
     percFor: percOf,
     // --- Sound FX (zaag_sfx) ---
     sfx: sfxRun?.layer,
@@ -2128,6 +2292,16 @@ Future<ZaagResult> runZaagify({
     onBed: bed == null || !beside ? null : (x) => bedMixed = x,
   );
   final bedDone = bedMixed;
+  // The finished mix heard once more: breaks that fell away come up again.
+  if (cutHere != null) {
+    liftBreaks(
+      music,
+      zaagSampleRate,
+      stats.frames,
+      plan.kickSections,
+      also: [?bedDone],
+    );
+  }
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) bankOf(h)};
   final notes = {for (final h in plan.hits) h.step}.length;
@@ -2301,6 +2475,7 @@ Future<ZaagResult> runZaagify({
     songKey: a0.key.toString(),
     bpmHint: bpmHint,
     notes: [
+      if (cutHere != null) cutHere.note,
       ...planNotes(plan, a, o),
       ...twoNotes,
       if (stats.songDembow)
@@ -2888,7 +3063,8 @@ class ZaagService extends ChangeNotifier {
     ..shortKicks = ShortKicks.tight
     ..highZaag = HighZaag.auto
     ..kickChops = KickChops.some
-    ..holdMix = HoldMix.steady;
+    ..holdMix = HoldMix.steady
+    ..shape = SongShape.auto;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
 
@@ -3466,6 +3642,7 @@ class ZaagService extends ChangeNotifier {
       final writing = o.melodyWriting, landing = o.landing;
       final shortKicks = o.shortKicks;
       final high = o.highZaag, chops = o.kickChops, mix = o.holdMix;
+      final shape = o.shape;
       final vowel = o.kickVowel;
       p.apply(o);
       o.melody = melody;
@@ -3483,6 +3660,7 @@ class ZaagService extends ChangeNotifier {
       o.highZaag = high;
       o.kickChops = chops;
       o.holdMix = mix;
+      o.shape = shape;
       o.screech = screech;
     });
   }
@@ -3832,7 +4010,11 @@ class ZaagService extends ChangeNotifier {
     }
     final a = result?.analysis;
     return a != null &&
-        e.fits(result!.input, blockStarts(Analysis.fromJson(a)).length);
+        e.fits(
+          result!.input,
+          blockStarts(Analysis.fromJson(a)).length,
+          a['cut'] as String? ?? '',
+        );
   }
 
   /// A one-off note after a remake (e.g. it was saved as a new file).
@@ -4915,6 +5097,7 @@ Map withV36(Map options) => {
   if (!options.containsKey('highZaag')) 'highZaag': HighZaag.auto.name,
   if (!options.containsKey('kickChops')) 'kickChops': KickChops.some.name,
   if (!options.containsKey('holdMix')) 'holdMix': HoldMix.steady.name,
+  if (!options.containsKey('shape')) 'shape': SongShape.auto.name,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -4989,6 +5172,7 @@ const kAppWideOptions = {
   'highZaag',
   'kickChops',
   'holdMix',
+  'shape',
 };
 
 bool _sameOptions(Map<String, dynamic> a, Map<String, dynamic> b) {
@@ -5078,6 +5262,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'highZaag': (o) => 'High notes: ${o.highZaag.label}',
   'kickChops': (o) => 'Kick chops: ${o.kickChops.label}',
   'holdMix': (o) => 'Long kick mix: ${o.holdMix.label}',
+  'shape': (o) => 'Song parts: ${o.shape.label}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'synthTone': (o) => 'Synth sound: ${o.synthTone.label}',
   'vocalDb': (o) =>

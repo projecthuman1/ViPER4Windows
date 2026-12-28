@@ -149,7 +149,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 50));
       await t.pump(const Duration(milliseconds: 600));
       expect(taster.on, isTrue);
-      expect(find.text('You hear this one in your song'), findsNWidgets(6));
+      expect(find.text('You hear this one in your song'), findsNWidgets(7));
       expect(t.takeException(), isNull);
       z.setTuneAdvanced(true);
       await t.pump(const Duration(milliseconds: 600));

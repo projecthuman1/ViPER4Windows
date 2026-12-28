@@ -36,9 +36,11 @@ import 'package:viper4windows/services/zaag/zaag_key.dart'
 import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
+import 'package:viper4windows/services/zaag/zaag_thinker.dart';
 import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
+import 'package:viper4windows/services/zaag/zaag_recut.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_song_room.dart';
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
@@ -1047,6 +1049,11 @@ void makeDrumRoom(
   }
 }
 
+/// Whether the thinker may put the parts of the song in another order.
+bool remixes(ZaagOptions o) =>
+    o.shape == SongShape.remix ||
+    o.shape == SongShape.auto && (o.melody == KickMelody.remix || o.remixParts);
+
 class ZaagOptions {
   double targetBpm;
 
@@ -1146,6 +1153,9 @@ class ZaagOptions {
   /// fixed); settings read from JSON without it get [Randomize.some], as
   /// every style sets.
   Randomize randomize;
+
+  /// How the edit goes through its song (see zaag_thinker.dart).
+  SongShape shape;
 
   /// The intro's look (auto: the planner's, or the take's).
   IntroStyle intro;
@@ -1399,6 +1409,7 @@ class ZaagOptions {
     this.switchUp = false,
     this.style = '',
     this.randomize = Randomize.off,
+    this.shape = SongShape.classic,
     this.intro = IntroStyle.auto,
     this.opener = DropOpen.auto,
     this.buildStyle = BuildStyle.auto,
@@ -1461,6 +1472,7 @@ class ZaagOptions {
     'highZaag': highZaag.name,
     'kickChops': kickChops.name,
     'holdMix': holdMix.name,
+    'shape': shape.name,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
     'variety': variety.name,
     'fills': fills.name,
@@ -1549,6 +1561,7 @@ class ZaagOptions {
     highZaag: HighZaag.named(j['highZaag']),
     kickChops: KickChops.named(j['kickChops']),
     holdMix: HoldMix.named(j['holdMix']),
+    shape: SongShape.named(j['shape']),
     synthTone: SynthTone.named(j['synthTone']),
     variety: KickVariety.values.firstWhere(
       (v) => v.name == j['variety'],
@@ -5140,14 +5153,31 @@ bool moveOffQuietest(
   List<bool?> locks = const [],
   StructureDice dice = StructureDice.off,
   List<double> novelty = const [],
-}) => arrangeBlocks(
-  chooseKickBlocks(score, o.amount),
-  score,
-  o.structure == Structure.off ? null : StructureShape.of(o, beatSec),
-  locks: locks,
-  dice: dice,
-  novelty: novelty,
-);
+  List<bool>? shape,
+}) {
+  if (shape != null && shape.length == score.length) {
+    final on = [
+      for (var i = 0; i < shape.length; i++)
+        (i < locks.length ? locks[i] : null) ?? shape[i],
+    ];
+    return (on: on, introForced: introForcedFor(on, score));
+  }
+  return arrangeBlocks(
+    chooseKickBlocks(score, o.amount),
+    score,
+    o.structure == Structure.off ? null : StructureShape.of(o, beatSec),
+    locks: locks,
+    dice: dice,
+    novelty: novelty,
+  );
+}
+
+/// The kick parts the song was put together for (see [Analysis.cut]), by 4-bar
+/// blocks; null where they are to be picked (see [arrangeBlocks]).
+List<bool>? plannedBlocks(Analysis a, ZaagOptions o) =>
+    a.cut.isEmpty || o.structure == Structure.off
+    ? null
+    : SongCut.of(a.cut)?.shape;
 
 /// DJ mode's arrangement of [on] (kicks per 4-bar block of [a], whose
 /// blocks start on phrase or half lines, see [Analysis.phraseAligned]):
@@ -6302,6 +6332,7 @@ ZaagPlan planKicks(
       blockDb,
       o,
       a.beatSec,
+      shape: plannedBlocks(a, o),
       locks: e?.locks ?? const [],
       dice: dice,
       novelty: blockNovelty(a),
@@ -6374,6 +6405,26 @@ ZaagPlan planKicks(
   // Last-kick and tape-stop endings stop the edit on a downbeat: where the
   // last kick part ends (or the last bar of the song), with nothing after.
   final barSec = a.beatSec * 4;
+  // What each bar is, where the thinker put the song together (see [SongCut]).
+  final roles = plannedBlocks(a, o) == null ? null : SongCut.of(a.cut)!.roles;
+  // Where the build into the kick part at beat [b0] starts, as the thinker has
+  // it: before it the break is the song's own. Without one its last 4 bars.
+  int buildFrom(int b0) {
+    final d = (b0 - a.downbeat) ~/ 4;
+    var b = d;
+    while (b > 0 && b <= roles!.length && roles[b - 1] == PieceRole.build) {
+      b--;
+    }
+    return a.downbeatIndex(b == d ? math.max(0, d - 4) : b);
+  }
+
+  // Seconds there are for a build and the song before it.
+  double beforeDrop(int b0, double sec, double prevEnd) => roles == null
+      ? sec - prevEnd
+      : math.min(
+          sec - prevEnd,
+          2 * (sec - a.beats[buildFrom(b0).clamp(0, a.beats.length - 1)]),
+        );
   double? endTime;
   final lands =
       o.landing == Landing.home &&
@@ -7069,7 +7120,7 @@ ZaagPlan planKicks(
             : PartStop.auto;
         if (isDrop && structured) {
           final fastKick = a.bpm * k >= 140;
-          final avail = sec.start - prevEnd;
+          final avail = beforeDrop(b0, sec.start, prevEnd);
           final lMax = mainO.structure == Structure.tight || !fastKick ? 4 : 8;
           autoRoll = 2;
           for (final l in [lMax, 4, 2]) {
@@ -7434,7 +7485,7 @@ ZaagPlan planKicks(
       // end, so its first kick and its speed steps land with the song.
       final fastKick = a.bpm * k >= 140;
       final prevEnd = si > 0 ? sections[si - 1].end : 0.0;
-      final avail = sec.start - prevEnd;
+      final avail = beforeDrop(b0, sec.start, prevEnd);
       final lMax = mainO.structure == Structure.tight || !fastKick ? 4 : 8;
       var rollBars = 2;
       for (final l in [lMax, 4, 2]) {
@@ -7542,6 +7593,15 @@ ZaagPlan planKicks(
       var span = rollLen + barK * (gap / barK + 1e-9).floorToDouble();
       while (span - gap - rollLen / 2 < rollLen / 4 - 1e-9) {
         span += barK;
+      }
+      // (In a song the thinker put together a build starts where its build
+      // does, not a bar into the break: that bar less of its slow start.)
+      if (roles != null) {
+        final most = barK * ((b0 - buildFrom(b0)) / 4).floorToDouble();
+        while (span > most + 1e-9 &&
+            span - barK - gap - rollLen / 2 >= rollLen / 4 - 1e-9) {
+          span -= barK;
+        }
       }
       final playBeats = span - gap; // kick beats the build plays
       final seg = rollLen / 8; // 16ths, then 32nds, each this long
@@ -8137,7 +8197,8 @@ ZaagPlan planKicks(
         } else {
           levels.add(GainRamp(0, rampEnd, -3, 0));
         }
-        if (look == IntroStyle.kicks) {
+        if (look == IntroStyle.kicks &&
+            (roles == null || mainO.intro == IntroStyle.kicks)) {
           // A kick tease: muffled kicks over up to 8 bars, then the song
           // alone for a bar before the build (at least 2 bars of them).
           final from = math.max(0.0, risePos - 32);
@@ -8226,7 +8287,9 @@ ZaagPlan planKicks(
           break;
       }
       // A kick tease at the end of a quiet break before this drop.
+      // (Never in a song the thinker put together: its breaks are the song's.)
       if (ps.tease &&
+          roles == null &&
           si > 0 &&
           !loudBreak &&
           beatTime(risePos) - prevEnd >= 8 * barSec - 1e-6) {
@@ -9976,7 +10039,15 @@ ZaagPlan planKicks(
           r.o.pattern.fourBars || r.o.ownGroove && (r.kick?.longHolds ?? false),
       ],
       through: through,
-      rests: rests,
+      rests: [
+        ...rests,
+        if (roles != null)
+          for (var si = 1; si < sections.length; si++)
+            Section(
+              sections[si - 1].end,
+              beatTime(buildFrom(beatIndex(sections[si].start)).toDouble()),
+            ),
+      ],
       short: (h) => flavors[h.bank]?.len.longHolds ?? false ? h.shortOn(kb) : h,
     );
   }
@@ -9987,7 +10058,12 @@ ZaagPlan planKicks(
     final own = runs[si].kick,
         free = rests.where((x) => x.start == sections[si].end).firstOrNull;
     if (own == null || own.breakBeats.isEmpty || free == null) continue;
-    final from = beatIndex(free.end);
+    final from = roles == null
+        ? beatIndex(free.end)
+        : math.max(
+            beatIndex(free.end),
+            buildFrom(beatIndex(sections[si + 1].start)),
+          );
     final till = hits
         .where((h) => h.t > free.end - 0.02)
         .fold(sections[si + 1].start, (t, h) => math.min(t, h.t));
@@ -12104,6 +12180,8 @@ RenderStats renderZaag(
   // master): what the editor plays its live kicks over. The kicks are in it
   // up to the limiter, so every level is the edit's.
   bool bed = false,
+  // The percussion as a drummer plays it (see [percHand]).
+  bool byHand = false,
   // Gets that one as well, made beside the mix with the kicks: all but the last
   // steps are the same for both. Only where [bedBeside] says so. It fails for
   // itself: then it is not called.
@@ -14307,6 +14385,7 @@ RenderStats renderZaag(
       snareDb: songDembow ? kSongDembowCutDb : 0,
       hitDb: songKit == null ? null : kitCut,
       pan: o.djMode,
+      byHand: byHand,
     );
     final kickPerc = percEnvKick == null
         ? null
@@ -14320,6 +14399,7 @@ RenderStats renderZaag(
             sr,
             hitDb: kitCut,
             pan: o.djMode,
+            byHand: byHand,
           );
     final lowPassed = [
       for (final f in lpRamps)

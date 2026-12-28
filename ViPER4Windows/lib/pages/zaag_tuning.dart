@@ -22,6 +22,7 @@ import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_simple.dart';
 import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_taster.dart';
+import 'package:viper4windows/services/zaag/zaag_thinker.dart' show SongShape;
 import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/ui_kit.dart';
@@ -1665,6 +1666,18 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           },
           (o, v) => o.amount = v,
           keyName: 'amount',
+        ),
+        _combo<SongShape>(
+          'Song parts',
+          'swap',
+          o.shape,
+          SongShape.values,
+          (s) => s.label,
+          (o, v) => o.shape = v,
+          on: !o.djMode,
+          help: o.djMode
+              ? 'DJ mode goes by the 8-bar phrases of the song.'
+              : o.shape.help,
         ),
         _combo<Structure>(
           'Structure',

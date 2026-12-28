@@ -137,7 +137,7 @@ DjFrame djExtend(Float32List music, int sr, Analysis a, {required int p}) {
     for (var i = 0; i < x.length; i++) {
       x[i] = music[2 * (from + i) + c];
     }
-    _band(x, sr, 300, math.min(6600, 0.45 * sr));
+    songBand(x, sr, 300, math.min(6600, 0.45 * sr));
     for (var i = 0; i < math.min(fade, x.length ~/ 2); i++) {
       x[i] *= i / fade;
       x[x.length - 1 - i] *= i / fade;
@@ -214,7 +214,7 @@ DjFrame djExtend(Float32List music, int sr, Analysis a, {required int p}) {
 
 /// [x] band-passed from [lo] to [hi] Hz in place (2nd-order high-pass and
 /// low-pass; no low-pass when [hi] is null).
-void _band(Float32List x, int sr, double lo, double? hi) {
+void songBand(Float32List x, int sr, double lo, double? hi) {
   for (final (f, high) in [(lo, true), if (hi != null) (hi, false)]) {
     final w = 2 * math.pi * f / sr;
     final c = math.cos(w), al = math.sin(w) / (2 * 0.707);
@@ -272,7 +272,7 @@ void djTransitions(
       for (var i = 0; i < x.length; i++) {
         x[i] = music[2 * (from + i) + c];
       }
-      _band(x, sr, 300, math.min(6600, 0.45 * sr));
+      songBand(x, sr, 300, math.min(6600, 0.45 * sr));
       final fade = math.min((0.01 * sr).round(), x.length ~/ 2);
       for (var i = 0; i < fade; i++) {
         x[i] *= i / fade;
@@ -377,13 +377,15 @@ class JoinBars {
 }
 
 /// The joined song's per-bar analysis: [pieces] one after the other, on
-/// [beats] (the joined grid, its first downbeat at 0), the rest
+/// [beats] (the joined grid, its first downbeat at [downbeat]), the rest
 /// ([Analysis.bpm], key, tuning ...) [lead]'s.
 Analysis joinAnalysis(
   List<JoinBars> pieces, {
   required Analysis lead,
   required List<double> beats,
   required double duration,
+  int downbeat = 0,
+  String cut = '',
 }) {
   List<T> col<T>(
     List<T> Function(Analysis) get,
@@ -403,7 +405,8 @@ Analysis joinAnalysis(
   return Analysis(
     bpm: lead.bpm,
     beats: beats,
-    downbeat: 0,
+    downbeat: downbeat,
+    cut: cut,
     key: lead.key,
     barDb: col((a) => a.barDb, (_) => -90.0),
     barLowDb: col((a) => a.barLowDb, (_) => -90.0),
@@ -648,7 +651,7 @@ DjFrame backToBack({
       for (var i = 0; i < x.length; i++) {
         x[i] = src[2 * (from + i) + c];
       }
-      _band(x, sr, 300, math.min(6600, 0.45 * sr));
+      songBand(x, sr, 300, math.min(6600, 0.45 * sr));
       for (var i = 0; i < math.min(fade, x.length ~/ 2); i++) {
         x[i] *= i / fade;
         x[x.length - 1 - i] *= i / fade;
@@ -725,7 +728,7 @@ DjFrame backToBack({
         for (var i = 0; i < len; i++) {
           x[i] = aMusic[2 * (s0 + i) + c];
         }
-        _band(x, sr, 300, null);
+        songBand(x, sr, 300, null);
         for (var i = 0; i < len; i++) {
           // (B eases down to -3 dB over 20 ms at the drop and back after.)
           final g = i < fade
@@ -1032,7 +1035,7 @@ DjFrame mashup({
       for (var i = 0; i < x.length; i++) {
         x[i] = out[2 * (from + i) + c];
       }
-      _band(x, sr, 300, math.min(6600, 0.45 * sr));
+      songBand(x, sr, 300, math.min(6600, 0.45 * sr));
       var g = 0.5;
       for (var r = 0; r < 4; r++, g *= 0.5) {
         final o0 = introF + bedF + r * beatF;

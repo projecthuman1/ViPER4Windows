@@ -1259,6 +1259,7 @@ void main() {
         // (Later still.)
         'highZaag': 'auto',
         'kickChops': 'some',
+        'shape': 'auto',
         'holdMix': 'steady',
         'vocalAhead': 3.0,
         'vocalPump': 'off',
