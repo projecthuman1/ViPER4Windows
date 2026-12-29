@@ -13,6 +13,7 @@ import 'package:viper4windows/pages/dynamics_page.dart';
 import 'package:viper4windows/pages/equalizer_page.dart';
 import 'package:viper4windows/pages/home_page.dart';
 import 'package:viper4windows/pages/kick_designer.dart';
+import 'package:viper4windows/pages/zaag_editor_window.dart';
 import 'package:viper4windows/pages/mixer_page.dart';
 import 'package:viper4windows/pages/remaster_hub_page.dart';
 import 'package:viper4windows/pages/zaag_page.dart';
@@ -65,29 +66,32 @@ class _ViperAppState extends State<ViperApp> {
   Widget build(BuildContext context) {
     return SecondWindowHost(
       window: KickDesigner.window,
-      child: FluentApp(
-        title: 'ViPER4Windows',
-        debugShowCheckedModeBanner: false,
-        // English only for now (2.9); the zh translations stay in l10n.
-        locale: _locale ?? const Locale('en'),
-        localizationsDelegates: const [
-          S.delegate,
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-          FluentLocalizations.delegate,
-        ],
-        supportedLocales: S.supportedLocales,
-        themeMode: ThemeMode.dark,
-        darkTheme: appTheme(),
-        // No accessibility tree. Flutter 3.47's Windows accessibility bridge
-        // crashes (null read in AccessibilityBridge::
-        // CreateRemoveReparentedNodesUpdate) whenever a widget moves in the
-        // tree while another app reads the UI, e.g. on resize or when the
-        // side pane changes. With the whole app excluded, the tree is just
-        // the root, so nothing can move. Screen readers see no controls.
-        builder: noSemanticsBuilder,
-        home: _Shell(onLocaleChanged: _setLocale),
+      child: SecondWindowHost(
+        window: ZaagEditorWindow.window,
+        child: FluentApp(
+          title: 'ViPER4Windows',
+          debugShowCheckedModeBanner: false,
+          // English only for now (2.9); the zh translations stay in l10n.
+          locale: _locale ?? const Locale('en'),
+          localizationsDelegates: const [
+            S.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+            FluentLocalizations.delegate,
+          ],
+          supportedLocales: S.supportedLocales,
+          themeMode: ThemeMode.dark,
+          darkTheme: appTheme(),
+          // No accessibility tree. Flutter 3.47's Windows accessibility bridge
+          // crashes (null read in AccessibilityBridge::
+          // CreateRemoveReparentedNodesUpdate) whenever a widget moves in the
+          // tree while another app reads the UI, e.g. on resize or when the
+          // side pane changes. With the whole app excluded, the tree is just
+          // the root, so nothing can move. Screen readers see no controls.
+          builder: noSemanticsBuilder,
+          home: _Shell(onLocaleChanged: _setLocale),
+        ),
       ),
     );
   }
@@ -142,6 +146,7 @@ class _ShellState extends State<_Shell> with WindowListener {
     context.read<ViperState>().saveIfDirty();
     SoundboardService.instance.flushPending();
     TtsService.instance.flushPending();
+    ZaagEditorWindow.beforeQuit();
     await KickDesigner.beforeQuit();
     FileLogger.shared.flush();
     await _systemTray.destroy();
@@ -759,6 +764,7 @@ class _ShellState extends State<_Shell> with WindowListener {
                 ],
               ),
             ),
+            const Positioned.fill(child: ZaagEditorPanel()),
             const Positioned.fill(child: KickDesignerPanel()),
           ],
         ),

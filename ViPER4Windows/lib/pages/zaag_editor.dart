@@ -1,10 +1,10 @@
-// The Zaagify editor: shown under a finished edit. A timeline of the edit
-// (parts, waveform, kicks, stops, playhead) where you pick a part and
-// change it: kicks or none, kick pitch, the stop at its end, its length.
-// Single kicks can be clicked (and heard), kept, marked bad, deleted,
-// added, moved and re-pitched; Regenerate makes new kicks that follow the
-// kept ones. Auto-complete fills in the rest around your changes; Remake
-// renders it.
+// The Zaagify editor, shown under a finished edit or in a window of its own.
+// This file has its state, the sound, the keys and the timeline: the parts,
+// the tracks and the playhead, where a click picks a part, a kick or a note.
+// Around it are the Simple view (zaag_editor_simple.dart), the Studio
+// (zaag_editor_studio.dart) and what each track can change
+// (zaag_editor_panels.dart). "Save song" renders the edit for real; until
+// then most changes are heard live.
 
 import 'dart:async';
 import 'dart:io';
@@ -19,6 +19,8 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_design.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
+import 'package:viper4windows/services/zaag/zaag_editor_magic.dart';
+import 'package:viper4windows/services/zaag/zaag_editor_parts.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_strikes.dart';
 import 'package:viper4windows/services/zaag/zaag_even_song.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
@@ -38,7 +40,9 @@ import 'package:viper4windows/pages/kick_designer_shape.dart'
     show beatsText, kickColor;
 import 'package:viper4windows/pages/kick_designer_side.dart' show KickThumb;
 import 'package:viper4windows/pages/zaag_editor_mine.dart';
+import 'package:viper4windows/pages/zaag_editor_widgets.dart';
 import 'package:viper4windows/pages/zaag_melody_lane.dart';
+import 'package:viper4windows/pages/zaag_note_roll.dart';
 import 'package:viper4windows/pages/zaag_piano.dart';
 import 'package:viper4windows/services/zaag/zaag_piano.dart';
 import 'package:viper4windows/services/zaag/zaag_piano_sound.dart';
@@ -46,9 +50,14 @@ import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
 import 'package:viper4windows/services/zaag/zaag_song_room.dart'
     show heardKickDb;
+import 'package:viper4windows/services/zaag/zaag_track_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/ui_kit.dart';
+
+part 'zaag_editor_panels.dart';
+part 'zaag_editor_simple.dart';
+part 'zaag_editor_studio.dart';
 
 const _dropColor = AppColors.accent;
 const _breakColor = Color(0xFF3A4A6B);
@@ -107,7 +116,7 @@ abstract final class _Keys {
   );
   static const auto = _Key(
     'Delete',
-    'Let Auto-complete decide; no kick selected',
+    'Let the app decide about the part; no kick selected',
   );
   static const kickClick = _Key('Click a kick', 'Select it and hear it');
   static const kickMore = _Key(
@@ -119,7 +128,10 @@ abstract final class _Keys {
     'Select every kick in the box',
   );
   static const keep = _Key('K', 'Selected kicks: keep (green check)');
-  static const bad = _Key('X', 'Selected kicks: bad, to replace (red X)');
+  static const bad = _Key(
+    'X',
+    'Selected kicks: bad, new kicks replace them (red X)',
+  );
   static const clear = _Key('C', 'Selected kicks: take the mark off');
   static const del = _Key('Delete', 'Selected kicks: delete');
   static const note = _Key('↑ / ↓', 'Selected kicks: a note up / down');
@@ -139,12 +151,15 @@ abstract final class _Keys {
         'Shift+← / →, Alt+mouse wheel, Shift+drag on the kick, or drag '
         'the white handle at its end',
   );
-  static const regen = _Key('G / Shift+G', 'Regenerate the section / song');
+  static const regen = _Key(
+    'G / Shift+G',
+    'New kicks here / in the whole song',
+  );
   static const help = _Key('?', 'These shortcuts');
   static const undo = _Key('Ctrl+Z', 'Undo');
   static const redo = _Key('Ctrl+Y', 'Redo');
-  static const complete = _Key('Ctrl+Enter', 'Auto-complete');
-  static const remake = _Key('Ctrl+R', 'Remake');
+  static const complete = _Key('Ctrl+Enter', 'Magic: finish the rest');
+  static const remake = _Key('Ctrl+S / Ctrl+R', 'Save song');
   static const piano = _Key(
     'P',
     'Open / close the keyboard. While it is open, the letters play notes',
@@ -224,10 +239,23 @@ Color styleColor(String name) {
 abstract final class TimelineLanes {
   static const rulerBottom = 18.0;
   static const partsTop = 20.0, partsBottom = 64.0;
-  static const chordsTop = 66.0, chordsBottom = 82.0;
-  static const waveTop = 84.0, waveBottom = 148.0;
-  static const kicksTop = 150.0, kicksBottom = 250.0;
-  static const height = 250.0;
+  static const vocalsTop = 68.0, vocalsBottom = 118.0;
+  static const waveTop = 122.0, waveBottom = 176.0;
+  static const melodyTop = 180.0, melodyBottom = melodyTop + MelodyLane.height;
+  static const chordsTop = 280.0, chordsBottom = 296.0;
+  static const kicksTop = 298.0, kicksBottom = 398.0;
+  static const extraTop = 402.0, extraBottom = 438.0;
+  static const height = 438.0;
+
+  /// The top and bottom of a track.
+  static (double, double) of(StudioTrack t) => switch (t) {
+    StudioTrack.parts => (partsTop, partsBottom),
+    StudioTrack.vocals => (vocalsTop, vocalsBottom),
+    StudioTrack.song => (waveTop, waveBottom),
+    StudioTrack.melody => (melodyTop, melodyBottom),
+    StudioTrack.kicks => (chordsTop, kicksBottom),
+    StudioTrack.extra => (extraTop, extraBottom),
+  };
 
   /// Pixels per semitone in the kicks row.
   static const semiPx = 3.0;
@@ -241,7 +269,17 @@ abstract final class TimelineLanes {
       (kickRoot - note * semiPx).clamp(kicksTop + 6, kicksBottom - 6);
 }
 
-enum TimelineLane { ruler, parts, chords, wave, kicks, none }
+enum TimelineLane {
+  ruler,
+  parts,
+  vocals,
+  wave,
+  melody,
+  chords,
+  kicks,
+  extra,
+  none,
+}
 
 /// Converts between time, x and blocks on the timeline.
 class TimelineGeometry {
@@ -260,9 +298,12 @@ class TimelineGeometry {
   static TimelineLane laneAt(double y) {
     if (y < TimelineLanes.rulerBottom + 1) return TimelineLane.ruler;
     if (y < TimelineLanes.partsBottom + 1) return TimelineLane.parts;
+    if (y < TimelineLanes.vocalsBottom + 2) return TimelineLane.vocals;
+    if (y < TimelineLanes.waveBottom + 2) return TimelineLane.wave;
+    if (y < TimelineLanes.melodyBottom + 2) return TimelineLane.melody;
     if (y < TimelineLanes.chordsBottom + 1) return TimelineLane.chords;
-    if (y < TimelineLanes.waveBottom + 1) return TimelineLane.wave;
-    if (y <= TimelineLanes.height) return TimelineLane.kicks;
+    if (y <= TimelineLanes.kicksBottom + 1) return TimelineLane.kicks;
+    if (y <= TimelineLanes.height) return TimelineLane.extra;
     return TimelineLane.none;
   }
 }
@@ -274,8 +315,16 @@ class ZaagEditor extends StatefulWidget {
     this.player,
     this.preview,
     this.pianoSound,
+    this.window = false,
+    this.onWindow,
   });
   final ZaagService service;
+
+  /// It fills a window of its own instead of being a card on the page.
+  final bool window;
+
+  /// Moves it to a window of its own, or back; null: it stays here.
+  final VoidCallback? onWindow;
 
   /// For tests; the editor makes its own otherwise.
   final ZaagPlayer? player;
@@ -332,9 +381,21 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   bool _wasPlaying = false;
   bool _wasRecording = false;
 
-  /// The quick changes are shown or folded away (null: shown unless the
-  /// keyboard is open).
-  bool? _quickShown;
+  // The Studio: the track whose settings are shown, the tool in hand, what
+  // notes snap to (beats, 0: nothing), what is open at the bottom, and the
+  // track the volume line is of.
+  StudioTrack _track = StudioTrack.kicks;
+  EditTool _tool = EditTool.pick;
+  double _snapTo = ZaagEditorController.sixteenth;
+  StudioDock _dockTab = StudioDock.kicks;
+  MixTrack _curveOf = MixTrack.kicks;
+  bool _hadKicks = false, _hadNotes = false;
+
+  /// A part that is dragged to another place: its index, and the one it goes
+  /// to.
+  final _partGhost = ValueNotifier<(int, int)?>(null);
+
+  void _set(VoidCallback f) => setState(f);
 
   // Kicks: the one the button went down on (and where), a box being drawn
   // from [_boxFrom], and whether the pointer moved enough to be a drag.
@@ -349,13 +410,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   bool _boxing = false;
   bool _suppressTap = false; // the up of a drag or box is no click
   bool _dragIgnored = false; // the timeline's own drag (scrub, select)
-  DateTime _lastEmptyTap = DateTime(2000);
+  // (When the mouse was pressed, not when the click was dealt with: a slow
+  // moment must not break a double-click.)
+  Duration _pressTime = Duration.zero, _lastEmptyTap = Duration.zero;
   Offset? _lastEmptyAt;
   final _kickUi = ValueNotifier<KickOverlay>(const KickOverlay());
   bool _kickHover = false;
   int _hearId = 0; // a newer click's kick replaces an older one's
 
-  // Live sound: changes to the kicks are heard at once, without a Remake
+  // Live sound: changes to the kicks are heard at once, without a render
   // (see zaag_live_mix.dart). [_liveShown] is per bar what the live mix
   // plays now, [_liveBase] what the render plays.
   ZaagLiveMix? _live;
@@ -468,6 +531,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       player.stop();
     }
     _flash.dispose();
+    _partGhost.dispose();
     _blink.dispose();
     _fxHint.dispose();
     _menu.dispose();
@@ -498,7 +562,22 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     _queueLive();
     _piano.refresh(playhead.value);
     _mineNeeded();
+    _showPicked();
     setState(() {});
+  }
+
+  /// Picking a kick or a note shows what can be done with it.
+  void _showPicked() {
+    final kicks = c.hasKickSelection, notes = c.noteSel.isNotEmpty;
+    if (kicks && !_hadKicks) {
+      _track = StudioTrack.kicks;
+      if (_dockTab == StudioDock.melody) _dockTab = StudioDock.kicks;
+    } else if (notes && !_hadNotes) {
+      _track = StudioTrack.melody;
+      if (_dockTab == StudioDock.kicks) _dockTab = StudioDock.melody;
+    }
+    _hadKicks = kicks;
+    _hadNotes = notes;
   }
 
   /// The user's saved kicks are read once a kick of theirs plays here (what
@@ -971,7 +1050,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (pcm == null) return;
     if (bedPath == null || !File(bedPath).existsSync()) {
       _liveWhyNot =
-          'Live sound needs one Remake of this edit first (it was made '
+          'Live sound needs Save song once for this edit (it was made '
           'before live sound, or its live file was cleaned up).';
       return;
     }
@@ -1053,7 +1132,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final live = _live, r = c.result;
     if (live == null || r == null || !_liveReady || !mounted) return;
     // (With other tempo settings the kicks are not where the file has
-    // them: only a Remake can play that.)
+    // them: only a render can play that.)
     if (c.tempoStale) return;
     if (_liveBusy) {
       _queueLive();
@@ -1142,7 +1221,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   bool _savingLive = false;
 
   /// Saves what plays live (the last render with every change heard so
-  /// far) as a file next to the edit, without a Remake.
+  /// far) as a file next to the edit, at once.
   Future<void> _saveLive() async {
     final live = _live, r = c.result;
     if (live == null || r == null || !_liveReady || _savingLive) return;
@@ -1175,7 +1254,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       _savingLive = false;
       _status = saved == null
           ? 'Could not save the live version.'
-          : 'Saved what you hear as "$saved", next to the edit. (Remake '
+          : 'Saved what you hear as "$saved", next to the edit. (Save song '
                 'makes the full-quality version.)';
     });
     _statusTimer?.cancel();
@@ -1187,9 +1266,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   Widget _saveLiveButton() => Tooltip(
     message: _liveReady
         ? 'Save what you hear now as a new file next to the edit ("… '
-              '(Live)"), without waiting for a Remake. It is the live '
-              'preview: Remake still makes the full-quality version.'
-        : 'Needs the live sound: press Play first (or Remake once).',
+              '(Live)"), without waiting. It is the live '
+              'preview: Save song still makes the full-quality version.'
+        : 'Needs the live sound: press Play first (or Save song once).',
     child: Button(
       key: const ValueKey('zaag-save-live'),
       onPressed: _liveReady && !_savingLive ? _saveLive : null,
@@ -1198,7 +1277,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         children: [
           const Icon(FluentIcons.save, size: 12),
           const SizedBox(width: 6),
-          Text(_savingLive ? 'Saving…' : 'Save live version'),
+          Text(_savingLive ? 'Saving…' : 'Quick save'),
         ],
       ),
     ),
@@ -1216,7 +1295,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           ? 'Live sound is on: changes to the kicks (moved, longer, '
                 'shorter, new notes, new ideas, another style) are heard '
                 'at once while it plays. It is a preview: the song around '
-                'the kicks is as last rendered. Remake saves it to the file.'
+                'the kicks is as last saved. Save song writes it to the file.'
           : _liveLoading
           ? 'Getting the live sound ready…'
           : _liveWhyNot ??
@@ -1224,7 +1303,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                     ? 'Press Play: the live sound gets ready with it.'
                     : 'Live sound is switched off: you hear the file as '
                           'it was last rendered, and Zaagify is a few '
-                          'seconds faster. Switch it on and Remake once '
+                          'seconds faster. Switch it on and press Save song once '
                           'to get it back.'),
       child: ToggleButton(
         checked: _liveOn,
@@ -1564,8 +1643,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       } else if (k == LogicalKeyboardKey.keyY) {
         c.redo();
       } else if (k == LogicalKeyboardKey.enter) {
-        c.autoComplete();
-      } else if (k == LogicalKeyboardKey.keyR) {
+        if (c.whyNotMagic(MagicTool.finish, fallback: _playheadBlock) == null) {
+          _useMagic(MagicTool.finish);
+        }
+      } else if (k == LogicalKeyboardKey.keyR || k == LogicalKeyboardKey.keyS) {
         _remake();
       } else if (k == LogicalKeyboardKey.keyC) {
         c.copySelection();
@@ -1686,20 +1767,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     if (!c.ready) return const SizedBox.shrink();
-    final r = c.result!;
-    final collapsed = z.editorCollapsed;
-    final remaking = z.busy && z.remaking;
-    final name = r.output.split(RegExp(r'[\\/]')).last;
-    final header = [
-      if (r.style.isNotEmpty) styleTitle(r.style),
-      name,
-      'song ${_bpm(r.songBpm)} → kicks ${_bpm(r.kickBpm)} BPM '
-          '(${r.ratioLabel})',
-      c.a.keySure > 0
-          ? 'key ${c.a.keyName} (${c.a.keyDetails.replaceAll(' \u00b7 ', ', ')})'
-          : 'key ${r.key}',
-      'kicks ${_st(c.edits.pitch)}',
-    ].join(' · ');
     return Focus(
       focusNode: _focus,
       onKeyEvent: _key,
@@ -1707,236 +1774,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       // and Ctrl+Z would go to whatever had them before.)
       child: Listener(
         onPointerDown: (_) => _focus.requestFocus(),
-        child: _card(header, r, collapsed: collapsed, remaking: remaking),
+        child: _editor(c.result!, remaking: z.busy && z.remaking),
       ),
     );
   }
-
-  Widget _card(
-    String header,
-    ZaagResult r, {
-    required bool collapsed,
-    required bool remaking,
-  }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: AppColors.cardGradient,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.cardBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const CardTitle('Edit this zaag', icon: 'pencil'),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Tooltip(
-                  message: header,
-                  child: Text(
-                    header,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppColors.subtitleText,
-                    ),
-                  ),
-                ),
-              ),
-              if (r.beatLock > 0 && r.beatLock < 0.6)
-                Tooltip(
-                  message: 'The beat was hard to find; check the kicks line up',
-                  child: Container(
-                    margin: const EdgeInsets.only(left: 6),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _buildColor.withValues(alpha: 0.18),
-                      border: Border.all(color: _buildColor),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Text(
-                      'Beat unsure',
-                      style: TextStyle(fontSize: 11, color: _buildColor),
-                    ),
-                  ),
-                ),
-              Tooltip(
-                message: collapsed ? 'Show the editor' : 'Hide the editor',
-                child: IconButton(
-                  icon: Icon(
-                    collapsed
-                        ? FluentIcons.chevron_down
-                        : FluentIcons.chevron_up,
-                    size: 12,
-                  ),
-                  onPressed: () =>
-                      setState(() => z.editorCollapsed = !z.editorCollapsed),
-                ),
-              ),
-            ],
-          ),
-          if (!collapsed) ...[
-            const SizedBox(height: 4),
-            if (z.editorEasy)
-              _guide()
-            else
-              Text(
-                'Click a part to change it: kicks or a break, kick pitch, the '
-                'stop at its end. Drag across the top row to pick several '
-                'blocks; click the waveform to play from there. Click a '
-                'kick in the bottom row to hear it: keep the good ones (K), '
-                'mark the bad ones (X), then Regenerate. Auto-complete fills '
-                'in the rest '
-                'around your changes, Remake renders it.',
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: AppColors.subtitleText,
-                ),
-              ),
-            const SizedBox(height: 10),
-            if (KickDesignerLink.placing.value case final u?) _placeBar(u),
-            if (c.tempoStale)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 8),
-                child: InfoBar(
-                  title: Text('Tempo settings changed'),
-                  content: Text(
-                    'The timeline shows the last render\'s timing. Remake '
-                    'to use the new tempo; your changes are kept.',
-                  ),
-                  severity: InfoBarSeverity.warning,
-                ),
-              ),
-            if (z.remakeNote != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: InfoBar(
-                  title: const Text('Saved as a new file'),
-                  content: Text(z.remakeNote!),
-                  onClose: () => setState(() => z.remakeNote = null),
-                ),
-              ),
-            if (z.freshNote != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: InfoBar(
-                  title: const Text('Started fresh'),
-                  content: Text(z.freshNote!),
-                  onClose: () => setState(() => z.freshNote = null),
-                ),
-              ),
-            if (z.editsNote != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: InfoBar(
-                  title: const Text('Changes reset'),
-                  content: Text(z.editsNote!),
-                  onClose: () => setState(() => z.editsNote = null),
-                ),
-              ),
-            if (z.error != null && !z.busy)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: InfoBar(
-                  title: const Text('The new version failed'),
-                  content: Text(z.error!),
-                  severity: InfoBarSeverity.error,
-                ),
-              ),
-            LayoutBuilder(
-              builder: (context, box) {
-                Widget rest(Widget child) => AbsorbPointer(
-                  absorbing: remaking,
-                  child: Opacity(opacity: remaking ? 0.5 : 1, child: child),
-                );
-                // Play, Undo and Remake right under the timeline: under a
-                // drop's long panel they would be off the screen.
-                final left = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    rest(_timelineArea()),
-                    const SizedBox(height: 10),
-                    remaking ? _progress() : _bottomBar(),
-                    _statusLine(),
-                  ],
-                );
-                if (z.editorEasy) return left;
-                if (box.maxWidth >= 940) {
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(child: left),
-                      const SizedBox(width: 16),
-                      SizedBox(width: 300, child: rest(_panel())),
-                    ],
-                  );
-                }
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [left, const SizedBox(height: 8), rest(_panel())],
-                );
-              },
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  /// The easy view in four steps.
-  Widget _guide() => Wrap(
-    spacing: 14,
-    runSpacing: 6,
-    children: [
-      for (final (i, (what, tip)) in const [
-        ('Press Play', 'Space plays and stops.'),
-        (
-          'Click a part in the top row',
-          'Intro, Drop 1, Break 1… What you change next goes to that part.',
-        ),
-        (
-          'Change it, or play your own notes',
-          'You hear quick changes right away. In the bottom row: click a kick '
-              'to pick it, drag it to move it, drag its white handle for '
-              'longer or shorter. Undo takes anything back.',
-        ),
-        ('Remake saves it', 'Writes the file again with your changes.'),
-      ].indexed)
-        Tooltip(
-          message: tip,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 18,
-                height: 18,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppColors.accent.withValues(alpha: 0.2),
-                ),
-                child: Text(
-                  '${i + 1}',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.accent,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(what, style: const TextStyle(fontSize: 12)),
-            ],
-          ),
-        ),
-    ],
-  );
 
   Widget _progress() => Row(
     children: [
@@ -1944,14 +1785,14 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       const SizedBox(width: 10),
       Flexible(
         child: Text(
-          'Remaking: ${z.step}…',
+          'Saving: ${z.step}…',
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
         ),
       ),
       const SizedBox(width: 10),
       Tooltip(
-        message: 'Stop the remake; the file stays as it was',
+        message: 'Stop saving; the file stays as it was',
         child: Button(
           onPressed: z.canCancel ? () => z.cancel() : null,
           child: const Text('Cancel'),
@@ -1960,67 +1801,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     ],
   );
 
-  Widget _statusLine() {
-    final s =
-        _status ??
-        (c.settingsChanged && c.unheard == 0
-            ? 'Settings changed since the last render: Remake to hear them.'
-            : c.needRemake.isNotEmpty
-            ? 'Not in what you hear yet: ${c.needRemake.join(', ')}. '
-                  'Remake to hear it.'
-            : null);
-    return Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: AnimatedOpacity(
-        opacity: s == null ? 0 : 1,
-        duration: const Duration(milliseconds: 200),
-        child: Text(
-          s ?? ' ',
-          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
-        ),
-      ),
-    );
-  }
-
   // -------------------------------------------------------------- timeline
 
-  bool get _showLane =>
-      c.showMelody || _piano.prefs.open && _piano.prefs.kind == TakeKind.melody;
-
-  Widget _timelineArea() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      _quickBar(),
-      const SizedBox(height: 8),
-      _timeline(),
-      const SizedBox(height: 8),
-      _transport(),
-      const SizedBox(height: 10),
-      if (z.editorPiano.open)
-        PianoPanel(
-          piano: _piano,
-          playhead: playhead,
-          onRecord: _record,
-          onRecreate: _recreate,
-          onHear: _hearTake,
-          enabled: !z.busy,
-          heardLater: _live == null && !_liveLoading ? _liveWhyNot : null,
-        )
-      else
-        PianoOpener(piano: _piano),
-      const SizedBox(height: 8),
-      if (c.showMelody) ...[
-        MelodyBar(c: c, onHear: _hearNote, busy: z.busy),
-        const SizedBox(height: 8),
-      ],
-      // (While playing keys, the kicks' own tools wait for a picked kick.)
-      if (!z.editorEasy)
-        _kickBar()
-      else if (!z.editorPiano.open || c.hasKickSelection)
-        _easyKickRow(),
-      if (!z.editorEasy) ...[const SizedBox(height: 8), _legend()],
-    ],
-  );
+  bool get _showLane => c.showMelody || c.canMelody;
 
   // --------------------------------------------------------- quick changes
 
@@ -2116,7 +1899,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       'Your own kicks play where the app makes the kicks. This edit plays '
       'recorded ones: pick another kick sound for it first.';
 
-  Widget _small(
+  Widget _linkButton(
     String label,
     IconData? icon,
     String tip,
@@ -2217,8 +2000,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             children: [
               KickThumb(shown, width: 44, height: 18),
               const SizedBox(width: 8),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 230),
+              Flexible(
                 child: Text(c.ownLabel(name), overflow: TextOverflow.ellipsis),
               ),
             ],
@@ -2226,7 +2008,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         ),
       ),
       if (state == OwnState.onlyHere)
-        _small(
+        _linkButton(
           'Keep it in Mine',
           FluentIcons.heart,
           'Only this edit has it. Keep it with your saved kicks, so you can '
@@ -2235,7 +2017,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           key: 'zaag-$id-keep-mine',
         ),
       if (state == OwnState.changed)
-        _small(
+        _linkButton(
           'Use the new one',
           FluentIcons.refresh,
           'You changed this kick since. The edit still plays the one from '
@@ -2266,7 +2048,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         ),
       if (own != null) ..._ownTools(own.style, own),
       if (c.canGiveBack)
-        _small(
+        _linkButton(
           sel.length == 1
               ? 'Give it back its own kick'
               : 'Give them back their own kicks',
@@ -2307,789 +2089,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         ),
     ];
   }
-
-  Widget _modeSwitch() => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      for (final easy in const [true, false])
-        Padding(
-          padding: const EdgeInsets.only(left: 4),
-          child: Tooltip(
-            message: easy
-                ? 'Easy: the quick changes and the timeline'
-                : 'Advanced: every setting of every part and kick',
-            child: ToggleButton(
-              key: ValueKey('zaag-mode-${easy ? 'easy' : 'advanced'}'),
-              checked: z.editorEasy == easy,
-              onChanged: (_) {
-                setState(() => z.editorEasy = easy);
-                z.save();
-              },
-              child: Text(easy ? 'Easy' : 'Advanced'),
-            ),
-          ),
-        ),
-    ],
-  );
-
-  Widget _quickBar() =>
-      LayoutBuilder(builder: (context, box) => _quickBarFor(box.maxWidth));
-
-  Widget _quickBarFor(double width) {
-    // (Narrow windows: the menus shrink, nothing runs off the side.)
-    final menuW = (width - 150).clamp(70.0, 168.0);
-    final run = c.shownRun;
-    final mine = c.canOwnKicks ? c.ownChoices : const <OwnChoice>[];
-    final styles = ['', ...presetLibrary().keys, for (final x in mine) x.name];
-    final style = run.style ?? '';
-    if (!styles.contains(style)) styles.add(style);
-    final flavors = c.partFlavorChoices, flavor = _flavorNow;
-    final flavorIds = _flavorIds(mine);
-    final patterns = [-1, for (final p in KickPattern.values) p.index];
-    final grooves = [-1, for (final g in Groove.values) g.index];
-    String short(String label) => label.split(' (').first;
-    Widget swap<T>(
-      String name,
-      String tip,
-      T value,
-      List<T> values,
-      String Function(T) label,
-      void Function(T) set, {
-      String? id,
-    }) {
-      void step(int d) {
-        final i = math.max(0, values.indexOf(value));
-        final v = values[(i + d + values.length) % values.length];
-        _quick(() => set(v));
-      }
-
-      final key = 'zaag-quick-${id ?? name.split(' ').last.toLowerCase()}';
-      return Tooltip(
-        message: tip,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              name,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(width: 6),
-            IconButton(
-              key: ValueKey('$key-prev'),
-              icon: const Icon(FluentIcons.chevron_left, size: 12),
-              onPressed: () => step(-1),
-            ),
-            SizedBox(
-              width: menuW,
-              child: ComboBox<T>(
-                key: ValueKey(key),
-                isExpanded: true,
-                value: value,
-                items: [
-                  for (final v in values)
-                    ComboBoxItem<T>(
-                      value: v,
-                      child: Text(label(v), overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (v) {
-                  if (v != null) _quick(() => set(v));
-                },
-              ),
-            ),
-            IconButton(
-              key: ValueKey('$key-next'),
-              icon: const Icon(FluentIcons.chevron_right, size: 12),
-              onPressed: () => step(1),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final sel = c.selection;
-    final target = sel == null ? 'the part at the playhead' : c.selectionTitle;
-    // (The easy view starts with the five that matter most.)
-    final all = !z.editorEasy || z.editorMore;
-    final shown = _quickShown ?? !z.editorPiano.open;
-    return Container(
-      key: const ValueKey('zaag-quick'),
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-      decoration: BoxDecoration(
-        color: const Color(0x08FFFFFF),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Tooltip(
-                message: shown
-                    ? 'Hide the quick changes'
-                    : 'Show the quick changes',
-                child: IconButton(
-                  key: const ValueKey('zaag-quick-fold'),
-                  icon: Icon(
-                    shown ? FluentIcons.chevron_up : FluentIcons.chevron_down,
-                    size: 10,
-                  ),
-                  onPressed: () => setState(() => _quickShown = !shown),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  'QUICK CHANGES · $target · heard right away',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    letterSpacing: 0.6,
-                    color: AppColors.subtitleText,
-                  ),
-                ),
-              ),
-              _modeSwitch(),
-            ],
-          ),
-          if (shown) ...[
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 14,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                swap<String>(
-                  'Sound',
-                  'The kick style of this part. The arrows step through the '
-                      'styles while it plays.',
-                  style,
-                  styles,
-                  (v) => v.isNotEmpty
-                      ? _styleName(v)
-                      : z.sectionStyles.isEmpty
-                      ? 'Same as the song'
-                      : 'Style mix (${styleTitle(c.autoPartStyle)})',
-                  _setStyle,
-                ),
-                if (flavorIds.isNotEmpty)
-                  swap<String>(
-                    'Kick flavor',
-                    'Which kick this part plays, in the rhythm it has. '
-                        '${_flavorHelp(flavors, flavor)}',
-                    flavor,
-                    flavorIds,
-                    _flavorName,
-                    _setFlavor,
-                  ),
-                _minePartButton(),
-                if (c.partOwn case final own?) ...[
-                  ..._ownTools(own, null),
-                  _small(
-                    'Give it back its own kicks',
-                    FluentIcons.undo,
-                    'This part plays the kicks of its style again',
-                    () => _quick(c.giveBackPart),
-                    key: 'zaag-part-giveback',
-                  ),
-                ],
-                if (all)
-                  swap<int>(
-                    'Feel',
-                    'The rhythm the kicks play in this part.',
-                    run.pattern?.index ?? -1,
-                    patterns,
-                    (i) => i < 0
-                        ? 'From the sound'
-                        : short(KickPattern.values[i].label),
-                    (i) =>
-                        c.setPartPattern(i < 0 ? null : KickPattern.values[i]),
-                  ),
-                if (all)
-                  swap<int>(
-                    'Groove',
-                    'On the beat, or off it in different ways.',
-                    run.groove?.index ?? -1,
-                    grooves,
-                    (i) => i < 0
-                        ? 'From the sound'
-                        : short(Groove.values[i].label),
-                    (i) => c.setPartGroove(i < 0 ? null : Groove.values[i]),
-                  ),
-                Tooltip(
-                  message: _Keys.idea.tip(
-                    'Other kicks for this part, in the same sound and feel. '
-                    'Press it until you like it; Undo goes back.',
-                  ),
-                  child: FilledButton(
-                    key: const ValueKey('zaag-quick-idea'),
-                    onPressed: () => _quick(c.rerollSelection),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(FluentIcons.lightbulb, size: 12),
-                        SizedBox(width: 6),
-                        Text('New idea'),
-                      ],
-                    ),
-                  ),
-                ),
-                Tooltip(
-                  message:
-                      'How loud the kicks of this part are (1 dB a press, '
-                      'from 9 dB quieter to 6 dB louder).'
-                      '${_pressed ? ' These drops are already as loud as '
-                                'they can be: louder adds only a little.' : ''}',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Kicks',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Button(
-                        key: const ValueKey('zaag-quick-quieter'),
-                        onPressed: run.kickDb > -9
-                            ? () => _quick(() => c.nudgePartKickDb(-1))
-                            : null,
-                        child: const Text('Quieter'),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          '${run.kickDb > 0 ? '+' : ''}${run.kickDb} dB',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                      Button(
-                        key: const ValueKey('zaag-quick-louder'),
-                        onPressed: run.kickDb < 6
-                            ? () => _quick(() => c.nudgePartKickDb(1))
-                            : null,
-                        child: const Text('Louder'),
-                      ),
-                    ],
-                  ),
-                ),
-                Tooltip(
-                  message:
-                      'How loud the singing is over the kicks of this part '
-                      '(1 dB a press, from 9 dB quieter to 9 dB louder). '
-                      'Zaagify finds the singing by itself.',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Vocals',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Button(
-                        key: const ValueKey('zaag-quick-vocals-quieter'),
-                        onPressed: run.vocalDb > -9
-                            ? () => _quick(() => c.nudgePartVocalDb(-1))
-                            : null,
-                        child: const Text('Quieter'),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          '${run.vocalDb > 0 ? '+' : ''}${run.vocalDb} dB',
-                          key: const ValueKey('zaag-quick-vocals-db'),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                      Button(
-                        key: const ValueKey('zaag-quick-vocals-louder'),
-                        onPressed: run.vocalDb < 9
-                            ? () => _quick(() => c.nudgePartVocalDb(1))
-                            : null,
-                        child: const Text('Louder'),
-                      ),
-                    ],
-                  ),
-                ),
-                swap<int>(
-                  'Vocal pump',
-                  'The singing goes up and down with the beat: down with '
-                      'each kick, up before the next. "Same as the rest" goes by '
-                      'the setting on the page; Off keeps this part steady.',
-                  run.vocalPump?.index ?? -1,
-                  [-1, for (final v in VocalPump.values) v.index],
-                  (i) => i < 0 ? 'Same as the rest' : VocalPump.values[i].label,
-                  (i) => c.setPartVocalPump(i < 0 ? null : VocalPump.values[i]),
-                  id: 'vocal-pump',
-                ),
-                if (all)
-                  Tooltip(
-                    message:
-                        'Pump: while a long kick holds, the song and its voice '
-                        'duck on every beat and swell back, like a sidechain '
-                        'compressor. Only long kicks pump.',
-                    child: ToggleButton(
-                      key: const ValueKey('zaag-quick-pump'),
-                      checked: run.pump,
-                      onChanged: (v) => _quick(() => c.setPartPump(v)),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(FluentIcons.heart, size: 12),
-                          SizedBox(width: 6),
-                          Text('Pump'),
-                        ],
-                      ),
-                    ),
-                  ),
-                if (all)
-                  Builder(
-                    builder: (context) {
-                      String short(KickKind k) => k.label.split(' (').first;
-                      final kinds = [
-                        for (final k in KickKind.values)
-                          if (k != KickKind.auto) k,
-                      ];
-                      final hasPart = c.selectionHasKicks;
-                      final now = run.sound;
-                      MenuFlyoutItem item(
-                        KickKind? k, {
-                        required bool song,
-                      }) => MenuFlyoutItem(
-                        leading: Icon(
-                          FluentIcons.check_mark,
-                          size: 12,
-                          color: !song && hasPart && now == k ? null : _clear,
-                        ),
-                        text: Text(k == null ? 'The style\'s own' : short(k)),
-                        onPressed: () => c.setPartSound(k, song: song),
-                      );
-                      return Tooltip(
-                        message:
-                            'Sound profile: which kind of kick plays, for the '
-                            'picked part or the whole song. The notes and your '
-                            'changes stay as they are; a kick with a rhythm '
-                            'of its own takes that along. Needs a Remake to be '
-                            'heard.',
-                        child: DropDownButton(
-                          key: const ValueKey('zaag-quick-profile'),
-                          title: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(FluentIcons.equalizer, size: 12),
-                              const SizedBox(width: 6),
-                              Text(
-                                now == null
-                                    ? 'Sound profile'
-                                    : 'Sound profile: ${short(now)}',
-                              ),
-                            ],
-                          ),
-                          items: [
-                            if (hasPart) ...[
-                              item(null, song: false),
-                              for (final k in kinds) item(k, song: false),
-                              const MenuFlyoutSeparator(),
-                            ],
-                            MenuFlyoutSubItem(
-                              text: const Text('Whole song'),
-                              items: (context) => [
-                                item(null, song: true),
-                                for (final k in kinds) item(k, song: true),
-                              ],
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                if (all)
-                  Builder(
-                    builder: (context) {
-                      final picked = c.hasKickSelection;
-                      final n = c.chopTargets(fallback: _playheadBlock).length;
-                      return Tooltip(
-                        message: n == 0
-                            ? (picked
-                                  ? 'The picked kick is too short to chop: '
-                                        'pick a long one (a beat or more).'
-                                  : 'No long kicks in this part to chop.')
-                            : picked
-                            ? 'Chop the picked long kick'
-                                  '${n == 1 ? '' : 's'} into pieces, like a '
-                                  'DJ would. Undo brings it back.'
-                            : 'Chop all $n long kick${n == 1 ? '' : 's'} of '
-                                  'this part into pieces, like a DJ would. '
-                                  'Pick one kick first to chop only that one. '
-                                  'Undo brings them back.',
-                        child: DropDownButton(
-                          key: const ValueKey('zaag-quick-chop'),
-                          disabled: n == 0,
-                          title: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(FluentIcons.cut, size: 12),
-                              const SizedBox(width: 6),
-                              Text(
-                                picked
-                                    ? 'Chop this kick'
-                                    : n == 0
-                                    ? 'Chop'
-                                    : 'Chop long kicks ($n)',
-                              ),
-                            ],
-                          ),
-                          items: [
-                            for (final s in ChopStyle.values)
-                              MenuFlyoutItem(
-                                text: Text('${s.label} · ${s.help}'),
-                                onPressed: () => picked
-                                    ? c.chopKicks(s)
-                                    : _quick(
-                                        () => c.chopKicks(
-                                          s,
-                                          fallback: _playheadBlock,
-                                        ),
-                                      ),
-                              ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                if (all)
-                  Builder(
-                    builder: (context) {
-                      final n = c.fadingHolds.length;
-                      return Tooltip(
-                        message: n == 0
-                            ? 'No long kick here fades out at its end.'
-                            : 'Some long kicks fade out (or dive) at their '
-                                  'end. This makes '
-                                  '${n == 1 ? 'it' : 'all $n'} stop dead '
-                                  'instead, in the picked part (the whole song '
-                                  'when no part is picked). Undo brings the '
-                                  'fades back.',
-                        child: Button(
-                          key: const ValueKey('zaag-quick-nofade'),
-                          onPressed: n == 0 ? null : c.removeHoldFades,
-                          child: Text(
-                            n == 0 ? 'No fade outs' : 'Remove fade outs ($n)',
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                if (all)
-                  Tooltip(
-                    message:
-                        'How this edit ends. "Play out" has no cut at the end. '
-                        'Needs a Remake to be heard.',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text(
-                          'Ending',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        SizedBox(
-                          width: menuW,
-                          child: ComboBox<Ending>(
-                            key: const ValueKey('zaag-quick-ending'),
-                            isExpanded: true,
-                            value: c.ending,
-                            items: [
-                              for (final e in Ending.values)
-                                ComboBoxItem(
-                                  value: e,
-                                  child: Text(switch (e) {
-                                    Ending.natural => 'Play out (no cut)',
-                                    Ending.fade => 'Fade out',
-                                    Ending.lastKick => 'Cut, one last kick',
-                                    Ending.tapeStop => 'Tape stop',
-                                  }, overflow: TextOverflow.ellipsis),
-                                ),
-                            ],
-                            onChanged: (e) {
-                              if (e != null) c.setEnding(e);
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                Tooltip(
-                  message:
-                      'Long held kicks in this part: as the song has them, '
-                      'none (KRACH keeps its own), or as many as fit.',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Long kicks',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: math.min(160.0, menuW),
-                        child: ComboBox<int>(
-                          key: const ValueKey('zaag-quick-long'),
-                          isExpanded: true,
-                          value: run.longKicks?.index ?? -1,
-                          items: [
-                            const ComboBoxItem(
-                              value: -1,
-                              child: Text(
-                                'From the song',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            for (final l in LongKicks.values)
-                              ComboBoxItem(
-                                value: l.index,
-                                child: Text(
-                                  l.label,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                          onChanged: (i) {
-                            if (i == null) return;
-                            _quick(
-                              () => c.setPartLongKicks(
-                                i < 0 ? null : LongKicks.values[i],
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (z.editorEasy)
-                  Tooltip(
-                    message: all
-                        ? 'Only the ones that matter most'
-                        : 'Feel, groove, pump, kick sound, chop, ending',
-                    child: HyperlinkButton(
-                      key: const ValueKey('zaag-quick-more'),
-                      onPressed: () {
-                        setState(() => z.editorMore = !z.editorMore);
-                        z.save();
-                      },
-                      child: Text(all ? 'Less' : 'More…'),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  /// The easy view's kick tools: only what a picked kick needs.
-  Widget _easyKickRow() {
-    final sel = c.selectedKicks;
-    if (sel.isEmpty) {
-      return const Text(
-        'Click a kick in the bottom row to pick it. Drag it to move it; drag the white '
-        'handles at its start and end to make it longer or shorter. Once '
-        'it is picked, hold it down and turn the mouse wheel to change its '
-        'effect.',
-        style: TextStyle(fontSize: 12, color: AppColors.subtitleText),
-      );
-    }
-    Widget btn(String label, IconData icon, String tip, VoidCallback f) =>
-        Tooltip(
-          message: tip,
-          child: Button(
-            onPressed: f,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 12),
-                const SizedBox(width: 6),
-                Text(label),
-              ],
-            ),
-          ),
-        );
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(
-          sel.length == 1 ? c.kickInfo(sel.first) : '${sel.length} kicks',
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-        ),
-        ..._lenControls(sel),
-        ..._levelControls(sel),
-        _fxControl(sel),
-        ..._mineControls(sel),
-        if (sel.any((k) => k.hit.hold != null))
-          Tooltip(
-            message: 'How the picked long kick ends',
-            child: SizedBox(
-              width: 120,
-              child: ComboBox<HoldEnd>(
-                key: const ValueKey('zaag-kick-end'),
-                isExpanded: true,
-                value: sel.firstWhere((k) => k.hit.hold != null).hit.hold!.end,
-                items: [
-                  for (final e in HoldEnd.values)
-                    ComboBoxItem(
-                      value: e,
-                      child: Text(switch (e) {
-                        HoldEnd.cut => 'Stops dead',
-                        HoldEnd.fade => 'Fades out',
-                        HoldEnd.dive => 'Dives',
-                        HoldEnd.stutter => 'Stutters out',
-                      }),
-                    ),
-                ],
-                onChanged: (e) {
-                  if (e == null) return;
-                  c.setHold(end: e);
-                  _hearSelected();
-                },
-              ),
-            ),
-          ),
-        if (sel.any((k) => k.hit.hold != null))
-          Tooltip(
-            message: 'A bright synth that sings in the picked long kick',
-            child: SizedBox(
-              width: 150,
-              child: ComboBox<HighTone>(
-                key: const ValueKey('zaag-kick-high'),
-                isExpanded: true,
-                value: sel.firstWhere((k) => k.hit.hold != null).hit.hold!.high,
-                items: [
-                  for (final t in HighTone.values)
-                    ComboBoxItem(
-                      value: t,
-                      child: Text(
-                        t == HighTone.none ? 'No high note' : t.label,
-                      ),
-                    ),
-                ],
-                onChanged: (t) {
-                  if (t == null) return;
-                  c.setHold(high: t);
-                  _hearSelected();
-                },
-              ),
-            ),
-          ),
-        btn('Lower', FluentIcons.down, 'A note lower (stays in key)', () {
-          c.nudgeKickNote(-1);
-          _hearSelected();
-        }),
-        btn('Higher', FluentIcons.up, 'A note higher (stays in key)', () {
-          c.nudgeKickNote(1);
-          _hearSelected();
-        }),
-        btn(
-          'Delete',
-          FluentIcons.delete,
-          'Take the picked kicks out',
-          c.deleteKicks,
-        ),
-      ],
-    );
-  }
-
-  Widget _legend() {
-    Widget item(Color col, String s, {bool outline = false}) => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(
-            color: outline ? col.withValues(alpha: 0.2) : col,
-            border: outline ? Border.all(color: col) : null,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-        const SizedBox(width: 5),
-        Text(s, style: const TextStyle(fontSize: 11)),
-      ],
-    );
-    return Wrap(
-      spacing: 14,
-      runSpacing: 4,
-      children: [
-        item(_dropColor, 'Drop (kicks)'),
-        item(_breakColor, 'Intro / break'),
-        item(_buildColor, 'Build'),
-        item(_stopColor, 'Kick stop', outline: true),
-        item(_stopColor, 'Silence'),
-        item(_kickColor, 'Kicks (higher = higher note; click to hear)'),
-        if (c.kicks.map(c.ownKickOf).nonNulls.firstOrNull case final own?)
-          item(kickColor(own.kick.base), 'Your own kicks'),
-        if (c.longestRing > 0) _longLegend(),
-        _markLegend(true, 'Kept'),
-        _markLegend(false, 'Bad (to replace)'),
-        item(_genColor, 'New from Regenerate'),
-        item(const Color(0xFFFFFFFF), 'Set by you (pinned)'),
-        item(
-          HSLColor.fromAHSL(1, 0, 0.45, 0.32).toColor(),
-          'Chords (the note the kicks follow)',
-        ),
-        if (c.bars.any((b) => b.loose))
-          item(
-            const Color(0xFFB0B0B0),
-            'Unsure bass, chord or key (fills keep to root/fifth)',
-            outline: true,
-          ),
-      ],
-    );
-  }
-
-  Widget _longLegend() => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Container(width: 4, height: 10, color: _kickColor),
-      Container(
-        width: 18,
-        height: 6,
-        color: _kickColor.withValues(alpha: _ringAlpha),
-      ),
-      const SizedBox(width: 5),
-      const Text('Long kick', style: TextStyle(fontSize: 11)),
-    ],
-  );
-
-  Widget _markLegend(bool keep, String s) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      CustomPaint(size: const Size(10, 10), painter: _MarkPainter(keep)),
-      const SizedBox(width: 5),
-      Text(s, style: const TextStyle(fontSize: 11)),
-    ],
-  );
 
   Widget _timeline() => LayoutBuilder(
     builder: (context, box) {
@@ -3157,37 +2156,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
               physics: const ClampingScrollPhysics(),
               child: SizedBox(
                 width: contentW,
-                height:
-                    TimelineLanes.height +
-                    10 +
-                    (_showLane ? MelodyLane.height + 6 : 0),
+                height: TimelineLanes.height + 10,
                 child: Stack(
                   children: [
-                    if (_showLane)
-                      Positioned(
-                        left: 0,
-                        top: TimelineLanes.height + 6,
-                        width: contentW,
-                        height: MelodyLane.height,
-                        // (A click in it gives the editor the keys.)
-                        child: Listener(
-                          onPointerDown: (_) => _focus.requestFocus(),
-                          child: CustomPaint(
-                            foregroundPainter: MelodyGhosts(
-                              _piano,
-                              c,
-                              _pxPerSec,
-                            ),
-                            child: MelodyLane(
-                              c: c,
-                              pxPerSec: _pxPerSec,
-                              playhead: playhead,
-                              onHear: _hearNote,
-                              enabled: !z.busy,
-                            ),
-                          ),
-                        ),
-                      ),
                     Align(
                       alignment: Alignment.topLeft,
                       child: SizedBox(
@@ -3219,7 +2190,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                               _kickUi.value = _kickUi.value.copyWith(hover: -1);
                             },
                             child: Listener(
-                              onPointerDown: (e) => _kickDown(g, e),
+                              onPointerDown: (e) {
+                                _pressTime = e.timeStamp;
+                                _kickDown(g, e);
+                              },
                               onPointerMove: (e) => _kickMove(g, e),
                               onPointerUp: (e) => _kickUp(g, e),
                               onPointerCancel: (_) => _kickReset(),
@@ -3241,6 +2215,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                                     painter: TimelinePainter(
                                       c,
                                       g,
+                                      voice: z.voiceEnvelope(c.result!),
+                                      track: _track,
                                       hearingPrevious: player.hearingPrevious,
                                       rulerBars: _rulerBars,
                                     ),
@@ -3251,6 +2227,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                                       _flash,
                                       loop: player.loop,
                                       edge: _edgeGhost,
+                                      part: _partGhost,
                                       kickUi: _kickUi,
                                       fx: _fxHint,
                                       blink: _blink,
@@ -3265,6 +2242,36 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                         ),
                       ),
                     ),
+                    if (_showLane)
+                      Positioned(
+                        left: 0,
+                        top: TimelineLanes.melodyTop,
+                        width: contentW,
+                        height: MelodyLane.height,
+                        // (A click in it gives the editor the keys.)
+                        child: Listener(
+                          onPointerDown: (_) {
+                            _focus.requestFocus();
+                            if (_track != StudioTrack.melody) {
+                              _set(() => _track = StudioTrack.melody);
+                            }
+                          },
+                          child: CustomPaint(
+                            foregroundPainter: MelodyGhosts(
+                              _piano,
+                              c,
+                              _pxPerSec,
+                            ),
+                            child: MelodyLane(
+                              c: c,
+                              pxPerSec: _pxPerSec,
+                              playhead: playhead,
+                              onHear: _hearNote,
+                              enabled: !z.busy,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -3348,9 +2355,18 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         c.selectPartAt(b);
       }
     } else if (lane == TimelineLane.kicks) {
+      _track = StudioTrack.kicks;
       _tapKicks(g, p);
+    } else if (lane == TimelineLane.vocals || lane == TimelineLane.extra) {
+      _track = lane == TimelineLane.vocals
+          ? StudioTrack.vocals
+          : StudioTrack.extra;
+      c.clearKickSelection();
+      c.selectPartAt(g.blockAtX(p.dx));
+      _seek(g.xToTime(p.dx));
     } else if (lane != TimelineLane.none) {
       // An empty spot: nothing selected any more.
+      if (lane == TimelineLane.wave) _track = StudioTrack.song;
       c.clearAllSelection();
       _seek(g.xToTime(p.dx));
     }
@@ -3390,9 +2406,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                     : _placeMiss != null
                     ? _placeMiss!
                     : one
-                    ? 'Click a kick in the bottom row: it turns into '
+                    ? 'Click a kick in the Kicks row: it turns into '
                           '${u.name}.'
-                    : 'Click a part in the top row: it plays ${u.name}.',
+                    : 'Click a part under Song parts: it plays ${u.name}.',
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -3468,6 +2484,11 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   void _tapKicks(TimelineGeometry g, Offset p) {
     final kb = HardwareKeyboard.instance;
     final i = kickIndexAt(c, g, p);
+    if (i != null && _useTool(c.kicks[i], g.xToTime(p.dx))) return;
+    if (i == null && _tool == EditTool.draw) {
+      _addKick(g, p);
+      return;
+    }
     if (i != null) {
       final k = c.kicks[i];
       c.selectKick(
@@ -3483,31 +2504,55 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       c.selectKick(ghost.tick, toggle: kb.isControlPressed);
       return;
     }
-    final now = DateTime.now();
     final last = _lastEmptyAt;
     if (last != null &&
-        now.difference(_lastEmptyTap).inMilliseconds < 450 &&
+        (_pressTime - _lastEmptyTap).inMilliseconds < 450 &&
         (last - p).distance < 10) {
       _lastEmptyAt = null;
-      final note = ((TimelineLanes.kickRoot - p.dy) / TimelineLanes.semiPx)
-          .round();
-      if (c.addKickAt(g.xToTime(p.dx), free: kb.isAltPressed)) {
-        // Up or down from the bar's note where it was clicked.
-        final k = c.selectedKicks.firstOrNull;
-        if (k != null) {
-          // (One that keeps its pitch does so wherever it was clicked.)
-          final d = k.keeps ? 0 : note - k.at;
-          if (d != 0) c.nudgeKickNoteBy(c.snapSemi(k, d));
-          final again = c.selectedKicks.firstOrNull;
-          if (again != null) _hear(again);
-        }
-      }
+      _addKick(g, p);
       return;
     }
-    _lastEmptyTap = now;
+    _lastEmptyTap = _pressTime;
     _lastEmptyAt = p;
     c.clearAllSelection();
     _seek(g.xToTime(p.dx));
+  }
+
+  /// A kick where the row was clicked, on the note it was clicked at.
+  void _addKick(TimelineGeometry g, Offset p) {
+    final note = ((TimelineLanes.kickRoot - p.dy) / TimelineLanes.semiPx)
+        .round();
+    if (c.addKickAt(
+      g.xToTime(p.dx),
+      free: HardwareKeyboard.instance.isAltPressed,
+    )) {
+      // Up or down from the bar's note where it was clicked.
+      final k = c.selectedKicks.firstOrNull;
+      if (k != null) {
+        // (One that keeps its pitch does so wherever it was clicked.)
+        final d = k.keeps ? 0 : note - k.at;
+        if (d != 0) c.nudgeKickNoteBy(c.snapSemi(k, d));
+        final again = c.selectedKicks.firstOrNull;
+        if (again != null) _hear(again);
+      }
+    }
+  }
+
+  /// What the tool in hand does to kick [k], clicked at [t] seconds; false:
+  /// it picks it as usual.
+  bool _useTool(PlanKick k, double t) {
+    switch (_tool) {
+      case EditTool.erase:
+        c.selectKick(k.tick);
+        c.deleteKicks();
+      case EditTool.hear:
+        _hear(k);
+      case EditTool.cut:
+        c.splitKickAt(k.tick, kickPosOf(c.a, t), snap: _snapTo);
+      case EditTool.pick || EditTool.draw || EditTool.stretch:
+        return false;
+    }
+    return true;
   }
 
   /// The part edge under [p] (within 6 px, in the parts row), or null.
@@ -3549,6 +2594,11 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (e.buttons != kPrimaryButton || _piano.busy) return;
     final p = e.localPosition;
     if (TimelineGeometry.laneAt(p.dy) != TimelineLane.kicks) return;
+    if (_tool == EditTool.erase ||
+        _tool == EditTool.hear ||
+        _tool == EditTool.cut) {
+      return; // (A click does it: see [_useTool].)
+    }
     final start = kickStartAt(c, g, p);
     final end = start == null ? kickEndAt(c, g, p) : null;
     final i = start ?? end ?? kickIndexAt(c, g, p);
@@ -3558,8 +2608,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     } else if (end != null) {
       final h = c.kicks[end].hit;
       _endGrab = p.dx - g.timeToX(h.hold == null ? h.t : h.t + h.maxLen);
-    } else if (i != null && HardwareKeyboard.instance.isShiftPressed) {
-      // Shift: a drag anywhere on the kick makes it longer or shorter.
+    } else if (i != null &&
+        (HardwareKeyboard.instance.isShiftPressed ||
+            _tool == EditTool.stretch)) {
+      // Shift, or the tool for it: a drag anywhere on the kick makes it longer or shorter.
       final k = c.kicks[i];
       _endGrab = p.dx - g.timeToX(k.hit.t) - c.lengthOf(k) * _pxPerBeat;
     }
@@ -3586,8 +2638,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (HardwareKeyboard.instance.isAltPressed) {
       return (raw * kTicksPerBeat).round() / kTicksPerBeat;
     }
-    return (raw / ZaagEditorController.sixteenth).round() *
-        ZaagEditorController.sixteenth;
+    if (_snapTo <= 0) return (raw * kTicksPerBeat).round() / kTicksPerBeat;
+    return (raw / _snapTo).round() * _snapTo;
   }
 
   /// Beats kick [k] gets longer with its right end dragged to [p].
@@ -3763,6 +2815,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     final edge = _edgeAt(g, p);
     if (edge != null) {
       _edgeGhost.value = (edge, edge);
+    } else if (_partAtDrag(g, p) case final i?) {
+      _partGhost.value = (i, i);
     } else if (TimelineGeometry.laneAt(p.dy) == TimelineLane.parts) {
       _dragAnchor = g.blockAtX(p.dx);
       c.selectRange(_dragAnchor!, _dragAnchor!);
@@ -3770,6 +2824,33 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       _scrubbing = true;
       playhead.value = g.xToTime(p.dx);
     }
+  }
+
+  /// The part a drag from [p] moves: the picked one, with the Pick tool.
+  int? _partAtDrag(TimelineGeometry g, Offset p) {
+    if (TimelineGeometry.laneAt(p.dy) != TimelineLane.parts ||
+        _tool != EditTool.pick ||
+        z.busy ||
+        !c.canMoveParts) {
+      return null;
+    }
+    final part = c.selectedPart, b = g.blockAtX(p.dx);
+    if (part == null || b < part.from || b >= part.to) return null;
+    final i = c.parts.indexWhere((x) => x.from == part.from);
+    return i < 0 ? null : i;
+  }
+
+  /// The place in the song a part dragged to [x] gets.
+  int _partSlot(TimelineGeometry g, int from, double x) {
+    var to = 0;
+    for (final (i, q) in c.parts.indexed) {
+      if (i == from) continue;
+      final mid =
+          (g.timeToX(c.blockStart(q.from)) + g.timeToX(c.blockEnd(q.to - 1))) /
+          2;
+      if (x > mid) to++;
+    }
+    return to;
   }
 
   /// Where a dragged edge lands: the block start nearest [x], in steps of
@@ -3791,6 +2872,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
 
   void _dragUpdate(TimelineGeometry g, Offset p) {
     if (_dragIgnored) return;
+    if (_partGhost.value case (final from, _)?) {
+      _partGhost.value = (from, _partSlot(g, from, p.dx));
+      return;
+    }
     final edge = _edgeGhost.value;
     final a = _dragAnchor;
     if (edge != null) {
@@ -3810,6 +2895,11 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   void _dragEnd() {
     if (_dragIgnored) {
       _dragIgnored = false;
+      return;
+    }
+    if (_partGhost.value case (final from, final to)?) {
+      _partGhost.value = null;
+      if (from != to) c.movePart(c.parts[from], to);
       return;
     }
     final edge = _edgeGhost.value;
@@ -3867,7 +2957,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           const MenuFlyoutSeparator(),
           item('New idea', 'R', c.selectionHasKicks ? c.rerollSelection : null),
           item(
-            'Let Auto-complete decide',
+            'Let the app decide',
             'Delete',
             c.pinnedIn ? c.letAutoDecide : null,
           ),
@@ -3960,53 +3050,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     );
   }
 
-  Widget _panel() {
-    final s = c.selection;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0x08FFFFFF),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: s == null ? _wholePanel() : _partPanel(s),
-    );
-  }
-
-  Widget _wholePanel() {
-    final drops = c.parts.where((p) => p.kicks).length;
-    final breaks = c.parts.where((p) => p.label.startsWith('Break')).length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'Whole song',
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          '$drops drop${drops == 1 ? '' : 's'}, $breaks '
-          'break${breaks == 1 ? '' : 's'}, ${c.stopCount} '
-          'stop${c.stopCount == 1 ? '' : 's'}',
-          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
-        ),
-        _section('KICK PITCH FOR THE WHOLE SONG'),
-        _pitchRow(c.edits.pitch, part: false),
-        ..._kickSummary(),
-        const SizedBox(height: 14),
-        Button(
-          onPressed: c.edits.isEmpty ? null : c.resetAll,
-          child: const Text('Reset all changes'),
-        ),
-        const SizedBox(height: 10),
-        const Text(
-          'Click a part on the timeline to change it.',
-          style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-        ),
-      ],
-    );
-  }
-
   /// What the user did with single kicks, in a line, and a way back.
   List<Widget> _kickSummary() {
     final k = c.kickCounts;
@@ -4021,7 +3064,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       _section('SINGLE KICKS'),
       Text(
         bits.isEmpty
-            ? 'No kick changed by hand yet. Click a kick in the bottom row '
+            ? 'No kick changed by hand yet. Click a kick in the Kicks row '
                   'of the timeline to hear it.'
             : bits.join(', '),
         style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
@@ -4035,150 +3078,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           ),
         ),
     ];
-  }
-
-  Widget _partPanel((int, int) s) {
-    final from = c.blockStart(s.$1), to = c.blockEnd(s.$2 - 1);
-    final kicks = c.selectionKicks;
-    final part = c.selectedPart;
-    final stop = c.shownStop;
-    Widget toggle(String label, bool on, VoidCallback f, String tip) => Tooltip(
-      message: tip,
-      child: ToggleButton(
-        checked: on,
-        onChanged: (_) => f(),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Text(label),
-        ),
-      ),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                c.selectionTitle,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            HyperlinkButton(
-              onPressed: c.clearSelection,
-              child: const Text('Whole song'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 2),
-        Text(
-          'bars ${4 * s.$1 + 1}-${4 * s.$2} · ${_time(from)} to ${_time(to)}',
-          style: const TextStyle(fontSize: 12, color: AppColors.subtitleText),
-        ),
-        const SizedBox(height: 8),
-        Button(
-          onPressed: _playSelection,
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(FluentIcons.play, size: 12),
-              SizedBox(width: 6),
-              Text('Play this part'),
-            ],
-          ),
-        ),
-        _section('WHAT HAPPENS HERE'),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            toggle(
-              'Kicks (drop)',
-              kicks == true,
-              () => c.setKicks(true),
-              _Keys.kicks.tip('Kicks play here'),
-            ),
-            toggle(
-              'No kicks (break)',
-              kicks == false,
-              () => c.setKicks(false),
-              _Keys.breaks.tip('The song plays on its own here'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              c.pinnedIn ? 'Set by you' : 'Chosen automatically',
-              style: const TextStyle(
-                fontSize: 11,
-                color: AppColors.subtitleText,
-              ),
-            ),
-            if (c.pinnedIn) ...[
-              const SizedBox(width: 6),
-              HyperlinkButton(
-                onPressed: c.letAutoDecide,
-                child: const Text(
-                  'Let Auto-complete decide',
-                  style: TextStyle(fontSize: 11),
-                ),
-              ),
-            ],
-          ],
-        ),
-        _section('KICK PITCH IN THIS PART'),
-        _pitchRow(c.shownPitch, part: true),
-        if (c.selectionHasKicks) ..._soundRows(),
-        if (c.selectionIsDrop) ..._buildRows(),
-        if (c.selectionIsDrop) ..._dropStartRows(),
-        _section('STOP AT THE END'),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final p in PartStop.values)
-              toggle(p.label, stop == p, () => c.setStop(p), switch (p) {
-                PartStop.auto => 'As the Pauses setting decides',
-                PartStop.none => 'No stop here',
-                PartStop.kicks =>
-                  'The kicks stop for a beat or two, the song plays on',
-                PartStop.silence => 'Everything goes silent for a moment',
-              }),
-          ],
-        ),
-        const SizedBox(height: 6),
-        HyperlinkButton(
-          onPressed: c.removeStops,
-          child: const Text(
-            'Remove all stops in this part',
-            style: TextStyle(fontSize: 11),
-          ),
-        ),
-        if (part != null) ...[
-          _section('LENGTH'),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              Button(
-                onPressed: c.canShorter ? () => c.resize(-2) : null,
-                child: const Text('8 bars shorter'),
-              ),
-              Button(
-                onPressed: c.canLonger ? () => c.resize(2) : null,
-                child: const Text('8 bars longer'),
-              ),
-            ],
-          ),
-        ],
-      ],
-    );
   }
 
   /// A labelled ComboBox for one setting of a kick part ([off]: values
@@ -4232,184 +3131,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     List<T> values,
     String Function(T) label,
   ) => [(-1, 'From the style'), for (final v in values) (v.index, label(v))];
-
-  List<Widget> _soundRows() {
-    final run = c.shownRun;
-    final db = run.kickDb;
-    final style = run.style ?? '';
-    final presets = presetLibrary().keys;
-    final own = c.pinnableSongStyle;
-    final flavors = c.partFlavorChoices, flavor = _flavorNow;
-    final mine = c.canOwnKicks ? c.ownChoices : const <OwnChoice>[];
-    final flavorIds = _flavorIds(mine);
-    final ownSound =
-        run.style != null ||
-        run.flavor != null ||
-        run.pattern != null ||
-        run.fills != null ||
-        run.groove != null ||
-        run.perc != null ||
-        run.longKicks != null ||
-        run.vocalDb != 0 ||
-        run.vocalPump != null ||
-        db != 0;
-    return [
-      _section('SOUND OF THIS DROP'),
-      _partCombo<String>('Style', style, [
-        // With a style mix, "automatic" is the mix's turn for this drop,
-        // not always the song's style: say which.
-        (
-          '',
-          z.sectionStyles.isEmpty
-              ? 'Same as the song'
-              : 'Style mix (${styleTitle(c.autoPartStyle)})',
-        ),
-        if (own != null) (own, '${styleTitle(own)} (the song\'s)'),
-        // A style picked before the song's style changed.
-        if (style.isNotEmpty &&
-            style != own &&
-            !presets.contains(style) &&
-            mine.every((x) => x.name != style))
-          (style, _styleName(style)),
-        for (final name in presets) (name, name),
-        for (final x in mine)
-          if (x.name != own) (x.name, _styleName(x.name)),
-      ], _setStyle),
-      if (flavorIds.isNotEmpty) ...[
-        _partCombo<String>(
-          'Kick flavor',
-          flavor,
-          [for (final id in flavorIds) (id, _flavorName(id))],
-          _setFlavor,
-          key: const ValueKey('zaag-part-flavor'),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(left: 70, bottom: 6),
-          child: Text(
-            _flavorHelp(flavors, flavor),
-            style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
-          ),
-        ),
-      ],
-      _partCombo<int>(
-        'Pattern',
-        run.pattern?.index ?? -1,
-        _enumItems(KickPattern.values, (p) => p.label),
-        (i) => c.setPartPattern(i < 0 ? null : KickPattern.values[i]),
-      ),
-      _partCombo<int>(
-        'Fills',
-        run.fills?.index ?? -1,
-        _enumItems(Fills.values, (f) => f.label),
-        (i) => c.setPartFills(i < 0 ? null : Fills.values[i]),
-      ),
-      _partCombo<int>(
-        'Groove',
-        run.groove?.index ?? -1,
-        _enumItems(Groove.values, (g) => g.label),
-        (i) => c.setPartGroove(i < 0 ? null : Groove.values[i]),
-      ),
-      _partCombo<int>(
-        'Percussion',
-        run.perc?.index ?? -1,
-        _enumItems(Percussion.menu, (p) => p.label),
-        (i) => c.setPartPerc(i < 0 ? null : Percussion.values[i]),
-      ),
-      _partCombo<int>(
-        'Long kicks',
-        run.longKicks?.index ?? -1,
-        [
-          (-1, 'From the song'),
-          for (final l in LongKicks.values) (l.index, l.label),
-        ],
-        (i) => c.setPartLongKicks(i < 0 ? null : LongKicks.values[i]),
-        key: const ValueKey('zaag-part-long'),
-      ),
-      Row(
-        children: [
-          const SizedBox(
-            width: 70,
-            child: Text('Kick level', style: TextStyle(fontSize: 12)),
-          ),
-          Tooltip(
-            message: 'Kicks softer in this drop',
-            child: Button(
-              onPressed: db > -9 ? () => c.nudgePartKickDb(-1) : null,
-              child: const SizedBox(width: 22, child: Center(child: Text('−'))),
-            ),
-          ),
-          SizedBox(
-            width: 64,
-            child: Center(
-              child: Text(
-                db == 0 ? '0 dB' : '${db > 0 ? '+' : ''}$db dB',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ),
-          Tooltip(
-            message: 'Kicks louder in this drop',
-            child: Button(
-              onPressed: db < 6 ? () => c.nudgePartKickDb(1) : null,
-              child: const SizedBox(width: 22, child: Center(child: Text('+'))),
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 4),
-      Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          const Text(
-            'Applies to the whole drop.',
-            style: TextStyle(fontSize: 11, color: AppColors.subtitleText),
-          ),
-          const SizedBox(width: 6),
-          HyperlinkButton(
-            onPressed: ownSound ? c.resetPartSound : null,
-            child: Text('Reset sound', style: _linkStyle(ownSound, size: 11)),
-          ),
-        ],
-      ),
-      const SizedBox(height: 6),
-      Wrap(
-        spacing: 6,
-        runSpacing: 4,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Tooltip(
-            message: _Keys.idea.tip(
-              'Other riffs and fills for this drop, same style',
-            ),
-            child: Button(
-              onPressed: c.rerollSelection,
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(FluentIcons.sync, size: 12),
-                  SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      'New idea for this part',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (run.reroll != 0)
-            HyperlinkButton(
-              onPressed: c.resetReroll,
-              child: const Text(
-                'Back to the first idea',
-                style: TextStyle(fontSize: 11),
-              ),
-            ),
-        ],
-      ),
-    ];
-  }
 
   List<Widget> _buildRows() {
     final now = c.autoBuild;
@@ -4503,7 +3224,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     child: DropDownButton(
       key: const ValueKey('zaag-kick-fx'),
       disabled: sel.isEmpty,
-      title: Text(sel.isEmpty ? 'Effect' : 'Effect: ${c.fxLabel(sel.first)}'),
+      title: _menuTitle(
+        sel.isEmpty ? 'Effect' : 'Effect: ${c.fxLabel(sel.first)}',
+      ),
       items: [
         for (final fx in sel.isEmpty ? kKickFx : c.fxFor(sel.first))
           MenuFlyoutItem(
@@ -4572,7 +3295,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       child: DropDownButton(
         key: const ValueKey('zaag-kick-length'),
         disabled: sel.isEmpty,
-        title: Text(
+        title: _menuTitle(
           sel.isEmpty
               ? 'Length'
               : 'Length: ${ZaagEditorController.beatsLabel(c.lengthOf(sel.first))}',
@@ -4605,263 +3328,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       ),
     ),
   ];
-
-  Widget _kickBar() {
-    final has = c.hasKickSelection;
-    final sel = c.selectedKicks;
-    final n = c.hitSel.length;
-    final bars = c.regenBars(fallback: _playheadBlock);
-    final scope = c.barsTitle(bars);
-    Widget btn(
-      String label,
-      IconData icon,
-      Color? color,
-      String tip,
-      VoidCallback? f, {
-      Key? key,
-    }) => Tooltip(
-      message: tip,
-      child: Button(
-        key: key,
-        onPressed: f,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 12, color: f == null ? null : color),
-            const SizedBox(width: 6),
-            Text(label),
-          ],
-        ),
-      ),
-    );
-    MenuFlyoutItem item(String text, String tip, VoidCallback? f) =>
-        MenuFlyoutItem(
-          text: Tooltip(message: tip, child: Text(text)),
-          onPressed: f,
-        );
-    final holds = [for (final k in sel) ?k.planned.hold];
-    MenuFlyoutItem pick(String text, bool on, VoidCallback f) => MenuFlyoutItem(
-      leading: Icon(
-        FluentIcons.check_mark,
-        size: 12,
-        color: on ? null : _clear,
-      ),
-      text: Text(text),
-      onPressed: () {
-        f();
-        _hearSelected();
-      },
-    );
-    final hasKicks = c.kicks.isNotEmpty;
-    final changes = !c.edits.kicks.isEmpty;
-    final String info;
-    if (has) {
-      final names = [for (final k in sel.take(3)) c.kickInfo(k)];
-      final ghosts = n - sel.length;
-      info = n == 1 && sel.length == 1
-          ? '${names.first} · drag to move, drag a white handle (or Shift+drag, '
-                '[ ], Alt+wheel) for length, ↑↓ note, K keep, X bad, Del delete'
-          : '$n kick${n == 1 ? '' : 's'} selected'
-                '${ghosts > 0 ? ' ($ghosts deleted: C brings them back)' : ''}'
-                '${names.isEmpty ? '' : ': ${names.join('; ')}${sel.length > 3 ? '…' : ''}'}';
-    } else {
-      info =
-          'Click a kick in the bottom row to hear it and pick it · Ctrl/Shift-click or '
-          'drag a box for more · double-click to add one · drag a kick to move '
-          'it (up/down = note), its right end to make it longer';
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            btn(
-              'Keep',
-              FluentIcons.check_mark,
-              _keepColor,
-              _Keys.keep.tip(
-                'Keep the selected kicks exactly as they are; Regenerate '
-                'follows them',
-              ),
-              has ? () => c.markKicks(KickMark.keep) : null,
-              key: const ValueKey('zaag-kick-keep'),
-            ),
-            btn(
-              'Bad',
-              FluentIcons.cancel,
-              _badColor,
-              _Keys.bad.tip(
-                'Mark the selected kicks bad: Regenerate replaces them',
-              ),
-              has ? () => c.markKicks(KickMark.bad) : null,
-              key: const ValueKey('zaag-kick-bad'),
-            ),
-            btn(
-              'Clear mark',
-              FluentIcons.clear,
-              null,
-              _Keys.clear.tip(
-                'Take the check or X off the selected kicks (a deleted kick '
-                'comes back)',
-              ),
-              has ? () => c.markKicks(KickMark.none) : null,
-              key: const ValueKey('zaag-kick-clear'),
-            ),
-            btn(
-              'Delete',
-              FluentIcons.delete,
-              null,
-              _Keys.del.tip('Delete the selected kicks'),
-              has ? c.deleteKicks : null,
-              key: const ValueKey('zaag-kick-delete'),
-            ),
-            ..._lenControls(sel),
-            ..._levelControls(sel),
-            _fxControl(sel),
-            ..._mineControls(sel),
-            Tooltip(
-              message: _Keys.regen.tip(
-                'New kicks for $scope: kept kicks stay, bad and unmarked ones '
-                'are replaced, following your kept kicks (their key or a near '
-                'one)',
-              ),
-              child: FilledButton(
-                key: const ValueKey('zaag-regen-section'),
-                onPressed: bars.isEmpty
-                    ? null
-                    : () => c.regenerate(fallback: _playheadBlock),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(FluentIcons.sync, size: 12),
-                    SizedBox(width: 6),
-                    Text('Regenerate section'),
-                  ],
-                ),
-              ),
-            ),
-            Tooltip(
-              message:
-                  'New kicks for every drop, following your kept kicks '
-                  '(Shift+G)',
-              child: Button(
-                key: const ValueKey('zaag-regen-song'),
-                onPressed: hasKicks ? () => c.regenerate(song: true) : null,
-                child: const Text('Regenerate song'),
-              ),
-            ),
-            Tooltip(
-              message:
-                  'On: Regenerate copies the bars of your kept kicks (moved '
-                  'to each bar\'s chord). Off: it only leans toward them',
-              child: Checkbox(
-                key: const ValueKey('zaag-follow-exactly'),
-                checked: c.followExactly,
-                onChanged: (v) => setState(() => c.followExactly = v ?? false),
-                content: const Text('Follow my kicks exactly'),
-              ),
-            ),
-            DropDownButton(
-              key: const ValueKey('zaag-kick-more'),
-              title: const Text('More'),
-              items: [
-                item(
-                  'Fix off-key kicks',
-                  'Kicks whose note clashes with the key move to the nearest '
-                      'note of it (selected part, or the whole song)',
-                  hasKicks ? c.fixOffKeyKicks : null,
-                ),
-                item(
-                  'Replace only the bad kicks',
-                  'New notes for the kicks marked bad; everything else stays',
-                  c.kickCounts.bad > 0 ? () => c.replaceBadKicks0() : null,
-                ),
-                item(
-                  'Keep every kick in $scope',
-                  'Lock this section\'s kicks as they are',
-                  bars.isEmpty
-                      ? null
-                      : () => c.keepAllHere(fallback: _playheadBlock),
-                ),
-                item(
-                  'Copy these kicks to the other drops',
-                  'The kicks of $scope guide new kicks in every other drop '
-                      '(copied exactly with "Follow my kicks exactly")',
-                  bars.isEmpty
-                      ? null
-                      : () => c.copyKicksToOtherDrops(fallback: _playheadBlock),
-                ),
-                if (holds.isNotEmpty)
-                  MenuFlyoutSubItem(
-                    text: const Text('Sound of the long kick'),
-                    items: (_) => [
-                      for (final g in HoldGrowl.values)
-                        pick(
-                          g.label,
-                          holds.every((h) => h.growl == g),
-                          () => c.setHold(growl: g),
-                        ),
-                      const MenuFlyoutSeparator(),
-                      for (final e in HoldEnd.values)
-                        pick(
-                          'End: ${e.label.toLowerCase()}',
-                          holds.every((h) => h.end == e),
-                          () => c.setHold(end: e),
-                        ),
-                      const MenuFlyoutSeparator(),
-                      for (final t in HighTone.values)
-                        pick(
-                          'High note: ${t.label.toLowerCase()}',
-                          holds.every((h) => h.high == t),
-                          () => c.setHold(high: t),
-                        ),
-                    ],
-                  ),
-                const MenuFlyoutSeparator(),
-                item(
-                  _soloing ? 'Stop the kicks' : 'Hear the kicks alone',
-                  'The kicks of $scope on their own, with every change made '
-                  'so far (no Remake needed)',
-                  bars.isEmpty ? null : _soloKicks,
-                ),
-                ToggleMenuFlyoutItem(
-                  text: const Text('Snap notes to the key'),
-                  value: c.snapToScale,
-                  onChanged: (v) => setState(() => c.snapToScale = v),
-                ),
-                const MenuFlyoutSeparator(),
-                item(
-                  'Undo the kick changes in $scope',
-                  'Back to the planner\'s own kicks here',
-                  changes && bars.isNotEmpty
-                      ? () => c.clearKickEdits(fallback: _playheadBlock)
-                      : null,
-                ),
-                item(
-                  'Undo every kick change',
-                  'Back to the planner\'s own kicks everywhere',
-                  changes ? () => c.clearKickEdits(all: true) : null,
-                ),
-                const MenuFlyoutSeparator(),
-                item('Keyboard shortcuts', 'All the keys (?)', _showKeys),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          info,
-          key: const ValueKey('zaag-kick-info'),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 11, color: AppColors.subtitleText),
-        ),
-      ],
-    );
-  }
 
   /// The editor's own volume (not the file's): live while dragged, saved
   /// when let go.
@@ -4931,9 +3397,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     return Tooltip(
       message: _Keys.ab.tip(
         can
-            ? 'Compare with the render you played before the remake, at '
+            ? 'Compare with the version you played before saving, at '
                   'the same spot'
-            : 'After a remake: compare it with the render before',
+            : 'After Save song: compare it with the version before',
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -4941,126 +3407,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       ),
     );
   }
-
-  /// Right under the timeline: play, Undo, versions and the zoom.
-  Widget _transport() => Wrap(
-    spacing: 8,
-    runSpacing: 8,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: [
-      FilledButton(
-        onPressed: player.loading ? null : _playPause,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              player.playing ? FluentIcons.pause : FluentIcons.play,
-              size: 12,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              player.loading
-                  ? 'Loading…'
-                  : player.playing
-                  ? 'Pause'
-                  : 'Play',
-            ),
-          ],
-        ),
-      ),
-      ValueListenableBuilder<double>(
-        valueListenable: playhead,
-        builder: (_, t, _) => Text(
-          '${_time(t)} / ${_time(c.a.duration)}',
-          style: const TextStyle(
-            fontSize: 12,
-            fontFeatures: [FontFeature.tabularFigures()],
-          ),
-        ),
-      ),
-      _volume(),
-      Tooltip(
-        message: _Keys.loop.tip(
-          'Loop the selected part, or the part at the playhead; again: '
-          'play on',
-        ),
-        child: ToggleButton(
-          checked: player.loop != null,
-          onChanged: player.loading ? null : (_) => _toggleLoop(),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(FluentIcons.repeat_all, size: 12),
-              SizedBox(width: 6),
-              Text('Loop'),
-            ],
-          ),
-        ),
-      ),
-      const SizedBox(width: 4),
-      Tooltip(
-        message: _Keys.undo.tip('Undo'),
-        child: Button(
-          onPressed: c.canUndo ? c.undo : null,
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(FluentIcons.undo, size: 12),
-              SizedBox(width: 6),
-              Text('Undo'),
-            ],
-          ),
-        ),
-      ),
-      Tooltip(
-        message: _Keys.redo.tip('Redo'),
-        child: Button(
-          onPressed: c.canRedo ? c.redo : null,
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(FluentIcons.redo, size: 12),
-              SizedBox(width: 6),
-              Text('Redo'),
-            ],
-          ),
-        ),
-      ),
-      _versions(),
-      const SizedBox(width: 4),
-      const Text('Zoom', style: TextStyle(fontSize: 12)),
-      Tooltip(
-        message: _Keys.zoom.tip('Zoom out'),
-        child: Button(
-          onPressed: zoom > 1 ? () => _zoomCenter(zoom / 2) : null,
-          child: const Text('−'),
-        ),
-      ),
-      Tooltip(
-        message: _Keys.fit.tip('The whole song'),
-        child: Button(
-          onPressed: zoom != 1 ? () => setState(() => zoom = 1) : null,
-          child: const Text('Fit'),
-        ),
-      ),
-      Tooltip(
-        message: _Keys.zoom.tip('Zoom in'),
-        child: Button(
-          onPressed: zoom < _maxZoom ? () => _zoomCenter(zoom * 2) : null,
-          child: const Text('+'),
-        ),
-      ),
-      Tooltip(
-        message: _Keys.zoomPart.tip(
-          'The selected part (or the one at the playhead) across the view',
-        ),
-        child: Button(
-          onPressed: _zoomToSelection,
-          child: const Text('Zoom to part'),
-        ),
-      ),
-    ],
-  );
 
   /// Versions of the edit: keep this one, go back to another.
   Widget _versions() {
@@ -5107,103 +3453,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           ],
         ],
       ),
-    );
-  }
-
-  Widget _bottomBar() {
-    final pending = c.pendingAuto;
-    final unheard = c.unheard;
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Tooltip(
-          message:
-              'Render again with your changes (overwrites this file, or '
-              'saves a new one if the style changed) · '
-              '${_Keys.remake.keys}',
-          child: FilledButton(
-            onPressed: z.busy ? null : _remake,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(FluentIcons.refresh, size: 12),
-                const SizedBox(width: 6),
-                Text(
-                  unheard > 0
-                      ? 'Remake ($unheard change${unheard == 1 ? '' : 's'})'
-                      : 'Remake',
-                ),
-              ],
-            ),
-          ),
-        ),
-        _abToggle(),
-        _liveChip(),
-        _saveLiveButton(),
-        // The changes of the render being heard: "Before" can be older than
-        // the result just before this one (remade twice, not played).
-        if (player.hearingPrevious && _beforeFor != null)
-          Tooltip(
-            message:
-                'Bring back the changes the render you hear was made with '
-                '(Undo takes it back)',
-            child: HyperlinkButton(
-              onPressed: () => c.restoreEditsOf(_beforeFor!),
-              child: const Text('Use these changes'),
-            ),
-          ),
-        if (!z.editorEasy)
-          Tooltip(
-            message: 'The ruler counts bars or minutes',
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final bars in [true, false])
-                  ToggleButton(
-                    checked: _rulerBars == bars,
-                    onChanged: (_) => setState(() => _rulerBars = bars),
-                    child: Text(bars ? 'Bars' : 'Time'),
-                  ),
-              ],
-            ),
-          ),
-        if (!z.editorEasy || pending > 0)
-          Tooltip(
-            message: pending == 0
-                ? 'Nothing to fill in: everything already fits'
-                : _Keys.complete.tip(
-                    'Fill in the parts you didn\'t set yourself, around the '
-                    'ones you did',
-                  ),
-            child: Button(
-              onPressed: pending == 0 ? null : c.autoComplete,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(FluentIcons.auto_enhance_on, size: 14),
-                  const SizedBox(width: 6),
-                  Text(
-                    pending == 0
-                        ? 'Auto-complete'
-                        : 'Auto-complete ($pending block${pending == 1 ? '' : 's'})',
-                  ),
-                ],
-              ),
-            ),
-          ),
-        FlyoutTarget(
-          controller: _help,
-          child: Tooltip(
-            message: _Keys.help.tip('Keyboard shortcuts'),
-            child: IconButton(
-              icon: const Icon(FluentIcons.keyboard_classic, size: 14),
-              onPressed: _showKeys,
-            ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -5262,6 +3511,8 @@ class TimelinePainter extends CustomPainter {
   TimelinePainter(
     this.c,
     this.g, {
+    this.voice,
+    this.track = StudioTrack.kicks,
     this.hearingPrevious = false,
     this.rulerBars = true,
   }) : revision = c.revision,
@@ -5270,6 +3521,13 @@ class TimelinePainter extends CustomPainter {
   final TimelineGeometry g;
   final int revision;
   final (int, int)? selection;
+
+  /// How loud the singing is (dB, [ZaagResult.envelopeStep] apart), once it
+  /// is on a track of its own.
+  final List<double>? voice;
+
+  /// The track whose settings are shown.
+  final StudioTrack track;
 
   /// The ruler counts bars (else minutes and seconds).
   final bool rulerBars;
@@ -5463,25 +3721,7 @@ class TimelinePainter extends CustomPainter {
       );
     }
 
-    // Builds (rolls) leading into drops.
-    for (final b in plan.builds) {
-      final r = Rect.fromLTRB(
-        g.timeToX(b.start),
-        TimelineLanes.partsBottom - 12,
-        g.timeToX(b.end),
-        TimelineLanes.partsBottom,
-      );
-      canvas.drawRect(r, Paint()..color = _buildColor.withValues(alpha: 0.55));
-      canvas.save();
-      canvas.clipRect(r);
-      final hatch = Paint()
-        ..color = const Color(0x55000000)
-        ..strokeWidth = 1.5;
-      for (var x = r.left - 12; x < r.right; x += 6) {
-        canvas.drawLine(Offset(x, r.bottom), Offset(x + 12, r.top), hatch);
-      }
-      canvas.restore();
-    }
+    _lanes(canvas, w);
 
     // Kick sections tinted behind the waveform.
     for (final s in plan.kickSections) {
@@ -5532,7 +3772,7 @@ class TimelinePainter extends CustomPainter {
       if (dirty && !hearingPrevious) {
         _text(
           canvas,
-          'waveform: last render',
+          'as it was last saved',
           Offset(4, TimelineLanes.waveTop + 2),
           10,
           AppColors.subtitleText,
@@ -5542,7 +3782,7 @@ class TimelinePainter extends CustomPainter {
     if (hearingPrevious) {
       _text(
         canvas,
-        'hearing: previous render',
+        'you hear the version before',
         Offset(4, TimelineLanes.waveTop + 2),
         10,
         _buildColor,
@@ -5654,9 +3894,9 @@ class TimelinePainter extends CustomPainter {
       final x1 = math.max(g.timeToX(p.end), x0 + 3);
       final r = Rect.fromLTRB(
         x0,
-        TimelineLanes.waveTop,
+        p.cutMusic ? TimelineLanes.vocalsTop : TimelineLanes.kicksTop,
         x1,
-        TimelineLanes.kicksBottom,
+        TimelineLanes.extraBottom,
       );
       if (p.cutMusic) {
         canvas.drawRect(r, Paint()..color = _stopColor.withValues(alpha: 0.4));
@@ -5701,8 +3941,92 @@ class TimelinePainter extends CustomPainter {
     }
   }
 
+  /// The singing, and what leads into the drops; a line between the tracks.
+  void _lanes(Canvas canvas, double w) {
+    for (final t in StudioTrack.values) {
+      final (top, bottom) = TimelineLanes.of(t);
+      if (t == StudioTrack.parts) continue;
+      canvas.drawRect(
+        Rect.fromLTRB(0, top - 1, w, bottom + 1),
+        Paint()..color = t.color.withValues(alpha: t == track ? .09 : .025),
+      );
+    }
+    final env = voice;
+    const top = TimelineLanes.vocalsTop, bottom = TimelineLanes.vocalsBottom;
+    if (env == null) {
+      _text(
+        canvas,
+        'Split the singing from the music to see it here',
+        const Offset(8, (top + bottom) / 2 - 7),
+        11,
+        AppColors.disabledText,
+      );
+    } else if (env.isNotEmpty) {
+      const step = ZaagResult.envelopeStep, mid = (top + bottom) / 2;
+      final loud = env.reduce(math.max);
+      final path = Path();
+      for (var x = 0.0; x < w; x += 2) {
+        var m = -60.0;
+        final a = (x / g.pxPerSec / step).floor();
+        final b = math.max(a + 1, ((x + 2) / g.pxPerSec / step).ceil());
+        for (var i = a; i < b && i < env.length; i++) {
+          m = math.max(m, env[i]);
+        }
+        final u = ((m - loud + 30) / 30).clamp(0.0, 1.0);
+        final h = u * u * ((bottom - top) / 2 - 3);
+        if (h < .5) continue;
+        path
+          ..moveTo(x + .5, mid - h)
+          ..lineTo(x + .5, mid + h);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4
+          ..color = TrackColors.vocals,
+      );
+    }
+    if (!c.showMelody && !c.canMelody) {
+      _text(
+        canvas,
+        'No melody in this edit',
+        const Offset(8, TimelineLanes.melodyTop + 40),
+        11,
+        AppColors.disabledText,
+      );
+    }
+    for (final b in c.plan.builds) {
+      final r = Rect.fromLTRB(
+        g.timeToX(b.start),
+        TimelineLanes.extraTop + 3,
+        math.max(g.timeToX(b.end), g.timeToX(b.start) + 3),
+        TimelineLanes.extraBottom - 3,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(r, const Radius.circular(3)),
+        Paint()
+          ..shader = const LinearGradient(
+            colors: [Color(0x22FF7A5C), TrackColors.extra],
+          ).createShader(r),
+      );
+      if (r.width > 34) {
+        _text(
+          canvas,
+          'Build',
+          Offset(r.left + 5, r.top + 8),
+          11,
+          const Color(0xFFFFFFFF),
+          maxWidth: r.width - 6,
+        );
+      }
+    }
+  }
+
   @override
   bool shouldRepaint(TimelinePainter old) =>
+      old.track != track ||
+      !identical(old.voice, voice) ||
       old.revision != revision ||
       old.g.pxPerSec != g.pxPerSec ||
       old.selection != selection ||
@@ -6017,19 +4341,6 @@ void _tipBox(Canvas canvas, String s, Offset at) {
 }
 
 /// A kept kick's check or a bad one's X, for the legend.
-class _MarkPainter extends CustomPainter {
-  _MarkPainter(this.keep);
-  final bool keep;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final at = size.center(Offset.zero);
-    keep ? _check(canvas, at, _keepColor) : _cross(canvas, at, _badColor);
-  }
-
-  @override
-  bool shouldRepaint(_MarkPainter old) => old.keep != keep;
-}
 
 class _OverlayPainter extends CustomPainter {
   _OverlayPainter(
@@ -6039,6 +4350,7 @@ class _OverlayPainter extends CustomPainter {
     this.flash, {
     this.loop,
     required this.edge,
+    required this.part,
     required this.kickUi,
     required this.fx,
     required this.blink,
@@ -6051,6 +4363,7 @@ class _OverlayPainter extends CustomPainter {
            playhead,
            flash,
            edge,
+           part,
            kickUi,
            fx,
            blink,
@@ -6070,7 +4383,37 @@ class _OverlayPainter extends CustomPainter {
   final Animation<double> flash;
   final (double, double)? loop;
   final ValueNotifier<(int, int)?> edge; // a part edge being dragged
+  final ValueNotifier<(int, int)?> part; // a part being dragged, and where
   final ValueNotifier<KickOverlay> kickUi;
+
+  /// The part that is dragged, and a line where it goes.
+  void _movingPart(Canvas canvas, int from, int to) {
+    final p = c.parts[from];
+    final r = Rect.fromLTRB(
+      g.timeToX(c.blockStart(p.from)),
+      TimelineLanes.partsTop,
+      g.timeToX(c.blockEnd(p.to - 1)),
+      TimelineLanes.partsBottom,
+    );
+    canvas.drawRect(r, Paint()..color = const Color(0x55FFFFFF));
+    if (from == to) return;
+    final q = c.parts[to];
+    final x = g.timeToX(
+      to < from ? c.blockStart(q.from) : c.blockEnd(q.to - 1),
+    );
+    canvas.drawRect(
+      Rect.fromLTRB(x - 2, 0, x + 2, TimelineLanes.height),
+      Paint()..color = TrackColors.parts,
+    );
+    _text(
+      canvas,
+      '${p.label} goes here',
+      Offset(x + 6, 2),
+      12,
+      const Color(0xFFFFFFFF),
+      bold: true,
+    );
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -6099,6 +4442,7 @@ class _OverlayPainter extends CustomPainter {
     }
     _kicks(canvas);
     _recording(canvas, size);
+    if (part.value case (final from, final to)?) _movingPart(canvas, from, to);
     // The dragged edge: where it goes and how the drop changes.
     final e = edge.value;
     if (e != null && e.$1 != e.$2) {

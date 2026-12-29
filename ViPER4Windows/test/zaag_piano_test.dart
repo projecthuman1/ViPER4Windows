@@ -825,7 +825,7 @@ void main() {
     z.result = _result(tmp.path, old: true);
     final c = ZaagEditorController(z);
     expect(c.whyNot(TakeKind.kicks), isNull);
-    expect(c.whyNot(TakeKind.melody), contains('Remake'));
+    expect(c.whyNot(TakeKind.melody), contains('Save song'));
     expect(c.addTake(TakeKind.melody, const [TakeNote(64, 1, 69)]), isNull);
     c.dispose();
   });
@@ -858,6 +858,9 @@ void main() {
 
     Finder by(String k) => find.byKey(ValueKey(k));
 
+    /// What opens the keys: a tab in the Studio, a line in the Simple view.
+    Finder opener() => by(z.editorEasy ? 'piano-open' : 'zaag-dock-play');
+
     testWidgets('fits narrow and wide, in every state', (t) async {
       for (final w in [560.0, 900.0, 1500.0]) {
         for (final easy in [true, false]) {
@@ -865,8 +868,8 @@ void main() {
           z.edits = null;
           z.editorPiano = PianoPrefs();
           await pump(t, width: w);
-          expect(by('piano-open'), findsOneWidget);
-          await t.tap(by('piano-open'));
+          expect(opener(), findsOneWidget);
+          await t.tap(opener());
           await t.pump();
           expect(by('piano'), findsOneWidget);
           for (final kind in TakeKind.values) {
@@ -887,7 +890,7 @@ void main() {
           expect(by('piano-take-1'), findsOneWidget, reason: '$w $easy');
           await t.tap(by('piano-close'));
           await t.pump();
-          expect(by('piano-open'), findsOneWidget);
+          expect(opener(), findsOneWidget);
           expect(t.takeException(), isNull, reason: '$w $easy');
           await t.pumpWidget(const SizedBox());
           await t.pump(const Duration(seconds: 8));
@@ -934,7 +937,7 @@ void main() {
 
     testWidgets('record, re-create the song and undo it by hand', (t) async {
       await pump(t);
-      await t.tap(by('piano-open'));
+      await t.tap(opener());
       await t.pump();
       final can = t.widget<FilledButton>(by('piano-recreate-song'));
       expect(can.onPressed, isNull); // nothing recorded yet
@@ -969,7 +972,7 @@ void main() {
       t,
     ) async {
       await pump(t);
-      await t.tap(by('piano-open'));
+      await t.tap(opener());
       await t.pump();
       await t.tap(by('piano-how-1'));
       await t.pump();
@@ -994,7 +997,7 @@ void main() {
       t,
     ) async {
       await pump(t);
-      await t.tap(by('piano-open'));
+      await t.tap(opener());
       await t.pump();
       await t.tap(by('piano-record'));
       await t.pump();
@@ -1008,7 +1011,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 60));
       await t.sendKeyEvent(LogicalKeyboardKey.keyS);
       player.at = start + 5;
-      // Remake pressed in it: the notes are in before the job looks.
+      // Save song pressed in it: the notes are in before the job looks.
       z.jobStarts!();
       await t.pump();
       expect(z.edits!.takes.single.notes.length, 1);
@@ -1031,13 +1034,18 @@ void main() {
       await done(t);
     });
 
-    testWidgets('vocals: quieter, louder and the pump, next to the kicks', (
+    testWidgets('vocals: quieter, louder and the pump, on their own track', (
       t,
     ) async {
       await pump(t);
       final kicks = t.getCenter(by('zaag-quick-louder'));
+      // (Each sound has its own settings, in the same place.)
+      expect(by('zaag-quick-vocals-louder'), findsNothing);
+      await t.tap(by('zaag-track-vocals'));
+      await t.pump();
+      expect(by('zaag-quick-louder'), findsNothing);
       final vocals = t.getCenter(by('zaag-quick-vocals-louder'));
-      expect(vocals.dy, greaterThanOrEqualTo(kicks.dy - 1));
+      expect(vocals.dx, kicks.dx);
       BlockEdit now() => z.edits == null
           ? const BlockEdit()
           : runEdit(z.edits, 0, z.edits!.blocks);
@@ -1119,7 +1127,7 @@ void main() {
         ),
       );
       await t.pump();
-      await t.tap(find.text('Zoom to part'));
+      await t.tap(find.text('This part'));
       await t.pump();
       final zoomed = t.getRect(by('zaag-melody-lane'));
       expect(zoomed.width, greaterThan(1.5 * lane.width));
@@ -1155,7 +1163,7 @@ void main() {
 
     testWidgets('the mouse plays keys, and slides over them', (t) async {
       await pump(t);
-      await t.tap(by('piano-open'));
+      await t.tap(opener());
       await t.pump();
       sound.log.clear();
       final r = t.getRect(by('piano-keys'));

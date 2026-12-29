@@ -234,9 +234,10 @@ void main() {
     z.notifyListeners();
   }
 
-  ZaagEdits pitched(int p) =>
-      ZaagEdits.empty(z.result!.input, blockStarts(_song()).length)
-          .withPitch(p);
+  ZaagEdits pitched(int p) => ZaagEdits.empty(
+    z.result!.input,
+    blockStarts(_song()).length,
+  ).withPitch(p);
 
   testWidgets('a second press while a remake decodes keeps "Before"', (
     t,

@@ -305,7 +305,14 @@ class _PianoPanelState extends State<PianoPanel> {
         DropDownButton(
           key: const ValueKey('piano-sound'),
           disabled: p.busy || !widget.enabled,
-          title: Text(now == null ? 'Like the song\'s' : now.label),
+          title: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 150),
+            child: Text(
+              now == null ? 'Like the song\'s' : now.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
           items: [
             item(null, 'Like the song\'s'),
             const MenuFlyoutSeparator(),
@@ -700,7 +707,13 @@ class _PianoPanelState extends State<PianoPanel> {
               children: [
                 const Icon(FluentIcons.auto_enhance_on, size: 14),
                 const SizedBox(width: 8),
-                Text(text),
+                Flexible(
+                  child: Text(
+                    text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
           ),

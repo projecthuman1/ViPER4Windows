@@ -117,8 +117,8 @@ void main() {
   late _Player player;
   late _Preview preview;
 
-  Future<Rect> pump(WidgetTester t) async {
-    t.view.physicalSize = const Size(2400, 1600);
+  Future<Rect> pump(WidgetTester t, {double width = 2400}) async {
+    t.view.physicalSize = Size(width, 1600);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     player = _Player();
@@ -210,7 +210,7 @@ void main() {
   });
 
   testWidgets('a double-click in the kicks row adds a kept kick', (t) async {
-    final tl = await pump(t);
+    final tl = await pump(t, width: 3000);
     final ks = kicksNow();
     final k = alone(ks);
     // A 16th after a lone kick: free.
@@ -364,7 +364,7 @@ void main() {
     c.dispose();
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pump();
-    expect(find.textContaining('Click a kick in the bottom row'), findsWidgets);
+    expect(find.textContaining('Click one kick in its row'), findsWidgets);
     await t.tapAt(at(tl, k) + Offset(1.8 * beatPx, 0));
     await t.pump();
     expect(find.textContaining('long, 3 beats'), findsWidgets);
@@ -469,18 +469,10 @@ void main() {
     await done(t);
   });
 
-  testWidgets('easy view: the quick changes and a picked kick\'s tools', (
-    t,
-  ) async {
-    z.editorEasy = true;
+  testWidgets('a picked kick\'s tools; the Simple view and back', (t) async {
     addTearDown(() => z.editorEasy = false);
     final tl = await pump(t);
-    expect(find.byKey(const ValueKey('zaag-quick')), findsOneWidget);
-    expect(find.byKey(const ValueKey('zaag-regen-section')), findsNothing);
-    expect(
-      find.textContaining('Click a kick in the bottom row to pick it'),
-      findsOneWidget,
-    );
+    expect(z.editorEasy, isFalse);
     final k = kicksNow().firstWhere((k) => (k.pos - 36).abs() < 0.01);
     await t.tapAt(at(tl, k));
     await t.pump();
@@ -491,12 +483,20 @@ void main() {
     await t.tap(find.text('Delete'));
     await t.pump();
     expect(kicksNow().where((x) => x.tick == k.tick), isEmpty);
-    // Advanced brings everything back.
+    // Simple: four cards and three big buttons, no rows of kicks.
+    await t.tap(find.byKey(const ValueKey('zaag-mode-easy')));
+    await t.pump();
+    expect(z.editorEasy, isTrue);
+    for (final card in ['kicks', 'vocals', 'melody', 'extra']) {
+      expect(find.byKey(ValueKey('zaag-card-$card')), findsOneWidget);
+    }
+    expect(find.byKey(const ValueKey('zaag-timeline')), findsNothing);
+    expect(find.byKey(const ValueKey('zaag-regen-section')), findsNothing);
+    // The Studio brings everything back.
     await t.tap(find.byKey(const ValueKey('zaag-mode-advanced')));
     await t.pump();
     expect(z.editorEasy, isFalse);
     expect(find.byKey(const ValueKey('zaag-regen-section')), findsOneWidget);
-    expect(find.byKey(const ValueKey('zaag-quick')), findsOneWidget);
     expect(t.takeException(), isNull);
     await done(t);
   });
@@ -526,14 +526,6 @@ void main() {
   });
   testWidgets('a long kick\'s fade out: picked per kick, removed in one '
       'press; the song\'s ending', (t) async {
-    z
-      ..editorEasy = true
-      ..editorMore = true;
-    addTearDown(
-      () => z
-        ..editorEasy = false
-        ..editorMore = false,
-    );
     final was = z.options.ending;
     addTearDown(() => z.options.ending = was);
     final tl = await pump(t);
@@ -557,6 +549,8 @@ void main() {
     expect(end(), HoldEnd.cut);
     expect(find.text('No fade outs'), findsOneWidget);
     // The ending: no cut at the end of the song.
+    await t.tap(find.byKey(const ValueKey('zaag-track-extra')));
+    await t.pump();
     await t.tap(find.byKey(const ValueKey('zaag-quick-ending')));
     await t.pumpAndSettle();
     await t.tap(find.text('Cut, one last kick').last);

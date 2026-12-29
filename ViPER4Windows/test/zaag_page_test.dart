@@ -561,7 +561,7 @@ void main() {
         );
         await t.pump();
         expect(t.takeException(), isNull);
-        expect(find.text('Edit this zaag'), findsOneWidget);
+        expect(find.text('Zaagify editor'), findsOneWidget);
         expect(find.text('Whole song'), findsOneWidget);
         expect(find.text('Edit'), findsOneWidget);
         final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
@@ -615,16 +615,24 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Beat unsure'), findsNothing);
-      expect(find.text('Remake'), findsOneWidget);
+      expect(find.text('Save song'), findsOneWidget);
 
+      await t.tap(find.byKey(const ValueKey('zaag-track-parts')));
+      await t.pump();
       // Make it a break: one change waiting for a remake.
       await t.tap(find.text('No kicks (break)'));
       await t.pump();
-      expect(find.textContaining('Remake ('), findsOneWidget);
+      expect(find.textContaining('Save song ('), findsOneWidget);
       expect(find.text('Set by you'), findsOneWidget);
 
       // Kick pitch up a semitone in this part.
-      // (The first + is the zoom's, under the timeline.)
+      await t.tap(find.byKey(const ValueKey('zaag-track-kicks')));
+      await t.pump();
+      // (No kicks here now, so nothing of theirs to set: put them back.)
+      expect(find.textContaining('KICK PITCH'), findsNothing);
+      await t.tap(find.text('Put kicks here'));
+      await t.pump();
+      // (The first + is the zoom's, in the row of tools.)
       await t.tap(find.text('+').at(1));
       await t.pump();
       expect(find.text('+1 st'), findsOneWidget);
@@ -694,10 +702,8 @@ void main() {
         ),
       );
       await t.pump();
-      expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
-      expect(find.text('Applies to the whole drop.'), findsOneWidget);
-      // (The part's own panel; the quick changes have the same menu.)
-      await t.tap(find.text('Same as the song').last);
+      expect(find.byKey(const ValueKey('zaag-quick-sound')), findsOneWidget);
+      await t.tap(find.text('Same as the song'));
       await t.pumpAndSettle();
       await t.tap(find.text('Terror').last);
       await t.pumpAndSettle();
@@ -706,9 +712,11 @@ void main() {
         planKicks(a, 1, z.options).blockOn,
       ).firstWhere((p) => p.kicks);
       expect(runEdit(z.edits, drop, p.to).style, 'Terror');
-      expect(find.text('Remake (${p.to - p.from} changes)'), findsOneWidget);
+      expect(find.text('Save song (${p.to - p.from} changes)'), findsOneWidget);
 
       // The build into it: no dive into the first drop.
+      await t.tap(find.byKey(const ValueKey('zaag-track-extra')));
+      await t.pump();
       expect(find.text('BUILD INTO THIS DROP'), findsOneWidget);
       await t.tap(find.byType(ComboBox<BuildStyle>));
       await t.pumpAndSettle();
@@ -723,6 +731,8 @@ void main() {
       await t.pumpAndSettle();
       expect(runEdit(z.edits, drop, p.to).build, BuildStyle.long);
 
+      await t.tap(find.byKey(const ValueKey('zaag-track-kicks')));
+      await t.pump();
       // R: a new idea for the drop; Ctrl+R remakes instead.
       expect(find.text('Back to the first idea'), findsNothing);
       await t.sendKeyEvent(LogicalKeyboardKey.keyR);
@@ -735,7 +745,7 @@ void main() {
       await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await t.pump();
       expect(runEdit(z.edits, drop, p.to).reroll, r1);
-      await t.tap(find.text('New idea for this part'));
+      await t.tap(find.byKey(const ValueKey('zaag-magic-newIdea')));
       await t.pump();
       expect(runEdit(z.edits, drop, p.to).reroll, greaterThan(r1));
       expect(t.takeException(), isNull);
@@ -856,9 +866,8 @@ void main() {
       );
       await t.pump();
       expect(find.text('Beat unsure'), findsOneWidget);
-      expect(find.text('Chords (the note the kicks follow)'), findsOneWidget);
       // The ruler counts bars or time.
-      await t.tap(find.text('Time'));
+      await t.tap(find.byKey(const ValueKey('zaag-ruler')));
       await t.pump();
       expect(t.takeException(), isNull);
       // A click in the chords row plays from there.
@@ -964,7 +973,7 @@ void main() {
         ),
       );
       await t.pump();
-      expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
+      expect(find.byKey(const ValueKey('zaag-quick-sound')), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
@@ -1010,7 +1019,7 @@ void main() {
       expect(z.result, same(before));
       expect(z.edits!.pitch, 2);
       expect(find.text('The new version failed'), findsOneWidget);
-      expect(find.text('Edit this zaag'), findsOneWidget);
+      expect(find.text('Zaagify editor'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
     });

@@ -144,7 +144,6 @@ void main() {
       ..tuneWide = false
       ..tuneOpen = {}
       ..editorEasy = true
-      ..editorMore = false
       ..editorCollapsed = false
       ..editorPiano = PianoPrefs();
     style('Uptempo');
@@ -680,24 +679,27 @@ void main() {
     });
 
     for (final easy in [true, false]) {
-      testWidgets(
-        'the choice in the ${easy ? 'quick changes' : 'part panel'}',
-        (t) async {
-          style('Terror');
-          z
-            ..result = made(dir.path, 'Terror')
-            ..editorEasy = easy;
-          final c = at(1);
-          final part = drop(c, 1);
-          final seconds = c.starts[part.from] + 2;
-          c.dispose();
-          await show(
-            t,
-            ScaffoldPage.scrollable(
-              children: [ZaagEditor(service: z, player: _Quiet())],
-            ),
-            const Size(1400, 2600),
-          );
+      testWidgets('the choice in the ${easy ? 'Simple view' : 'Studio'}', (
+        t,
+      ) async {
+        style('Terror');
+        z
+          ..result = made(dir.path, 'Terror')
+          ..editorEasy = easy;
+        final c = at(1);
+        final part = drop(c, 1);
+        final seconds = c.starts[part.from] + 2;
+        c.dispose();
+        await show(
+          t,
+          ScaffoldPage.scrollable(
+            children: [ZaagEditor(service: z, player: _Quiet())],
+          ),
+          const Size(1400, 2600),
+        );
+        if (easy) {
+          await t.tap(find.text('Drop 2'));
+        } else {
           final a = Analysis.fromJson(z.result!.analysis!);
           final tl = t.getRect(find.byKey(const ValueKey('zaag-timeline')));
           await t.tapAt(
@@ -706,46 +708,41 @@ void main() {
               tl.top + TimelineLanes.partsTop + 12,
             ),
           );
-          await t.pump();
-          final own = ownKicks['Terror']!;
-          String? now() => z.edits == null
-              ? null
-              : runEdit(z.edits, part.from, part.to).flavor;
-          if (easy) {
-            expect(
-              find.byKey(const ValueKey('zaag-part-flavor')),
-              findsNothing,
-            );
-            await t.tap(find.byKey(const ValueKey('zaag-quick-flavor-next')));
-            await t.pump(const Duration(milliseconds: 50));
-            expect(now(), own.partChoices[1].id);
-            await t.tap(find.byKey(const ValueKey('zaag-quick-flavor')));
-          } else {
-            await t.tap(
-              find.descendant(
-                of: find.byKey(const ValueKey('zaag-part-flavor')),
-                matching: find.byType(ComboBox<String>),
-              ),
-            );
-          }
+        }
+        await t.pump();
+        final own = ownKicks['Terror']!;
+        String? now() => z.edits == null
+            ? null
+            : runEdit(z.edits, part.from, part.to).flavor;
+        if (easy) {
+          final next = find.byKey(const ValueKey('zaag-card-kicks-next'));
+          await t.tap(next);
+          await t.pump(const Duration(milliseconds: 50));
+          expect(now(), own.partChoices[1].id);
+          await t.tap(next);
+        } else {
+          await t.tap(find.byKey(const ValueKey('zaag-quick-flavor-next')));
+          await t.pumpAndSettle();
+          expect(now(), own.partChoices[1].id);
+          await t.tap(find.byKey(const ValueKey('zaag-quick-flavor')));
           await t.pumpAndSettle();
           await t.tap(find.text(own.partChoices[2].label).last);
+        }
+        await t.pumpAndSettle();
+        expect(now(), own.partChoices[2].id);
+        expect(find.textContaining('Save song (4 changes)'), findsOneWidget);
+        if (!easy) {
+          expect(find.text(own.partChoices[2].help), findsOneWidget);
+          // "Reset sound" takes it back too.
+          await t.tap(find.text('Sound and rhythm as they were'));
           await t.pumpAndSettle();
-          expect(now(), own.partChoices[2].id);
-          expect(find.textContaining('Remake (4 changes)'), findsOneWidget);
-          if (!easy) {
-            expect(find.text(own.partChoices[2].help), findsOneWidget);
-            // "Reset sound" takes it back too.
-            await t.tap(find.text('Reset sound'));
-            await t.pumpAndSettle();
-            expect(now(), isNull);
-          }
-          await t.tap(find.text('Undo'));
-          await t.pumpAndSettle();
-          expect(now(), own.partChoices[easy ? 1 : 2].id);
-          await close(t);
-        },
-      );
+          expect(now(), isNull);
+        }
+        await t.tap(find.text('Undo'));
+        await t.pumpAndSettle();
+        expect(now(), own.partChoices[easy ? 1 : 2].id);
+        await close(t);
+      });
     }
   });
 }

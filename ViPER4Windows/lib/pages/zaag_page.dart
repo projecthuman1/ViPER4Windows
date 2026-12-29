@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/pages/kick_designer_link.dart';
-import 'package:viper4windows/pages/zaag_editor.dart';
+import 'package:viper4windows/pages/zaag_editor_window.dart';
 import 'package:viper4windows/pages/zaag_my_kicks.dart';
 import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/pages/zaag_tuning.dart';
@@ -88,7 +88,6 @@ String styleIcon(String name) =>
 
 class _ZaagPageState extends State<ZaagPage> {
   final _z = ZaagService.instance;
-  final _editorKey = GlobalKey();
   final _scroll = ScrollController();
 
   /// The one beat of the page: "Hear it", and the tiles that can be heard.
@@ -153,7 +152,11 @@ class _ZaagPageState extends State<ZaagPage> {
   }
 
   void _showEditor() {
-    final ctx = _editorKey.currentContext;
+    if (ZaagEditorWindow.window.isOpen) {
+      ZaagEditorWindow.open(); // (It comes to the front.)
+      return;
+    }
+    final ctx = ZaagEditorWindow.editor.currentContext;
     if (ctx == null || !mounted) return;
     Scrollable.ensureVisible(
       ctx,
@@ -325,7 +328,7 @@ class _ZaagPageState extends State<ZaagPage> {
     ),
     child: const Row(
       children: [
-        CardTitle('Edit this zaag', icon: 'pencil'),
+        CardTitle('Zaagify editor', icon: 'pencil'),
         SizedBox(width: 10),
         Expanded(
           child: Text(
@@ -369,7 +372,7 @@ class _ZaagPageState extends State<ZaagPage> {
                 ],
                 // The editor first: folded away until there is an edit.
                 if (_z.result?.analysis != null)
-                  ZaagEditor(key: _editorKey, service: _z)
+                  ZaagEditorPlace(service: _z)
                 else
                   _editorClosed(),
                 if (_z.result != null && !_z.busy) ...[

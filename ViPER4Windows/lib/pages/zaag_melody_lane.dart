@@ -570,7 +570,7 @@ class MelodyBar extends StatelessWidget {
               'in it (with Ctrl or Shift: on top of the picked ones). '
               'Delete takes the picked notes out, the up and down arrows '
               'move them (with Shift: an octave). '
-              '${c.melodyGain == null ? 'Changes are heard after a Remake.' : 'Changes are heard live; Remake makes them final.'}',
+              '${c.melodyGain == null ? 'Changes are heard after Save song.' : 'Changes are heard live; Save song writes them to the file.'}',
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -599,7 +599,14 @@ class MelodyBar extends StatelessWidget {
               children: [
                 const Icon(FluentIcons.equalizer, size: 12),
                 const SizedBox(width: 6),
-                Text(shown == null ? 'Sound: mixed' : 'Sound: ${shown.label}'),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: Text(
+                    shown == null ? 'Sound: mixed' : 'Sound: ${shown.label}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
             items: [
@@ -643,6 +650,8 @@ class MelodyBar extends StatelessWidget {
               ],
             ),
             items: [
+              if (kinds.isEmpty)
+                MenuFlyoutItem(text: const Text('None'), onPressed: null),
               for (final e in kinds.entries)
                 MenuFlyoutItem(
                   leading: Icon(

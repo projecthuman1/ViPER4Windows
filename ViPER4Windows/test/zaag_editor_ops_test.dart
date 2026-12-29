@@ -545,7 +545,7 @@ void main() {
       expect(z.edits!.parts[end]?.kicks, isTrue);
       expect(z.edits!.parts[end + 1]?.kicks, isTrue);
       expect(z.edits!.parts[end + 2]?.kicks, isNull);
-      expect(find.text('Remake (2 changes)'), findsOneWidget);
+      expect(find.text('Save song (2 changes)'), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
@@ -597,10 +597,10 @@ void main() {
       expect(z.edits!.stopAt(end), PartStop.silence);
 
       // The shortcut help.
-      await t.tap(find.byIcon(FluentIcons.keyboard_classic));
+      await t.tap(find.byKey(const ValueKey('zaag-keys')));
       await t.pumpAndSettle();
       expect(find.text('Keyboard shortcuts'), findsWidgets);
-      expect(find.text('Ctrl+R'), findsOneWidget);
+      expect(find.textContaining('Ctrl+S'), findsOneWidget);
       expect(find.text('Zoom to the part'), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
@@ -622,10 +622,9 @@ void main() {
         ),
       );
       await t.pump();
-      expect(find.text('SOUND OF THIS DROP'), findsOneWidget);
+      expect(find.byKey(const ValueKey('zaag-quick-sound')), findsOneWidget);
       expect(find.text('Same as the song'), findsNothing);
-      // (In the quick changes and in the part's own panel.)
-      expect(find.text('Style mix (Hard)'), findsNWidgets(2));
+      expect(find.text('Style mix (Hard)'), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(seconds: 1));
@@ -648,6 +647,8 @@ void main() {
           partsY(tl),
         ),
       );
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('zaag-track-extra')));
       await t.pump();
       expect(find.text('HOW THIS DROP STARTS'), findsOneWidget);
       expect(find.text('STOPS / CHOPS IN THIS DROP'), findsOneWidget);

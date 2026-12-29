@@ -132,6 +132,8 @@ void main() {
       ),
     );
     await t.pump();
+    await t.tap(find.byKey(const ValueKey('zaag-track-melody')));
+    await t.pump();
   }
 
   const lane = ValueKey('zaag-melody-lane');
@@ -170,7 +172,8 @@ void main() {
       'melodyBase': {'rms': 0.1, 'cents': 0.0, 'gain': 0.5, 'beat': 0.4},
     });
     await pump(t);
-    expect(find.byKey(lane), findsNothing);
+    // (The row is there to draw one in.)
+    expect(find.byKey(lane), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     z.edits = ZaagEdits.empty(z.result!.input, a.bars ~/ 4).withMelody(
       const MelodyEdits(added: [AddedNote(1, 26.0, 0.4, 72, take: 1)]),
@@ -187,7 +190,7 @@ void main() {
     await pump(t);
     expect(t.takeException(), isNull);
     expect(find.byKey(lane), findsOneWidget);
-    expect(find.text('Melody (whole song)'), findsOneWidget);
+    expect(find.text('Melody (picked part)'), findsOneWidget);
     expect(
       t.widget<Button>(find.byKey(const ValueKey('zaag-melody-up'))).onPressed,
       isNull,

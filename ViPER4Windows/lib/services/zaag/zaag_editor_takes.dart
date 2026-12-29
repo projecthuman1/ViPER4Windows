@@ -141,7 +141,7 @@ extension ZaagTakes on ZaagEditorController {
   String? whyNot(TakeKind kind) =>
       whyNoTakes ??
       (kind == TakeKind.melody && !canMelody
-          ? 'This edit was made with an older version. Press Remake once, '
+          ? 'This edit was made with an older version. Press Save song once, '
                 'then you can record a melody on it.'
           : null);
 

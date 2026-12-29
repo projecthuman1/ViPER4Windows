@@ -610,7 +610,7 @@ class ZaagEditorController extends ChangeNotifier {
         : kind.label.split(' (').first;
     _say(
       'Sound profile of ${song ? 'the whole song' : selectionTitle}: $what. '
-      'Remake to hear it (a new kind of kick has to be tuned to the song).',
+      'Press Save song to hear it (a new kind of kick has to be tuned to the song).',
     );
     notifyListeners();
   }
@@ -678,7 +678,7 @@ class ZaagEditorController extends ChangeNotifier {
     _say(
       _mixable(bars).length == bars.length
           ? '$names: DJ mode keeps the kicks plain here, to mix over.'
-          : '$names: new riffs and fills. Remake to hear them.',
+          : '$names: new riffs and fills. Press Save song to hear them.',
     );
     notifyListeners();
   }
@@ -1540,7 +1540,7 @@ class ZaagEditorController extends ChangeNotifier {
       if (e?.mark == KickMark.bad) 'marked bad',
       if (e?.added == true) 'added by you',
       if (e?.from != null) 'moved',
-      if (e?.gen == true) 'new from Regenerate',
+      if (e?.gen == true) 'new',
       if (k.hit.hold case final hold?)
         '${hold.high != HighTone.none ? 'high' : 'long'}, '
             '${beatsLabel(lengthOf(k))}',
@@ -1598,10 +1598,10 @@ class ZaagEditorController extends ChangeNotifier {
     final n = hitSel.length;
     _say(switch (m) {
       KickMark.keep =>
-        'Kept $n kick${n == 1 ? '' : 's'}: they stay as they are and guide '
-            'Regenerate.',
+        'Kept $n kick${n == 1 ? '' : 's'}: they stay as they are and new '
+            'ones follow them.',
       KickMark.bad =>
-        'Marked $n kick${n == 1 ? '' : 's'} bad: Regenerate replaces '
+        'Marked $n kick${n == 1 ? '' : 's'} bad: new kicks replace '
             '${n == 1 ? 'it' : 'them'}.',
       KickMark.none => 'Marks cleared.',
     });
@@ -1998,6 +1998,70 @@ class ZaagEditorController extends ChangeNotifier {
       beatSec: a.beatSec,
       own: near?.planned.hold!.own ?? false,
     );
+  }
+
+  /// The kick at [tick] in two from [beat] on (beats from the first downbeat),
+  /// each on its own hit. False: it is too short there.
+  bool splitKickAt(int tick, double beat, {double snap = sixteenth}) {
+    final k = kickAt(tick);
+    if (k == null) return false;
+    final len = lengthOf(k);
+    final by = snap <= 0 ? sixteenth : math.min(snap, sixteenth * 2);
+    final at = ((beat - k.pos) / by).round() * by;
+    if (at < sixteenth - 0.01 || at > len - sixteenth + 0.01) {
+      _say('Too short to cut there: pick a spot inside a long kick.');
+      notifyListeners();
+      return false;
+    }
+    final e = edits.kicks.at(tick);
+    final snapped = e?.snap ?? KickSnap.of(k.planned);
+    final like = snapped.hold ?? k.hit.hold ?? _holdLike(k);
+    KickSnap piece(double beats) => beats > 0.5
+        ? snapped.withHold(like.copyWith(beats: beats, beatSec: a.beatSec))
+        : snapped.withHold(null).withCap(beats * a.beatSec);
+    final pos = k.pos + at;
+    var next = edits.kicks;
+    final there = kickAt(tickOf(pos));
+    if (there != null) next = _without(next, there);
+    next = next
+        .put(
+          (e ?? KickEdit(k.pos)).copyWith(
+            mark: KickMark.keep,
+            snap: piece(at),
+            semi: k.planned.shift,
+            auto: _autoOf(k, e),
+            gen: false,
+          ),
+        )
+        .put(
+          KickEdit(
+            pos,
+            mark: KickMark.keep,
+            snap: piece(len - at),
+            semi: k.planned.shift,
+            auto: _autoOf(k, e),
+            added: true,
+            take: e?.take ?? 0,
+          ),
+        );
+    hitSel = {tickOf(pos)};
+    _commitKicks(next);
+    _say('Cut in two at ${whereOf(pos)}.');
+    notifyListeners();
+    return true;
+  }
+
+  /// The selected melody notes [beats] later and [semi] semitones up.
+  void shiftNotes(double beats, int semi) {
+    final d = beats * a.beatSec;
+    if (d == 0 && semi == 0) return;
+    _onNotes((n, e) {
+      final up = n.planned!.kind.tune
+          ? (n.planned!.midi + e.shift + semi).clamp(24, 108) - n.planned!.midi
+          : e.shift;
+      final move = math.max(e.move + d, -n.planned!.t);
+      return e.copyWith(shift: up, move: move);
+    }, (x) => x.copyWith(t: x.t + d, midi: x.midi + semi));
   }
 
   /// The kicks a chop goes to: the selected ones of a beat or longer; with

@@ -135,7 +135,7 @@ void main() {
       ..builtInDir = '${tmp.path}/builtin';
     z.error = null;
     z.editorCollapsed = false;
-    z.editorEasy = true;
+    z.editorEasy = false;
     DesignRegistry.clear();
     store = DesignStore.instance
       ..settingsPath = '${tmp.path}/kicks.json'
@@ -482,7 +482,9 @@ void main() {
         ),
       );
       await t.pump();
-      return t.getRect(find.byKey(const ValueKey('zaag-timeline')));
+      // (The Simple view has no rows.)
+      final rows = find.byKey(const ValueKey('zaag-timeline'));
+      return rows.evaluate().isEmpty ? Rect.zero : t.getRect(rows);
     }
 
     Future<void> done(WidgetTester t) async {

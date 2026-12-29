@@ -3319,7 +3319,15 @@ class ZaagService extends ChangeNotifier {
         editorEasy = j['editorEasy'] as bool? ?? true;
         editorLive = j['editorLive'] as bool? ?? true;
         editorPiano = PianoPrefs.fromJson(j['editorPiano']);
-        editorMore = j['editorMore'] as bool? ?? false;
+        editorWindow = switch (j['editorWindow']) {
+          [final num x, final num y, final num w, final num h] => (
+            x: x.toDouble(),
+            y: y.toDouble(),
+            w: w.toDouble(),
+            h: h.toDouble(),
+          ),
+          _ => null,
+        };
         tuneAdvanced = j['tuneAdvanced'] as bool? ?? false;
         tuneMore = j['tuneMore'] as bool? ?? false;
         _highLent = j['highLent'] == true && options.highZaag == HighZaag.some;
@@ -3419,7 +3427,7 @@ class ZaagService extends ChangeNotifier {
           'editorEasy': editorEasy,
           'editorLive': editorLive,
           'editorPiano': editorPiano.toJson(),
-          'editorMore': editorMore,
+          if (editorWindow case final p?) 'editorWindow': [p.x, p.y, p.w, p.h],
           'tuneAdvanced': tuneAdvanced,
           'tuneMore': tuneMore,
           if (_highLent) 'highLent': true,
@@ -4132,8 +4140,8 @@ class ZaagService extends ChangeNotifier {
   /// Moving a kick up or down in the editor keeps it on its bar's key.
   bool editorSnapToScale = true;
 
-  /// The editor shows its easy view (the quick changes and the timeline)
-  /// instead of everything. Saved with the settings; easy for settings
+  /// The editor shows its Simple view (the quick changes and the timeline)
+  /// instead of the Studio. Saved with the settings; easy for settings
   /// from before it.
   bool editorEasy = false;
 
@@ -4145,8 +4153,8 @@ class ZaagService extends ChangeNotifier {
   /// The editor's keyboard: what was picked on it.
   PianoPrefs editorPiano = PianoPrefs();
 
-  /// The easy view shows all its quick changes.
-  bool editorMore = false;
+  /// Where the editor's own window was (null: it was not open yet).
+  ({double x, double y, double w, double h})? editorWindow;
 
   /// "Make it yours" shows every setting instead of the simple questions.
   bool tuneAdvanced = false;

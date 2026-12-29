@@ -242,11 +242,15 @@ class GradientButton extends StatelessWidget {
                 Icon3D(icon!, size: big ? 34 : 22),
                 SizedBox(width: big ? 10 : 7),
               ],
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: big ? 19 : 14,
-                  fontWeight: FontWeight.w800,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: big ? 19 : 14,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ],
