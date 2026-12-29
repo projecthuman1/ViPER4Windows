@@ -45,9 +45,16 @@ import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_job.dart';
 import 'package:viper4windows/services/zaag/zaag_sfx_model.dart';
 // --- end Sound FX ---
+import 'package:viper4windows/services/clean/clean_service.dart'
+    show CleanifyService;
 import 'package:viper4windows/services/zaag/zaag_stretch.dart';
+import 'package:viper4windows/services/zaag/zaag_tape.dart';
 import 'package:viper4windows/services/zaag/zaag_thinker.dart';
+import 'package:viper4windows/services/zaag/zaag_track_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
+import 'package:viper4windows/services/zaag/zaag_voice_stem.dart';
+
+part 'zaag_voice_split.dart';
 
 const _log = AppLogger('Zaag');
 const zaagSampleRate = 44100;
@@ -717,11 +724,16 @@ Future<void> encodeFile(
   String? title,
   String? metadataFrom,
   PidReport? onPid,
+  bool bits16 = false,
 }) async {
   final ext = output.toLowerCase().split('.').last;
   final codec = switch (ext) {
     'mp3' => ['-c:a', 'libmp3lame', '-b:a', '320k'],
-    'flac' => ['-c:a', 'flac'],
+    'flac' => [
+      '-c:a',
+      'flac',
+      if (bits16) ...['-sample_fmt', 's16'],
+    ],
     'ogg' => ['-c:a', 'libvorbis', '-q:a', '8'],
     _ => ['-c:a', 'pcm_s16le'],
   };
@@ -836,6 +848,23 @@ Future<Float32List> decodeSong(
   required double speed,
   double semitones = 0,
   PidReport? onPid,
+}) async => (await _decodeSong(
+  ffmpeg,
+  path,
+  speed: speed,
+  semitones: semitones,
+  onPid: onPid,
+)).$1;
+
+/// [decodeSong], and the [voice] taken out of that song (see
+/// zaag_voice_stem.dart) with it, in step to the sample.
+Future<(Float32List, Float32List?)> _decodeSong(
+  String ffmpeg,
+  String path, {
+  required double speed,
+  double semitones = 0,
+  String? voice,
+  PidReport? onPid,
 }) async {
   final stages = speedStages(speed, semitones);
   final song = await decodeFile(
@@ -846,8 +875,27 @@ Future<Float32List> decodeSong(
     filter: stages.filter,
     onPid: onPid,
   );
+  Float32List? sung;
+  if (voice != null) {
+    final x = await loadVoice(
+      ffmpeg,
+      voice,
+      filter: stages.filter,
+      onPid: onPid,
+    );
+    // (As long as the song, to the sample.)
+    sung = Float32List(song.length)
+      ..setRange(0, math.min(x.length, song.length), x);
+  }
   final r = stages.stretch;
-  return r == null ? song : timeStretch(song, zaagSampleRate, r);
+  if (r == null) return (song, sung);
+  final sungOut = sung == null
+      ? null
+      : Float32List(2 * (song.length ~/ 2 / r).round());
+  return (
+    timeStretch(song, zaagSampleRate, r, part: sung, partOut: sungOut),
+    sungOut,
+  );
 }
 
 /// Puts the finished `[output].part.mp3` in [output]'s place in one step: a
@@ -1134,6 +1182,12 @@ Future<ZaagResult> runZaagify({
   // of the last ones of this song, by style, the latest last.
   FlavorPicks picks = const {},
   Map<String, List<FlavorPick>> recentPicks = const {},
+  // The voice taken out of the song ([voiceStemFor]), where there is one.
+  String? voice,
+  // Only makes that voice as it sounds in this edit, which is there already
+  // with the cut [voiceOf] (see [splitVoiceInBackground]); ends in a
+  // [_VoiceDone].
+  String? voiceOf,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -1222,15 +1276,27 @@ Future<ZaagResult> runZaagify({
   final aSong = o.djMode || b0 != null ? a1.phraseAligned() : a1;
 
   step(tp.speed == 1 ? 'Preparing the song' : 'Changing the speed', 0.3);
-  final song = await decodeSong(
+  // The singing on its own, for the mixer: through all that is done to the
+  // song from here to the mix, so it stays a part of it.
+  final splits =
+      voice != null &&
+      second == null &&
+      (bed != null || (edits?.mix.needsVoice ?? false)) &&
+      File(voice).existsSync();
+  final (song, songSung) = await _decodeSong(
     ffmpeg,
     input,
     speed: tp.speed,
     semitones: pitchShift + tuneA,
+    voice: splits ? voice : null,
     onPid: onPid,
   );
+  var sung = songSung;
   // (The tidy mix: the song's low end in mono, before anything else.)
-  if (o.tidyMix) monoLowEnd(song, zaagSampleRate);
+  if (o.tidyMix) {
+    monoLowEnd(song, zaagSampleRate);
+    if (sung != null) monoLowEnd(sung, zaagSampleRate);
+  }
   // DJ mode's mixable intro and outro: bars of kicks before and after the
   // song (see [djExtend]).
   final djP = o.djMode && o.djIntro
@@ -1342,6 +1408,9 @@ Future<ZaagResult> runZaagify({
     djFrame = djP > 0 && aSong.bars >= 24
         ? djExtend(song, zaagSampleRate, aSong, p: djP)
         : null;
+    if (djFrame != null && sung != null) {
+      sung = djExtend(sung, zaagSampleRate, aSong, p: djP).music;
+    }
   }
   var a = djFrame?.a ?? aSong;
   var music = djFrame?.music ?? song;
@@ -1359,6 +1428,7 @@ Future<ZaagResult> runZaagify({
         : cutFor(o, mono, 22050, a0, song, tp.speed, take: take);
     if (cut != null && cut.fits(a.bars)) {
       final r = recutSong(song, zaagSampleRate, a, cut);
+      if (sung != null) sung = recutSong(sung, zaagSampleRate, a, cut).music;
       (a, music) = (r.a, r.music);
     }
   }
@@ -2078,7 +2148,7 @@ Future<ZaagResult> runZaagify({
   // --- end Sound FX ---
   // A song with kicks of its own: levelled under the edit's (see
   // zaag_own_kick.dart), so two kicks don't sound on every beat.
-  tameOwnKicks(music, zaagSampleRate, plan.kickSections, a.beatSec);
+  tameOwnKicks(music, zaagSampleRate, plan.kickSections, a.beatSec, part: sung);
   // The remix parts go into the song itself, so the mix treats them as
   // part of it (ducked, filtered and silenced with it).
   // They go in after the copy for the editor's live sound is taken: the
@@ -2129,9 +2199,11 @@ Future<ZaagResult> runZaagify({
   }
   // DJ mode's transitions on the song: echo-outs into breaks, filter-ins,
   // width rides and loop rolls into drops (see [djTransitions]).
-  if (o.djMode) {
+  for (final x in [
+    if (o.djMode) ...[music, ?sung],
+  ]) {
     djTransitions(
-      music,
+      x,
       zaagSampleRate,
       parts: plan.kickSections,
       beat: a.beatSec,
@@ -2154,22 +2226,25 @@ Future<ZaagResult> runZaagify({
       : SongCut.of(a.cut);
   if (cutHere != null) {
     final remixed = remixes(o);
-    djTransitions(
-      music,
-      zaagSampleRate,
-      parts: plan.kickSections,
-      beat: a.beatSec,
-      rolls: [
-        if (remixed)
-          for (final (i, k) in plan.buildKinds.indexed)
-            if (const {
-              BuildStyle.short,
-              BuildStyle.roll,
-              BuildStyle.long,
-            }.contains(k))
-              plan.buildDrops[i],
-      ],
-    );
+    for (final x in [music, ?sung]) {
+      djTransitions(
+        x,
+        zaagSampleRate,
+        parts: plan.kickSections,
+        beat: a.beatSec,
+        rolls: [
+          if (remixed)
+            for (final (i, k) in plan.buildKinds.indexed)
+              if (const {
+                BuildStyle.short,
+                BuildStyle.roll,
+                BuildStyle.long,
+              }.contains(k))
+                plan.buildDrops[i],
+        ],
+      );
+    }
+    // (The swells are the song's: a cloud of its notes, nobody sings it.)
     final roles = cutHere.roles;
     addSwells(
       music,
@@ -2201,6 +2276,33 @@ Future<ZaagResult> runZaagify({
       seed: takeSeed(a, take),
     );
   }
+  // The song the voice is part of (to find it again in the finished mix).
+  final songMiddle = sung == null || bed == null ? null : middleOf(music);
+  if (voiceOf != null) {
+    if (sung == null || songMiddle == null || a.cut != voiceOf) {
+      throw StateError('The voice does not fit this edit.');
+    }
+    step('Placing the voice in the edit', 0.7);
+    await saveLiveVoice(
+      ffmpeg,
+      bed!,
+      File(bed).existsSync()
+          ? voiceInMix(
+              sung,
+              songMiddle,
+              await decodeFile(
+                ffmpeg,
+                bed,
+                sr: zaagSampleRate,
+                channels: 2,
+                onPid: onPid,
+              ),
+            )
+          : sung,
+      onPid: onPid,
+    );
+    throw const _VoiceDone();
+  }
   // (Without a melody it is the edit itself but for the last steps: it is made
   // beside it then, see [renderZaag].)
   final beside = melodyTrack == null && bedBeside(plan);
@@ -2211,14 +2313,31 @@ Future<ZaagResult> runZaagify({
       : Float32List.fromList(music);
   // The singing, to play it over the kicks (a quarter of a second's work,
   // and the mix never fails for it), without the melodies that come next.
-  SongVoice? voice;
+  SongVoice? line;
   // (Also where the song steps back under the kicks: the singing must not.)
   if (plan.hits.isNotEmpty &&
       (VoiceLift.of(plan, o) != null ||
           plan.hits.any((h) => plan.flavorOf(h)?.mix.shapesSong ?? false))) {
     try {
-      voice = findVoice(music);
+      line = findVoice(music);
     } catch (_) {}
+  }
+  // The mixer: what goes into the mix the second time (see [MixTape]).
+  final tracks = TrackLevels(ed?.mix ?? MixEdits.none, split: sung != null);
+  ({Float32List music, SongVoice? line, MixLevels levels})? turned;
+  if (!tracks.isPlain(MixTrack.kicks) ||
+      !tracks.isPlain(MixTrack.song) ||
+      !tracks.isPlain(MixTrack.vocals) ||
+      (melodyTrack != null && !tracks.isPlain(MixTrack.melody))) {
+    turned = turnTracks(
+      tracks,
+      EditBeats(a),
+      zaagSampleRate,
+      song: music,
+      voice: tracks.voiceApart ? sung : null,
+      melody: melodyTrack,
+      line: line,
+    );
   }
   if (melodyTrack != null) {
     for (var i = 0; i < music.length; i++) {
@@ -2278,15 +2397,20 @@ Future<ZaagResult> runZaagify({
         sfx: sfxRun?.layer,
         // --- end Sound FX ---
         bed: true,
-        voice: voice,
+        voice: line,
       ).songLift;
       bedMixed = bedMusic;
     } on ZaagJobError {
       rethrow;
     } catch (_) {}
   }
-  final stats = renderZaag(
-    music,
+  RenderStats mixed(
+    Float32List x, {
+    SongVoice? voice,
+    MixLevels? levels,
+    void Function(Float32List bed)? onBed,
+  }) => renderZaag(
+    x,
     zaagSampleRate,
     plan,
     kickFor,
@@ -2305,8 +2429,23 @@ Future<ZaagResult> runZaagify({
     // --- end Sound FX ---
     voice: voice,
     songLift: songLift,
+    onBed: onBed,
+    levels: levels,
+  );
+  RenderStats plain() => mixed(
+    music,
+    voice: line,
     onBed: bed == null || !beside ? null : (x) => bedMixed = x,
   );
+  final RenderStats stats;
+  if (turned == null) {
+    stats = plain();
+  } else {
+    final tape = MixTape(), t = turned;
+    stats = tape.record(plain);
+    step('Mixing your volumes', 0.8);
+    tape.replay(() => mixed(t.music, voice: t.line, levels: t.levels));
+  }
   final bedDone = bedMixed;
   // The finished mix heard once more: breaks that fell away come up again.
   if (cutHere != null) {
@@ -2315,9 +2454,12 @@ Future<ZaagResult> runZaagify({
       zaagSampleRate,
       stats.frames,
       plan.kickSections,
-      also: [?bedDone],
+      also: [?bedDone, ?turned?.music],
     );
   }
+  // (From here on the edit is the one with its volumes.)
+  final untouched = turned == null || bedDone == null ? null : music;
+  if (turned != null) music = turned.music;
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) bankOf(h)};
   final notes = {for (final h in plan.hits) h.step}.length;
@@ -2366,10 +2508,13 @@ Future<ZaagResult> runZaagify({
   String? bedMade;
   if (bed != null && bedDone != null) {
     step('Getting the editor\'s live sound ready', 0.96);
+    dropLiveExtras(bed);
     try {
       if (levelFix != 1) {
-        for (var i = 0; i < bedDone.length; i++) {
-          bedDone[i] *= levelFix;
+        for (final x in [bedDone, ?untouched]) {
+          for (var i = 0; i < x.length; i++) {
+            x[i] *= levelFix;
+          }
         }
       }
       if (bedInRms > 0) {
@@ -2398,6 +2543,34 @@ Future<ZaagResult> runZaagify({
       if (old.existsSync()) old.deleteSync();
       File(part).renameSync(bed);
       bedMade = bed;
+      // What the live sound needs for the mixer.
+      if (untouched != null) {
+        await encodeFile(
+          ffmpeg,
+          Float32List.sublistView(untouched, 0, stats.frames * 2),
+          zaagSampleRate,
+          livePlainFor(bed),
+          onPid: onPid,
+        );
+      }
+      if (sung != null && songMiddle != null) {
+        try {
+          await saveLiveVoice(
+            ffmpeg,
+            bed,
+            Float32List.sublistView(
+              voiceInMix(sung, songMiddle, bedDone),
+              0,
+              math.min(sung.length, stats.frames * 2),
+            ),
+            onPid: onPid,
+          );
+        } on ZaagJobError {
+          rethrow;
+        } catch (_) {
+          // (It can still be placed when it is asked for.)
+        }
+      }
     } on ZaagJobError {
       rethrow;
     } catch (_) {
@@ -2418,6 +2591,8 @@ Future<ZaagResult> runZaagify({
     // (Only with a live file, which leaves the melody out.)
     if (bedMade != null && ownGain != null) 'gain': ownGain,
     'beat': a.beatSec,
+    // (The mixer played the singing at its own volume.)
+    if (turned != null && tracks.voiceApart) 'voice': true,
     // (The tidy mix's cleaner reverb.)
     if (o.tidyMix) ...{
       'clean': true,
@@ -2493,6 +2668,9 @@ Future<ZaagResult> runZaagify({
     notes: [
       if (cutHere != null) cutHere.note,
       ...planNotes(plan, a, o),
+      if (sung == null && (ed?.mix.needsVoice ?? false))
+        'Mixer: the singing is not split from this song, so it plays at the '
+            'volume of the song',
       ...twoNotes,
       if (stats.songDembow)
         'Percussion: the song has its own dembow snare, so the added snare '
@@ -2567,7 +2745,9 @@ void cleanLiveBeds(String dir, {int days = 7, DateTime? now}) {
     if (!d.existsSync()) return;
     final before = (now ?? DateTime.now()).subtract(Duration(days: days));
     for (final f in d.listSync()) {
-      if (f is! File || !f.path.toLowerCase().endsWith('.mp3')) continue;
+      if (f is! File) continue;
+      final path = f.path.toLowerCase();
+      if (!const ['.mp3', '.flac', '.env'].any(path.endsWith)) continue;
       try {
         if (f.lastModifiedSync().isBefore(before)) f.deleteSync();
       } catch (_) {
@@ -2613,6 +2793,9 @@ Future<ZaagResult> runZaagifyInBackground({
   // --- end Sound FX ---
   FlavorPicks picks = const {},
   Map<String, List<FlavorPick>> recentPicks = const {},
+  // The voice taken out of the song; [voiceOf] as in [runZaagify].
+  String? voice,
+  String? voiceOf,
 }) async {
   // (With copies of all kicks of the user's: the job knows none of them.)
   DesignRegistry.use(options.designs);
@@ -2640,6 +2823,8 @@ Future<ZaagResult> runZaagifyInBackground({
     'sfx': sfx?.toJson(),
     // --- end Sound FX ---
     'second': second?.toJson(),
+    'voice': voice,
+    'voiceOf': voiceOf,
     'picks': picksToJson(picks),
     'recentPicks': {
       for (final e in recentPicks.entries)
@@ -2669,6 +2854,8 @@ Future<ZaagResult> runZaagifyInBackground({
           onControl?.call(m[1] as SendPort);
         case 'done':
           done.complete(zaagResultFromMap(m[1] as Map));
+        case 'voice':
+          done.completeError(const _VoiceDone());
         case 'error':
           done.completeError(ZaagJobError(m[1] as String, m[2] as String));
         default:
@@ -2745,6 +2932,8 @@ Future<void> _zaagJob(List<Object?> message) async {
       styleLabel: a['styleLabel'] as String,
       tag: a['tag'] as String,
       second: SecondSong.fromJson(a['second']),
+      voice: a['voice'] as String?,
+      voiceOf: a['voiceOf'] as String?,
       picks: picksFromJson(a['picks']),
       recentPicks: {
         for (final e in (a['recentPicks'] as Map).entries)
@@ -2771,6 +2960,9 @@ Future<void> _zaagJob(List<Object?> message) async {
       sfx: SfxJob.fromJson(a['sfx']),
       // --- end Sound FX ---
     );
+  } on _VoiceDone {
+    control.close();
+    Isolate.exit(send, ['voice']);
   } catch (e) {
     control.close();
     // Ends at once: a stopped process's pipes can't keep it running.
@@ -4324,6 +4516,259 @@ class ZaagService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ------------------------------------------------- the singing on its own
+
+  /// The helper and the model that take a voice out of a song (null: those of
+  /// Cleanify's Studio mode), and what runs them (tests: another one).
+  String? stemsExe, stemsModel;
+  VoiceSeparator separator = separateVoice;
+
+  String get _stemsExe => stemsExe ?? CleanifyService.instance.stemsExe;
+  String get _stemsModel =>
+      stemsModel ?? CleanifyService.instance.modelStore.path;
+  String get _liveDir => liveDir ?? liveBedDir();
+  String _bedOf(ZaagResult r) => r.bed ?? liveBedFor(r.output, dir: _liveDir);
+
+  static bool _twoSongs(ZaagResult r) => r.melodyBase?['two'] == true;
+
+  /// Whether the singing of the current edit's song can be split from it: the
+  /// stem helper and its model are there. (Not for a remix of two songs.)
+  bool get canSplitVoice {
+    final r = result;
+    return (r == null || !_twoSongs(r)) &&
+        File(_stemsExe).existsSync() &&
+        (stemsModel == null
+            ? CleanifyService.instance.modelStore.present
+            : File(_stemsModel).existsSync());
+  }
+
+  /// The voice of the song at [input], if it was split before.
+  String? _stemToUse(String input) {
+    final p = voiceStemFor(input, _liveDir);
+    if (p == null) return null;
+    final f = File(p);
+    if (!f.existsSync()) return null;
+    try {
+      // (Used: it stays for another while, see [cleanLiveBeds].)
+      f.setLastModifiedSync(DateTime.now());
+    } catch (_) {}
+    return p;
+  }
+
+  /// Whether the singing of [r]'s song is split and placed in [r], so that the
+  /// mixer has it on its own.
+  bool voiceSplit(ZaagResult r) {
+    if (_twoSongs(r)) return false;
+    final stem = voiceStemFor(r.input, _liveDir);
+    if (stem == null || !File(stem).existsSync()) return false;
+    final bed = _bedOf(r);
+    return madeAfter(liveVoiceFor(bed), bed, r.output);
+  }
+
+  /// The file with the singing as it sounds in [r], for the live sound (null:
+  /// not split, or no live file it would fit).
+  String? liveVoiceOf(ZaagResult r) =>
+      r.bed != null && voiceSplit(r) ? liveVoiceFor(r.bed!) : null;
+
+  /// How loud the singing in [r] is, dB, as [ZaagResult.envelope]; null when it
+  /// is not split.
+  Float32List? voiceEnvelope(ZaagResult r) {
+    if (!voiceSplit(r)) return null;
+    final path = liveVoiceEnvelopeFor(_bedOf(r));
+    final DateTime at;
+    try {
+      at = File(path).lastModifiedSync();
+    } catch (_) {
+      return null;
+    }
+    if (_envelope case (
+      final was,
+      final made,
+      final known,
+    ) when identical(was, r) && made == at) {
+      return known;
+    }
+    final x = readVoiceEnvelope(path);
+    if (x == null) return null;
+    // (As long as the edit's own.)
+    final out = Float32List(r.envelope.length)
+      ..fillRange(0, r.envelope.length, -60);
+    out.setRange(0, math.min(x.length, out.length), x);
+    _envelope = (r, at, out);
+    return out;
+  }
+
+  (ZaagResult, DateTime, Float32List)? _envelope;
+
+  bool _splitting = false;
+  double _splitProgress = 0;
+  bool _splitStop = false;
+  Isolate? _splitJob;
+  SendPort? _splitControl;
+  Timer? _splitTimer;
+  final _splitPids = <int>{};
+  Completer<void>? _splitDone;
+
+  /// The singing is being split right now, and how far that is (0..1).
+  bool get splitting => _splitting;
+  double get splitProgress => _splitProgress;
+
+  /// Why the last [splitVoice] did not work; null when it did.
+  String? splitError;
+
+  /// Splits the singing from the current edit's song, in the background: about
+  /// half as long as the song plays the first time, seconds for another edit of
+  /// that song. Only when asked for, and never next to a render (which one that
+  /// starts ends).
+  Future<void> splitVoice() async {
+    final r = result;
+    if (r == null || r.options == null || busy || _splitting) return;
+    if (voiceSplit(r)) return;
+    final stem = voiceStemFor(r.input, _liveDir);
+    final known = stem != null && File(stem).existsSync();
+    if (stem == null || _twoSongs(r) || (!known && !canSplitVoice)) {
+      splitError = stem == null
+          ? 'The song is not where it was.'
+          : _twoSongs(r)
+          ? 'A remix of two songs plays their singing with them.'
+          : 'The AI stem model is not there yet (Cleanify\'s Studio mode '
+                'downloads it).';
+      notifyListeners();
+      return;
+    }
+    _splitting = true;
+    _splitProgress = 0;
+    _splitStop = false;
+    splitError = null;
+    final done = _splitDone = Completer<void>();
+    notifyListeners();
+    void at(double x) {
+      if (_splitStop || x - _splitProgress < 0.004) return;
+      _splitProgress = x.clamp(0.0, 1.0);
+      notifyListeners();
+    }
+
+    void started(Isolate job) {
+      _splitJob = job;
+      if (_splitStop) job.kill(priority: Isolate.immediate);
+    }
+
+    void controlled(SendPort control) {
+      _splitControl = control;
+      if (_splitStop) control.send('cancel');
+    }
+
+    void onPid(int pid, bool running) {
+      if (!running) {
+        _splitPids.remove(pid);
+      } else if (_splitStop) {
+        _killPid(pid);
+      } else {
+        _splitPids.add(pid);
+      }
+    }
+
+    final port = ReceivePort();
+    // (The last bit: the voice goes through what the edit does to the song.)
+    const place = 0.85;
+    port.listen((m) {
+      if (m is List && m.length == 2) {
+        final x = ((m[1] as num) / 0.7).clamp(0.0, 1.0).toDouble();
+        at(known ? x : place + (1 - place) * x);
+      }
+    });
+    final bed = _bedOf(r);
+    try {
+      if (!known) {
+        await _separateInBackground(
+          ffmpeg: ffmpegPath,
+          input: r.input,
+          stem: stem,
+          exe: _stemsExe,
+          model: _stemsModel,
+          separator: separator,
+          progress: (x) => at(place * x),
+          onStart: started,
+          onControl: controlled,
+          onPid: onPid,
+        );
+      }
+      if (_splitStop) throw const ZaagJobError('Cancelled');
+      _splitControl = null;
+      try {
+        await runZaagifyInBackground(
+          ffmpeg: ffmpegPath,
+          input: r.input,
+          output: r.output,
+          bed: bed,
+          kicks: _kicksForJob,
+          options: ZaagOptions.fromJson(r.options!),
+          mix: [for (final m in r.mix) ZaagOptions.fromJson(m)],
+          progress: port.sendPort,
+          edits: r.editsJson,
+          take: r.take,
+          bpmHint: r.bpmHint,
+          picks: r.picks,
+          recentPicks: const {},
+          voice: stem,
+          voiceOf: r.analysis?['cut'] as String? ?? '',
+          onStart: started,
+          onControl: controlled,
+          onPid: onPid,
+        );
+      } on _VoiceDone {
+        // (That is how it ends.)
+      }
+    } catch (e) {
+      if (!_splitStop) {
+        splitError = friendlyError(e);
+        _log.error('voice split failed: ${redactPaths('$e')}');
+      }
+    } finally {
+      port.close();
+      _splitTimer?.cancel();
+      _splitJob = null;
+      _splitControl = null;
+      _splitPids.clear();
+      if (_splitStop || splitError != null) {
+        for (final p in [stem, liveVoiceFor(bed)]) {
+          await _removeSplitPart('$p.part.flac');
+        }
+      }
+      _splitting = false;
+      _splitProgress = 0;
+      notifyListeners();
+      done.complete();
+    }
+  }
+
+  static Future<void> _removeSplitPart(String path) async {
+    for (var i = 0; i < 20 && File(path).existsSync(); i++) {
+      try {
+        File(path).deleteSync();
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+  }
+
+  /// Stops [splitVoice]; returns when it is over.
+  Future<void> cancelSplit() async {
+    if (!_splitting) return;
+    if (!_splitStop) {
+      _splitStop = true;
+      _splitControl?.send('cancel');
+      _splitTimer = Timer(
+        _stopAfter,
+        () => _splitJob?.kill(priority: Isolate.immediate),
+      );
+      _splitPids.forEach(_killPid);
+      _splitPids.clear();
+      notifyListeners();
+    }
+    await _splitDone?.future;
+  }
+
   /// Renders the current edit again with the editor's changes and the
   /// current settings: over the same file, or into a new one when the
   /// style changed (its name is in the file name; the earlier file stays).
@@ -4349,6 +4794,9 @@ class ZaagService extends ChangeNotifier {
     bool keepEdits = false,
   }) async {
     final input = song;
+    if (busy) return;
+    // (One big job at a time: the edit is what was asked for now.)
+    if (splitting) await cancelSplit();
     if (busy) return;
     jobStarts?.call();
     // What a cancelled job puts back, as if it never started.
@@ -4441,6 +4889,7 @@ class ZaagService extends ChangeNotifier {
         second: second == null
             ? null
             : SecondSong(second, join: twoJoin, full: twoFull),
+        voice: second == null ? _stemToUse(input) : null,
         // --- Sound FX (zaag_sfx) ---
         sfx: sfx.on ? resolveSfxJob(sfx, sfxDir) : null,
         // --- end Sound FX ---

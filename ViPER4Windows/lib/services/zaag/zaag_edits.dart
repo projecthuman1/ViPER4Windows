@@ -14,10 +14,12 @@ import 'zaag_long_kick.dart' show LongKicks;
 import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
 import 'zaag_take.dart';
+import 'zaag_track_mix.dart';
 
 export 'zaag_kick_edits.dart';
 export 'zaag_remix_notes.dart' show MelodyEdits, NoteEdit, AddedNote;
 export 'zaag_take.dart';
+export 'zaag_track_mix.dart' show MixEdits, MixTrack, TrackMix, CurvePoint;
 
 /// What happens at the end of a block.
 enum PartStop {
@@ -459,6 +461,9 @@ class ZaagEdits {
   /// Full copies of the user's own kicks that parts or single kicks here
   /// play; null: none do. Saved under 'designs' only when there are any.
   final DesignUse? designs;
+
+  /// The volumes of its tracks. Saved under 'mix' only when any was touched.
+  final MixEdits mix;
   const ZaagEdits({
     required this.input,
     required this.blocks,
@@ -472,6 +477,7 @@ class ZaagEdits {
     this.grid,
     this.ending,
     this.designs,
+    this.mix = MixEdits.none,
   });
 
   factory ZaagEdits.empty(String input, int blocks, [String cut = '']) =>
@@ -492,7 +498,8 @@ class ZaagEdits {
       melody.isEmpty &&
       takes.isEmpty &&
       ending == null &&
-      designs == null;
+      designs == null &&
+      mix.isEmpty;
   bool fits(String input, int blocks, [String cut = '']) =>
       this.input == input && this.blocks == blocks && this.cut == cut;
 
@@ -506,6 +513,7 @@ class ZaagEdits {
     EditGrid? grid,
     Object? ending = _keep,
     Object? designs = _keep,
+    MixEdits? mix,
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
@@ -521,6 +529,7 @@ class ZaagEdits {
     grid: grid ?? this.grid,
     ending: identical(ending, _keep) ? this.ending : ending as Ending?,
     designs: identical(designs, _keep) ? this.designs : designs as DesignUse?,
+    mix: mix ?? this.mix,
   );
 
   /// These edits on the song as [a] has it: at another tempo or pitch than
@@ -589,6 +598,7 @@ class ZaagEdits {
   ZaagEdits withMelody(MelodyEdits m) => _with(melody: m);
   ZaagEdits withTakes(List<Take> t) => _with(takes: t);
   ZaagEdits withEnding(Ending? e) => _with(ending: e);
+  ZaagEdits withMix(MixEdits m) => _with(mix: m);
 
   /// With copies of the user's kicks [u] beside the ones it has (null: with
   /// none at all). Whatever puts one on a part or a single kick puts its copy
@@ -659,6 +669,7 @@ class ZaagEdits {
       'grid': grid!.toJson(),
     if (ending != null) 'ending': ending!.name,
     'designs': ?designs?.toJson(),
+    if (!mix.isEmpty) 'mix': mix.toJson(),
   };
 
   factory ZaagEdits.fromJson(Map j) {
@@ -693,6 +704,7 @@ class ZaagEdits {
       grid: EditGrid.fromJson(j['grid']),
       ending: Ending.values.asNameMap()[j['ending']],
       designs: _known(DesignUse.fromJson(j['designs'])),
+      mix: MixEdits.fromJson(j['mix']),
     );
   }
 }

@@ -19,6 +19,7 @@ import 'zaag_flavor.dart';
 import 'zaag_high.dart';
 import 'zaag_kick_regen.dart';
 import 'zaag_kick_voice.dart' show LongSound;
+import 'zaag_live_mix.dart' show LiveTracks;
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart' show RemixSound, SynthTone;
 import 'zaag_remix.dart';
@@ -29,8 +30,10 @@ import 'zaag_service.dart';
 import 'zaag_style_voice.dart' show KickSource, SynthBank, arrangeStyle;
 import 'zaag_remelody.dart';
 import 'zaag_take_kicks.dart';
+import 'zaag_track_mix.dart' show TrackLevels;
 import 'zaag_versions.dart';
 
+part 'zaag_editor_mix.dart';
 part 'zaag_editor_own.dart';
 part 'zaag_editor_takes.dart';
 
@@ -87,6 +90,12 @@ class ZaagEditorController extends ChangeNotifier {
   final _redo = <String>[];
   String _optsKey = '';
 
+  // The mixer: the tracks that play alone, and the edit as it was before a
+  // fader was grabbed (see zaag_editor_mix.dart).
+  bool _wasApart = false;
+  final _solo = <MixTrack>{};
+  String? _mixDrag;
+
   bool get ready => result != null;
   int get blocks => starts.length;
 
@@ -130,6 +139,7 @@ class ZaagEditorController extends ChangeNotifier {
     if (sel != null && sel.$2 > n) selection = null;
     _undo.clear();
     _redo.clear();
+    _mixDrag = null;
     _loadMelody();
     replan();
   }
@@ -272,10 +282,16 @@ class ZaagEditorController extends ChangeNotifier {
       }
       return;
     }
+    final apart = service.voiceSplit(r);
+    final split = apart != _wasApart;
+    _wasApart = apart;
     if (!identical(r, result)) {
       load(r);
     } else if (_keyOf() != _optsKey) {
       replan();
+    } else if (split) {
+      // (The singing got a track of its own.)
+      notifyListeners();
     }
   }
 
@@ -327,6 +343,7 @@ class ZaagEditorController extends ChangeNotifier {
       }
     }
     if (_renderedEdits.ending != edits.ending) c++;
+    if (_mixUnheard) c++;
     return c == 0 && melodyUnheard ? 1 : c;
   }
 
@@ -986,6 +1003,7 @@ class ZaagEditorController extends ChangeNotifier {
   // ------------------------------------------------------------- commands
 
   void _commit(ZaagEdits e) {
+    _endMixDrag();
     _undo.add(jsonEncode(edits.toJson()));
     if (_undo.length > 100) _undo.removeAt(0);
     _redo.clear();
@@ -1341,6 +1359,7 @@ class ZaagEditorController extends ChangeNotifier {
   }
 
   void undo() {
+    _endMixDrag();
     if (_undo.isEmpty) return;
     _redo.add(jsonEncode(edits.toJson()));
     edits = _here(ZaagEdits.fromJson(jsonDecode(_undo.removeLast()) as Map));
@@ -1349,6 +1368,7 @@ class ZaagEditorController extends ChangeNotifier {
   }
 
   void redo() {
+    _endMixDrag();
     if (_redo.isEmpty) return;
     _undo.add(jsonEncode(edits.toJson()));
     edits = _here(ZaagEdits.fromJson(jsonDecode(_redo.removeLast()) as Map));

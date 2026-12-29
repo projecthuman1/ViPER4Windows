@@ -74,8 +74,16 @@ const _transientRise = 4.0;
 
 /// [stereo] (interleaved, at [sr]) played [ratio] times faster at the same
 /// pitch (see the top of this file): round(n / ratio) frames, input time t
-/// at output time t / ratio.
-Float32List timeStretch(Float32List stereo, int sr, double ratio) {
+/// at output time t / ratio. [part]: something [stereo] is made of (its voice),
+/// as long as it; it comes out as it is in the result, sample for sample, in
+/// [partOut] (as long as that).
+Float32List timeStretch(
+  Float32List stereo,
+  int sr,
+  double ratio, {
+  Float32List? part,
+  Float32List? partOut,
+}) {
   assert(ratio > 0);
   final n = stereo.length ~/ 2;
   final m = (n / ratio).round();
@@ -83,6 +91,8 @@ Float32List timeStretch(Float32List stereo, int sr, double ratio) {
   if (n == 0 || m == 0) return out;
   final pv = _Vocoder(stereo, out, sr, ratio, _onsets(stereo, sr));
   final hop = pv.hop;
+  pv.part = part;
+  pv.partOut = partOut;
   // Every frame that reaches into the output (the first ones read before
   // the input: silence there).
   for (var k = 1 - pv.half ~/ hop; k * hop < m + pv.half; k++) {
@@ -138,6 +148,9 @@ class _Vocoder {
   int _prevA = 0, _onsetAt = 0;
   bool _first = true;
   double? _onset; // the transient the last frame held
+
+  /// What goes through every turn that [x] does, into [partOut].
+  Float32List? part, partOut;
 
   factory _Vocoder(
     Float32List x,
@@ -201,6 +214,7 @@ class _Vocoder {
     }
     if (onset != null) _alignTransient(onset - a, maxPow);
     _synthesise(c);
+    if (part != null) _follow(a, c);
     _prevA = a;
     _first = false;
   }
@@ -377,6 +391,42 @@ class _Vocoder {
       final t = tr * sr - ti * si;
       ti = tr * si + ti * sr;
       tr = t;
+    }
+  }
+
+  /// The frame of [part] around [a], its bins turned as those of [x] were, to
+  /// [partOut] around [c].
+  void _follow(int a, int c) {
+    final p = part!, into = partOut!;
+    final s0 = a - half, len = p.length ~/ 2;
+    for (var i = 0; i < n; i++) {
+      final q = s0 + i, inside = q >= 0 && q < len;
+      re[i] = inside ? win[i] * p[2 * q] : 0;
+      im[i] = inside ? win[i] * p[2 * q + 1] : 0;
+    }
+    fft.run(re, im);
+    // (Left and right in one: a turn by g below, by its mirror above.)
+    for (var b = 0; b <= half; b++) {
+      final nb = b == 0 ? 0 : n - b;
+      final gr = b == 0 || b == half ? 1.0 : nrR[b];
+      final gi = b == 0 || b == half ? 0.0 : nrI[b];
+      final ar = re[b] * gr - im[b] * gi, ai = re[b] * gi + im[b] * gr;
+      final br = re[nb] * gr + im[nb] * gi, bi = im[nb] * gr - re[nb] * gi;
+      // (Conjugated: the forward FFT then inverts it.)
+      re[b] = ar;
+      im[b] = -ai;
+      if (nb != b) {
+        re[nb] = br;
+        im[nb] = -bi;
+      }
+    }
+    fft.run(re, im);
+    final o0 = c - half, m = into.length ~/ 2;
+    final from = math.max(0, -o0), to = math.min(n, m - o0);
+    for (var i = from; i < to; i++) {
+      final g = win[i] * gain, o = 2 * (o0 + i);
+      into[o] += re[i] * g;
+      into[o + 1] -= im[i] * g;
     }
   }
 
