@@ -26,6 +26,29 @@ enum HoldMix {
       values.firstWhere((v) => v.name == name, orElse: () => classic);
 }
 
+/// What the long kicks of KRACH sound like once their hit is over (its other kicks go
+/// along: rough ones are all as they were before there was a choice).
+enum LongKrach {
+  rough(
+    'Rough (before)',
+    'KRACH as it was: its long kicks stay as rough as their hit, and its boom '
+        'sinks onto its note.',
+  ),
+  electric(
+    'Electric',
+    'The hit stays rough, then a long KRACH kick buzzes on its low note, '
+        'without static.',
+  );
+
+  final String label, help;
+  const LongKrach(this.label, this.help);
+
+  /// [rough] for a missing or unknown one: what anything made before there was a
+  /// choice was made with.
+  static LongKrach named(Object? name) =>
+      values.firstWhere((v) => v.name == name, orElse: () => rough);
+}
+
 /// The most a drum is turned down under a long kick, dB; the rest of what
 /// goes over the kick is cut off.
 const kDrumDownDb = 4.0;

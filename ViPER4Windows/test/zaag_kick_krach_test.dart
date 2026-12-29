@@ -97,6 +97,7 @@ Float32List _strike(
   KickCut cut = KickCut.whole,
   bool held = false,
   KickBend bend = KickBend.none,
+  bool rough = false,
 }) => f.strike(
   BeatStrike(
     homeHz: home,
@@ -109,6 +110,7 @@ Float32List _strike(
     cut: cut,
     held: held,
     bend: bend,
+    calm: !rough,
   ),
 );
 
@@ -286,14 +288,14 @@ double _loud(Float32List x, [double from = 0, double? to]) {
 /// before the single kick is over, at least. (Kicks with a gallop of their own in
 /// a long one: [_gallops].)
 const _falls = {
-  'krach_wall': ((4.0, 10.0), (0.0, 3.0), 0.0),
+  'krach_wall': ((4.0, 10.5), (0.0, 3.0), 0.0),
   'krach_dark': ((15.0, 25.0), (12.0, 20.0), 10.0),
-  'krach_tone': ((9.0, 22.0), (6.0, 19.5), 9.5),
-  'krach_twin': ((1.0, 7.0), (1.0, 8.0), 0.0),
-  'krach_bark': ((7.0, 17.0), (9.0, 16.0), 0.0),
-  'krach_triplet': ((2.0, 13.0), (4.0, 9.0), 0.0),
-  'krach_high': ((4.0, 11.0), (5.0, 9.0), 1.5),
-  'krach_roll': ((13.0, 23.0), (11.0, 20.0), 10.0),
+  'krach_tone': ((14.0, 22.0), (3.5, 18.0), 10.0),
+  'krach_twin': ((3.0, 7.0), (1.0, 8.0), 0.0),
+  'krach_bark': ((9.0, 17.0), (6.5, 16.0), 0.0),
+  'krach_triplet': ((5.0, 13.0), (3.5, 9.0), 0.0),
+  'krach_high': ((4.0, 10.0), (5.0, 9.0), 1.5),
+  'krach_roll': ((13.0, 23.0), (7.0, 20.0), 10.0),
 };
 
 /// The same in a long one, for the kicks that gallop otherwise than their flavor
@@ -303,10 +305,10 @@ const _gallops = {
   ('krach_wall', 2): (7.0, 12.0),
   ('krach_twin', 0): (6.0, 12.0),
   ('krach_triplet', 0): (7.5, 12.0),
-  ('krach_triplet', 2): (10.5, 16.0),
+  ('krach_triplet', 2): (7.0, 12.0),
   ('krach_high', 0): (8.0, 12.5),
-  ('krach_high', 1): (7.0, 12.0),
-  ('krach_high', 2): (7.5, 13.0),
+  ('krach_high', 1): (5.0, 12.0),
+  ('krach_high', 2): (5.0, 13.0),
 };
 
 void main() {
@@ -360,7 +362,7 @@ void main() {
         // From where the hit is over to the end: no breath in it, and no step
         // where one beat goes over into the next.
         final low = _lowOf(m, hz, beat, sec - 0.02);
-        expect(_span(low), lessThan(1.6), reason: why);
+        expect(_span(low), lessThan(2.1), reason: why);
         for (var i = 1; i < low.length; i++) {
           expect((low[i] - low[i - 1]).abs(), lessThan(1.2), reason: why);
         }
@@ -372,7 +374,7 @@ void main() {
     // (One way for all of them: the low is kept level for the metal it is
     // really struck with, see [KrachKick.dips].)
     for (final (f, v) in _all) {
-      for (final (step, most) in const [(1, 1.6), (2, 2.05)]) {
+      for (final (step, most) in const [(1, 2.4), (2, 2.6)]) {
         for (final (home, bpm) in const [(43.65, 150), (61.7, 175)]) {
           final beat = 60 / bpm;
           final x = _strike(
@@ -494,9 +496,10 @@ void main() {
           _alike(top, (b * per).round(), (b * per + next).round(), per.round()),
       ];
       final mean = waves.reduce((a, b) => a + b) / waves.length;
-      expect(mean, lessThan(0.93), reason: why);
-      expect(waves.reduce(math.max), lessThan(0.99), reason: why);
-      expect(beats.reduce(math.max), lessThan(0.985), reason: why);
+      // (A hum is much the same from wave to wave, but never quite.)
+      expect(mean, lessThan(0.992), reason: why);
+      expect(waves.reduce(math.max), lessThan(0.995), reason: why);
+      expect(beats.reduce(math.max), lessThan(0.994), reason: why);
     }
   });
 
@@ -624,8 +627,8 @@ void main() {
               }
               // Held it dips and grows back, and the hit is still the loudest.
               expect(dip, greaterThan(6), reason: why);
-              expect(end, inInclusiveRange(1.5, dip - 2), reason: why);
-              // The tone it comes back with is the one it was struck with.
+              expect(end, inInclusiveRange(1.5, dip - 1.5), reason: why);
+              // (What it comes back with is a hum, no tone: see below.)
               final mid = _mid(x);
               double strongest(double a, double b) {
                 var best = 0.0, at = 0.0;
@@ -637,16 +640,11 @@ void main() {
               }
 
               final shout = strongest(0.005, 0.075);
-              final way = strongest(0.65 * beat, 0.95 * beat);
               expect(
                 (shout / shouts[v] - 1).abs(),
-                lessThan(0.06),
+                lessThan(0.08),
                 reason: why,
               );
-              // (Or as good as the loudest, where two of its tones are alike.)
-              double back(double tone) =>
-                  _db(_tone(mid, tone, from + 0.65 * beat, 0.3 * beat).$1);
-              expect(back(way) - back(shout), lessThan(0.5), reason: why);
             }
           }
         }
@@ -839,7 +837,7 @@ void main() {
           closeTo(0, 0.7),
           reason: why,
         );
-        expect(clear, greaterThan(0.22), reason: why);
+        expect(clear, greaterThan(0.3), reason: why);
         // It dies away into the rough metal.
         final later = [
           for (final t in [0.09, 0.115, 0.14]) _ring(x, t, hz - 40, hz + 40).$2,
@@ -904,7 +902,7 @@ void main() {
         }
         expect(
           ring,
-          greaterThan(cut == KickCut.third ? 0.14 : 0.12),
+          greaterThan(cut == KickCut.third ? 0.25 : 0.22),
           reason: '$v ${cut.name}',
         );
       }
@@ -937,61 +935,108 @@ void main() {
     expect(hole(0.32), closeTo(hole(0.41), 0.1));
   });
 
-  test(
-    'no tone of it stands alone over the low, however hard it is struck',
-    () {
-      // The loudest tone over 500 Hz in a wave or two, against all of it, dB.
-      double alone(Float64List m, double hz, double from) {
-        const n = 2048;
-        final a = (from * _sr).round();
-        final re = Float64List(n), im = Float64List(n);
-        for (var i = 0; i < n; i++) {
-          re[i] = m[a + i] * (0.5 - 0.5 * math.cos(2 * math.pi * i / n));
+  /// Every long one, struck as it is and as it was before.
+  Iterable<(String, KickFlavor, double, Float32List, Float32List)> pairs(
+    List<int> steps,
+  ) sync* {
+    for (final (f, v) in _all) {
+      for (final (home, step) in [
+        for (final s in steps) ...[(41.2, s), (53.8, s)],
+      ]) {
+        Float32List of(bool rough) => _strike(
+          f,
+          home: home,
+          beat: 0.353,
+          sec: 4 * 0.353,
+          variation: v,
+          step: step,
+          held: true,
+          cut: KickCut.double,
+          rough: rough,
+        );
+        yield (
+          '${f.id} $v at $home, $step harder',
+          f,
+          _hz(f, home),
+          of(false),
+          of(true),
+        );
+      }
+    }
+  }
+
+  test('a long one hits as before, then hums on its low note', () {
+    const hums = ['krach_wall', 'krach_bark', 'krach_roll'];
+    for (final (why, f, hz, x, was) in pairs(const [0])) {
+      // (The dark ones have hard metal: there is no roughness to take out.)
+      if (f.id == 'krach_dark') {
+        expect(x, was, reason: why);
+        continue;
+      }
+      final hit = 2 * (0.05 * _sr).round();
+      if (f.id != 'krach_wall' && f.id != 'krach_twin') {
+        expect(x.sublist(0, hit), was.sublist(0, hit), reason: why);
+      }
+      expect(x.sublist(2 * hit), isNot(was.sublist(2 * hit)), reason: why);
+      // All of its multiples come at one place of the wave: what is over 500 Hz
+      // is louder there, and more so than it was. (In the others a few tones are
+      // over all the rest.)
+      if (!hums.contains(f.id)) continue;
+      double pushes(Float32List x) {
+        final top = _filter(_mid(x), 500, high: true);
+        var sum = 0.0, count = 0;
+        for (var t = 0.1; t + 1 / hz < 1.4; t += 1 / hz) {
+          final l = _levels(top, 1000 / hz / 12, t, t + 1 / hz + 1e-3);
+          final p = [for (final v in l) math.pow(10, v / 10)];
+          sum += _db(
+            p.reduce(math.max) / (p.reduce((a, b) => a + b) / p.length) + 0.0,
+          );
+          count++;
         }
-        FastFft(n).run(re, im);
-        double at(int j) => re[j] * re[j] + im[j] * im[j];
-        var all = 0.0, most = 0.0;
-        for (var j = 1; j < n ~/ 2 - 1; j++) {
-          all += at(j);
-          if (j * _sr / n > 500) {
-            most = math.max(most, at(j - 1) + at(j) + at(j + 1));
-          }
-        }
-        return _db(most / all);
+        return sum / count;
       }
 
-      const ids = ['krach_wall', 'krach_tone', 'krach_bark', 'krach_triplet'];
-      for (final (f, v) in _all) {
-        if (!ids.contains(f.id) && (f.id != 'krach_twin' || v != 1)) continue;
-        if (f.id == 'krach_wall' && v == 2) continue;
-        for (final home in const [41.2, 46.25, 53.8]) {
-          for (final step in const [0, 2]) {
-            for (final held in const [false, true]) {
-              final why = '${f.id} $v at $home, $step harder, held: $held';
-              final m = _mid(
-                _strike(
-                  f,
-                  home: home,
-                  beat: 0.353,
-                  sec: held ? 4 * 0.353 : 0.353,
-                  variation: v,
-                  step: step,
-                  held: held,
-                  cut: held ? KickCut.double : KickCut.whole,
-                ),
-              );
-              for (var t = 0.03; t < (held ? 1.3 : 0.28); t += 0.03) {
-                expect(alone(m, home, t), lessThan(-10), reason: '$why, $t s');
-              }
-              // The low is there right after the hit and stays.
-              final low = _lowOf(m, _hz(f, home), 0.03, held ? 1.3 : 0.3);
-              expect(_span(low), lessThan(4), reason: why);
-            }
-          }
+      expect(pushes(x), greaterThan(pushes(was) + 0.7), reason: why);
+    }
+  });
+
+  test('no tone of a long one stands out much more than it did', () {
+    // The loudest tone over 500 Hz against all of it, dB.
+    double alone(Float64List m, double from) {
+      const n = 4096;
+      final a = (from * _sr).round();
+      final re = Float64List(n), im = Float64List(n);
+      for (var i = 0; i < n; i++) {
+        re[i] = m[a + i] * (0.5 - 0.5 * math.cos(2 * math.pi * i / n));
+      }
+      FastFft(n).run(re, im);
+      double at(int j) => re[j] * re[j] + im[j] * im[j];
+      var all = 0.0, most = 0.0;
+      for (var j = 1; j < n ~/ 2 - 1; j++) {
+        all += at(j);
+        if (j * _sr / n > 500) {
+          most = math.max(most, at(j - 1) + at(j) + at(j + 1));
         }
       }
-    },
-  );
+      return _db(most / all);
+    }
+
+    for (final (why, _, _, x, was) in pairs(const [0, 2])) {
+      double worst(Float32List x) {
+        final m = _mid(x);
+        return [
+          for (var t = 0.08; t < 1.3; t += 0.03) alone(m, t),
+        ].reduce(math.max);
+      }
+
+      // (Where none did at all there is room. The first high one is one clear
+      // tone anyway, and hums on it.)
+      final now = worst(x), more = now - worst(was);
+      final high = why.startsWith('krach_high 0');
+      if (now > -10.5) expect(more, lessThan(high ? 5.5 : 3.5), reason: why);
+      if (!high) expect(now, lessThan(-4), reason: why);
+    }
+  });
 
   test('a long one that sings is one kick: its low stays on the note', () {
     double mean(List<double> l) => l.reduce((a, b) => a + b) / l.length;
@@ -1069,8 +1114,8 @@ void main() {
     }
     // (The rolling ones are half a dB louder for the mix. The low of the second
     // triplet kick is late, and two of the high ones are not cut off flat.)
-    expect(_span(one), lessThan(2.3));
-    expect(_span(long), lessThan(2.1));
+    expect(_span(one), lessThan(2.6));
+    expect(_span(long), lessThan(2.7));
   });
 
   test('the bright high metal is loud, but not cut off flat', () {
@@ -1165,19 +1210,19 @@ void main() {
       final why = 'at $home';
       // The punch, the low coming in, and the hold.
       for (final (from, to, least, most) in const [
-        (0.0, 0.12, 2.0, 4.2),
-        (0.12, 0.35, 1.4, 3.6),
-        (0.4, 1.4, 1.2, 3.4),
+        (0.0, 0.12, 2.5, 4.2),
+        (0.12, 0.35, 2.0, 3.6),
+        (0.4, 1.4, 1.6, 3.4),
       ]) {
         final (over, flat) = shape(from, to);
         expect(over, inInclusiveRange(least, most), reason: '$why, $from s');
-        expect(flat, lessThan(0.37), reason: '$why, $from s: flat');
+        expect(flat, lessThan(0.25), reason: '$why, $from s: flat');
       }
       // A round low: little of its third multiple, less of its fifth.
       final low = _tone(m, hz, beat, 2 * beat).$1;
       double over(int k) => _db(_tone(m, k * hz, beat, 2 * beat).$1) - _db(low);
-      expect(over(3), lessThan(-13), reason: why);
-      expect(over(5), lessThan(-23), reason: why);
+      expect(over(3), lessThan(-15), reason: why);
+      expect(over(5), lessThan(-26), reason: why);
       // And none of its loudness is gone.
       expect((_loud(x) - _loud(long(0))).abs(), lessThan(1), reason: why);
     }
@@ -1190,7 +1235,7 @@ void main() {
       final hit = Float64List.sublistView(m, 0, (0.12 * _sr).round());
       expect(
         _together(_around(hit, 790), _around(hit, 1360)),
-        lessThan(0.4),
+        lessThan(-0.5),
         reason: 'at $home',
       );
     }
@@ -1439,35 +1484,38 @@ void main() {
     }
   });
 
-  test('the low of a triplet kick is there early, before a close hit too', () {
-    final f = krachFlavors.firstWhere((f) => f.id == 'krach_triplet');
-    // Until 70 % of the low is there, ms, in a third of a beat.
-    double comes(int v) {
-      const homes = [38.89, 43.65, 49.0, 55.0], beat = 60 / 170;
-      var sum = 0.0;
-      for (final home in homes) {
-        final low = _filter(
-          _mid(
-            _strike(
-              f,
-              home: home,
-              beat: beat,
-              sec: beat / 3,
-              variation: v,
-              cut: KickCut.third,
+  test(
+    'the first triplet kick may roar a little longer before a close hit',
+    () {
+      final f = krachFlavors.firstWhere((f) => f.id == 'krach_triplet');
+      // Until 70 % of the low is there, ms, in a third of a beat.
+      double comes(int v) {
+        const homes = [38.89, 43.65, 49.0, 55.0], beat = 60 / 170;
+        var sum = 0.0;
+        for (final home in homes) {
+          final low = _filter(
+            _mid(
+              _strike(
+                f,
+                home: home,
+                beat: beat,
+                sec: beat / 3,
+                variation: v,
+                cut: KickCut.third,
+              ),
             ),
-          ),
-          150,
-        );
-        final top = _peak(low);
-        sum += low.indexWhere((x) => x.abs() > 0.7 * top) * 1000 / _sr;
+            150,
+          );
+          final top = _peak(low);
+          sum += low.indexWhere((x) => x.abs() > 0.7 * top) * 1000 / _sr;
+        }
+        return sum / homes.length;
       }
-      return sum / homes.length;
-    }
 
-    expect(comes(0), lessThan(25));
-    expect(comes(2), lessThan(25));
-  });
+      expect(comes(0), inInclusiveRange(37, 45));
+      expect(comes(2), lessThan(comes(0) - 3));
+    },
+  );
 
   test('takes differ a little, the same one never does', () {
     for (final (f, v) in _all) {

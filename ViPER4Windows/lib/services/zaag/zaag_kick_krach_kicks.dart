@@ -149,6 +149,7 @@ const krachWall1 = KrachKick(
   monoHz: 250,
   quick: 0.8,
   calm: _calmPot,
+  crisp: true,
 );
 
 /// The same wall of another piece of metal, with a light gallop: in every beat
@@ -199,6 +200,7 @@ const krachWall2 = KrachKick(
   monoHz: 250,
   quick: 0.8,
   calm: _calmPot,
+  crisp: true,
 );
 
 /// A lower one: all of its metal stands a little under that of the first. A long
@@ -248,6 +250,7 @@ const krachWall3 = KrachKick(
   knockUpMs: 2,
   monoHz: 250,
   quick: 0.8,
+  crisp: true,
 );
 
 // ---- One tone: a squeal that bends inside every wave of the low
@@ -1416,6 +1419,7 @@ const krachTwin1 = KrachKick(
   monoHz: 500,
   dips: 0.5,
   calm: _calmLast,
+  crisp: true,
 );
 
 /// Twin 2: as twin 1 with darker tones. Held, its light gallop comes later in
@@ -1484,6 +1488,7 @@ const krachTwin2 = KrachKick(
   monoHz: 500,
   dips: 0.6,
   calm: _calm,
+  crisp: true,
 );
 
 /// Twin 3, the one that stands: a clear metal tone in the lower half of every
@@ -1554,6 +1559,7 @@ const krachTwin3 = KrachKick(
   dips: 0.1,
   levelDb: 0.6,
   calm: _calmLast,
+  crisp: true,
 );
 
 // ---- High metal
@@ -1982,6 +1988,7 @@ const krachDrop1 = KrachKick(
   rubHz: 900,
   rubMs: 170,
   monoHz: 400,
+  hums: false,
 );
 
 /// Drop 2, for builds: pushed into the clip once it has fallen, and dark metal
@@ -2015,6 +2022,7 @@ const krachDrop2 = KrachKick(
   rubMs: 170,
   monoHz: 400,
   dips: 0.3,
+  hums: false,
 );
 
 /// Drop 3, for rolls: a quicker fall, and hardly any metal.
@@ -2046,4 +2054,5 @@ const krachDrop3 = KrachKick(
   rubMs: 150,
   monoHz: 400,
   dips: 0.3,
+  hums: false,
 );

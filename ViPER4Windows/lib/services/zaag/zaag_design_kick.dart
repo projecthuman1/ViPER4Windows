@@ -250,7 +250,7 @@ Float32List _rawOf(KickDesign design, BeatStrike s) {
       ? '${design.move.map((m) => m.key).join('+')}~${design.depth}'
       : '';
   final key =
-      '${design.calm}|${design.base}|$moved|${s.homeHz}|${s.interval}|${s.beat}|${s.frames}|'
+      '${design.calm && s.calm}|${design.base}|$moved|${s.homeHz}|${s.interval}|${s.beat}|${s.frames}|'
       '${s.sr}|${s.take}|${s.stepUp}|${s.cut.name}|${s.held}|${s.bend.name}';
   final x = _raws.remove(key) ?? strikeRaw(design, s);
   if (_raws.length >= _keepsRaws) _raws.remove(_raws.keys.first);
@@ -284,6 +284,7 @@ Float32List strikeDesign(KickDesign design, BeatStrike s) {
       cut: s.cut,
       held: s.held,
       bend: s.bend,
+      calm: s.calm,
     ),
   );
   final out = shapeKick(

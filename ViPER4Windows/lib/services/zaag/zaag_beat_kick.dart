@@ -96,7 +96,9 @@ class BeatStrike {
   /// ([KickFlavor.singsItself]): its low stays on the note.
   final int sings;
 
-  /// Whether its metal gives way where one tone of it would stand alone (KRACH).
+  /// Whether KRACH is struck as it is now: a crisp hit, a long one that turns into a
+  /// buzz on its low note, and one that sings without crying out. Off: as it was
+  /// before.
   final bool calm;
 
   /// A long kick: the same hit, then its sound held for all of [sec],

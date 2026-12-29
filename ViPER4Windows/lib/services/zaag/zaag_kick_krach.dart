@@ -39,6 +39,24 @@ const _subLevel = [
   (3000.0, 0.0),
 ];
 
+/// The same as it was before: it sank from an octave over its note (see
+/// [BeatStrike.calm]).
+const _subWasBy = [
+  (0.0, 2.12),
+  (230.0, 1.73),
+  (560.0, 1.3),
+  (860.0, 1.08),
+  (1150.0, 1.0),
+];
+const _subWasLevel = [
+  (0.0, 1.0),
+  (900.0, 1.0),
+  (1500.0, 0.72),
+  (2200.0, 0.36),
+  (2700.0, 0.12),
+  (3000.0, 0.0),
+];
+
 /// The low alone, without its squeal: a push onto its note, and it dies away.
 Float32List _strikeSub(BeatStrike s) {
   s.check();
@@ -54,8 +72,11 @@ Float32List _strikeSub(BeatStrike s) {
     final x = 1.5 * math.sin(2 * math.pi * turn);
     // A little rounder than a sine, so that small speakers have some of it.
     final wave = 1.2 * x / math.sqrt(1 + x * x);
-    mid[i] = wave * _along(_subLevel, ms) * math.min(1, ms / 1.5);
-    turn += hz * _along(_subBy, ms) / sr;
+    mid[i] =
+        wave *
+        _along(s.calm ? _subLevel : _subWasLevel, ms) *
+        math.min(1, ms / 1.5);
+    turn += hz * _along(s.calm ? _subBy : _subWasBy, ms) / sr;
     turn -= turn.floorToDouble();
   }
   return finishStrike(mid, side, sr, close: math.min(0.03, s.sec / 4));

@@ -1374,6 +1374,10 @@ class ZaagOptions {
   /// everything saved before there was a choice).
   HoldMix holdMix;
 
+  /// What the long kicks of KRACH sound like. Rough in everything saved before there
+  /// was a choice.
+  LongKrach longKrach;
+
   /// How the remix parts' synths are built (Classic: as they always were,
   /// in everything saved before there was a choice).
   SynthTone synthTone;
@@ -1415,6 +1419,7 @@ class ZaagOptions {
     this.highZaag = HighZaag.off,
     this.kickChops = KickChops.off,
     this.holdMix = HoldMix.classic,
+    this.longKrach = LongKrach.rough,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
@@ -1501,6 +1506,7 @@ class ZaagOptions {
     'highZaag': highZaag.name,
     'kickChops': kickChops.name,
     'holdMix': holdMix.name,
+    if (longKrach != LongKrach.rough) 'longKrach': longKrach.name,
     'shape': shape.name,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
     'variety': variety.name,
@@ -1594,6 +1600,7 @@ class ZaagOptions {
     highZaag: HighZaag.named(j['highZaag']),
     kickChops: KickChops.named(j['kickChops']),
     holdMix: HoldMix.named(j['holdMix']),
+    longKrach: LongKrach.named(j['longKrach']),
     shape: SongShape.named(j['shape']),
     synthTone: SynthTone.named(j['synthTone']),
     variety: KickVariety.values.firstWhere(

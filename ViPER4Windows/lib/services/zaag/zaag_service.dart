@@ -3328,6 +3328,7 @@ class ZaagService extends ChangeNotifier {
     ..highZaag = HighZaag.auto
     ..kickChops = KickChops.some
     ..holdMix = HoldMix.steady
+    ..longKrach = kMainLongKrach
     ..shape = SongShape.auto
     ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
@@ -3519,18 +3520,20 @@ class ZaagService extends ChangeNotifier {
         sfx = SfxSettings.fromJson(j['sfx']);
         // --- end Sound FX ---
         options = ZaagOptions.fromJson(
-          withExtraGallops(
-            withV36(
-              withLongKicks(
-                withStylePerc(
-                  withTekkGroove(
-                    withHighNotes(
-                      withFastTempo(j['options'] as Map? ?? const {}),
-                      current: _highCurrent(j),
+          withLongKrach(
+            withExtraGallops(
+              withV36(
+                withLongKicks(
+                  withStylePerc(
+                    withTekkGroove(
+                      withHighNotes(
+                        withFastTempo(j['options'] as Map? ?? const {}),
+                        current: _highCurrent(j),
+                      ),
+                      current: _tekkCurrent(j),
                     ),
-                    current: _tekkCurrent(j),
+                    current: _percCurrent(j),
                   ),
-                  current: _percCurrent(j),
                 ),
               ),
             ),
@@ -4164,12 +4167,14 @@ class ZaagService extends ChangeNotifier {
     // (What goes with every style is only a saved style's where it names it:
     // one from before says nothing about it.)
     final own = activeUserStyle?.options.keys ?? const <String>[];
-    return withExtraGallops(
-      withV36({
-        for (final e in withExtras(styleBase.toJson()).entries)
-          if (!kAppWideOptions.contains(e.key) || own.contains(e.key))
-            e.key: e.value,
-      }),
+    return withLongKrach(
+      withExtraGallops(
+        withV36({
+          for (final e in withExtras(styleBase.toJson()).entries)
+            if (!kAppWideOptions.contains(e.key) || own.contains(e.key))
+              e.key: e.value,
+        }),
+      ),
     ).cast<String, dynamic>();
   }
 
@@ -5812,14 +5817,25 @@ Map withFastTempo(Map options) {
 /// where it is, as with everything in [kAppWideOptions].)
 const kMainExtraGallops = ExtraGallops.some;
 
+/// The long KRACH kicks of settings that say nothing about them, in the same way.
+const kMainLongKrach = LongKrach.electric;
+
 /// The options [json], written by the app, with all it leaves out about the
-/// extra gallops: in settings and saved styles Off is a choice too, and
-/// nothing at all is none.
+/// extra gallops and the long KRACH kicks: in settings and saved styles Off (or
+/// Rough) is a choice too, and nothing at all is none.
 Map<String, dynamic> withExtras(Map<String, dynamic> json) => {
   ...json,
   'extraGallops': json['extraGallops'] ?? ExtraGallops.off.name,
   'extraFav': json['extraFav'] ?? true,
   'extraRow': json['extraRow'] ?? true,
+  'longKrach': json['longKrach'] ?? LongKrach.rough.name,
+};
+
+/// The app's settings [options] from before there was a choice of long KRACH kicks,
+/// with them as they come.
+Map withLongKrach(Map options) => {
+  'longKrach': kMainLongKrach.name,
+  ...options,
 };
 
 /// The app's settings [options] from before there were extra gallops, with
@@ -5939,6 +5955,7 @@ const kAppWideOptions = {
   'highZaag',
   'kickChops',
   'holdMix',
+  'longKrach',
   'shape',
   'extraGallops',
   'extraFav',
@@ -6034,6 +6051,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'highZaag': (o) => 'High notes: ${o.highZaag.label}',
   'kickChops': (o) => 'Kick chops: ${o.kickChops.label}',
   'holdMix': (o) => 'Long kick mix: ${o.holdMix.label}',
+  'longKrach': (o) => 'Long KRACH kicks: ${o.longKrach.label}',
   'shape': (o) => 'Song parts: ${o.shape.label}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'extraGallops': (o) => 'Extra gallops: ${o.extraGallops.label}',

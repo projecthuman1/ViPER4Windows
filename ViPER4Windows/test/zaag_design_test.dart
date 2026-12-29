@@ -14,6 +14,7 @@ import 'package:viper4windows/services/zaag/zaag_design_magic.dart';
 import 'package:viper4windows/services/zaag/zaag_design_registry.dart';
 import 'package:viper4windows/services/zaag/zaag_extra_moves.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
+import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_long_kick.dart';
@@ -402,7 +403,8 @@ void main() {
 
     test('sound as their banks do, also in a design without changes', () {
       const beat = 60 / 170;
-      final o = ZaagOptions()..kickFinish = KickFinish.studio;
+      final o = ZaagOptions(longKrach: LongKrach.electric)
+        ..kickFinish = KickFinish.studio;
       final striker = BankStriker(o, kickBeat: beat, sr: 44100, takes: false);
       for (final b in baseKicks) {
         for (var tone = 0; tone < b.tones; tone++) {

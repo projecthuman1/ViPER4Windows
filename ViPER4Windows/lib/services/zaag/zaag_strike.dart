@@ -13,6 +13,7 @@ import 'zaag_design_kick.dart';
 import 'zaag_design_pack.dart';
 import 'zaag_design_registry.dart';
 import 'zaag_high.dart' show HighTone, overtoneStep;
+import 'zaag_hold_mix.dart' show LongKrach;
 import 'zaag_kick_v3.dart';
 import 'zaag_latin_v2.dart';
 import 'zaag_move.dart';
@@ -99,6 +100,9 @@ class BankStriker {
   final KickVowel vowel;
   final GrowlEngine growls;
   final bool screech;
+
+  /// Whether the KRACH kicks are the calm ones ([BeatStrike.calm]).
+  final bool calm;
   final double kickBeat;
   final int sr;
 
@@ -115,7 +119,8 @@ class BankStriker {
        finish = o.kickFinish,
        vowel = o.kickVowel,
        growls = o.growlEngine,
-       screech = o.screech {
+       screech = o.screech,
+       calm = o.longKrach != LongKrach.rough {
     DesignRegistry.use(o.designs);
   }
 
@@ -124,7 +129,7 @@ class BankStriker {
   /// What tells its kicks from those of other settings.
   String get key =>
       '${kickBeat.toStringAsFixed(6)}:$sr:$takes:${engine.name}:${sound.name}:'
-      '${finish.name}:${vowel.name}:${growls.name}:$screech';
+      '${finish.name}:${vowel.name}:${growls.name}:$screech${calm ? '' : ':rough'}';
 
   double _beat(KickHit h) => h.kickBeat > 0 ? h.kickBeat : kickBeat;
 
@@ -249,6 +254,7 @@ class BankStriker {
         cut: _cut(f, h),
         held: h.sustain,
         bend: _bend(f, h),
+        calm: calm,
       );
       final design = _design(b, h);
       if (design == null) return _level(f, f.strike(of(sec)));
@@ -365,11 +371,12 @@ class BankStriker {
               variation: harder ? f.harderTone(tone) : tone,
               cut: KickCut.double,
               held: true,
+              calm: calm,
             ),
           );
       if (up == 0) return level(at(own));
       // (One that can sings with its own metal: one kick, and not two at a time.)
-      if (f.singsItself) return level(at(own, sings: up));
+      if (f.singsItself && calm) return level(at(own, sings: up));
       final plain = at(own);
       // Only what is over the low note sings. The low note itself stays where
       // the bar has it: it is the bass of the song there.

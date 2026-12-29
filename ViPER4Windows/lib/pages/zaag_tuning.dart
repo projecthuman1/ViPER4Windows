@@ -1774,6 +1774,17 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           (o, v) => o.holdMix = v,
           help: o.holdMix.help,
         ),
+        _combo<LongKrach>(
+          'Long KRACH kicks',
+          'bolt',
+          o.longKrach,
+          // (What comes with the app first.)
+          const [LongKrach.electric, LongKrach.rough],
+          (k) => k.label,
+          (o, v) => o.longKrach = v,
+          help: o.longKrach.help,
+          words: 'krach static buzz electric rough',
+        ),
       ]),
       _Group('rhythm', 'Rhythm', 'pads', 'When the kicks hit', [
         _combo<KickPattern>(

@@ -482,7 +482,7 @@ class KickDesign {
   /// The kicks it was mixed from.
   final List<String> from;
 
-  /// Whether its base is struck with calm metal ([BeatStrike.calm]), as in the edits.
+  /// Whether its base is struck as KRACH is now ([BeatStrike.calm]), as in the edits.
   /// A kick that was made before there was such a thing stays as it was heard.
   final bool calm;
 

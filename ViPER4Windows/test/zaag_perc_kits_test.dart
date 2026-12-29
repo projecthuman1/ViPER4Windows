@@ -1261,6 +1261,7 @@ void main() {
         'kickChops': 'some',
         'shape': 'auto',
         'holdMix': 'steady',
+        'longKrach': 'electric',
         'extraGallops': 'some',
         'vocalAhead': 3.0,
         'vocalPump': 'off',

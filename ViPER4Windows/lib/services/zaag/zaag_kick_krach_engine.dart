@@ -431,7 +431,8 @@ class KrachKick {
   /// roars no longer than that. (Of more room it may take more.)
   final double waits;
 
-  /// How loud its loudest single tone may be; null: as loud as it comes.
+  /// How loud its loudest single tone may be where it sings; null: as loud as it
+  /// comes.
   final KrachCalm? calm;
 
   /// How far the low of a long kick may go under its best, dB: where its curve
@@ -453,6 +454,14 @@ class KrachKick {
   /// Beats of a long one that are struck again on their half, of every eight
   /// from its hit on (0: the hit). Only the metal is: the low runs on.
   final List<int> halves;
+
+  /// Whether its hit is crisp: brighter right at the start, then less of the harsh
+  /// top that the clip adds to the metal.
+  final bool crisp;
+
+  /// Whether a long one turns into a buzz on its low note after the hit (see
+  /// [_waveOf]).
+  final bool hums;
 
   /// What a long one is made of, if not of this: a kick whose single hits end
   /// in a way of their own can move as another one while it is held. (Then
@@ -494,6 +503,8 @@ class KrachKick {
     this.quick = 0.6,
     this.waits = 0.24,
     this.calm,
+    this.crisp = false,
+    this.hums = true,
     this.dips = 0.4,
     this.shapely = false,
     this.levelDb = 0,
@@ -537,6 +548,8 @@ class KrachKick {
     quick: quick,
     waits: waits,
     calm: calm,
+    crisp: crisp,
+    hums: hums,
     dips: dips,
     shapely: shapely,
     levelDb: levelDb,
@@ -617,14 +630,21 @@ class _Wave {
   _Wave(this.left, this.right);
 }
 
-typedef _WaveKey = (KrachMetal, KrachMove, double, double, int);
+typedef _WaveKey = (KrachMetal, KrachMove, double, double, int, bool);
 
 /// The last few waves: a drop strikes the same few notes again and again.
 final _waves = <_WaveKey, _Wave>{};
 const _keeps = 40;
 
-/// Where in the wave the copies of a side are, the still one first.
-List<double> _places(KrachMetal m, KrachMove move, bool right) {
+/// Where in the wave the copies of a side are, the still one first. [hums]: see
+/// [_waveOf].
+List<double> _places(
+  KrachMetal m,
+  KrachMove move,
+  bool right, {
+  bool hums = false,
+}) {
+  if (hums && m.hard <= 0) return List.filled(move.copies + 1, 0.0);
   final r = KickNoise(m.seed * 13 + (right ? 5 : 1));
   for (var i = 0; i < 6; i++) {
     r.next();
@@ -719,9 +739,20 @@ void _square(Float64List x, double hard, double sag, double stays, int top) {
 }
 
 /// The waves of [m] on [hz]. [by]: how much higher its tones stand than
-/// written; [take]: see [BeatStrike].
-_Wave _waveOf(KrachMetal m, KrachMove move, double hz, double by, int take) {
-  final key = (m, move, hz, by, take);
+/// written; [take]: see [BeatStrike]. [hums]: all multiples of its rough
+/// part start together, each as loud as ever, and its copies stand at one place.
+/// Starting anywhere they are a hiss that turns with the note; together they are
+/// one buzz on the low note itself. (A hard metal has no rough part to speak of.)
+_Wave _waveOf(
+  KrachMetal m,
+  KrachMove move,
+  double hz,
+  double by,
+  int take, {
+  bool hums = false,
+}) {
+  if (m.hard > 0) hums = false;
+  final key = (m, move, hz, by, take, hums);
   final had = _waves.remove(key);
   if (had != null) return _waves[key] = had;
   const n = _size, half = _size ~/ 2;
@@ -738,6 +769,7 @@ _Wave _waveOf(KrachMetal m, KrachMove move, double hz, double by, int take) {
     if (take > 0 && f > 2500) {
       turn += 0.1 * other.next() * math.log(f / 2500) / math.ln2;
     }
+    if (hums) turn = 0.25;
     var db = m.grit - m.gritFall * math.log(f / 1000) / math.ln2;
     if (f < m.gritFrom) db -= 12 * math.log(m.gritFrom / f) / math.ln2;
     var power = 1.0;
@@ -827,7 +859,7 @@ _Wave _waveOf(KrachMetal m, KrachMove move, double hz, double by, int take) {
     final fr = Float64List.fromList(wave), fi = Float64List(n);
     _fft.run(fr, fi);
     Float64List side(bool right) {
-      final at = _places(m, move, right);
+      final at = _places(m, move, right, hums: hums);
       final a = Float64List(n), b = Float64List(n);
       for (var k = 2; k <= top; k++) {
         var p = 0.0;
@@ -1098,7 +1130,7 @@ double _lowFrom(_Curve hit, double beatMs, KrachKick k) {
 // ---- calm metal
 
 /// The last few kicks with calm metal: a drop strikes the same few again and again.
-final _calms = <(KrachKick, double, double, double, bool), KrachKick>{};
+final _calms = <(KrachKick, double, double, double), KrachKick>{};
 
 const _calmSize = 512, _calmPlaces = 4;
 final _calmFft = FastFft(_calmSize);
@@ -1187,16 +1219,10 @@ double _loudest(
 
 /// [k] as it is struck on [hz], [harder], with its metal [by] higher than
 /// written: its [KrachKick.calm] in its curves.
-KrachKick _calmed(
-  KrachKick k,
-  double hz,
-  double by,
-  double harder, {
-  bool sings = false,
-}) {
-  final calm = sings ? k.calm?.sung : k.calm;
+KrachKick _calmed(KrachKick k, double hz, double by, double harder) {
+  final calm = k.calm?.sung;
   if (calm == null) return k;
-  final key = (k, hz, by, harder, sings);
+  final key = (k, hz, by, harder);
   final had = _calms.remove(key);
   if (had != null) return _calms[key] = had;
   final waves = [for (final m in k.metals) _waveOf(m, k.move, hz, by, 0)];
@@ -1277,8 +1303,11 @@ KrachKick _calmed(
     ];
   }
 
+  // (It hits as ever: only what it holds after that gives way.)
+  const hits = 60;
+  final gone = kept(k.hit, hit, calm.fall);
   final done = k._with(
-    kept(k.hit, hit, calm.fall),
+    [for (final (i, p) in k.hit.indexed) p.ms < hits ? p : gone[i]],
     kept(k.roll, [
       for (final p in k.roll) held(based(p, under), calm.then),
     ], calm.gallop),
@@ -1529,6 +1558,60 @@ double _singing(KrachKick k, double up, int sings) {
   return (by == 0 ? -5 : by).toDouble();
 }
 
+/// What of [x] is over the pole [by], taken twice.
+Float64List _overPole(Float64List x, double by) {
+  final o = Float64List(x.length);
+  var l1 = 0.0, l2 = 0.0;
+  for (var i = 0; i < x.length; i++) {
+    l1 += by * (x[i] - l1);
+    final h = x[i] - l1;
+    l2 += by * (h - l2);
+    o[i] = h - l2;
+  }
+  return o;
+}
+
+/// Makes the hit in [out] crisp ([KrachKick.crisp]), what came out of the clip where
+/// [from] went in: half of what the clip added over 3 kHz goes, and the top is 3 dB
+/// up for the first 10 ms and 3 dB down from there on.
+void _crisp(Float64List out, Float64List from, double rate) {
+  const clean = 0.5, cleanHz = 3000, topHz = 3500, up = 3.0, ms = 10;
+  final n = out.length;
+  final by = 1 - math.exp(-2 * math.pi * cleanHz / rate);
+  final slow = 1 - math.exp(-1 / (0.012 * rate));
+  final x = _overPole(out, by), y = _overPole(from, by);
+  // How much of the metal's own top gets through, on average over a wave: what is
+  // left is the clip's.
+  var xy = 0.0, yy = 1e-9;
+  final first = math.min(n, _half + (0.02 * rate).round());
+  for (var i = _half; i < first; i++) {
+    xy += slow * x[i] * y[i];
+    yy += slow * y[i] * y[i];
+  }
+  for (var i = _half; i < n - _half; i++) {
+    xy += slow * (x[i] * y[i] - xy);
+    yy += slow * (y[i] * y[i] - yy);
+    out[i] -= clean * (x[i] - xy / yy * y[i]);
+  }
+  final topBy = 1 - math.exp(-2 * math.pi * topHz / rate);
+  final high = _lin(up), low = _lin(-up);
+  var l1 = 0.0, l2 = 0.0;
+  for (var i = _half; i < n - _half; i++) {
+    l1 += topBy * (out[i] - l1);
+    l2 += topBy * (l1 - l2);
+    final t = (i - _half) * 1000 / rate, e = t / ms;
+    final g = low + (high - low) * math.exp(-e * e);
+    out[i] += (g - 1) * (out[i] - l2);
+  }
+}
+
+/// From when to when a long kick goes over from its hit to its body, seconds.
+const _hitTo = 0.05, _bodyFrom = 0.08;
+
+/// How far the copies of a body that buzzes swing, against those of the hit: just
+/// enough for it to live.
+const _bodySwings = 0.15;
+
 /// Strikes [k]. [follows]: how much of the way its metal goes along when the
 /// kick is on another note than the bass of the song. A long
 /// kick breathes with the beat of the edit, counted from its hit; [gallop]:
@@ -1538,6 +1621,32 @@ Float32List strikeKrach(
   KrachKick k, {
   double follows = 1,
   KrachGallop? gallop,
+}) {
+  final hit = _strikeKrach(s, k, follows: follows, gallop: gallop);
+  final long = k.held ?? k;
+  if (!s.calm || !s.held || !long.hums || long.metals.first.hard > 0) {
+    return hit;
+  }
+  // The rough metal is what makes the hit bite, but held on it is only static. So
+  // a long one is struck twice, and goes over from the one to the other.
+  final body = _strikeKrach(s, k, follows: follows, gallop: gallop, hums: true);
+  final from = _hitTo * s.sr, joins = (_bodyFrom - _hitTo) * s.sr;
+  for (var i = from.round(); i < hit.length ~/ 2; i++) {
+    final u = math.min(1.0, (i - from) / joins), w = u * u * (3 - 2 * u);
+    for (var j = 2 * i; j < 2 * i + 2; j++) {
+      hit[j] += w * (body[j] - hit[j]);
+    }
+  }
+  return hit;
+}
+
+/// One strike of [k] as it is, or as the body of a long one that [hums].
+Float32List _strikeKrach(
+  BeatStrike s,
+  KrachKick k, {
+  required double follows,
+  KrachGallop? gallop,
+  bool hums = false,
 }) {
   // (From here on all goes by what is really played, also how steady its low is
   // when it is struck harder.)
@@ -1560,7 +1669,8 @@ Float32List strikeKrach(
   final move = k.move;
 
   final harder = _lin((k.shapely ? 1.2 : 1.5) * s.stepUp);
-  if (s.calm) k = _calmed(k, hz, by, harder, sings: s.sings != 0);
+  final crisp = s.calm && k.crisp && !hums;
+  if (s.calm && s.sings != 0) k = _calmed(k, hz, by, harder);
 
   // The curves: where the hit ends and the beats of a long kick start.
   final rolls = k.roll.isNotEmpty || k.held != null;
@@ -1634,8 +1744,10 @@ Float32List strikeKrach(
       !bent ? 0 : math.exp(math.ln2 / 12 * s.bend.at(ms / 1000 / s.beat)) - 1;
 
   final copies = move.copies;
-  final placeL = [for (final m in k.metals) _places(m, move, false)];
-  final placeR = [for (final m in k.metals) _places(m, move, true)];
+  final placeL = [
+    for (final m in k.metals) _places(m, move, false, hums: hums),
+  ];
+  final placeR = [for (final m in k.metals) _places(m, move, true, hums: hums)];
   final loud = 1 / math.sqrt(copies + move.still * move.still);
 
   // Where every copy is at the start of a step of the curves, and how far it
@@ -1710,6 +1822,7 @@ Float32List strikeKrach(
           st == 0 ? hz : hz * math.exp(st * math.ln2 / 12),
           by,
           s.take,
+          hums: hums,
         );
         onF.add(wave.left);
         shareF.add(p0[i] * w);
@@ -1728,6 +1841,7 @@ Float32List strikeKrach(
           st == 0 ? hz : hz * math.exp(st * math.ln2 / 12),
           by,
           s.take,
+          hums: hums,
         );
         onL.add(wave.left);
         onR.add(wave.right);
@@ -1735,7 +1849,7 @@ Float32List strikeKrach(
         atR.add(placeR[i]);
         share.add(a * w * loud);
         shareBy.add((b - a) * w * loud / _step);
-        swings.add(k.metals[i].swings);
+        swings.add((hums ? _bodySwings : 1) * k.metals[i].swings);
       }
     }
   }
@@ -1759,6 +1873,8 @@ Float32List strikeKrach(
   final count = n * _over;
   final outL = Float64List(count + 2 * _half);
   final outR = Float64List(count + 2 * _half);
+  final inL = crisp ? Float64List(outL.length) : outL;
+  final inR = crisp ? Float64List(outR.length) : outR;
   final grind = k.grind;
   final still = move.still;
   final perStep = hz / rate;
@@ -1924,6 +2040,10 @@ Float32List strikeKrach(
       }
       final a = _topped(inv * (v + m * (mid + side)), top);
       final b = _topped(inv * (v + m * (mid - side)), top);
+      if (crisp) {
+        inL[i + j + _half] = a;
+        inR[i + j + _half] = b;
+      }
       if (rise > 0) {
         outL[i + j + _half] = under * _clippedOver(pl, a, rise, riseAt);
         outR[i + j + _half] = under * _clippedOver(pr, b, rise, riseAt);
@@ -1941,6 +2061,11 @@ Float32List strikeKrach(
       if (low >= 1) low -= 1;
     }
     (d0, m0, c0, f0, b0, p0) = (d1, m1, c1, f1, b1, p1);
+  }
+
+  if (crisp) {
+    _crisp(outL, inL, rate.toDouble());
+    _crisp(outR, inR, rate.toDouble());
   }
 
   // ---- back to one step per sample
