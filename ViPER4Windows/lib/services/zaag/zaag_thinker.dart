@@ -297,7 +297,7 @@ class _Judge {
     if (q.role == PieceRole.drop) {
       final c = after - before;
       s += 0.09 * c.clamp(-3.0, 8.0);
-      s += 0.3 * lineStarts(q.from);
+      s += 0.15 * lineStarts(q.from);
       if (on && m.lift[q.from] >= 1.5) s += 0.45;
       // (The song's own lift is a bar or two away: the drop would come in
       // beside it.)
