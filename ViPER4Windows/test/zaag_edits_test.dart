@@ -679,7 +679,7 @@ void main() {
       );
       expect(c.flashId, flashes + 1);
       expect(c.flash, {for (var i = d1.from; i < d1.to; i++) i});
-      expect(c.status, 'Drop 1: new riffs and fills. Remake to hear them.');
+      expect(c.status, 'Drop 1: new riffs and fills. Press Save song to hear them.');
       expect(c.unheard, d1.to - d1.from);
       c.rerollSelection();
       expect(c.shownRun.reroll, greaterThan(r1));

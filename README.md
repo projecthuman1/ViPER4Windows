@@ -70,6 +70,10 @@ https://www.youtube.com/watch?v=Xlun8SlVJRY
   - *Extra gallops* add a rolling gallop or a stutter roll to most styles.
   - Use your own kick samples, save your own styles, and change single kicks and parts
     afterwards in the editor.
+  - The editor opens in its own window. *Simple*: click a part of the song, change its
+    kicks, vocals, melody or ending, and hear it right away. *Studio*: a track for every
+    sound, tools to draw, cut, stretch and erase notes, song parts you can drag to
+    another place, a mixer, and magic buttons that finish the rest for you.
   - Play your own notes on a keyboard in the editor, and one button builds the song
     from them.
 - **Cleanify** cleans up a song and makes it sharp. It is made for AI-generated songs
