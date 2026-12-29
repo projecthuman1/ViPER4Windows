@@ -198,6 +198,46 @@ void main() {
     await done(t);
   });
 
+  testWidgets('the singing on its own: why not, where it cannot be', (t) async {
+    addTearDown(() => z.stemsExe = z.stemsModel = null);
+    final settings = z.settingsPath;
+    const missing = 'Needs the Studio cleaning model',
+        two = 'remix of two songs';
+    z.stemsExe = z.stemsModel = '$settings.not-there';
+    await pump(t);
+    await tap(t, 'zaag-track-vocals');
+    expect(find.textContaining(missing), findsOneWidget);
+    expect(find.textContaining('Then you can mute'), findsNothing);
+    // Its helper and model are there: what it is good for.
+    final there = File('$settings.there')..writeAsStringSync('x');
+    z.stemsExe = z.stemsModel = there.path;
+    expect(z.splitWhyNot, isNull);
+    await tap(t, 'zaag-track-kicks');
+    await tap(t, 'zaag-track-vocals');
+    expect(find.textContaining('Then you can mute'), findsOneWidget);
+    expect(find.textContaining(missing), findsNothing);
+    // Two songs in one: another reason, model or not.
+    final r = z.result!;
+    z.result = ZaagResult(
+      output: r.output,
+      songBpm: r.songBpm,
+      kickBpm: r.kickBpm,
+      speed: r.speed,
+      kicksPerBeat: r.kicksPerBeat,
+      key: r.key,
+      kickName: r.kickName,
+      kickSemitones: r.kickSemitones,
+      sections: r.sections,
+      drops: r.drops,
+      seconds: r.seconds,
+      stats: r.stats,
+      melodyBase: {'two': true},
+    );
+    expect(z.splitWhyNot, contains(two));
+    z.result = r;
+    await done(t);
+  });
+
   testWidgets('the tools on the row of kicks', (t) async {
     final tl = await pump(t);
     final was = kicks();

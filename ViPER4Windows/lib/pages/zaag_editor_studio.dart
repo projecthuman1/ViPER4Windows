@@ -793,8 +793,7 @@ extension _Studio on _ZaagEditorState {
           ? 'Puts the singing on a track of its own, to mute it, hear it '
                 'alone or draw its volume. Takes a minute or two, once per '
                 'song.'
-          : 'Needs the Studio cleaning model: get it on the Remaster & '
-                'Cleanify page (Cleanify, Studio).',
+          : z.splitWhyNot ?? '',
       child: HyperlinkButton(
         key: const ValueKey('zaag-split'),
         style: const ButtonStyle(

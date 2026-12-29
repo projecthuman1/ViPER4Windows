@@ -419,8 +419,10 @@ extension _Panels on _ZaagEditorState {
       if (!z.voiceSplit(c.result!)) ...[
         _section('ON ITS OWN TRACK'),
         _splitButton(),
-        const Text(
-          'Then you can mute the singing, hear it alone and draw its volume.',
+        Text(
+          z.splitWhyNot ??
+              'Then you can mute the singing, hear it alone and draw its '
+                  'volume.',
           style: _small,
         ),
       ],

@@ -4591,6 +4591,16 @@ class ZaagService extends ChangeNotifier {
             : File(_stemsModel).existsSync());
   }
 
+  /// Why [canSplitVoice] is false, in words for the page; null when it is not.
+  String? get splitWhyNot {
+    final r = result;
+    if (canSplitVoice) return null;
+    return r != null && _twoSongs(r)
+        ? 'Not for a remix of two songs: their singing plays with them.'
+        : 'Needs the Studio cleaning model: get it on the Remaster & '
+              'Cleanify page (Cleanify, Studio mode).';
+  }
+
   /// The voice of the song at [input], if it was split before.
   String? _stemToUse(String input) {
     final p = voiceStemFor(input, _liveDir);
