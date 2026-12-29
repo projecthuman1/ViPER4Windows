@@ -585,8 +585,7 @@ final simpleQuestions = <SimpleQuestion>[
         (
           ExtraGallops.some,
           'dice',
-          'Your favourite gallop and the quick t-t-t-t-ttt turn up in more '
-              'styles.',
+          'The rolling gallop and the stutter roll turn up in more styles.',
         ),
         (ExtraGallops.often, 'bolt', 'The same, about twice as often.'),
       ])

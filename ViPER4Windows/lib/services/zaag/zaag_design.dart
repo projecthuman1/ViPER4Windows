@@ -206,7 +206,7 @@ class KickBase {
 enum Gallop {
   own('own', 'Its own'),
   still('still', 'Still'),
-  favourite('fav', 'Favourite'),
+  favourite('fav', 'Rolling'),
   light('light', 'Light'),
   classic('classic', 'Classic'),
   wave('wave', 'Deep wave'),
@@ -404,7 +404,7 @@ enum KickRhythm {
   longOne('long_one', 'Long, then one'),
   taa('taa', 'Taa ta-ta'),
   speedUp('speed_up', 'Speeding up'),
-  ttt('ttt', 't-t-t-t-ttt');
+  ttt('ttt', 'Stutter roll');
 
   final String id, label;
   const KickRhythm(this.id, this.label);

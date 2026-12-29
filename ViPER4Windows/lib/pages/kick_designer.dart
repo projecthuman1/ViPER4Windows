@@ -922,8 +922,8 @@ class KickGallops extends StatelessWidget {
   static String ticksText(double t) => t < .08
       ? 'Off'
       : t < .45
-      ? 't . t . t'
-      : 't-t-t-t-ttt';
+      ? 'A few'
+      : 'Fast';
 
   /// How much it ticks, also where each gallop has it its own way.
   static double ticksOf(KickDesign k) =>
@@ -1153,7 +1153,7 @@ class _Tile extends StatelessWidget {
       tip: off && gallop == Gallop.still
           ? _noStill
           : fav
-          ? 'Your favourite gallop'
+          ? 'Rolling gallop'
           : gallop.beats > 1
           ? '${gallop.label}, over ${gallop.beats} beats'
           : gallop.label,

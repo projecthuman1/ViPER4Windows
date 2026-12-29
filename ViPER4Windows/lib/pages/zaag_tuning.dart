@@ -841,7 +841,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
         children: [
           PillButton(
             key: const ValueKey('zaag-extra-fav'),
-            label: 'Favourite gallop',
+            label: 'Rolling gallop',
             on: o.extraFav,
             onPressed: _busy
                 ? null
@@ -849,7 +849,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           ),
           PillButton(
             key: const ValueKey('zaag-extra-row'),
-            label: 't-t-t-t-ttt',
+            label: 'Fast',
             on: o.extraRow,
             onPressed: _busy
                 ? null
@@ -1851,99 +1851,92 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           help: o.kickChops.help,
         ),
       ]),
-      _Group(
-        'surprises',
-        'Surprises',
-        'dice',
-        'How much changes along the way',
-        [
-          _combo<Variation>(
-            'Variation',
-            'sparkles',
-            o.variation,
-            Variation.values,
-            (v) => v.label,
-            (o, v) => o.variation = v,
-            help:
-                'Riffs (the kick jumps to the fifth and octave), groove '
-                'switches every 8 bars, more fill types and a filter build '
-                'into every drop.',
-            keyName: 'variation',
-          ),
-          _combo<Randomize>(
-            'Randomize',
-            'dice',
-            o.randomize,
-            Randomize.values,
-            (r) => r.label,
-            (o, v) => o.randomize = v,
-            on: !free,
-            help: free
-                ? 'Needs a Structure other than Follow the song.'
-                : 'How much each take changes the structure: how the intro '
-                      'and each drop start, the builds, where and how often '
-                      'the kicks stop or chop, fills and switches. Off keeps '
-                      'the same structure every take (Redo still brings new '
-                      'riffs, fills and kicks).',
-            keyName: 'randomize',
-          ),
-          _combo<DropMoves>(
-            'Drop moves',
-            'gamepad',
-            o.dropMoves,
-            DropMoves.values,
-            (m) => m.label,
-            (o, v) => o.dropMoves = v,
-            help: o.dropMoves.help,
-          ),
-          _combo<StepUp>(
-            'Step-up',
-            'rocket',
-            o.stepUp,
-            StepUp.values,
-            (m) => m.label,
-            (o, v) => o.stepUp = v,
-            help:
-                '${o.stepUp.help} From drop to drop the synthesized kick also '
-                'gets louder in the mids and brighter.',
-          ),
-          _combo<ExtraGallops>(
-            'Extra gallops',
-            'spring',
-            o.extraGallops,
-            ExtraGallops.values,
-            (g) => g.label,
-            (o, v) => o.extraGallops = v,
-            help:
-                extrasNote(o, _z.styleMix) ??
-                'Your favourite gallop and the quick t-t-t-t-ttt turn up in '
-                    'more styles.',
-            words: 'favourite row fast kicks',
-          ),
-          _check(
-            'Favourite gallop',
-            'star',
-            o.extraFav,
-            (o, v) => o.extraFav = v,
-            on: o.extraGallops != ExtraGallops.off,
-          ),
-          _check(
-            't-t-t-t-ttt',
-            'bolt',
-            o.extraRow,
-            (o, v) => o.extraRow = v,
-            on: o.extraGallops != ExtraGallops.off,
-          ),
-          _check(
-            'Switch up: each drop a different kick style (rolls, muffled, '
-                'heavy), shuffled each take',
-            'swap',
-            o.switchUp,
-            (o, v) => o.switchUp = v,
-            keyName: 'switchUp',
-          ),
-        ],
-      ),
+      _Group('surprises', 'Surprises', 'dice', 'How much changes along the way', [
+        _combo<Variation>(
+          'Variation',
+          'sparkles',
+          o.variation,
+          Variation.values,
+          (v) => v.label,
+          (o, v) => o.variation = v,
+          help:
+              'Riffs (the kick jumps to the fifth and octave), groove '
+              'switches every 8 bars, more fill types and a filter build '
+              'into every drop.',
+          keyName: 'variation',
+        ),
+        _combo<Randomize>(
+          'Randomize',
+          'dice',
+          o.randomize,
+          Randomize.values,
+          (r) => r.label,
+          (o, v) => o.randomize = v,
+          on: !free,
+          help: free
+              ? 'Needs a Structure other than Follow the song.'
+              : 'How much each take changes the structure: how the intro '
+                    'and each drop start, the builds, where and how often '
+                    'the kicks stop or chop, fills and switches. Off keeps '
+                    'the same structure every take (Redo still brings new '
+                    'riffs, fills and kicks).',
+          keyName: 'randomize',
+        ),
+        _combo<DropMoves>(
+          'Drop moves',
+          'gamepad',
+          o.dropMoves,
+          DropMoves.values,
+          (m) => m.label,
+          (o, v) => o.dropMoves = v,
+          help: o.dropMoves.help,
+        ),
+        _combo<StepUp>(
+          'Step-up',
+          'rocket',
+          o.stepUp,
+          StepUp.values,
+          (m) => m.label,
+          (o, v) => o.stepUp = v,
+          help:
+              '${o.stepUp.help} From drop to drop the synthesized kick also '
+              'gets louder in the mids and brighter.',
+        ),
+        _combo<ExtraGallops>(
+          'Extra gallops',
+          'spring',
+          o.extraGallops,
+          ExtraGallops.values,
+          (g) => g.label,
+          (o, v) => o.extraGallops = v,
+          help:
+              extrasNote(o, _z.styleMix) ??
+              'The rolling gallop and the stutter roll turn up in more styles.',
+          words: 'rolling stutter row fast kicks',
+        ),
+        _check(
+          'Rolling gallop',
+          'star',
+          o.extraFav,
+          (o, v) => o.extraFav = v,
+          on: o.extraGallops != ExtraGallops.off,
+        ),
+        _check(
+          'Stutter roll',
+          'bolt',
+          o.extraRow,
+          (o, v) => o.extraRow = v,
+          on: o.extraGallops != ExtraGallops.off,
+        ),
+        _check(
+          'Switch up: each drop a different kick style (rolls, muffled, '
+              'heavy), shuffled each take',
+          'swap',
+          o.switchUp,
+          (o, v) => o.switchUp = v,
+          keyName: 'switchUp',
+        ),
+      ]),
       _Group('plan', 'Arrangement', 'layers', 'The parts of the song', [
         _combo<KickAmount>(
           'Kicks in',

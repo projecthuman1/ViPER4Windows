@@ -545,7 +545,7 @@ void main() {
         ..setTuneAdvanced(true);
       await settle(t);
       expect(find.text('Extra gallops'), findsOneWidget);
-      expect(find.text('Favourite gallop'), findsOneWidget);
+      expect(find.text('Rolling gallop'), findsOneWidget);
       expect(t.takeException(), isNull);
       await close(t);
     });

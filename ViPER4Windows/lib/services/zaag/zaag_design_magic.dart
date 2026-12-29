@@ -869,8 +869,8 @@ List<KickCard> kicksForSong(
   card(
     'More gallop',
     (k) => k.move.every((m) => m.gallop == Gallop.favourite)
-        ? 'Your favourite gallop on every beat.'
-        : 'Your favourite gallop, in turn with '
+        ? 'The rolling gallop on every beat.'
+        : 'The rolling gallop, in turn with '
               '${k.move.last.gallop?.label ?? 'another one'}.',
     () {
       final base = one(suits, 4);
