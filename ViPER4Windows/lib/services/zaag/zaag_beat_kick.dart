@@ -479,6 +479,10 @@ class KickFlavor {
   /// Its rhythms; the first is the typical one.
   final List<KickGroove> grooves;
 
+  /// Rhythms that came later: only the drops of a [FlavorPick.laid] one go
+  /// through them too (a saved edit counts through [grooves]).
+  final List<KickGroove> more;
+
   /// 0 to 1: how hard it is (the last drop takes a hard one).
   final double hardness;
 
@@ -516,6 +520,7 @@ class KickFlavor {
     required this.fit,
     required this.strike,
     required this.grooves,
+    this.more = const [],
     this.lowest = 36.7,
     this.ownMetal = false,
     this.variations = 1,

@@ -51,6 +51,21 @@ const kBlockBars = 8;
 /// ticks of its own).
 const kFlavorTicks = kTicksPerBeat;
 
+/// How the drops of an edit go through the flavors of its pick, where the
+/// style has a way of its own (see [FlavorPick.laid]).
+enum DropLay {
+  /// One flavor a drop.
+  one,
+
+  /// The style's own sound ([OwnKick.home]) carries every drop; the others are
+  /// a change of eight bars in between.
+  home,
+
+  /// Another kick or another rhythm every eight bars, with an answer from
+  /// another one inside them.
+  blocks,
+}
+
 /// The kicks of one style.
 class OwnKick {
   /// The style they belong to (its name as a voice).
@@ -99,6 +114,10 @@ class OwnKick {
   /// (see [runOutAt]): these kicks leave the middle to the song, and would play
   /// there alone.
   final bool endsWithSong;
+
+  /// How a new edit's drops are laid, and the flavor [DropLay.home] is about.
+  final DropLay lay;
+  final String? home;
   OwnKick(
     this.voice,
     this.flavors, {
@@ -114,6 +133,8 @@ class OwnKick {
     this.playsOut = false,
     this.evenGrid = false,
     this.endsWithSong = false,
+    this.lay = DropLay.one,
+    this.home,
   });
 
   /// Its banks, in the order of its pool: every tone of every flavor. All of
@@ -218,7 +239,12 @@ final Map<String, OwnKick> ownKicks = {
   for (final own in [
     OwnKick('Terror', terrorFlavors),
     OwnKick('Uptempo', uptempoFlavors),
-    OwnKick('Hardstyle', hardstyleFlavors),
+    OwnKick(
+      'Hardstyle',
+      hardstyleFlavors,
+      lay: DropLay.home,
+      home: 'hardstyle_one_note_tok',
+    ),
     OwnKick(
       kMixUpStyle,
       mixUpFlavors,
@@ -251,6 +277,7 @@ final Map<String, OwnKick> ownKicks = {
       playsOut: true,
       evenGrid: true,
       endsWithSong: true,
+      lay: DropLay.blocks,
     ),
     OwnKick(
       kKrachStyle,
@@ -292,11 +319,16 @@ class FlavorPick {
   final String id;
   final int groove, variation;
   final List<String> others;
+
+  /// Whether its drops go the way of the style ([OwnKick.lay]). Edits from
+  /// before there was one play as they did.
+  final bool laid;
   const FlavorPick(
     this.id, {
     this.groove = 0,
     this.variation = 0,
     this.others = const [],
+    this.laid = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -304,6 +336,7 @@ class FlavorPick {
     'groove': groove,
     'variation': variation,
     'others': others,
+    if (laid) 'laid': true,
   };
 
   static FlavorPick? fromJson(Object? j) {
@@ -317,6 +350,7 @@ class FlavorPick {
         for (final x in j['others'] is List ? j['others'] as List : const [])
           '$x',
       ],
+      laid: j['laid'] == true,
     );
   }
 
@@ -326,6 +360,7 @@ class FlavorPick {
       other.id == id &&
       other.groove == groove &&
       other.variation == variation &&
+      other.laid == laid &&
       other.others.join('|') == others.join('|');
 
   @override
@@ -374,6 +409,7 @@ FlavorPick pickFlavor(
   OwnKick own,
   SongFacts facts, {
   required int take,
+  bool laid = false,
   List<FlavorPick> recent = const [],
   String chosen = kAutoFlavor,
 }) {
@@ -524,7 +560,14 @@ FlavorPick pickFlavor(
       (others[0] == last.others[0] || others[1] == last.others[1])) {
     others.add(others.removeAt(0));
   }
-  return FlavorPick(lead, groove: groove, variation: variation, others: others);
+  return FlavorPick(
+    lead,
+    groove: groove,
+    variation: variation,
+    others: others,
+    // (A kick picked by name plays all through.)
+    laid: laid && own.lay != DropLay.one && !own.has(chosen),
+  );
 }
 
 /// A number of the song's own.
@@ -634,6 +677,9 @@ class PartFlavors {
   /// Whether the last bar plays to its end (see [OwnKick.playsOut]).
   final bool playsOut;
   final int seed;
+
+  /// The flavor that answers in the sixth bar of every eight (null: none).
+  final KickFlavor? answer;
   PartFlavors(
     this.blocks, {
     this.fills = 1,
@@ -643,6 +689,7 @@ class PartFlavors {
     this.stopsAtEnd = false,
     this.playsOut = false,
     this.seed = 0,
+    this.answer,
   });
 
   FlavorBlock blockAt(int kickBar) {
@@ -678,6 +725,29 @@ class PartFlavors {
         FlavorBar? own;
         final ends = i == b.bars - 1;
         final partEnds = ends && n == blocks.length - 1;
+        if (answer case final f? when b.bars == kBlockBars && i == 5) {
+          // (By the other sound of the drop where this one is it already.)
+          final by = f.id != b.flavor.id
+              ? f
+              : blocks
+                        .where((x) => x.flavor.id != b.flavor.id)
+                        .firstOrNull
+                        ?.flavor ??
+                    f;
+          final said = [
+            for (final g in by.grooves)
+              for (final x in g.bars.indexed)
+                if (x.$1.isOdd) x.$2,
+          ];
+          if (said.isNotEmpty) {
+            own = (
+              steps: said[_mix(seed, 89, n) % said.length],
+              flavor: by,
+              variation: b.variation % by.turning,
+              special: true,
+            );
+          }
+        }
         // A whole silent bar is no way to end a drop that runs into another.
         final open = !partEnds || stopsAtEnd && !lastPart && !playsOut;
         if (ends && b.last != null) {
@@ -740,10 +810,26 @@ class PartFlavors {
           final cut = room == null ? null : math.max(room, x.flavor.roomFrom);
           if (cut != null && !_leavesRoom(x.steps, b.flavor.len)) {
             own = (
-              steps: [
+              // (What is left ends on a beat too, see [endedOnBeat].)
+              steps: endedOnBeat([
                 for (final s in x.steps)
                   if (s.tick < cut) s,
-              ],
+              ]),
+              flavor: x.flavor,
+              variation: x.variation,
+              special: true,
+            );
+          }
+        }
+        // The drop's last kick is on a beat, or part of a run into the bar
+        // line: a lone one beside the beat, with nothing after it, is heard
+        // as a stumble.
+        if (partEnds && (own ?? plain).steps.isNotEmpty) {
+          final x = own ?? plain;
+          final steps = endedOnBeat(x.steps);
+          if (!identical(steps, x.steps)) {
+            own = (
+              steps: steps,
               flavor: x.flavor,
               variation: x.variation,
               special: true,
@@ -809,6 +895,26 @@ class PartFlavors {
   bool get rings => blocks.any((b) => b.flavor.rings);
 
   FlavorBar bar(int kickBar) => _bars[kickBar.clamp(0, _bars.length - 1)];
+}
+
+/// [steps] of a bar nothing comes after, the last of a drop or one that is
+/// cut short: where the last kick is a lone one beside the beat it is on that
+/// beat instead ([steps] themselves: it is not).
+List<KickStep> endedOnBeat(List<KickStep> steps) {
+  final at = [...steps]..sort((x, y) => x.tick - y.tick);
+  if (at.length < 2) return steps;
+  final last = at.last, before = at[at.length - 2];
+  final beat = last.tick - last.tick % kFlavorTicks;
+  if (last.held ||
+      last.tick == beat ||
+      last.tick - before.tick <= kFlavorTicks ~/ 2 ||
+      before.tick >= beat) {
+    return steps;
+  }
+  return [
+    ...at.take(at.length - 1),
+    KickStep(beat, gain: last.gain, rise: last.rise, variation: last.variation),
+  ];
 }
 
 /// [steps] with nothing held over the end of their bar.
@@ -1118,9 +1224,21 @@ List<PartFlavors> layFlavors(
             for (final f in some)
               if (f.id != lead.id) f,
           ];
-    PartFlavors done(List<FlavorBlock> blocks) => PartFlavors(
+    final way = pick.laid && !rules.one && !part.plain && own.plans.isEmpty
+        ? own.lay
+        : DropLay.one;
+    PartFlavors done(
+      List<FlavorBlock> blocks, {
+      KickFlavor? answer,
+    }) => PartFlavors(
       blocks,
-      fills: part.plain ? 0 : rules.fills,
+      answer: answer,
+      // (Halfway through eight bars too, where every eight is to be another.)
+      fills: part.plain
+          ? 0
+          : way == DropLay.blocks && rules.fills == 1
+          ? 2
+          : rules.fills,
       stops: rules.stops,
       lastPart: i == parts.length - 1,
       breathes: !part.plain && own.plans.isEmpty,
@@ -1301,6 +1419,34 @@ List<PartFlavors> layFlavors(
         if (last || main.id == before?.id) (main, other) = (other, main);
       }
       final list = <FlavorBlock>[];
+      if (named == null && way != DropLay.one) {
+        final sounds = way == DropLay.home
+            ? _homeFirst(own.flavor(own.home) ?? main, pool, count, n)
+            : _byTurns(main, pool, count, n, last, dice);
+        final most = <String, int>{};
+        for (var b = 0; b < count; b++) {
+          final f = sounds[b];
+          final heard = most[f.id] = (most[f.id] ?? -1) + 1;
+          final seen = (played[f.id] ?? 0) + reroll + heard;
+          final from = (f.id == lead.id ? pick.groove : _mix(take, 73)) + seen;
+          final all = [...f.grooves, ...f.more];
+          list.add(
+            FlavorBlock(
+              b * size,
+              len(b),
+              f,
+              // (The style's own sound keeps the tone it is known by.)
+              f.id == own.home
+                  ? 0
+                  : ((f.id == lead.id ? pick.variation : 0) + seen) % _tones(f),
+              all.isEmpty
+                  ? null
+                  : all[(rules.moves ? from : from - heard) % all.length],
+            ),
+          );
+        }
+        return list;
+      }
       for (var b = 0; b < count; b++) {
         final f = change > 0 && b >= change ? other : main;
         final seen = played[f.id] ?? 0;
@@ -1330,14 +1476,80 @@ List<PartFlavors> layFlavors(
 
     // (The drops after it go by what it would play without the user's pick.)
     final auto = lay(null, 0), named = own.flavor(part.chosen);
+    KickFlavor? answer;
+    if (way == DropLay.blocks && named == null && rules.fills > 0) {
+      final others = [
+        for (final f in pool)
+          if (!f.guest && f.id != auto.first.flavor.id) f,
+      ];
+      if (others.isNotEmpty) {
+        answer = others[_mix(seed, 97) % others.length];
+      }
+    }
     out.add(
-      done(named == null && part.reroll == 0 ? auto : lay(named, part.reroll)),
+      done(
+        named == null && part.reroll == 0 ? auto : lay(named, part.reroll),
+        answer: answer,
+      ),
     );
     if (part.guest) continue;
     for (final id in {for (final b in auto) b.flavor.id}) {
       played[id] = (played[id] ?? 0) + 1;
     }
     before = auto.last.flavor;
+  }
+  return out;
+}
+
+/// The sounds of the [count] blocks of drop [n] in a style whose [home] sound
+/// carries all of them: the first drop opens on it and every drop ends on it.
+/// The others of [pool] have eight bars of a drop, never more.
+List<KickFlavor> _homeFirst(
+  KickFlavor home,
+  List<KickFlavor> pool,
+  int count,
+  int n,
+) {
+  final others = [
+    for (final f in pool)
+      if (f.id != home.id && !f.guest) f,
+  ];
+  final out = List.filled(count, home);
+  if (others.isEmpty) return out;
+  final other = others[math.max(0, n) % others.length];
+  if (count >= 3) {
+    out[count - 2] = other;
+  } else if (count == 2 && n > 0) {
+    out[0] = other;
+  }
+  return out;
+}
+
+/// The sounds of the [count] blocks of a drop that starts on [main] and has
+/// another one of [pool] for eight bars or sixteen: the same kick all through
+/// is what makes a long drop stand still.
+List<KickFlavor> _byTurns(
+  KickFlavor main,
+  List<KickFlavor> pool,
+  int count,
+  int n,
+  bool last,
+  int dice,
+) {
+  final out = List.filled(count, main);
+  if (main.guest) return out;
+  final others = [
+    for (final f in pool)
+      if (f.id != main.id && !f.guest) f,
+  ];
+  if (others.isEmpty) return out;
+  final other = others[(math.max(0, n) + dice) % others.length];
+  for (var b = 0; b < count; b++) {
+    if (count == 2
+        ? b == 1 && !last
+        : b % 4 == 2 || b % 4 == 1 && b == count - 2) {
+      out[b] = other;
+    }
   }
   return out;
 }

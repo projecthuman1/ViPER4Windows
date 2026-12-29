@@ -4687,6 +4687,52 @@ final List<KickFlavor> hardstyleFlavors = [
         ],
       ),
     ],
+    // The off beats keep pushing in every other bar; what changes is where
+    // the push starts, and where its note goes at the end of four bars.
+    more: [
+      KickGroove(
+        'tone_drive',
+        [
+          _plain,
+          bar16([0, 4, 8, 10, 12, 14]),
+          _plain,
+          _late2,
+          _plain,
+          bar16([0, 4, 8, 10, 12, 14]),
+          bar16([0, 4, 6, 8, 12]),
+          bar16([0, 4, 8, 10, 12, 14]),
+        ],
+        smallFills: [
+          bar16([0, 4, 6, 8, 12]),
+          bar16([0, 4, 8, 10, 12, 14, 15]),
+          bar16([0, 4]),
+        ],
+        bigFills: [
+          bar16([0, 4]),
+          bar16([0, 4, 8, 10, 12, 14, 15]),
+          bar16([0, 4, 6, 8]),
+        ],
+      ),
+      KickGroove(
+        'tone_walk',
+        [
+          _plain,
+          bar16([0, 4, 8, 10, 12, 14]),
+          _plain,
+          _walk([(0, 0), (4, 0), (8, 3), (10, 3), (12, 2), (14, 2)]),
+        ],
+        smallFills: [
+          _walk([(0, 0), (4, 0), (8, 0), (12, 3), (14, 2)]),
+          bar16([0, 4, 6, 8, 12]),
+          bar16([0, 4]),
+        ],
+        bigFills: [
+          bar16([0, 4]),
+          _walk([(0, 0), (4, 0), (6, 0), (8, 3), (10, 3), (12, 2), (14, 2)]),
+          bar16([0, 4, 6, 8]),
+        ],
+      ),
+    ],
   ),
   KickFlavor(
     id: 'hardstyle_double_strike',
