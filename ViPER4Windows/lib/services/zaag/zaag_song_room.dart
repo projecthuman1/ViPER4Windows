@@ -300,6 +300,10 @@ const kStillFrom = 0.25, kStillDb = 21.0, kStillUpDb = 6.0;
 /// it is turned for that, dB.
 const kLandFrom = 8, kLandOver = 2, kLandMaxDb = 12.0;
 
+/// How far under that it is, dB: a low note that stands alone booms where the same
+/// level of kick and song together is only full.
+const kLandUnderDb = 3.0;
+
 /// [_fine] for the four places from one sample to the next, all at once: what
 /// each of the 16 samples around them gives; and the way back, for each of the
 /// 16 fours around a sample.
@@ -1056,11 +1060,13 @@ class DropPress {
           1
         else
           () {
-            final want = level(
-              at(math.max(d.start, d.end - kLandFrom * beat)),
-              at(d.end),
-              (i, c) => pressed[2 * i + c] * master,
-            );
+            final want =
+                level(
+                  at(math.max(d.start, d.end - kLandFrom * beat)),
+                  at(d.end),
+                  (i, c) => pressed[2 * i + c] * master,
+                ) *
+                _gain(-2 * kLandUnderDb);
             // (Past its knock.)
             final a = at(d.end + 0.01), b = at(d.end + kLandOver * beat);
             // (What plays on top there, from the step of [a] on.)

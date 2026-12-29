@@ -205,8 +205,12 @@ void main() {
         final added =
             click(x) - math.max(click(from), click(strikeDesign(still, s)));
         // (Rolling metal has a few sparks of its own just where this one is
-        // open.)
-        final most = base.kick == 'krach_roll' ? 1.5 : 1;
+        // open, and a calm bark by itself has less of them.)
+        final most = switch (base.kick) {
+          'krach_roll' => 1.5,
+          'krach_bark' => 1.2,
+          _ => 1,
+        };
         if (added > most) wrong.add('$base favourite: clicks $added dB');
       }
       expect(wrong, isEmpty, reason: wrong.join('\n'));

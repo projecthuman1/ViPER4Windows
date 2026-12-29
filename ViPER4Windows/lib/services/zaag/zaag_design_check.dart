@@ -118,7 +118,7 @@ KickCheck checkKick(KickDesign design, {KickAt at = kUsualAt, int sr = 44100}) {
   }
 
   final form = _Form.of(design, beat);
-  final was = _base(design.base, form, at, sr);
+  final was = _base(design, form, at, sr);
   final now = design.isNeutral
       ? was.sound
       : _Sound(
@@ -168,7 +168,7 @@ KickCheck checkKick(KickDesign design, {KickAt at = kUsualAt, int sr = 44100}) {
   // Its short hits.
   for (final cut in shorts) {
     final f = _Form.short(cut, beat);
-    final b = _base(design.base, f, at, sr);
+    final b = _base(design, f, at, sr);
     final x = design.isNeutral
         ? b.sound
         : _Sound(
@@ -317,17 +317,18 @@ Float32List _strike(
 final Map<String, ({Float32List raw, _Sound sound})> _bases = {};
 
 ({Float32List raw, _Sound sound}) _base(
-  KickBase base,
+  KickDesign design,
   _Form f,
   KickAt at,
   int sr,
 ) {
-  final key = '$base|${f.key}|${at.bpm}|${at.homeHz}|$sr';
+  final base = design.base, calm = design.calm;
+  final key = '$calm|$base|${f.key}|${at.bpm}|${at.homeHz}|$sr';
   final got = _bases.remove(key);
   if (got != null) return _bases[key] = got;
   final beat = 60 / at.bpm;
   final raw = strikeRaw(
-    KickDesign(id: 'base', base: base),
+    KickDesign(id: 'base', base: base, calm: calm),
     BeatStrike(
       homeHz: at.homeHz,
       beat: beat,
@@ -347,6 +348,7 @@ final Map<String, ({Float32List raw, _Sound sound})> _bases = {};
       sr: sr,
       cut: f.cut,
       held: f.held,
+      calm: calm,
     ),
   );
   while (_bases.length >= 32) {

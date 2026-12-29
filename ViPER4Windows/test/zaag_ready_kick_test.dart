@@ -93,6 +93,19 @@ void main() {
     }
   });
 
+  test('a kick that was saved before keeps its sound, a new one is calm', () {
+    final now = KickDesign(id: 'k_a', base: k.base, metalDb: 2);
+    final saved = now.toJson(), old = {...saved}..remove('calm');
+    expect(KickDesign.fromJson(saved)!.calm, isTrue);
+    final was = KickDesign.fromJson(old)!;
+    expect(was.calm, isFalse);
+    expect(was.copyWith(metalDb: 3).calm, isFalse);
+    expect(KickDesign.fromJson(was.toJson())!.calm, isFalse);
+    expect(was.sound, isNot(now.sound));
+    const s = BeatStrike(homeHz: 46.25, beat: _beat, sec: _beat, sr: _sr);
+    expect(strikeDesign(was, s), isNot(strikeDesign(now, s)));
+  });
+
   test('it is a good kick, in slow and quick songs, and gallops', () {
     expect(firstKick().id, k.id);
     expect(

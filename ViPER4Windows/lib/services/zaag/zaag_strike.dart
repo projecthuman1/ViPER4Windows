@@ -351,22 +351,26 @@ class BankStriker {
         up = over == 0 ? 12 : over;
       }
       final own = _interval(f, h), home = _home(note);
-      Float32List at(int interval, {bool harder = false}) => strike(
-        BeatStrike(
-          homeHz: home,
-          interval: interval,
-          beat: _beat(h),
-          sec: frames / sr,
-          sr: sr,
-          take: _take(h, -1),
-          stepUp: harder ? 2 : h.stepUp.clamp(0, 2),
-          variation: harder ? f.harderTone(tone) : tone,
-          cut: KickCut.double,
-          held: true,
-        ),
-      );
+      Float32List at(int interval, {bool harder = false, int sings = 0}) =>
+          strike(
+            BeatStrike(
+              homeHz: home,
+              interval: interval,
+              sings: sings,
+              beat: _beat(h),
+              sec: frames / sr,
+              sr: sr,
+              take: _take(h, -1),
+              stepUp: harder ? 2 : h.stepUp.clamp(0, 2),
+              variation: harder ? f.harderTone(tone) : tone,
+              cut: KickCut.double,
+              held: true,
+            ),
+          );
+      if (up == 0) return level(at(own));
+      // (One that can sings with its own metal: one kick, and not two at a time.)
+      if (f.singsItself) return level(at(own, sings: up));
       final plain = at(own);
-      if (up == 0) return level(plain);
       // Only what is over the low note sings. The low note itself stays where
       // the bar has it: it is the bass of the song there.
       // (One that keeps its pitch never climbs: over its low a harder hit of the
