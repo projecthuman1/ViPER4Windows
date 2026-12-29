@@ -330,6 +330,33 @@ List<int> remixLine(
   }
 
   final bars = [for (var b = 0; b < n; b++) base(b)];
+  // A bar whose bass nobody hears has only a guess: one that leaves the note
+  // before it, the one after it and the key's own, and doesn't carry the bar
+  // clearly better than they do, is heard as a wrong note. So is a bass that
+  // only passes through another note of the chord (its root says something
+  // else), where one of them carries the bar better.
+  for (var b = 0; b < n; b++) {
+    if (a.barRoots.isEmpty || a.barRootConf.isEmpty) break;
+    final i = b.clamp(0, a.barRoots.length - 1);
+    if (a.barRootConf[i.clamp(0, a.barRootConf.length - 1)] >= 0.35) continue;
+    final heard = a.stableBassPc(i, stable: 0.40) != null;
+    final near = {
+      if (b > 0) bars[b - 1],
+      if (!a.keyUnsure) a.key.root,
+      if (b + 1 < n) bars[b + 1],
+    };
+    if (near.isEmpty || near.contains(bars[b])) continue;
+    var best = bars[b];
+    var top = kickFit(a, b, bars[b]) + (heard ? 0.10 : -0.25);
+    for (final pc in near) {
+      final fit = kickFit(a, b, pc);
+      if (fit > top + 1e-9) {
+        top = fit;
+        best = pc;
+      }
+    }
+    bars[b] = best;
+  }
   final rule = remixRule(style);
   final fourth = _mod12(a.key.root + 5), fifth = _mod12(a.key.root + 7);
   var from = 0;
@@ -350,7 +377,13 @@ List<int> remixLine(
         case RemixMove.phrase || RemixMove.phraseTurn:
           final k = b - b0;
           final own = rule.move == RemixMove.phraseTurn && k % 8 == 7;
-          first = second = own ? bars[b] : bars[b0 + (k ~/ 2) * 2];
+          final held = bars[b0 + (k ~/ 2) * 2];
+          // (Not held over a bar it rubs in, if that bar's own note doesn't.)
+          final fit = kickFit(a, b, held);
+          first = second =
+              own || fit < kMelodyFitMin && kickFit(a, b, bars[b]) > fit + 0.25
+              ? bars[b]
+              : held;
         case RemixMove.home:
           final p = bars[b];
           final stays =

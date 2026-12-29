@@ -3649,6 +3649,7 @@ class KickHit {
     double? gate,
     Object? move = _sameMove,
     int? bank,
+    double? lp,
     Object? own = _sameMove,
   }) => KickHit(
     t ?? this.t,
@@ -3660,7 +3661,7 @@ class KickHit {
     rise: rise ?? this.rise,
     hp: hp,
     shift: shift ?? this.shift,
-    lp: lp,
+    lp: lp ?? this.lp,
     skip: skip,
     gate: gate ?? this.gate,
     gateFade: gateFade ?? this.gateFade,
@@ -3745,6 +3746,9 @@ class KickHit {
   /// This hit at another time, [gain] times as loud (a re-strike of it).
   KickHit copyAt(double at, {double gainMul = 1}) =>
       _copy(t: at, gain: gain * gainMul);
+
+  /// This hit with nothing over [hz] (as it is where it is darker already).
+  KickHit darker(double hz) => lp > 0 && lp <= hz ? this : _copy(lp: hz);
 
   /// This hit stepped up to [level] (see [StepUp]).
   KickHit steppedUp(int level) => _copy(stepUp: level);
@@ -8205,6 +8209,11 @@ ZaagPlan planKicks(
                 climbNotes[(q ~/ 4).clamp(0, rollBars - 1)],
                 bar: bar,
               );
+            } else if (o.landing == Landing.home) {
+              // (Of the climb only the root and the fifth are left there: a
+              // build that opens a fifth under its note and jumps is no way
+              // in.)
+              rise = 0;
             }
             rise = fitRise(step, rise, bar);
             final double gain, hp, lp;
@@ -8244,7 +8253,15 @@ ZaagPlan planKicks(
                 gain * level,
                 0,
                 o.sidechain * 0.5,
-                bank: intoBank(f < 0.5 ? 1 : 2),
+                // (A kick made for the way in has three stages: it gets harder
+                // step by step instead of one hard sound all through.)
+                bank: intoBank(
+                  wayIn != null && o.landing == Landing.home
+                      ? (3 * u).floor().clamp(0, 2)
+                      : f < 0.5
+                      ? 1
+                      : 2,
+                ),
                 step: step,
                 rise: rise,
                 hp: hp,
@@ -16833,6 +16850,84 @@ int keyStep(int semis, bool minor) {
   return semis - 1;
 }
 
+/// How loud the first kick after a stretch without any is, against a drop's,
+/// and the most the run in front of a build rises to ([easeEntry]).
+const kEntryGain = 0.2, kEntryTop = 0.5;
+
+/// How dark that first kick is (Hz), and the share of the way to the drop
+/// after which nothing of the kicks is held back any more.
+const kEntryDark = 350.0, kEntryOpen = 0.6;
+
+/// The kicks that come back in a break before [drop] (after [from]) come in
+/// quietly and rise from there: out of a bar or more without a kick a
+/// first one at half the drop's level is a jolt, and one that is louder than
+/// the build after it drops back. From the first of them to a third of the
+/// way to the drop they rise evenly to what is planned there. They are dark
+/// at first as well and open up over [kEntryOpen] of the way: a hard kick
+/// with all its top is no less of a jolt for being quiet, and leaves the build
+/// nothing to rise to. [beat]: a beat's length, seconds.
+void easeEntry(
+  List<KickHit> hits, {
+  required double from,
+  required double drop,
+  required double beat,
+}) {
+  final own = [
+    for (final (i, h) in hits.indexed)
+      if (h.t > from + 0.05 && h.t < drop - 1e-3) i,
+  ]..sort((x, y) => hits[x].t.compareTo(hits[y].t));
+  if (own.length < 4) return;
+  // Where they come back for good: after the last long rest.
+  var first = 0;
+  var before = from;
+  var rested = false;
+  for (final (n, i) in own.indexed) {
+    // (Not the few that throw into the drop out of its gap.)
+    if (hits[i].t - before > 3.5 * beat && own.length - n >= 4) {
+      first = n;
+      rested = true;
+    }
+    before = hits[i].t;
+  }
+  if (!rested) return;
+  final run = own.sublist(first);
+  final t0 = hits[run.first].t;
+  for (final i in run) {
+    final x = (hits[i].t - t0) / (kEntryOpen * (drop - t0));
+    if (x >= 1) break;
+    hits[i] = hits[i].darker(
+      kEntryDark * math.pow(16000 / kEntryDark, x).toDouble(),
+    );
+  }
+  // How far they rise evenly, and to what: a third of the way to the drop; or
+  // up to a build that starts all but unheard, and then they stay far back too
+  // (louder ones would only break off there).
+  final t1 = t0 + math.max(4 * beat, (drop - t0) / 3);
+  var top = run.lastIndexWhere((i) => hits[i].t <= t1 + 1e-3);
+  var to = math.min(kEntryTop, hits[run[top]].gain);
+  for (var n = 1; n < run.length; n++) {
+    if (hits[run[n]].t > t0 + 0.8 * (drop - t0)) break;
+    if (hits[run[n]].gain < 0.3 && hits[run[n - 1]].gain > 0.3) {
+      top = n;
+      to = 0.28;
+      break;
+    }
+  }
+  if (to <= kEntryGain || hits[run[top]].t <= t0) return;
+  void level(int i, double gain) =>
+      hits[i] = hits[i].copyAt(hits[i].t, gainMul: gain / hits[i].gain);
+  final whole = hits[run[top]].t - t0;
+  for (final i in run.take(top + 1)) {
+    final g = kEntryGain + (to - kEntryGain) * (hits[i].t - t0) / whole;
+    if (hits[i].gain > g) level(i, g);
+  }
+  // (And what comes next doesn't fall back under it.)
+  for (final i in run.skip(top)) {
+    if (hits[i].gain > to) break;
+    level(i, to);
+  }
+}
+
 /// The step-up (A6 of v3.6): the kicks move to other notes of the key and
 /// come back, as on the records, in clean steps on a beat (a new strike on
 /// each new note, held until the next; nothing slides).
@@ -16957,6 +17052,9 @@ void applyStepUp({
       int runNote(int semis, double t) {
         final c = chord(t);
         if (fit == null) return stepUpNote(semis, c, minor);
+        // (One bar is no run: away from the song's note it only sounds
+        // wrong.)
+        if (total < 2) return c;
         return switch (semis) {
           10 when fifth(c, t) => c + 7,
           -2 when fifth(c, t) => c - 5,
@@ -16973,6 +17071,14 @@ void applyStepUp({
         }
         bar += 4 * bars;
       }
+    }
+    if (fit != null) {
+      easeEntry(
+        hits,
+        from: prevEnd,
+        drop: drop,
+        beat: beatTime(b0 + 1.0) - drop,
+      );
     }
     if (!last || si < driving.length && driving[si]) continue;
     // ---- Inside the last drop: short moves, each a new strike.

@@ -23,6 +23,7 @@ import 'dart:typed_data';
 
 import 'zaag_tune.dart';
 import 'zaag_analysis.dart';
+import 'zaag_heard.dart';
 import 'zaag_high.dart' show HighTone;
 import 'zaag_key.dart';
 import 'zaag_kick_industrial.dart' show kMetalHz;
@@ -731,6 +732,19 @@ class RemixRecipe {
     this.pad = false,
     this.leadSound = RemixSound.auto,
   });
+
+  /// The same with a lead in its drops.
+  RemixRecipe withLead() => RemixRecipe(
+    drop: drop,
+    throws: throws,
+    synths: {...synths, RemixKind.lead},
+    roll: roll,
+    arp: arp,
+    swell: swell,
+    brk: brk,
+    pad: pad,
+    leadSound: leadSound,
+  );
 }
 
 /// How far under its old level a chop of a written tune sits (-4 dB): it
@@ -957,12 +971,16 @@ class RemixBars {
   /// The drops whose kicks ring on as a tone, with the pitches they ring at, Hz
   /// (null: not known, as where the user moved one).
   final Map<int, Set<double>?> _ringing;
+
+  /// The same by bar, with the beat before it (a drop may change its kick).
+  final Map<int, Set<double>?> _ringingAt;
   const RemixBars._(
     this.part,
     this.dropBar,
     this.dropNo,
     this._singing,
     this._ringing,
+    this._ringingAt,
   );
 
   int pairOf(int b) => dropNo[b] * 100000 + dropBar[b] ~/ 2;
@@ -977,7 +995,8 @@ class RemixBars {
   bool kicksRing(int b) => part[b] == 2 && _ringing.containsKey(dropNo[b]);
 
   /// The pitches they ring at there (see [kRingsAt]).
-  Set<double>? ringHz(int b) => _ringing[dropNo[b]];
+  Set<double>? ringHz(int b) =>
+      _ringingAt.containsKey(b) ? _ringingAt[b] : _ringing[dropNo[b]];
 
   factory RemixBars.of(Analysis a, ZaagPlan plan) {
     final bars = a.bars, beatSec = a.beatSec;
@@ -1030,18 +1049,29 @@ class RemixBars {
                 h.t + h.maxLen > at(b, 0) + 0.05)
               pairOf(b),
     };
-    final ringing = <int, Set<double>?>{};
+    final ringing = <int, Set<double>?>{}, ringingAt = <int, Set<double>?>{};
+    void rings(Map<int, Set<double>?> to, int at, double? hz) {
+      final was = to.containsKey(at) ? to[at] : <double>{};
+      to[at] = hz == null || was == null ? null : (was..add(hz));
+    }
+
     for (final (d, x) in plan.kickSections.indexed) {
       for (final h in plan.hits) {
         if (h.t < x.start - 0.05 || h.t >= x.end - 0.05) continue;
         final f = plan.flavorOf(h);
         if (f == null || !f.rings) continue;
-        final was = ringing.containsKey(d) ? ringing[d] : <double>{};
         final hz = h.shift == 0 ? kRingsAt[f.id] : null;
-        ringing[d] = hz == null || was == null ? null : (was..add(hz));
+        rings(ringing, d, hz);
+        for (var b = 0; b < bars; b++) {
+          if (dropNo[b] == d &&
+              h.t < at(b, 4) - 0.05 &&
+              h.t > at(b, 0) - beatSec - 0.05) {
+            rings(ringingAt, b, hz);
+          }
+        }
       }
     }
-    return RemixBars._(part, dropBar, dropNo, singing, ringing);
+    return RemixBars._(part, dropBar, dropNo, singing, ringing, ringingAt);
   }
 }
 
@@ -1157,7 +1187,13 @@ RemixParts? planRemixParts(
   final bars = a.bars;
   final frames = music.length ~/ 2;
   if (bars < 4 || a.beats.length < a.downbeat + 5) return null;
-  final recipe = remixRecipe(style);
+  final written = writing == MelodyWriting.written;
+  var recipe = remixRecipe(style);
+  // (A hardstyle drop is a melody over its kicks. Edits from before it had one
+  // keep to their bass.)
+  if (style == 'Hardstyle' && written && (plan.picks[style]?.laid ?? false)) {
+    recipe = recipe.withLead();
+  }
   seed ^= 0x52454d58;
 
   // The grid: the time of a beat of a bar.
@@ -1261,8 +1297,9 @@ RemixParts? planRemixParts(
   }
 
   // (A written tune takes the chord from what the song plays in the bar.)
-  final written = writing == MelodyWriting.written;
   final chordOf = songChords(a, plan);
+  // (And no note of it, nor of the chops, rubs on what the song plays.)
+  final heard = written ? HeardNotes(music, sr, at, cents: cents) : null;
 
   // The bar the edit lands in.
   final land = written ? landingOf(a, plan) : null;
@@ -1293,7 +1330,7 @@ RemixParts? planRemixParts(
   int inOctave(int pc, int low) => low + ((pc - low) % 12 + 12) % 12;
 
   var chopCount = 0;
-  int chopNote(double hz, int b, double beat, RemixKind kind) {
+  int chopNote(double hz, int b, double beat, double beats, RemixKind kind) {
     if (hz <= 0) return 0;
     final own =
         69 +
@@ -1308,12 +1345,31 @@ RemixParts? planRemixParts(
       (b + beat ~/ 4).clamp(0, bars - 1),
       beat - 4 * (beat ~/ 4),
     );
-    var best = 0;
-    for (var m = own.floor() - 7; m <= own.ceil() + 7; m++) {
-      if (!c.holds(m)) continue;
-      if (best == 0 || (m - own).abs() < (best - own).abs()) best = m;
+    final on = heard?.over(b, beat, beats);
+    int nearest(bool Function(int m) ok) {
+      var best = 0;
+      for (var m = own.floor() - 7; m <= own.ceil() + 7; m++) {
+        if (!ok(m)) continue;
+        if (best == 0 || (m - own).abs() < (best - own).abs()) best = m;
+      }
+      return best;
     }
-    return best;
+
+    if (on == null) return nearest(c.holds);
+    bool clear(int m) => HeardNotes.rubIn(on, m) < kHeardRub;
+    // The chord's note the song doesn't speak against, else one it plays
+    // itself; none: no chop.
+    final ofChord = nearest((m) => c.holds(m) && clear(m));
+    if (ofChord > 0) return ofChord;
+    final ofSong = nearest(
+      (m) =>
+          on[m % 12] >= kHeardOwn &&
+          clear(m) &&
+          !const {1, 6, 11}.contains((m - c.kick) % 12),
+    );
+    if (ofSong > 0) return ofSong;
+    // (A roll into a drop has no holes.)
+    return kind == RemixKind.roll ? nearest(c.holds) : -1;
   }
 
   // One chop move in a drop per two bars at most.
@@ -1335,7 +1391,8 @@ RemixParts? planRemixParts(
     if (written && midi == 0 && kind != RemixKind.swell) {
       // A chop sings a note of the chord it sounds over, the one nearest
       // its own (an echo that rings into the next bar moves along).
-      midi = chopNote(slices[slice].hz, b, beat, kind);
+      midi = chopNote(slices[slice].hz, b, beat, beats, kind);
+      if (midi < 0) return;
       gain *= kChopGain;
     }
     hits.add(
@@ -1393,6 +1450,7 @@ RemixParts? planRemixParts(
       seed: seed ^ salt,
       chord: chordOf,
       land: salt == 0 ? land : null,
+      heard: heard,
     )) {
       (out[n.bar] ??= []).add(n);
     }
@@ -1560,6 +1618,7 @@ RemixParts? planRemixParts(
         );
         for (final s in {tn[1], tn[2]}) {
           if (s == 0) continue;
+          if ((heard?.rub(r + s, b, 0, 4) ?? 0) >= kHeardRub) continue;
           hits.add(
             RemixHit(
               t,
@@ -1621,7 +1680,11 @@ RemixParts? planRemixParts(
           stabs && midis.length < 3 && m > n.midi - 13;
           m--
         ) {
-          if (c.has(m) && m % 12 != n.midi % 12) midis.add(m);
+          if (c.has(m) &&
+              m % 12 != n.midi % 12 &&
+              (heard?.rub(m, b, n.beat, 0.6) ?? 0) < kHeardRub) {
+            midis.add(m);
+          }
         }
         for (final m in midis) {
           hits.add(
@@ -1762,12 +1825,22 @@ RemixParts? planRemixParts(
       for (var x = from; x < beats - 1e-6; x += 0.25, i++) {
         final b = b0 + (x / 4).floor();
         final r = chordRootPc(b), tn = tones(b);
+        // (A note that rubs on the song's beat gives way to the fifth or the
+        // root, whichever sits better.)
+        var up = tn[order[i % 4]];
+        if (heard?.over(b, (x % 4).floorToDouble(), 1) case final on?) {
+          double rub(int s) => HeardNotes.rubIn(on, r + s);
+          if (rub(up) >= kHeardRub) {
+            final other = rub(tn[2]) < rub(0) ? tn[2] : 0;
+            if (rub(other) < rub(up)) up = other;
+          }
+        }
         hits.add(
           RemixHit(
             at(b0, x),
             0.2 * beatSec,
             RemixKind.arp,
-            midi: inOctave(r, 55) + tn[order[i % 4]],
+            midi: inOctave(r, 55) + up,
             tone: (x - from) / (beats - from),
             bar: b,
           ),

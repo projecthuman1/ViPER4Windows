@@ -13,6 +13,7 @@
 import 'dart:math' as math;
 
 import 'zaag_analysis.dart';
+import 'zaag_heard.dart';
 import 'zaag_key.dart';
 
 /// How the added synth melodies get their notes.
@@ -322,7 +323,9 @@ class TuneMotif {
 /// whole edit lands in and the note it lands on (a pitch class): the tune
 /// ends there, on that note from the bar's first beat. [theme]: written from
 /// this tune instead of one of [style]'s own; [place] then says which bar
-/// of the tune a song bar is (null: every part starts it again).
+/// of the tune a song bar is (null: every part starts it again). [heard]:
+/// what the song plays there; a note that would rub on it gives way to one the
+/// song has, or is left out (not for a [theme], which is the user's).
 List<TuneNote> writeTune({
   required Analysis a,
   required List<(int, int)> parts,
@@ -333,6 +336,7 @@ List<TuneNote> writeTune({
   (int, int)? land,
   TuneMotif? theme,
   int Function(int bar)? place,
+  HeardNotes? heard,
 }) {
   final bars = [
     for (final p in parts)
@@ -529,7 +533,8 @@ List<TuneNote> writeTune({
       if (before <= 2 && after <= 2 && before + after > 0) continue;
       out[i] = TuneNote(n.bar, n.beat, n.beats, near(n.midi, c.has));
     }
-    return out;
+    if (heard == null) return out;
+    return _onHeard(out, heard, chord, low: low, high: high, land: land?.$1);
   }
 
   double score(List<TuneNote> t) {
@@ -543,6 +548,9 @@ List<TuneNote> writeTune({
       final c = chord(n.bar, n.beat);
       if (top.contains(pc)) v += 0.5 * n.beats;
       if (_mod12(pc - c.kick) == 3) v -= 0.4 * n.beats;
+      if (heard?.over(n.bar, n.beat, n.beats) case final on?) {
+        v += (0.5 * on[pc] - HeardNotes.rubIn(on, pc)) * n.beats;
+      }
       if (top.take(2).any((p) => _mod12(p - pc) == 1 || _mod12(pc - p) == 1)) {
         v -= (c.has(pc) ? 0.6 : 1.5) * n.beats;
       }
@@ -564,6 +572,7 @@ List<TuneNote> writeTune({
         if (d.abs() > 4 && e.abs() > 4 && d.sign == e.sign) v -= 1;
       }
     }
+    if (t.isEmpty) return double.negativeInfinity;
     v /= t.length;
     // A shape: some height, one place that is the highest, not one note.
     final midis = [for (final n in t) n.midi];
@@ -603,6 +612,56 @@ List<TuneNote> writeTune({
     }
   }
   return best;
+}
+
+/// [tune] with every note that rubs on what the song plays right there (see
+/// [HeardNotes.rub]) moved to the nearest one the song has, or left out where
+/// there is none. [land]: the bar the edit lands in, which stays.
+List<TuneNote> _onHeard(
+  List<TuneNote> tune,
+  HeardNotes heard,
+  TuneChord Function(int bar, double beat) chord, {
+  required int low,
+  required int high,
+  int? land,
+}) {
+  final out = <TuneNote>[];
+  for (final (i, n) in tune.indexed) {
+    final on = n.bar == land ? null : heard.over(n.bar, n.beat, n.beats);
+    if (on == null || HeardNotes.rubIn(on, n.midi) < kHeardRub) {
+      out.add(n);
+      continue;
+    }
+    final c = chord(n.bar, n.beat);
+    var best = -1;
+    var least = double.infinity;
+    for (var m = n.midi - 5; m <= n.midi + 5; m++) {
+      if (m < low - 2 || m > high + 2) continue;
+      final pc = _mod12(m);
+      // (Nor on the kick, a semitone or a tritone off.)
+      if (HeardNotes.rubIn(on, pc) >= 0.5 * kHeardRub ||
+          const {1, 6, 11}.contains(_mod12(pc - c.kick)) ||
+          on[pc] < kHeardOwn && !c.has(pc)) {
+        continue;
+      }
+      var v = (m - n.midi).abs() - 2 * on[pc];
+      if (!c.has(pc)) v += 0.5;
+      if (n.beats >= 1.5 && _mod12(pc - c.kick) == 3) v += 2;
+      // (Where the line moved it still should.)
+      if (i > 0 &&
+          out.isNotEmpty &&
+          tune[i - 1].midi != n.midi &&
+          out.last.midi == m) {
+        v += 1.5;
+      }
+      if (v < least) {
+        least = v;
+        best = m;
+      }
+    }
+    if (best >= 0) out.add(TuneNote(n.bar, n.beat, n.beats, best));
+  }
+  return out;
 }
 
 /// The notes [line] wants, moved as little as it takes onto the chords of

@@ -1115,6 +1115,123 @@ final _floor = _on([0, 4, 8, 12]);
 // (An answer goes through two other tones: whichever tone the drop is in, one
 // of them is new.)
 
+/// Two more gears for the metal called [name]: one that leans (three, three
+/// and two eighths) and one that stops and starts again, so that eight bars
+/// have a shape of their own. [a], [b]: the tones that answer.
+List<KickGroove> _gears(String name, int a, int b) => [
+  KickGroove(
+    '${name}_lean',
+    [
+      _floor,
+      _on([0, 6, 12]),
+      _floor,
+      [
+        ..._on([0, 4]),
+        ..._cut([8, 10], 2, tone: a),
+        ..._on([12]),
+      ],
+      _floor,
+      [
+        ..._on([0, 6]),
+        ..._cut([12], 2, tone: a),
+        ..._cut([14], 2, tone: b),
+      ],
+      [
+        ..._on([0]),
+        ..._cut([4, 6], 2),
+        ..._on([8, 12]),
+      ],
+      [
+        ..._on([0, 6]),
+        _long(8, 2, tone: a),
+      ],
+    ],
+    smallFills: [
+      [
+        ..._on([0, 6]),
+        ..._on([12], tone: a),
+      ],
+      [
+        ..._cut([0, 2], 2),
+        ..._on([4]),
+        ..._on([10], tone: a),
+      ],
+      [
+        ..._on([0]),
+        ..._cut([4, 6], 2, tone: b),
+        ..._on([8]),
+        ..._cut([12, 14], 2, tone: a),
+      ],
+    ],
+    bigFills: [
+      [
+        _long(0, 2),
+        ..._on([8]),
+        ..._on([14], tone: a),
+      ],
+      [
+        ..._on([0, 6]),
+        _long(8, 2, tone: b),
+      ],
+    ],
+  ),
+  KickGroove(
+    '${name}_stall',
+    [
+      _floor,
+      _floor,
+      [
+        _long(0, 2),
+        ..._on([8, 12]),
+      ],
+      [
+        ..._on([0, 4]),
+        ..._cut([8, 10], 2),
+        ..._cut([12], 2, tone: a),
+        ..._cut([14], 2, tone: b),
+      ],
+      _floor,
+      [
+        ..._cut([0, 2], 2),
+        ..._on([4, 8, 12]),
+      ],
+      [
+        _long(0, 2, tone: a),
+        ..._on([8]),
+        ..._cut([12, 14], 2),
+      ],
+      [
+        ..._on([0]),
+        ..._cut([4, 6], 2),
+        ..._cut([8], 2),
+        ..._cut([10, 11], 1),
+        ..._on([12], tone: a),
+      ],
+    ],
+    smallFills: [
+      [
+        ..._on([0, 4]),
+        _long(8, 2, tone: a),
+      ],
+      [
+        ..._cut([0, 2], 2),
+        _long(4, 2),
+        ..._on([12], tone: b),
+      ],
+      _on([0, 6, 12]),
+    ],
+    bigFills: [
+      [_long(0, 2), _long(8, 2, tone: a)],
+      [
+        ..._cut([0, 2], 2),
+        ..._on([4]),
+        ..._cut([8, 10], 2, tone: a),
+        ..._on([12], tone: b),
+      ],
+    ],
+  ),
+];
+
 final _anvilGrooves = [
   KickGroove(
     'anvil_piston',
@@ -1893,6 +2010,7 @@ final List<KickFlavor> industrialFlavors = [
     len: _len,
     mix: _mix,
     grooves: _anvilGrooves,
+    more: _gears('anvil', 1, 3),
     gainDb: 1.3,
     rings: true,
     roomFrom: 2 * kTicksPerBeat,
@@ -1913,6 +2031,7 @@ final List<KickFlavor> industrialFlavors = [
     len: _len,
     mix: _mix,
     grooves: _pressGrooves,
+    more: _gears('press', 1, 2),
     gainDb: 1.3,
     rings: true,
     roomFrom: 2 * kTicksPerBeat,
@@ -1933,6 +2052,7 @@ final List<KickFlavor> industrialFlavors = [
     len: _len,
     mix: _mix,
     grooves: _chainGrooves,
+    more: _gears('chain', 1, 2),
     gainDb: 0.9,
     rings: true,
     roomFrom: 2 * kTicksPerBeat,
@@ -1951,6 +2071,7 @@ final List<KickFlavor> industrialFlavors = [
     len: _len,
     mix: _mix,
     grooves: _rustGrooves,
+    more: _gears('rust', 1, 0),
     gainDb: 2.2,
     rings: true,
     roomFrom: 2 * kTicksPerBeat,

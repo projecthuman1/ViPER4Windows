@@ -2151,6 +2151,7 @@ Future<ZaagResult> runZaagify({
             own,
             facts,
             take: take,
+            laid: true,
             recent: recentPicks[own.voice] ?? const [],
             chosen: chosen,
           );
