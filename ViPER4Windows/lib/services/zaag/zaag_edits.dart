@@ -15,10 +15,12 @@ import 'zaag_recut.dart' show sameBars;
 import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
 import 'zaag_take.dart';
+import 'zaag_track_mix.dart';
 
 export 'zaag_kick_edits.dart';
 export 'zaag_remix_notes.dart' show MelodyEdits, NoteEdit, AddedNote;
 export 'zaag_take.dart';
+export 'zaag_track_mix.dart' show MixEdits, MixTrack, TrackMix, CurvePoint;
 
 /// What happens at the end of a block.
 enum PartStop {
@@ -505,6 +507,9 @@ class ZaagEdits {
   /// just as it does: two drops side by side stay two. Saved under 'seams' only
   /// when there are any.
   final Set<int> seams;
+
+  /// The volumes of its tracks. Saved under 'mix' only when any was touched.
+  final MixEdits mix;
   const ZaagEdits({
     required this.input,
     required this.blocks,
@@ -520,6 +525,7 @@ class ZaagEdits {
     this.designs,
     this.order,
     this.seams = const {},
+    this.mix = MixEdits.none,
   });
 
   factory ZaagEdits.empty(String input, int blocks, [String cut = '']) =>
@@ -542,7 +548,8 @@ class ZaagEdits {
       ending == null &&
       designs == null &&
       order == null &&
-      seams.isEmpty;
+      seams.isEmpty &&
+      mix.isEmpty;
 
   /// Whether it is for this song with these bars. (Where exactly one part goes
   /// over into the next may differ: that moves no bar.)
@@ -569,6 +576,7 @@ class ZaagEdits {
           designs: designs,
           order: order?.joined,
           seams: seams,
+          mix: mix,
         );
 
   ZaagEdits _with({
@@ -582,6 +590,7 @@ class ZaagEdits {
     Object? ending = _keep,
     Object? designs = _keep,
     Set<int>? seams,
+    MixEdits? mix,
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
@@ -599,6 +608,7 @@ class ZaagEdits {
     designs: identical(designs, _keep) ? this.designs : designs as DesignUse?,
     order: order,
     seams: seams ?? this.seams,
+    mix: mix ?? this.mix,
   );
 
   /// These edits on the song as [a] has it: at another tempo or pitch than
@@ -668,6 +678,7 @@ class ZaagEdits {
   ZaagEdits withTakes(List<Take> t) => _with(takes: t);
   ZaagEdits withEnding(Ending? e) => _with(ending: e);
   ZaagEdits withSeams(Set<int> s) => _with(seams: s);
+  ZaagEdits withMix(MixEdits m) => _with(mix: m);
 
   /// With copies of the user's kicks [u] beside the ones it has (null: with
   /// none at all). Whatever puts one on a part or a single kick puts its copy
@@ -740,6 +751,7 @@ class ZaagEdits {
     'designs': ?designs?.toJson(),
     'order': ?order?.toJson(),
     if (seams.isNotEmpty) 'seams': [...seams]..sort(),
+    if (!mix.isEmpty) 'mix': mix.toJson(),
   };
 
   factory ZaagEdits.fromJson(Map j) {
@@ -780,6 +792,7 @@ class ZaagEdits {
           for (final b in l)
             if (b is int && b > 0) b,
       },
+      mix: MixEdits.fromJson(j['mix']),
     );
   }
 }

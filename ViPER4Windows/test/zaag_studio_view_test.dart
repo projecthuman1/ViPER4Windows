@@ -21,6 +21,7 @@ import 'package:viper4windows/services/zaag/zaag_player.dart';
 import 'package:viper4windows/services/zaag/zaag_remix.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_track_mix.dart';
 
 import 'zaag_plan_checks.dart';
 
@@ -287,6 +288,47 @@ void main() {
     await tap(t, 'zaag-undo');
     await tap(t, 'zaag-undo');
     expect(parts(), was);
+    await done(t);
+  });
+
+  testWidgets('the mixer: volume, mute, hear only one, all as it was', (
+    t,
+  ) async {
+    await pump(t);
+    TrackMix of(MixTrack m) => z.edits?.mix.of(m) ?? TrackMix.plain;
+    await tap(t, 'zaag-dock-mixer');
+    // Not split: the song and its singing have one volume.
+    expect(by('zaag-mixer-vocals'), findsNothing);
+    expect(find.text('Music'), findsNothing);
+    expect(find.text('Song'), findsWidgets);
+    // A drag down is quieter, and one Undo step.
+    await t.drag(by('zaag-mixer-kicks'), const Offset(0, 30));
+    await t.pump();
+    final low = of(MixTrack.kicks).db;
+    expect(low, lessThan(0));
+    expect(of(MixTrack.song).isPlain, isTrue);
+    await tap(t, 'zaag-undo');
+    expect(of(MixTrack.kicks).db, 0);
+    await t.tap(by('zaag-redo'));
+    await t.pump();
+    expect(of(MixTrack.kicks).db, low);
+    // M is in the song, S only for listening.
+    await tap(t, 'zaag-mute-song');
+    expect(of(MixTrack.song).mute, isTrue);
+    final json = z.edits!.toJson().toString();
+    await tap(t, 'zaag-mixer-solo-melody');
+    await tap(t, 'zaag-mixer-solo-melody');
+    expect(z.edits!.toJson().toString(), json);
+    // A volume line: a point at the very bottom is silence.
+    await tap(t, 'zaag-dock-curve');
+    await tap(t, 'zaag-curve-kicks');
+    final r = t.getRect(by('zaag-curve'));
+    await t.tapAt(r.bottomLeft + const Offset(300, -1));
+    await t.pump();
+    expect(of(MixTrack.kicks).curve.single.$2, kCurveSilentDb);
+    await tap(t, 'zaag-dock-mixer');
+    await tap(t, 'zaag-mix-reset');
+    expect(z.edits?.mix.isEmpty ?? true, isTrue);
     await done(t);
   });
 

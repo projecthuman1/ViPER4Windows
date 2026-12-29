@@ -61,7 +61,7 @@ extension _Panels on _ZaagEditorState {
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                _track.label,
+                _nameOf(_track),
                 style: _bold.copyWith(color: _track.color),
               ),
             ),

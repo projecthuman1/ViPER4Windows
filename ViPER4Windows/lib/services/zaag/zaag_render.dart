@@ -49,6 +49,8 @@ import 'package:viper4windows/services/zaag/zaag_style_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_recut.dart';
 import 'package:viper4windows/services/zaag/zaag_script.dart';
 import 'package:viper4windows/services/zaag/zaag_song_room.dart';
+import 'package:viper4windows/services/zaag/zaag_tape.dart';
+import 'package:viper4windows/services/zaag/zaag_track_mix.dart' show GainCurve;
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
 // --- Sound FX (zaag_sfx) ---
 import 'package:viper4windows/services/zaag/zaag_sfx_mix.dart';
@@ -1021,7 +1023,7 @@ void makeDrumRoom(
   }
 
   final song = topOf(music), kick = topOf(kicks);
-  final hits = drumHits(song, sr);
+  final hits = taped(() => drumHits(song, sr));
   if (hits.isEmpty) return;
   final step = sr ~/ 200;
   for (final s in parts) {
@@ -12607,6 +12609,10 @@ bool bedBeside(ZaagPlan plan) =>
       return mix?.pressK != null || mix?.breakUnder != null;
     });
 
+/// How loud the mixer plays what the mix adds to the song: the kicks, and with
+/// the song its percussion and sound FX.
+typedef MixLevels = ({GainCurve kicks, GainCurve song});
+
 /// Mixes the kicks into [music] (interleaved stereo at [sr]), in place.
 ///
 /// [adaptiveMix] (on in the app) fits the mix to the song: the high-pass
@@ -12659,6 +12665,9 @@ RenderStats renderZaag(
   // How far the song comes up ([SongPlace]), as another render of it found;
   // null: measured here.
   SongLift? songLift,
+  // The mixer's volumes, in the second pass of a mix that has any (see
+  // [MixTape]): the [music] and the [voice] come turned already.
+  MixLevels? levels,
 }) {
   final frames = music.length ~/ 2;
   final both = bed || onBed != null;
@@ -12668,19 +12677,27 @@ RenderStats renderZaag(
   final percOn = percFor != null && plan.perc.isNotEmpty;
   final latinPerc = plan.perc.any((h) => h.voice.latin);
   final dembowRatio = percOn && latinPerc
-      ? songDembowRatio(music, sr, plan.percBars)
+      ? taped(() => songDembowRatio(music, sr, plan.percBars))
       : 0.0;
   final songDembow = dembowRatio > kSongDembowRatio;
   // A kit's backbeat and hats go down in the drops of a song that plays
   // its own (see [songKitParts]).
   final songKit = percOn && plan.perc.any((h) => !h.voice.latin)
-      ? songKitParts(music, sr, plan.percBars)
+      ? taped(() => songKitParts(music, sr, plan.percBars))
       : null;
   // A lead-in snare plays only where the song is near the level of the
   // drop it leads into (see [audibleLeadIns]; read before anything changes
   // the song).
   final percHits = percOn
-      ? audibleLeadIns(plan.perc, plan.kickSections, music, sr, plan.barSec)
+      ? taped(
+          () => audibleLeadIns(
+            plan.perc,
+            plan.kickSections,
+            music,
+            sr,
+            plan.barSec,
+          ),
+        )
       : plan.perc;
   // The music's mute, gate, level ramps and duck per frame, for the
   // percussion (it sits in the music: silent where the music is, quiet with
@@ -12703,7 +12720,7 @@ RenderStats renderZaag(
       o.djMode ? math.min(r.restGapLu, -3.0) : r.restGapLu;
 
   // 1. Music level: about -15 dBFS RMS where the kicks play.
-  final musicDb = _rmsDb(music, sections, sr);
+  final musicDb = taped(() => _rmsDb(music, sections, sr));
   final musicGain = math
       .pow(10, (-15 - musicDb) / 20)
       .toDouble()
@@ -12741,7 +12758,8 @@ RenderStats renderZaag(
   // after mastering, a loud one already holds up.
   const lift3 = 0.41;
   double liftFor(Section s) {
-    final db = 3 * ((musicDb - _rmsDb(music, [s], sr) - 1) / 3).clamp(0.0, 1.0);
+    final own = taped(() => _rmsDb(music, [s], sr));
+    final db = 3 * ((musicDb - own - 1) / 3).clamp(0.0, 1.0);
     return lift3 * (math.pow(10, db / 20) - 1) / (math.pow(10, 3 / 20) - 1);
   }
 
@@ -12815,11 +12833,11 @@ RenderStats renderZaag(
   final corners = [for (var f = 150; f <= 260; f += 10) f.toDouble()];
   final residue = plan.kickSections.isEmpty
       ? null
-      : bassResidue(music, sr, plan.kickSections, corners);
+      : taped(() => bassResidue(music, sr, plan.kickSections, corners));
   // What the high-pass costs the music's body (for the stats).
   final body = plan.kickSections.isEmpty
       ? null
-      : _bodySpectrum(music, sr, plan.kickSections);
+      : taped(() => _bodySpectrum(music, sr, plan.kickSections));
   var hpAt = 0;
   if (ref != null && residue != null) {
     while (hpAt < corners.length - 1 && residue[hpAt] > ref.residueDb) {
@@ -13473,6 +13491,7 @@ RenderStats renderZaag(
     if (hpR != null) prevHp = hpR;
     lastLp = lpR;
   }
+  (refSum, openSum) = taped(() => (refSum, openSum));
   // The song's silences ring out with an echo of what led into them.
   gapTails(music, sr, pz, plan.barSec / 4);
 
@@ -13689,7 +13708,7 @@ RenderStats renderZaag(
           h.hold == null &&
           plan.flavorOf(h) == null &&
           !tekkHit(h))
-        for (final f in tailMask.clashes(music, s0, kick, len))
+        for (final f in taped(() => tailMask.clashes(music, s0, kick, len)))
           _Biquad.bandpass(f, 13, sr),
     ];
     // The middle of a kick held for longer than a beat and a half stands
@@ -13792,7 +13811,7 @@ RenderStats renderZaag(
   final songDb =
       holdLoss +
       (refN == 0
-          ? _rmsDb(music, measured, sr)
+          ? taped(() => _rmsDb(music, measured, sr))
           : 10 * math.log(refSum / refN + 1e-12) / math.ln10);
   final kickLevel = o.kickDb + o.power.db;
   final kickDb = _rmsDb(kickTrack, measured, sr);
@@ -13835,12 +13854,13 @@ RenderStats renderZaag(
   List<_Biquad> voiceBand() => _band(300, 5000, sr);
   List<_Biquad> kWeight() => _kWeight(sr);
   final musicVoice = enough
-      ? _spansDb(music, voiceOn, voiceBand, mid: true, pre: settle)
+      ? taped(() => _spansDb(music, voiceOn, voiceBand, mid: true, pre: settle))
       : 0.0;
   final musicK = enough
-      ? holdLoss + _spansDb(music, measuredSpans, kWeight, mid: false)
+      ? holdLoss +
+            taped(() => _spansDb(music, measuredSpans, kWeight, mid: false))
       : 0.0;
-  final musicBand = holdLoss + _bandDb(music, measured, sr);
+  final musicBand = holdLoss + taped(() => _bandDb(music, measured, sr));
   double kickVoice() =>
       _spansDb(
         kickTrack,
@@ -13920,7 +13940,9 @@ RenderStats renderZaag(
               pre: settle,
               gain: kickGain,
             ) -
-            _spansDb(music, bodies, kWeight, mid: false, pre: settle);
+            taped(
+              () => _spansDb(music, bodies, kWeight, mid: false, pre: settle),
+            );
   // (The ones that sing on their own: they may stand further over it.)
   if (highTrack != null) {
     final sung = [
@@ -14044,7 +14066,10 @@ RenderStats renderZaag(
         )
       : 0.0;
   var onHitBass = enough
-      ? kickBass - _spansDb(music, bassOn, bassBand, mid: true, pre: settle)
+      ? kickBass -
+            taped(
+              () => _spansDb(music, bassOn, bassBand, mid: true, pre: settle),
+            )
       : 0.0;
   // Bass on the hits: with a light sidechain (0.45) or soft kicks the
   // song's bass stays level with the kicks' on every hit, and the two
@@ -14095,16 +14120,20 @@ RenderStats renderZaag(
     }
 
     final spans = [...bassOn]..sort((x, y) => x.$1.compareTo(y.$1));
-    final trial = Float32List.fromList(music);
-    while (bassSteps < kOnHitBassMaxSteps && onHitBass < kOnHitBassMin) {
-      bassSteps++;
-      restart();
-      for (final (a, b) in spans) {
-        cutLow(trial, bassSteps, a - settle, b);
+    (bassSteps, onHitBass) = taped(() {
+      final trial = Float32List.fromList(music);
+      while (bassSteps < kOnHitBassMaxSteps && onHitBass < kOnHitBassMin) {
+        bassSteps++;
+        restart();
+        for (final (a, b) in spans) {
+          cutLow(trial, bassSteps, a - settle, b);
+        }
+        onHitBass =
+            kickBass -
+            _spansDb(trial, bassOn, bassBand, mid: true, pre: settle);
       }
-      onHitBass =
-          kickBass - _spansDb(trial, bassOn, bassBand, mid: true, pre: settle);
-    }
+      return (bassSteps, onHitBass);
+    });
     restart();
     cutLow(music, bassSteps, 0, frames);
   }
@@ -14154,7 +14183,7 @@ RenderStats renderZaag(
   ];
   if (others.isNotEmpty) {
     (int, int) span(double a, double b) => ((a * sr).round(), (b * sr).round());
-    double loud(List<(int, int)> spans) {
+    double loud(List<(int, int)> spans) => taped(() {
       final both = Float32List(music.length);
       for (final (a, b) in spans) {
         for (int i = 2 * math.max(0, a); i < 2 * math.min(b, frames); i++) {
@@ -14162,7 +14191,7 @@ RenderStats renderZaag(
         }
       }
       return _spansDb(both, spans, kWeight, mid: false);
-    }
+    });
 
     final mains = [
       for (final s in sections)
@@ -14186,7 +14215,7 @@ RenderStats renderZaag(
               pre: settle,
               gain: kickGain,
             ) -
-            _spansDb(music, at, kWeight, mid: false);
+            taped(() => _spansDb(music, at, kWeight, mid: false));
         // (One that plays flavors: with the lead they ask for.)
         final most =
             mixRefFor(style).hitK +
@@ -14254,7 +14283,7 @@ RenderStats renderZaag(
     final asSet = vox == null || vocalLift >= setLift
         ? 0.0
         : setLift - vocalLift;
-    for (var p = 0; found == null && p < n; p++) {
+    for (var p = 0; found == null && !MixTape.replaying && p < n; p++) {
       final (a, b) = framesOf(secOrder[p]);
       final shelf = _kWeight(sr).first;
       final over = _Biquad.highpass(kSongUpHz, 0.707, sr);
@@ -14283,6 +14312,14 @@ RenderStats renderZaag(
         song[kind][p] += s;
         kick[kind][p] += k;
         count[kind][p] += step;
+      }
+    }
+    final heard = taped(() => (song, kick, count));
+    if (MixTape.replaying) {
+      for (var kind = 0; kind < 2; kind++) {
+        song[kind].setAll(0, heard.$1[kind]);
+        kick[kind].setAll(0, heard.$2[kind]);
+        count[kind].setAll(0, heard.$3[kind]);
       }
     }
     // How far it has to come up, dB (null: too little to tell by).
@@ -14459,6 +14496,7 @@ RenderStats renderZaag(
                 .clamp(0.0, kVoiceUpMax);
       }
     }
+    voiceUpDb = taped(() => voiceUpDb);
     songLift = SongLift(all, plainDb, heldDb, voiceUpDb);
   }
   // What is asked of the singing over [kVocalSetDb].
@@ -14579,8 +14617,12 @@ RenderStats renderZaag(
       for (var i = 0; i < both.length; i++) {
         both[i] = music[i] + kickTrack[i] * kickGain;
       }
-      final drops = _spansDb(both, secSpans, kWeight, mid: false);
-      final song = _spansDb(music, gaps, kWeight, mid: false, pre: settle);
+      final (drops, song) = taped(
+        () => (
+          _spansDb(both, secSpans, kWeight, mid: false),
+          _spansDb(music, gaps, kWeight, mid: false, pre: settle),
+        ),
+      );
       final up =
           math
               .pow(10, (drops - under - song).clamp(0.0, kGapMaxDb) / 20)
@@ -14690,7 +14732,9 @@ RenderStats renderZaag(
         final at = [
           for (final h in sn) ((h.t * sr).round(), (h.t * sr).round() + win),
         ];
-        final bedDb = _spansDb(music, at, snareBand, mid: true, pre: settle);
+        final bedDb = taped(
+          () => _spansDb(music, at, snareBand, mid: true, pre: settle),
+        );
         // The hits' gains as they play (accents, the duck under them).
         var g2 = 0.0, gMax = 0.0;
         for (final h in sn) {
@@ -14744,7 +14788,7 @@ RenderStats renderZaag(
           // most [kSnareDipMaxDb]), as measured over the snares' 16ths.
           final times = [for (final h in sn) h.t];
           const pre = 1024;
-          double bedAfter(double k) {
+          double bedAfter(double k) => taped(() {
             var p = 0.0;
             for (final (a, _) in at) {
               final a0 = math.max(0, a - pre);
@@ -14768,7 +14812,7 @@ RenderStats renderZaag(
                   (b0 - a);
             }
             return p;
-          }
+          });
 
           final p0 = bedAfter(0);
           final want = math.min(short, kSnareDipMaxDb);
@@ -14896,6 +14940,7 @@ RenderStats renderZaag(
     if (o.percDb > kPercDbRange.max) {
       _denser(track, o.percDb - kPercDbRange.max);
     }
+    levels?.song.play(track);
     // The layer as heard in the drops (for the stats): its loudness against
     // the kicks' and the mix's under it (the song and the kicks), and the
     // first 50 ms of its backbeat (a kit's claps or snares, the latin
@@ -14931,7 +14976,7 @@ RenderStats renderZaag(
 
   // 4. Master: bring the loud parts to about -9 dBFS RMS, then a lookahead
   //    limiter.
-  final mixDb = _rmsDb(music, sections, sr);
+  final mixDb = taped(() => _rmsDb(music, sections, sr));
   final master0 = math
       .pow(10, (-9 + (rule?.masterDb ?? 0) + o.power.drive - mixDb) / 20)
       .toDouble()
@@ -14967,7 +15012,7 @@ RenderStats renderZaag(
   var tried = false; // whether [spare] is the mix at [trialMaster]
   var trialMaster = 0.0;
   var loudCutDb = 0.0;
-  if (ref != null && enough) {
+  if (ref != null && enough && !MixTape.replaying) {
     // (A song that came up adds to the peaks of the hits: a little more of it,
     // or the whole edit would get quieter.)
     final allowed =
@@ -15010,6 +15055,7 @@ RenderStats renderZaag(
       master *= math.pow(10, -cut / 20).toDouble();
     }
   }
+  (master, loudCutDb) = taped(() => (master, loudCutDb));
 
   // Parts without kicks: frames fully in them (2), in the kick parts (1).
   final part = Uint8List(frames);
@@ -15107,7 +15153,9 @@ RenderStats renderZaag(
     // Brings every region from what it has to [target] (the music only:
     // the kicks already in it, build rolls and pickups, keep their level;
     // inside a break the change ramps in and out over a beat at its edges).
+    final applied = <List<double>>[];
     void apply(List<double> target) {
+      applied.add(List.of(target));
       final g = [
         for (var r = 0; r < target.length; r++)
           math.pow(10, (target[r] - corr[r]) / 20).toDouble() - 1,
@@ -15160,7 +15208,7 @@ RenderStats renderZaag(
     // (which would only raise everything else to make up for them).
     final capped = List<bool>.filled(nb + 3, false);
     final globalOn = restFrames >= 4 * sr;
-    for (var round = 0; round < 2; round++) {
+    for (var round = 0; round < 2 && !MixTape.replaying; round++) {
       if (round > 0 || !tried || trialMaster != master) {
         spare.setAll(0, music);
         _limit(spare, sr, master, ceiling);
@@ -15365,6 +15413,8 @@ RenderStats renderZaag(
         apply(target);
       }
     }
+    final steps = taped(() => applied);
+    if (MixTape.replaying) [...steps].forEach(apply);
     breakCorr.setAll(0, corr.sublist(0, nb));
   }
   // Kicks that leave the breaks to the song.
@@ -15412,6 +15462,7 @@ RenderStats renderZaag(
       kickTrack: kickTrack,
       kickGain: kickGain,
       percTrack: percTrack,
+      level: levels?.song,
     );
   }
   // --- end Sound FX ---
@@ -15496,7 +15547,7 @@ RenderStats renderZaag(
     pressDb = kPressMaxDb;
     var slope = 0.7; // dB louder per dB of drive
     double? was, had;
-    for (var round = 0; round < 4; round++) {
+    for (var round = 0; round < 4 && !MixTape.replaying; round++) {
       final now = loud(pressDb);
       if ((to - now).abs() < 0.05) break;
       if (was != null && (pressDb - had!).abs() > 0.05) {
@@ -15506,14 +15557,17 @@ RenderStats renderZaag(
       pressDb = (pressDb + (to - now) / slope).clamp(0.0, kPressMaxDb);
       if (pressDb == had) break;
     }
+    pressDb = taped(() => pressDb);
     // The kick that rings on after a drop starts as loud as that ends.
-    final lands = press.landings(
-      other,
-      music,
-      rest,
-      pressDb,
-      plan.kickBeat,
-      voiceDb: pressDb,
+    final lands = taped(
+      () => press.landings(
+        other,
+        music,
+        rest,
+        pressDb,
+        plan.kickBeat,
+        voiceDb: pressDb,
+      ),
     );
     for (final (k, d) in allDrops.indexed) {
       if (lands[k] == 1) continue;
@@ -15637,15 +15691,32 @@ RenderStats renderZaag(
 
   if (onBed != null) {
     try {
-      withoutKicks(other);
-      mastered(other, alone: true);
-      endOf(other);
+      MixTape.aside(() {
+        withoutKicks(other);
+        mastered(other, alone: true);
+        endOf(other);
+      });
       onBed(other);
     } catch (_) {
       // (The edit itself is there without it.)
     }
   }
-  if (bed) {
+  // (For the second pass: what the press leaves of the kicks.)
+  final tape = MixTape.now;
+  Float32List? noKicks;
+  if (tape != null && press != null && levels == null) {
+    withoutKicks(noKicks = Float32List(2 * frames));
+  }
+  if (levels != null) {
+    // The mixer: the song as its tracks came in, the kicks at their volume.
+    withoutKicks(music);
+    final kicks = tape?.pressedKicks;
+    for (var i = 0; i < 2 * frames; i++) {
+      final g = levels.kicks.at(i ~/ 2);
+      music[i] += (kicks == null ? inMix[i] * kickGain : kicks[i]) * g;
+      kickTrack[i] *= g;
+    }
+  } else if (bed) {
     if (press == null) {
       withoutKicks(music);
     } else {
@@ -15654,6 +15725,12 @@ RenderStats renderZaag(
     }
   } else {
     press?.of(music, pressDb, song: pressed, voiceDb: pressDb, into: music);
+    if (noKicks != null) {
+      for (var i = 0; i < 2 * frames; i++) {
+        noKicks[i] = music[i] - noKicks[i];
+      }
+      tape!.pressedKicks = noKicks;
+    }
   }
   final maxRed = mastered(music, alone: bed);
 
@@ -15875,7 +15952,7 @@ List<double> liftBuilds(
       continue;
     }
     final p = _kPower(Float32List.sublistView(music, 2 * a0, 2 * a1), sr);
-    double powDb(double t0, double t1) {
+    double powDb(double t0, double t1) => taped(() {
       final i0 = ((t0 * sr).round() - a0).clamp(0, p.length);
       final i1 = ((t1 * sr).round() - a0).clamp(0, p.length);
       if (i1 <= i0) return -100;
@@ -15884,9 +15961,9 @@ List<double> liftBuilds(
         s += p[i];
       }
       return 10 * math.log(s / (i1 - i0) + 1e-20) / math.ln10;
-    }
+    });
 
-    double peakAt(double t0, double t1) {
+    double peakAt(double t0, double t1) => taped(() {
       final i0 = math.max(0, (t0 * sr).round());
       final i1 = math.min(frames, (t1 * sr).round());
       var m = 0.0;
@@ -15894,7 +15971,7 @@ List<double> liftBuilds(
         m = math.max(m, music[i].abs());
       }
       return m;
-    }
+    });
 
     final start = powDb(b.start, b.start + len / 4);
     final end = powDb(e - len / 4, e);

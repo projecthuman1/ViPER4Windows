@@ -423,6 +423,7 @@ class _CurvePainter extends CustomPainter {
     }
     canvas.drawLine(Offset(0, zero), Offset(size.width, zero), line);
     text('0 dB: as it is', Offset(4, zero + 2));
+    text('Silent', Offset(4, size.height - 14));
     final path = Path();
     if (pts.isEmpty) {
       path

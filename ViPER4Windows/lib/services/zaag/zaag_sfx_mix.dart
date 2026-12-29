@@ -7,6 +7,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:viper4windows/services/zaag/zaag_render.dart';
+import 'package:viper4windows/services/zaag/zaag_tape.dart';
+import 'package:viper4windows/services/zaag/zaag_track_mix.dart' show GainCurve;
 
 /// One placed, fitted sound FX hit: stereo PCM at the edit rate, unit gain,
 /// starting at [startFrame] of the edit.
@@ -153,7 +155,8 @@ double sfxLoudDb(Float32List x, int sr) {
 /// frame) by its depth (the level that takes made up), up to
 /// [kSfxMaxLiftDb] louder where the music around it is louder than the
 /// drops, with the song dipped under it by its dip (the kicks and
-/// [percTrack] keep their level). Measured before any hit is added.
+/// [percTrack] keep their level). Measured before any hit is added. [level]:
+/// how loud the mixer plays them on top.
 SfxMixReport mixSfxLayer(
   Float32List music,
   int sr,
@@ -164,10 +167,11 @@ SfxMixReport mixSfxLayer(
   required Float32List kickTrack,
   required double kickGain,
   Float32List? percTrack,
+  GainCurve? level,
 }) {
   final frames = music.length ~/ 2;
   // 1. The drops' K level.
-  final p = sfxKPower(music, sr);
+  final p = taped(() => sfxKPower(music, sr));
   final cut = Uint8List(frames);
   for (final q in pauses) {
     if (!q.cutMusic) continue;
@@ -290,7 +294,7 @@ SfxMixReport mixSfxLayer(
     for (var j = 0; j < n; j++) {
       final i = h.startFrame + j;
       if (i < 0 || i >= frames) continue;
-      final d = g * (1 - (1 - duck[i]) * h.duckDepth);
+      final d = g * (1 - (1 - duck[i]) * h.duckDepth) * (level?.at(i) ?? 1);
       music[2 * i] += h.pcm[2 * j] * d;
       music[2 * i + 1] += h.pcm[2 * j + 1] * d;
     }

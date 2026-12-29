@@ -50,6 +50,8 @@ import 'package:viper4windows/services/zaag/zaag_song_room.dart'
     show heardKickDb;
 import 'package:viper4windows/services/zaag/zaag_track_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
+import 'package:viper4windows/services/zaag/zaag_voice_stem.dart'
+    show livePlainFor;
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/ui_kit.dart';
 
@@ -430,6 +432,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   SongVoice? _liveVoice; // the singing in the bed (found when first needed)
   int _liveGen = 0;
   bool _liveBusy = false;
+  bool _liveAgain = false; // something changed while a sync runs
+  ZaagLiveMix? _liveSplit; // the live mix whose singing is loading, or there
   Completer<void>? _liveSync; // done when the running sync is
   Timer? _liveTimer;
 
@@ -540,6 +544,13 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     _focus.dispose();
     playhead.dispose();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(ZaagEditor old) {
+    super.didUpdateWidget(old);
+    // (The singing may be split from the song by now.)
+    if (_liveReady) _loadSplit();
   }
 
   void _changed() {
@@ -944,19 +955,21 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       Isolate.run(() => findVoice(bed));
 
   /// [extra] with what the singing gains or loses over [from, to) seconds,
-  /// at [now]'s levels instead of the render's ([was]).
+  /// at [now]'s levels instead of the render's ([was]). [level]: the mixer's
+  /// for the singing.
   Float32List? _voiceOver(
     double from,
     double to,
     VoiceLift? now,
     VoiceLift? was,
     Float32List? extra,
+    GainCurve? level,
   ) {
     final voice = _liveVoice;
     if (voice == null || voice.isEmpty) return extra;
     const sr = ZaagPlayer.sr;
     final f0 = (from * sr).round();
-    final out = extra ?? Float32List(2 * ((to * sr).round() - f0));
+    final out = Float32List(2 * ((to * sr).round() - f0));
     liftVoice(
       out,
       sr,
@@ -965,6 +978,12 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           voiceGain(now?.levelAt(t, sung) ?? 1, was?.levelAt(t, sung) ?? 1),
       from: f0,
     );
+    level?.play(out);
+    if (extra != null) {
+      for (var i = 0; i < math.min(out.length, extra.length); i++) {
+        out[i] += extra[i];
+      }
+    }
     return out;
   }
 
@@ -1095,6 +1114,18 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       // (The bed may be a few frames off the render's length.)
       final bed = Float32List(pcm.length)
         ..setRange(0, math.min(raw.length, pcm.length), raw);
+      // (An edit made with the mixer: how loud its kicks are at 0 dB.)
+      final tracks = c.tracksRendered;
+      Float32List? plain;
+      if (!tracks.plain && File(livePlainFor(bedPath)).existsSync()) {
+        plain = await decodeFile(
+          z.ffmpegPath,
+          livePlainFor(bedPath),
+          sr: ZaagPlayer.sr,
+          channels: 2,
+        );
+        if (!mounted || gen != _liveGen) return;
+      }
       final plan = c.rendered;
       final layer = await _preview.layer(
         r,
@@ -1110,12 +1141,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             'Live sound is off: a kick of this edit is not in the kick '
             'library any more.';
       } else {
-        live = ZaagLiveMix(pcm, bed)..calibrate(_leveled(layer, plan, 0)!);
+        live = ZaagLiveMix(pcm, bed)
+          ..calibrate(_leveled(layer, plan, 0)!, against: plain);
         _livePump = LongPump.of(plan);
         _liveVoice = null;
-        _liveBase = _withMelody(
-          _withVoice(_withPump(_barKeys(plan), _livePump), plan),
-          c.renderedMelody,
+        _liveBase = tracks.keys(
+          _withMelody(
+            _withVoice(_withPump(_barKeys(plan), _livePump), plan),
+            c.renderedMelody,
+          ),
         );
         _liveShown = [..._liveBase];
       }
@@ -1131,9 +1165,33 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       player.setLive(live.out);
       final s = _pianoSound;
       if (s is BankSound) s.kickGain = live.gain;
+      _loadSplit();
       _queueLive();
     }
     setState(() {});
+  }
+
+  /// How loud the singing is, in the order shown; null: not split.
+  List<double>? get _voiceLevels {
+    final x = z.voiceEnvelope(c.result!);
+    return x == null ? null : c.shownLevels(x);
+  }
+
+  /// Gets the singing of a split song for the live sound, once it is there.
+  Future<void> _loadSplit() async {
+    final live = _live, r = c.result;
+    if (live == null || r == null || identical(_liveSplit, live)) return;
+    final path = z.liveVoiceOf(r);
+    if (path == null) return;
+    _liveSplit = live;
+    try {
+      final voice = await loadVoice(z.ffmpegPath, path, sr: ZaagPlayer.sr);
+      if (!mounted || !identical(_live, live)) return;
+      live.setVoice(voice);
+      _queueLive();
+    } catch (_) {
+      // (The singing plays with the song.)
+    }
   }
 
   /// The changes since the live mix was last brought up to date go in
@@ -1146,11 +1204,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
 
   /// The live mix with every change so far: after a sync that still runs.
   Future<void> _syncLiveNow() async {
-    while (_liveBusy && mounted) {
-      await _liveSync?.future;
-    }
-    _liveTimer?.cancel();
-    await _syncLive();
+    do {
+      while (_liveBusy && mounted) {
+        await _liveSync?.future;
+      }
+      _liveTimer?.cancel();
+      _liveAgain = false;
+      await _syncLive();
+      // (Cut short by a change that came meanwhile.)
+    } while (_liveAgain && mounted);
   }
 
   Future<void> _syncLive() async {
@@ -1160,10 +1222,12 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     // them: only a render can play that.)
     if (c.tempoStale || c.orderChanged) return;
     if (_liveBusy) {
-      _queueLive();
+      _liveAgain = true;
       return;
     }
+    _loadSplit();
     _liveBusy = true;
+    _liveAgain = false;
     final sync = _liveSync = Completer<void>();
     final gen = _liveGen;
     try {
@@ -1173,10 +1237,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       final plan = c.plan;
       final pump = LongPump.of(plan);
       final was = _livePump;
-      final now = _withMelody(
-        _withVoice(_withPump(_barKeys(plan), pump), plan),
-        c.melody,
+      const sr = ZaagPlayer.sr;
+      final tracks = c.tracksNow(split: live.hasVoice);
+      final now = tracks.keys(
+        _withMelody(
+          _withVoice(_withPump(_barKeys(plan), pump), plan),
+          c.melody,
+        ),
       );
+      bool isLive(int b) => b >= 0 && b < now.length && now[b] != _liveBase[b];
       final voiceNow = c.voiceLiftOf(plan);
       final voiceWas = c.voiceLiftOf(c.rendered);
       final runs = changedRuns(_liveShown, now);
@@ -1190,44 +1259,92 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           ? null
           : (double t) => ((pump?.gainAt(t) ?? 1) / (was?.gainAt(t) ?? 1))
                 .clamp(0.0, 2.0);
-      for (final run in runs) {
+      // (What plays now first, and the player gets it at once; the rest of a
+      // long change in one go, or before it plays.)
+      final p = player.position;
+      var playing = 0;
+      while (playing + 1 < a.bars && a.barStart(playing + 1) <= p) {
+        playing++;
+      }
+      double? sentTo;
+      (double, double)? unsent;
+      Future<void> send() async {
+        final s = unsent;
+        unsent = null;
+        if (s != null) await player.refresh(s.$1, s.$2);
+      }
+
+      for (final (i, run) in liveRuns(runs, playing).indexed) {
+        // (The page goes on in between, and may bring a newer change.)
+        if (i > 0) await Future<void>.delayed(Duration.zero);
+        if (!mounted || gen != _liveGen) return;
+        if (_liveAgain) break;
         final t0 = a.barStart(run.$1);
         final t1 = run.$2 < a.bars ? a.barStart(run.$2) : a.duration;
+        final joins = (isLive(run.$1 - 1), isLive(run.$2));
         var asRendered = true;
         for (var b = run.$1; b < run.$2; b++) {
           if (now[b] != _liveBase[b]) asRendered = false;
         }
         if (asRendered) {
-          live.restore(t0, t1);
+          live.restore(t0, t1, joins: joins);
         } else {
+          // (Into the live sound around it they go on for the fade.)
+          const over = ZaagLiveMix.fadeSec;
+          final from = joins.$1 ? math.max(0.0, t0 - over) : t0;
+          final to = joins.$2 ? math.min(a.duration, t1 + over) : t1;
+          final frames = ((to - from) * sr).round() + 1;
           final layer = await _preview.layer(
             r,
             a,
             hits,
-            t0,
-            t1,
+            from,
+            to,
             subSpans: subs,
           );
           if (!mounted || gen != _liveGen) return;
+          GainCurve? at(MixTrack t) => tracks.levels(t, from, frames, sr);
+          final sung = at(MixTrack.vocals);
           live.patch(
-            t0,
-            t1,
-            _leveled(layer, plan, t0),
+            from,
+            to,
+            tracks.play(MixTrack.kicks, _leveled(layer, plan, from), from, sr),
             bedGain: bedGain,
-            extra: _voiceOver(t0, t1, voiceNow, voiceWas, _melodyOver(t0, t1)),
+            extra: _voiceOver(
+              from,
+              to,
+              voiceNow,
+              voiceWas,
+              tracks.play(MixTrack.melody, _melodyOver(from, to), from, sr),
+              sung,
+            ),
+            song: at(MixTrack.song),
+            vocals: sung,
+            joins: joins,
           );
         }
         for (var b = run.$1; b < run.$2; b++) {
           _liveShown[b] = now[b];
         }
-        await player.refresh(t0, t1);
-        if (!mounted || gen != _liveGen) return;
+        final u = unsent;
+        unsent = u == null
+            ? (t0, t1)
+            : (math.min(u.$1, t0), math.max(u.$2, t1));
+        if (run.$2 > playing &&
+            (sentTo == null ||
+                player.playing && player.position + 2 > sentTo)) {
+          sentTo = t1;
+          await send();
+          if (!mounted || gen != _liveGen) return;
+        }
       }
+      await send();
     } catch (_) {
       // The next change tries again.
     } finally {
       _liveBusy = false;
       sync.complete();
+      if (_liveAgain) _queueLive();
     }
   }
 
@@ -2243,7 +2360,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                                     painter: TimelinePainter(
                                       c,
                                       g,
-                                      voice: z.voiceEnvelope(c.result!),
+                                      voice: _voiceLevels,
                                       track: _track,
                                       hearingPrevious: player.hearingPrevious,
                                       rulerBars: _rulerBars,

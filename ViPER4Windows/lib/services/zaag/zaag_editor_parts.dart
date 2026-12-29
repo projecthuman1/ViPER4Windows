@@ -198,16 +198,23 @@ extension ZaagParts on ZaagEditorController {
 
   /// The loudness of what is shown, as [ZaagResult.envelope] in the order of
   /// the timeline.
-  List<double> get envelope {
-    final env = result?.envelope ?? const <double>[];
+  List<double> get envelope => shownLevels(result?.envelope ?? const []);
+
+  /// The same of [env], levels of the file.
+  List<double> shownLevels(List<double> env) {
     if (!orderChanged || env.isEmpty) return env;
-    return _envelopes[_shown!] ??= [
+    if (_envelopes[_shown!] case (final of, final x)? when identical(of, env)) {
+      return x;
+    }
+    final out = [
       for (var t = 0.0; t < a.duration; t += ZaagResult.envelopeStep)
         env.elementAtOrNull(
               (fileTimeOf(t) / ZaagResult.envelopeStep).floor(),
             ) ??
             -60,
     ];
+    _envelopes[_shown!] = (env, out);
+    return out;
   }
 
   /// [pcm] (stereo at [sr], the file) with its parts in the order shown, for
@@ -242,7 +249,7 @@ extension ZaagParts on ZaagEditorController {
     return out;
   }
 
-  static final _envelopes = Expando<List<double>>();
+  static final _envelopes = Expando<(List<double>, List<double>)>();
 
   // ------------------------------------------------------------ what is done
 
@@ -599,6 +606,7 @@ extension ZaagParts on ZaagEditorController {
       takes: takes,
       ending: edits.ending,
       designs: edits.designs,
+      mix: _carriedMix(from, tail),
       // (Back where it was made: nothing is the user's own order any more.)
       order: sameBars(cut, _made.cut)
           ? _renderedEdits.order
@@ -629,11 +637,47 @@ extension ZaagParts on ZaagEditorController {
         grid: EditGrid.of(to),
         ending: shell.ending,
         designs: shell.designs,
+        mix: shell.mix,
         order: shell.order,
         seams: seams,
       ),
       lost + gone,
     );
+  }
+
+  /// The mixer with every curve cut into the blocks [from]: each block sounds
+  /// as loud as it did where it was. [tail]: the bars left over come along.
+  MixEdits _carriedMix(List<int> from, bool tail) {
+    var out = edits.mix;
+    for (final t in MixTrack.values) {
+      final was = out.of(t);
+      if (was.curve.length < 2) continue; // (as loud everywhere)
+      final points = <CurvePoint>[];
+      for (var i = 0; i < from.length;) {
+        var e = i + 1;
+        while (e < from.length && from[e] == from[e - 1] + 1) {
+          e++;
+        }
+        final by = 16.0 * (i - from[i]);
+        final b0 = i == 0 && from[i] == 0 ? -16.0 : 16.0 * from[i];
+        final last = e == from.length && (tail || from[e - 1] == blocks - 1);
+        final b1 = last ? double.infinity : 16.0 * (from[e - 1] + 1);
+        final inside = [
+          for (final p in was.curve)
+            if (p.$1 >= b0 && p.$1 < b1) p,
+        ];
+        // (The corner at an edge where there is none: a step at the join.)
+        points.addAll([
+          if ((i > 0 || from[i] > 0) && inside.firstOrNull?.$1 != b0)
+            (b0 + by, was.curveAt(b0)),
+          for (final p in inside) (p.$1 + by, p.$2),
+          if (b1.isFinite) (b1 + by, was.curveAt(b1 - 1e-6)),
+        ]);
+        i = e;
+      }
+      out = out.put(t, was.copyWith(curve: points));
+    }
+    return out;
   }
 
   /// The melody's changes where [places] says its blocks are, on the beats of

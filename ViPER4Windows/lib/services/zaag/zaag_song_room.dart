@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import '../clean/clean_dsp.dart' show Biquad;
 import 'zaag_beat_kick.dart' show KickMixRule;
+import 'zaag_tape.dart';
 import 'zaag_voice.dart' show SongVoice;
 
 /// A drop the song makes room in, seconds: to its [end], and then less and
@@ -1341,8 +1342,15 @@ class DropPress {
     Float32List? into,
   }) {
     final up = _gain(drive);
-    final (:room, :voice, :words, :top) = _share(_gain(voiceDb), song, up);
-    final (:left, :gain) = _even(whole, room, up, voice);
+    final (round, (:room, :voice, :words, :top), (:left, :gain)) = taped(() {
+      final shares = _share(_gain(voiceDb), song, up);
+      final even = _even(whole, shares.room, up, shares.voice);
+      return (Float32List.fromList(_round), shares, even);
+    });
+    _round.setAll(0, round);
+    // (Its top as it is before anything is done to it: [into] may be the song,
+    // and the second pass of a [MixTape] has not asked for it yet.)
+    _openOf(song);
     final out = _in(into, song);
     if (_early(words) case final early?) {
       final middle = Biquad.bandpass(1100, sr, 0.45);

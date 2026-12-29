@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../clean/clean_dsp.dart' show Biquad;
+import 'zaag_tape.dart';
 
 /// What a voice and the metal of a kick share, Hz: what is measured here.
 const _from = 300.0, _to = 4000.0;
@@ -119,7 +120,7 @@ List<List<double>> levelSinging(
             ((a + i * len) * sr).round().clamp(0, frames),
         ];
         final kick = _middle(_levels(kicks, sr, at)) + 2 * _db(kickGain);
-        final song = _levels(music, sr, at);
+        final song = taped(() => _levels(music, sr, at));
         final down = [
           for (var i = 0; i < n; i++)
             (kick + over(a + (i + 0.5) * len) - song[i])
@@ -177,7 +178,7 @@ List<double> steadyBeat(
             ((a + i * beat / _swings) * sr).round().clamp(0, frames),
         ];
         final sums = Float64List(_swings);
-        for (final (i, v) in _levels(music, sr, at).indexed) {
+        for (final (i, v) in taped(() => _levels(music, sr, at)).indexed) {
           sums[i % _swings] += math.pow(10, v / 10);
         }
         // (A little round: one short hit is not the level of its beat.)
@@ -222,10 +223,8 @@ List<double> stopRises(Float32List music, int sr, List<KickStop> stops) {
   int at(double t) => (t * sr).round().clamp(0, frames);
   return [
     for (final s in stops)
-      if (_levels(music, sr, [at(s.under), at(s.start), at(s.end)]) case [
-        final under,
-        final stop,
-      ])
+      if (taped(() => _levels(music, sr, [at(s.under), at(s.start), at(s.end)]))
+          case [final under, final stop])
         stop - under
       else
         0,
@@ -373,7 +372,7 @@ List<KickDown> kicksUnderSong(
           song[i - x0] = music[i] - inIt[i] * kickGain - (drums?[i] ?? 0);
         }
         final near = [for (final x in at) x - x0 ~/ 2];
-        final s = _levels(song, sr, near);
+        final s = taped(() => _levels(song, sr, near));
         var plain = Float32List.sublistView(inIt, x0, x1);
         for (final q in asked) {
           final from = math.max(x0, 2 * (q.start * sr).round()) - x0;

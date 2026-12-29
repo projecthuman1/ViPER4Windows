@@ -13,6 +13,7 @@ import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_recut.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_track_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_versions.dart';
 
 import 'zaag_plan_checks.dart';
@@ -155,6 +156,46 @@ void main() {
       expect(_json(c), was, reason: style);
       expect(labels(), shown, reason: style);
     }
+  });
+
+  test('the volumes go along with their parts', () {
+    final c = studio(z, 'Terror');
+    c.setTrackDb(MixTrack.melody, -3);
+    c.setTrackCurve(MixTrack.kicks, const [
+      (0, 0), (100, -12), (300, 6), (300, -60), (420, 3), //
+    ]);
+    c.setTrackCurve(MixTrack.song, const [(10, -5)]);
+    final was = c.edits.mix, made = c.a;
+    double beatOf(Analysis a, double t) => kickPosOf(a, t);
+    void check(String why) {
+      final now = c.edits.mix;
+      expect(now.of(MixTrack.melody).db, -3, reason: why);
+      expect(now.of(MixTrack.song), was.of(MixTrack.song), reason: why);
+      for (var b = 0; b < c.blocks; b++) {
+        for (final at in [0.3, 4.0, 11.7, 15.7]) {
+          final pos = 16.0 * b + at;
+          final from = beatOf(made, c.fileTimeOf(kickTimeOf(c.a, pos)));
+          expect(
+            now.of(MixTrack.kicks).curveAt(pos),
+            closeTo(was.of(MixTrack.kicks).curveAt(from), 0.2),
+            reason: '$why, block $b, beat $at',
+          );
+        }
+      }
+    }
+
+    c.movePart(_drops(c).last, 0);
+    check('the last drop first');
+    c.duplicatePart(c.parts[2]);
+    check('one twice');
+    c.removePart(c.parts[1]);
+    check('one out');
+    final json = c.edits.toJson();
+    expect(ZaagEdits.fromJson(json).mix, c.edits.mix);
+    c.undo();
+    c.undo();
+    c.undo();
+    expect(c.edits.mix, was);
   });
 
   test('moved parts are heard in their new order at once', () {

@@ -7,8 +7,10 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'zaag_analysis.dart';
 import 'zaag_beat_kick.dart' show KickBend, KickCut;
 import 'zaag_render.dart';
+import 'zaag_track_mix.dart';
 
 /// What of a hit can be heard: two hits with the same key sound the same.
 String hitKey(KickHit h) =>
@@ -74,6 +76,101 @@ List<(int, int)> changedRuns(List<String> a, List<String> b) {
   return out;
 }
 
+/// The mixer for the live sound: what of it is heard in each bar, and how loud
+/// each layer plays. The live file has the song with its singing at 0 dB.
+class LiveTracks {
+  /// [solo]: the tracks that play alone. [split]: the singing is there on its
+  /// own ([ZaagLiveMix.setVoice]).
+  LiveTracks(
+    MixEdits mix,
+    this.a, {
+    Set<MixTrack> solo = const {},
+    bool split = false,
+  }) : _levels = TrackLevels(mix, solo: {...solo}, split: split),
+       _beats = EditBeats(a);
+
+  final Analysis a;
+  final TrackLevels _levels;
+  final EditBeats _beats;
+
+  /// Whether everything plays as the edit makes it.
+  bool get plain => _levels.allPlain;
+
+  /// [bars] (what sounds in each bar, see [barKeys]) with the mixer in each.
+  List<String> keys(List<String> bars) {
+    final turned = [
+      for (final t in MixTrack.values)
+        if (!_levels.isPlain(t)) t,
+    ];
+    if (turned.isEmpty) return bars;
+    return [
+      for (var b = 0; b < bars.length; b++)
+        () {
+          final from = _beats.at(a.barStart(b));
+          final to = _beats.at(b + 1 < a.bars ? a.barStart(b + 1) : a.duration);
+          final out = StringBuffer(bars[b]);
+          for (final t in turned) {
+            String at(double beat) =>
+                _levels.gainAt(t, beat).toStringAsFixed(3);
+            final line = [
+              at(from),
+              at(to),
+              // (The corners of its curve.)
+              if (_levels.hears(t))
+                for (final p in _levels.beatsOf(t))
+                  if (p > from && p < to) '${p.toStringAsFixed(3)}:${at(p)}',
+            ];
+            if (line.every((x) => x == '1.000')) continue;
+            out.write('|v${t.index}$line');
+          }
+          return out.toString();
+        }(),
+    ];
+  }
+
+  /// How loud [t] plays over [frames] at [sr] from second [from] on; null: as
+  /// it is.
+  GainCurve? levels(MixTrack t, double from, int frames, int sr) =>
+      _levels.isPlain(t)
+      ? null
+      : GainCurve.of(
+          (b) => _levels.gainAt(t, b),
+          _beats,
+          sr,
+          frames,
+          from: from,
+        );
+
+  /// Plays [x] (stereo at [sr] from second [from] on) at [t]'s volume.
+  Float32List? play(MixTrack t, Float32List? x, double from, int sr) {
+    if (x != null) levels(t, from, x.length ~/ 2, sr)?.play(x);
+    return x;
+  }
+}
+
+/// The longest stretch the live sound makes at once, bars.
+const kLiveRun = 4;
+
+/// [runs] of bars in pieces of at most [kLiveRun], from the bar [playing] on
+/// first: a change of the whole song is heard at once where it plays.
+List<(int, int)> liveRuns(List<(int, int)> runs, int playing) {
+  final all = [
+    for (final (from, to) in runs)
+      // (A piece starts where it plays.)
+      for (final (a, z)
+          in playing > from && playing < to
+              ? [(from, playing), (playing, to)]
+              : [(from, to)])
+        for (var b = a; b < z; b += kLiveRun) (b, math.min(z, b + kLiveRun)),
+  ];
+  return [
+    for (final r in all)
+      if (r.$2 > playing) r,
+    for (final r in all)
+      if (r.$2 <= playing) r,
+  ];
+}
+
 class ZaagLiveMix {
   /// [render] and [bed]: the edit and the edit without its kicks, stereo at
   /// [sr]. (The bed is read up to the render's length, silence after.)
@@ -90,6 +187,18 @@ class ZaagLiveMix {
   // (16 bits: half the memory, and it only plays under a preview.)
   final Int16List _bed;
   double _bedAt(int i) => _bed[i] / 32767;
+
+  // The singing in the bed on its own, where it is split.
+  Int16List? _voice;
+  bool get hasVoice => _voice != null;
+
+  /// The singing as it is in the bed (stereo at [sr]).
+  void setVoice(Float32List voice) {
+    final v = _voice = Int16List(voice.length);
+    for (var i = 0; i < v.length; i++) {
+      v[i] = (voice[i] * 32767).round().clamp(-32768, 32767);
+    }
+  }
 
   /// The edit without its kicks (for playing kicks to it).
   Float32List withoutKicks() {
@@ -116,8 +225,10 @@ class ZaagLiveMix {
   /// Sets [gain] so that [kicks] (the preview's kicks of the rendered plan,
   /// the whole edit, stereo at [sr]) over the bed come closest to the
   /// render. The kicks may sit a few milliseconds off the render's (the
-  /// lag of the best fit within 4 ms is taken).
-  void calibrate(Float32List kicks) {
+  /// lag of the best fit within 4 ms is taken). [against]: the edit without
+  /// its mixer, where it has one.
+  void calibrate(Float32List kicks, {Float32List? against}) {
+    final render = against ?? this.render;
     final n = math.min(math.min(render.length, _bed.length), kicks.length);
     if (n < 2 * sr) return;
     // Every 3rd frame is plenty for a level.
@@ -156,10 +267,19 @@ class ZaagLiveMix {
 
   int _frame(double sec) => (sec * sr).round().clamp(0, out.length ~/ 2);
 
-  /// [from, to) seconds play the render again.
-  void restore(double from, double to) {
-    final a = 2 * _frame(from), b = 2 * _frame(to);
-    out.setRange(a, b, render, a);
+  /// [from, to) seconds play the render again. [joins]: whether what is live
+  /// goes on before and after them (it is faded into).
+  void restore(double from, double to, {(bool, bool) joins = (false, false)}) {
+    final f0 = _frame(from), f1 = _frame(to), n = f1 - f0;
+    final fade = math.min((fadeSec * sr).round(), n ~/ 2);
+    for (var i = 0; i < n; i++) {
+      var w = 1.0;
+      if (joins.$1 && i < fade) w = i / fade;
+      if (joins.$2 && n - 1 - i < fade) w = math.min(w, (n - 1 - i) / fade);
+      for (var at = 2 * (f0 + i); at < 2 * (f0 + i) + 2; at++) {
+        out[at] = w >= 1 ? render[at] : out[at] + (render[at] - out[at]) * w;
+      }
+    }
   }
 
   /// The bed as samples.
@@ -177,13 +297,21 @@ class ZaagLiveMix {
   /// [bedGain]: a level for the bed by time (seconds into the edit), for
   /// what changed in how the song ducks. [extra]: more to play over the bed
   /// as it is (stereo at [sr] from [from] on; the melody).
+  /// [song] and [vocals]: the mixer's levels from [from] on (the vocals' only
+  /// with a voice of its own, see [setVoice]). [joins]: at an end where the
+  /// live sound goes on, it fades into what plays there, not into the render
+  /// (whose kicks may be muted here).
   void patch(
     double from,
     double to,
     Float32List? kicks, {
     double Function(double t)? bedGain,
     Float32List? extra,
+    GainCurve? song,
+    GainCurve? vocals,
+    (bool, bool) joins = (false, false),
   }) {
+    final voice = song == null && vocals == null ? null : _voice;
     final f0 = _frame(from), f1 = _frame(to);
     final n = f1 - f0;
     if (n <= 0) return;
@@ -195,18 +323,22 @@ class ZaagLiveMix {
       if (n - 1 - i < fade && f1 < out.length ~/ 2) {
         w = math.min(w, (n - 1 - i) / fade);
       }
-      final bg = bedGain == null ? 1.0 : bedGain((f0 + i) / sr);
+      final pump = bedGain == null ? 1.0 : bedGain((f0 + i) / sr);
+      final bg = pump * (song?.at(i) ?? 1);
+      final vg = voice == null ? 0.0 : pump * (vocals?.at(i) ?? 1) - bg;
+      final from = (i < n ~/ 2 ? joins.$1 : joins.$2) ? out : render;
       for (var c = 0; c < 2; c++) {
         final at = 2 * (f0 + i) + c;
         final k = kicks != null && 2 * i + c < kicks.length
             ? kicks[2 * i + c] * gain
             : 0.0;
-        final b = at < _bed.length ? _bedAt(at) * bg : 0.0;
+        var b = at < _bed.length ? _bedAt(at) * bg : 0.0;
+        if (vg != 0 && at < voice!.length) b += voice[at] / 32767 * vg;
         final x = extra != null && 2 * i + c < extra.length
             ? extra[2 * i + c]
             : 0.0;
         final live = _soft(b + k + x);
-        out[at] = w >= 1 ? live : render[at] + (live - render[at]) * w;
+        out[at] = w >= 1 ? live : from[at] + (live - from[at]) * w;
       }
     }
   }

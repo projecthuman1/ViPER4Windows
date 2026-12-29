@@ -47,13 +47,15 @@ const kOwnKickFloor = 0.2;
 
 /// Levels the song's own kicks in [music] (stereo, interleaved; changed in
 /// place) inside [sections], where the edit's kicks play every [beatSec]
-/// seconds or so.
+/// seconds or so. [part]: something the song is made of (its voice), which goes
+/// the same way.
 OwnKickReport tameOwnKicks(
   Float32List music,
   int sr,
   List<Section> sections,
-  double beatSec,
-) {
+  double beatSec, {
+  Float32List? part,
+}) {
   if (!ownKickTaming || sections.isEmpty || beatSec <= 0) {
     return OwnKickReport.none;
   }
@@ -280,13 +282,17 @@ OwnKickReport tameOwnKicks(
       }
     }
     final span = (count - 1) * hop + n;
-    for (var c = 0; c < 2; c++) {
+    for (final (x, c) in [
+      (music, 0),
+      (music, 1),
+      if (part != null) ...[(part, 0), (part, 1)],
+    ]) {
       final sum = Float64List(span);
       for (var f = 0; f < count; f++) {
         // (Untouched windows add up to the song as it was.)
         final at = from + f * hop;
         for (var i = 0; i < n; i++) {
-          re[i] = music[2 * (at + i) + c] * win[i];
+          re[i] = x[2 * (at + i) + c] * win[i];
           im[i] = 0;
         }
         if (weight[f] > 0) {
@@ -312,7 +318,7 @@ OwnKickReport tameOwnKicks(
       // window: they add up to 2. The first and last window's length keep
       // the song as it was.)
       for (var i = n; i < span - n; i++) {
-        music[2 * (from + i) + c] = sum[i] / 2;
+        x[2 * (from + i) + c] = sum[i] / 2;
       }
     }
     hits += onsets.length;

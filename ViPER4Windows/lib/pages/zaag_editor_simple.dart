@@ -417,7 +417,7 @@ extension _Simple on _ZaagEditorState {
     const t = StudioTrack.vocals;
     final on = c.selectionHasKicks;
     final (from, len) = _shownSpan;
-    final voice = z.voiceEnvelope(c.result!);
+    final voice = _voiceLevels;
     return _card(
       t,
       'Vocals',
@@ -527,10 +527,7 @@ extension _Simple on _ZaagEditorState {
     return _card(
       t,
       'How it ends',
-      MiniPicture(
-        t.color,
-        wave: _wave(c.envelope, from + len - tail, tail),
-      ),
+      MiniPicture(t.color, wave: _wave(c.envelope, from + len - tail, tail)),
       below: [
         if (last)
           _stepper<Ending>('end', c.ending, [

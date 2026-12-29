@@ -368,6 +368,13 @@ extension _Studio on _ZaagEditorState {
         bar('Started fresh', s, close: () => _set(() => z.freshNote = null)),
       if (z.editsNote case final s?)
         bar('Changes reset', s, close: () => _set(() => z.editsNote = null)),
+      if (z.splitError case final s?)
+        bar(
+          'The singing could not be split from the music',
+          s,
+          severity: InfoBarSeverity.warning,
+          close: () => _set(() => z.splitError = null),
+        ),
       if (z.error case final s? when !z.busy)
         bar('The new version failed', s, severity: InfoBarSeverity.error),
     ];
@@ -658,6 +665,10 @@ extension _Studio on _ZaagEditorState {
     _set(() => _track = t);
   }
 
+  /// Until the singing is apart, the music's volume is the whole song's.
+  String _nameOf(StudioTrack t) =>
+      t == StudioTrack.song && !z.voiceSplit(c.result!) ? 'Song' : t.label;
+
   Widget _trackHead(StudioTrack t, {required bool small}) {
     final on = _track == t, m = t.mix;
     final apart = t != StudioTrack.vocals || z.voiceSplit(c.result!);
@@ -667,7 +678,10 @@ extension _Studio on _ZaagEditorState {
         StudioTrack.parts =>
           'The parts of the song. Click one, then drag it to another place.',
         StudioTrack.vocals => 'The singing',
-        StudioTrack.song => 'The song itself',
+        StudioTrack.song =>
+          z.voiceSplit(c.result!)
+              ? 'The song without its singing'
+              : 'The song itself, with its singing',
         StudioTrack.melody => 'The melody that was added',
         StudioTrack.kicks =>
           'The kicks, short and long. The thin row above them: the chords '
@@ -698,7 +712,7 @@ extension _Studio on _ZaagEditorState {
                   ],
                   Expanded(
                     child: Text(
-                      t.label,
+                      _nameOf(t),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -710,7 +724,7 @@ extension _Studio on _ZaagEditorState {
                   if (m != null && apart) ...[
                     _letter(
                       'M',
-                      'Mute ${t.label.toLowerCase()}',
+                      'Mute ${_nameOf(t).toLowerCase()}',
                       c.trackOf(m).mute,
                       const Color(0xFFFF5C7A),
                       () => c.toggleTrackMute(m),
@@ -1078,7 +1092,7 @@ extension _Studio on _ZaagEditorState {
                 key: ValueKey('zaag-curve-${x.name}'),
                 checked: x == t,
                 onChanged: (_) => _set(() => _curveOf = x),
-                child: Text(StudioTrack.ofMix(x).label),
+                child: Text(_nameOf(StudioTrack.ofMix(x))),
               ),
             HyperlinkButton(
               onPressed: c.trackOf(t).curve.isEmpty
@@ -1097,7 +1111,10 @@ extension _Studio on _ZaagEditorState {
             valueListenable: playhead,
             builder: (_, at, _) => CurveEditor(
               key: const ValueKey('zaag-curve'),
-              points: c.trackOf(t).curve,
+              points: [
+                for (final (b, db) in c.trackOf(t).curve)
+                  (b, math.max(CurveEditor.lo, db)),
+              ],
               beats: beats,
               color: StudioTrack.ofMix(t).color,
               marks: [
@@ -1107,7 +1124,11 @@ extension _Studio on _ZaagEditorState {
               head: ((at - first) / beat / beats).clamp(0.0, 1.0),
               onChanged: z.busy
                   ? null
-                  : (pts, done) => c.setTrackCurve(t, pts, done: done),
+                  : (pts, done) => c.setTrackCurve(t, [
+                      // (All the way down is silence.)
+                      for (final (b, db) in pts)
+                        (b, db <= CurveEditor.lo ? kCurveSilentDb : db),
+                    ], done: done),
             ),
           ),
         ),
@@ -1133,7 +1154,7 @@ extension _Studio on _ZaagEditorState {
               ),
               child: Column(
                 children: [
-                  Text(t.label, style: _bold),
+                  Text(_nameOf(t), style: _bold),
                   const SizedBox(height: 6),
                   Expanded(
                     child: Opacity(
