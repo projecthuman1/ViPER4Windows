@@ -129,7 +129,7 @@ class _Judge {
   final bool remix;
   final int seed;
   final double loose;
-  final List<double> _hook, _level, _low, _voice, _drop;
+  final List<double> _hook, _level, _low, _voice, _drop, _twice;
   final Set<int> starts;
 
   _Judge(this.m, this.size, this.barSec, this.remix, this.seed, this.loose)
@@ -140,6 +140,9 @@ class _Judge {
       _drop = _sums([
         for (var b = 0; b < m.bars; b++)
           m.partAt(b).role == PartRole.drop ? 1 : 0,
+      ]),
+      _twice = _sums([
+        for (var b = 0; b < m.bars; b++) m.twice.contains(b) ? 1.0 : 0.0,
       ]),
       starts = {for (final p in m.parts) p.from};
 
@@ -159,9 +162,19 @@ class _Judge {
   double level(int from, int to) => _of(_level, from, to);
   double voice(int from, int to) => _of(_voice, from, to);
 
-  /// The singing across the line of bar [b] (0..1): someone holds a word over
-  /// it. (Best of the places a cut can go, see [cutBefore].)
-  double sungOver(int b) => m.sung.isEmpty ? 0 : cutBefore(m, b, b).sung;
+  /// Whether a line of singing starts on bar [b], or just ahead of it (0..1):
+  /// the best place for a drop to come in.
+  double lineStarts(int b) {
+    double at(int q) => q < 0 || q >= m.sung.length ? 0 : m.sung[q];
+    if (m.sung.isEmpty) return 0;
+    var best = 0.0;
+    for (var q = 16 * b - 4; q <= 16 * b + 2; q++) {
+      final before = math.max(at(q - 1), math.max(at(q - 2), at(q - 3)));
+      final after = math.min(at(q + 1), math.min(at(q + 2), at(q + 3)));
+      best = math.max(best, after - before);
+    }
+    return best;
+  }
 
   /// How many of the bars are as loud as a drop.
   int _loud(int from, int to) {
@@ -183,6 +196,8 @@ class _Judge {
     final u = loose * (_noise(seed, p.role.index, f, p.bars) - 0.5) * 2;
     // (The first bars of a part, and not somewhere in it.)
     final own = starts.contains(f) ? 1.0 : 0.0;
+    // Bars that play twice to make a part even: a line heard again at once.
+    final again = p.kicks ? 0.0 : (0.25 + 0.5 * vo) * (_twice[t] - _twice[f]);
     switch (p.role) {
       case PieceRole.drop:
         var worst = 0.0, inside = 0.0;
@@ -229,14 +244,16 @@ class _Judge {
             1.1 * ((lv + 3.5) / 3).clamp(0.0, 1.0) -
             // (The song in full swing: that is what the kicks are for.)
             0.16 * _loud(f, t) +
-            _len(p.bars, size.breakLen, 0.5) +
+            _len(p.bars, size.breakLen, 0.5) -
+            again +
             u;
       case PieceRole.build:
         final up = level(t - 2, t) - level(f, f + 2);
         return 0.15 +
             0.04 * up.clamp(-4.0, 8.0) -
             0.06 * math.max(0.0, -18 - lv) -
-            (lv > -1 ? 0.2 : 0) +
+            (lv > -1 ? 0.2 : 0) -
+            again +
             0.6 * u;
       case PieceRole.intro:
         return 0.35 +
@@ -244,8 +261,11 @@ class _Judge {
             0.04 * (-lv).clamp(0.0, 8.0) +
             (f < 8 ? (remix ? 0.8 : 0.6) : 0) +
             0.2 * own -
+            // (The song in full swing: an intro starts smaller than its drop.)
+            0.08 * _loud(f, t) -
             0.05 * math.max(0.0, -20 - lv) +
-            _len(p.bars, size.intro, 0.55) +
+            _len(p.bars, size.intro, 0.55) -
+            again +
             0.6 * u;
       case PieceRole.outro:
         return 0.2 +
@@ -267,12 +287,17 @@ class _Judge {
       final gone = q.from - p.to;
       s -= remix ? 0.15 : 0.45;
       s -= gone < 0 ? (remix ? 0.3 : 9) : (remix ? 0 : 0.012 * gone);
-      if (m.sung.isNotEmpty) s -= 0.8 * cutBefore(m, p.to, q.from).sung;
+      final calm = !q.kicks;
+      s -= (calm ? 1.2 : 0.8) * cutBefore(m, p.to, q.from, calm: calm).sung;
+      // Out of one quiet part into another from elsewhere: nothing carries over
+      // it, and the build is not the one of its break.
+      if (calm && !p.kicks) s -= 0.8;
     }
     final before = level(p.to - 2, p.to), after = level(q.from, q.from + 4);
     if (q.role == PieceRole.drop) {
       final c = after - before;
       s += 0.09 * c.clamp(-3.0, 8.0);
+      s += 0.3 * lineStarts(q.from);
       if (on && m.lift[q.from] >= 1.5) s += 0.45;
       // (The song's own lift is a bar or two away: the drop would come in
       // beside it.)
@@ -291,22 +316,16 @@ class _Judge {
   }
 }
 
-/// Where the cut from the end of bar [to] to the start of bar [from] goes: this
-/// many quarters of a beat before both lines, so a word sung ahead of the line
-/// stays whole, and how much singing it still cuts (0..1).
-({int early, double sung}) cutBefore(SongMap m, int to, int from) {
-  if (m.sung.isEmpty) return (early: 0, sung: 0);
-  double at(int q) => q < 0 || q >= m.sung.length ? 0 : m.sung[q];
-  var best = 0, least = double.infinity;
-  for (var e = 0; e <= 6; e++) {
-    // (Singing right after the cut on the way in is the start of a line, only
-    // singing that comes from before it is cut in two.)
-    final out = math.min(at(16 * to - e - 1), at(16 * to - e));
-    final into = math.min(at(16 * from - e - 1), at(16 * from - e));
-    final s = 0.6 * out + 0.4 * into + 0.03 * e;
-    if (s < least - 1e-9) (least, best) = (s, e);
+/// The bar the song's ending starts on: from here on it only goes down, or runs
+/// out. Its last two bars belong to it in any case.
+int endingOf(SongMap m) {
+  final n = m.bars;
+  var b = n;
+  // (The last ones that are well under the song.)
+  while (b > 0 && b > n - 24 && m.level[b - 1] < -4) {
+    b--;
   }
-  return (early: best, sung: math.min(1, least));
+  return math.min(b, n - 2);
 }
 
 class _Way {
@@ -408,6 +427,15 @@ List<SongPlan> thinkPlans(
           Piece(PieceRole.outro, b, n),
     ],
   };
+  // The song's way out is its ending, and nothing else.
+  final out = endingOf(m);
+  for (final r in const [
+    PieceRole.intro,
+    PieceRole.breakdown,
+    PieceRole.build,
+  ]) {
+    byRole[r]!.removeWhere((p) => p.to > out);
+  }
   // (A drop on a part that is far too quiet is none.)
   byRole[PieceRole.drop]!.removeWhere((p) => j.piece(p, 1) < 0.2);
   final byFrom = <PieceRole, Map<int, List<Piece>>>{
@@ -561,7 +589,7 @@ List<SongPlan> thinkPlans(
     }
   }
   done.sort((x, y) => y.$1.compareTo(x.$1));
-  final out = <SongPlan>[];
+  final best = <SongPlan>[];
   for (final (s, w) in done) {
     final plan = SongPlan(w.pieces, s);
     final drops = {
@@ -569,15 +597,15 @@ List<SongPlan> thinkPlans(
         if (p.kicks) p.from,
     };
     // (Only plans that differ in where a drop comes from.)
-    if (out.any(
+    if (best.any(
       (o) =>
           o.pieces.where((p) => p.kicks).length == drops.length &&
           o.pieces.every((p) => !p.kicks || drops.contains(p.from)),
     )) {
       continue;
     }
-    out.add(plan);
-    if (out.length >= most) break;
+    best.add(plan);
+    if (best.length >= most) break;
   }
-  return out;
+  return best;
 }

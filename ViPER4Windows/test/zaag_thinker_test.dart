@@ -142,6 +142,105 @@ void main() {
     expect(codes.length, greaterThan(1));
   });
 
+  // The same song with someone singing where [line] says, by the bar.
+  SongMap sung(double Function(double bar) line, [List<SongPart>? parts]) =>
+      SongMap(
+        bars: map.bars,
+        beatBands: map.beatBands,
+        level: map.level,
+        low: map.low,
+        step: map.step,
+        lift: map.lift,
+        voice: [for (var b = 0; b < map.bars; b++) line(b + 0.5)],
+        sung: [for (var q = 0; q < 16 * map.bars; q++) line((q + 0.5) / 16)],
+        parts: parts ?? map.parts,
+        sure: 1,
+      );
+
+  test('a quiet part never comes in halfway through a sung line', () {
+    // A line from 3 beats before bar 30 on: the cut goes to its start.
+    var m = sung((b) => b > 29.25 && b < 33 ? 1 : 0);
+    var c = cutBefore(m, 26, 30, calm: true);
+    expect(c.early, 12);
+    expect(c.soft, 0);
+    expect(c.sung, lessThan(0.3));
+    // One that has been going on for bars: the voice fades in.
+    m = sung((b) => b > 27 && b < 33 ? 1 : 0);
+    c = cutBefore(m, 26, 30, calm: true);
+    expect(c.soft, greaterThan(0));
+    expect(c.sung, greaterThan(0.5));
+    // Under kicks it is not worth more than a beat and a half.
+    expect(cutBefore(m, 26, 30).soft, 0);
+    expect(cutBefore(m, 26, 30).early, lessThanOrEqualTo(6));
+  });
+
+  test('the ending only ends, and a build belongs to its break', () {
+    for (var seed = 0; seed < 12; seed++) {
+      for (final remix in [false, true]) {
+        final p = thinkPlans(
+          straight.map,
+          size: size,
+          barSec: 4 * _beat,
+          remix: remix,
+          seed: seed,
+          loose: 0.6,
+        ).first.pieces;
+        for (var i = 0; i < p.length; i++) {
+          if (p[i].kicks || p[i].role == PieceRole.outro) continue;
+          expect(p[i].to, lessThanOrEqualTo(endingOf(straight.map)));
+          if (p[i].role == PieceRole.build) expect(p[i].from, p[i - 1].to);
+        }
+      }
+    }
+  });
+
+  test('odd quiet bars go where nobody sings', () {
+    const quiet = PartRole.quiet;
+    final parts = [
+      const SongPart(0, 10, level: -15, role: quiet),
+      const SongPart(10, 26, role: PartRole.drop),
+      const SongPart(26, 42, level: -15, role: quiet),
+      const SongPart(42, 58, role: PartRole.drop),
+      const SongPart(58, 60, level: -15, role: quiet),
+      const SongPart(60, 66, level: -20, role: PartRole.outro),
+    ];
+    // Nobody sings in bars 4 and 5 only: those go.
+    final s = StraightSong.of(sung((b) => b < 4 || b > 6 ? 1 : 0, parts));
+    expect(s.bars.take(8), [0, 1, 2, 3, 6, 7, 8, 9]);
+    expect(s.map.twice, isEmpty);
+    // (The two bars before the ending are part of it.)
+    expect(s.map.parts.last.bars, 8);
+    expect(s.bars.sublist(s.bars.length - 8), [
+      for (var b = 58; b < 66; b++) b,
+    ]);
+  });
+
+  test('a soft way in is saved with the cut, and heard', () {
+    const code = 'i0-8 d10-26 b3^8~28-34 d42-58';
+    final cut = SongCut.of(code)!;
+    expect(cut.code, code);
+    expect(cut.stretches[2].soft, 8);
+    const sr = 48000;
+    final n = (66 * 4 * _beat * sr).round();
+    final st = Float32List(2 * n);
+    // (Silent before bar 27, a tone from there on.)
+    for (var i = (27 * 4 * _beat * sr).round(); i < n; i++) {
+      st[2 * i] = st[2 * i + 1] = 0.3 * math.sin(2 * math.pi * 220 * i / sr);
+    }
+    final r = recutSong(st, sr, a, cut);
+    final at = r.a.barStart(24) - 3 * _beat / 4;
+    double top(double from, double to) {
+      var x = 0.0;
+      for (var i = (from * sr).round(); i < (to * sr).round(); i++) {
+        x = math.max(x, r.music[2 * i].abs());
+      }
+      return x;
+    }
+
+    expect(top(at, at + 0.1), lessThan(0.03));
+    expect(top(at + 1.1, at + 1.5), greaterThan(0.28));
+  });
+
   test('a cut reads back from its code, and nonsense does not', () {
     const code = 'i2-18 u18-26 d26-42 b2~42-54 o84-90+88-93';
     final c = SongCut.of(code)!;

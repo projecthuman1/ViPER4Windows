@@ -16,8 +16,9 @@ import 'zaag_song_map.dart';
 import 'zaag_thinker.dart';
 
 /// A stretch of the song's bars `[from, to)`; the cut into it goes [early]
-/// quarters of a beat before the line.
-typedef CutRange = ({int from, int to, int early});
+/// quarters of a beat before the line, and what it plays takes [soft] of them to
+/// come in, over what played before it.
+typedef CutRange = ({int from, int to, int early, int soft});
 
 /// One piece of an edit, by the song's own bars. [role] null: what plays there
 /// (kicks or none) is the planner's to say.
@@ -36,10 +37,10 @@ class SongCut {
   String get code => [
     for (final p in pieces)
       '${p.role == null ? 'x' : _letters[p.role!.index]}'
-          '${[for (final r in p.ranges) '${r.early > 0 ? '${r.early}~' : ''}${r.from}-${r.to}'].join('+')}',
+          '${[for (final r in p.ranges) '${r.early > 0 || r.soft > 0 ? '${r.early}${r.soft > 0 ? '^${r.soft}' : ''}~' : ''}${r.from}-${r.to}'].join('+')}',
   ].join(' ');
 
-  static final _range = RegExp(r'^(?:(\d+)~)?(\d+)-(\d+)$');
+  static final _range = RegExp(r'^(?:(\d+)(?:\^(\d+))?~)?(\d+)-(\d+)$');
 
   /// Reads [code]; null for anything else (and '', the song as it is).
   static SongCut? of(Object? code) {
@@ -53,9 +54,14 @@ class SongCut {
       for (final part in s.substring(1).split('+')) {
         final m = _range.firstMatch(part);
         if (m == null) return null;
-        final from = int.parse(m[2]!), to = int.parse(m[3]!);
+        final from = int.parse(m[3]!), to = int.parse(m[4]!);
         if (to <= from) return null;
-        ranges.add((from: from, to: to, early: int.parse(m[1] ?? '0')));
+        ranges.add((
+          from: from,
+          to: to,
+          early: int.parse(m[1] ?? '0'),
+          soft: int.parse(m[2] ?? '0'),
+        ));
       }
       out.add((role: role < 0 ? null : PieceRole.values[role], ranges: ranges));
     }
@@ -72,13 +78,12 @@ class SongCut {
         final b = straight.bars[i];
         if (ranges.isNotEmpty && b == last) {
           final r = ranges.removeLast();
-          ranges.add((from: r.from, to: b + 1, early: r.early));
+          ranges.add((from: r.from, to: b + 1, early: r.early, soft: r.soft));
         } else {
-          ranges.add((
-            from: b,
-            to: b + 1,
-            early: b == last || last < 0 ? 0 : cutBefore(map, last, b).early,
-          ));
+          final c = b == last || last < 0
+              ? (early: 0, soft: 0, sung: 0.0)
+              : cutBefore(map, last, b, calm: !p.kicks);
+          ranges.add((from: b, to: b + 1, early: c.early, soft: c.soft));
         }
         last = b + 1;
       }
@@ -136,7 +141,7 @@ class SongCut {
       for (final r in p.ranges) {
         if (out.isNotEmpty && out.last.to == r.from) {
           final l = out.removeLast();
-          out.add((from: l.from, to: r.to, early: l.early));
+          out.add((from: l.from, to: r.to, early: l.early, soft: l.soft));
         } else {
           out.add(r);
         }
@@ -181,7 +186,8 @@ const _fade = 0.010;
     }
   }
   // Each stretch: what it plays of the song, and where.
-  final plays = <({double from, double to, double at, bool jump})>[];
+  final plays =
+      <({double from, double to, double at, double fade, bool jump})>[];
   var t = head;
   for (var k = 0; k < all.length; k++) {
     final r = all[k], last = k == all.length - 1;
@@ -194,7 +200,13 @@ const _fade = 0.010;
         : last
         ? math.min(songEnd, s1 + 4 * beat)
         : s1 - lead(all[k + 1]);
-    plays.add((from: s0 - before, to: till, at: t - before, jump: k > 0));
+    plays.add((
+      from: s0 - before,
+      to: till,
+      at: t - before,
+      fade: math.max(_fade, r.soft * beat / 4),
+      jump: k > 0,
+    ));
     for (var i = a.downbeatIndex(r.from); i < a.downbeatIndex(r.to); i++) {
       beats.add(t + at(i) - s0);
     }
@@ -213,8 +225,18 @@ const _fade = 0.010;
   for (final (k, p) in plays.indexed) {
     final src = (p.from * sr).round(), dst = (p.at * sr).round();
     final n = ((p.to - p.from) * sr).round(), end = k == plays.length - 1;
-    // (Half of the fade before and after the cut.)
-    final i0 = p.jump ? -fade ~/ 2 : 0, i1 = end ? n : n + fade - fade ~/ 2;
+    // (Half of the fade before and after the cut; a soft one is all after it,
+    // and what was playing goes on under it.)
+    final way = p.fade > _fade ? (p.fade * sr).round() : fade;
+    final on = !end && plays[k + 1].fade > _fade
+        ? (plays[k + 1].fade * sr).round()
+        : fade;
+    final i0 = p.jump ? (way > fade ? 0 : -fade ~/ 2) : 0;
+    final i1 = end
+        ? n
+        : on > fade
+        ? n + on
+        : n + fade - fade ~/ 2;
     final gone = end && p.to < songEnd - 0.01;
     final tail = (4 * beat * sr).round();
     for (var i = i0; i < i1; i++) {
@@ -223,11 +245,13 @@ const _fade = 0.010;
         continue;
       }
       var g = 1.0;
-      if (p.jump && i < i0 + fade) {
-        g = math.sin(math.pi / 2 * (i - i0 + 0.5) / fade);
+      if (p.jump && i < i0 + way) {
+        g = math.sin(math.pi / 2 * (i - i0 + 0.5) / way);
+        // (A voice comes from far away.)
+        if (way > fade) g *= g;
       }
-      if (!end && i >= i1 - fade) {
-        g *= math.cos(math.pi / 2 * (i - (i1 - fade) + 0.5) / fade);
+      if (!end && i >= i1 - on) {
+        g *= math.cos(math.pi / 2 * (i - (i1 - on) + 0.5) / on);
       }
       if (gone && i > n - tail) {
         final u = (n - i) / tail;
@@ -242,7 +266,7 @@ const _fade = 0.010;
     final p = plays[k];
     final to = (p.at * sr).round(), len = (beat * sr).round();
     final from = to - len;
-    if (from < 0 || to > frames) continue;
+    if (from < 0 || to > frames || p.fade > _fade) continue;
     for (var c = 0; c < 2; c++) {
       final x = Float32List(len);
       for (var i = 0; i < len; i++) {

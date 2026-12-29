@@ -90,6 +90,10 @@ class SongMap {
   final List<double> sung;
   final List<SongPart> parts;
 
+  /// The bars that play again right after they played, to make a part even (see
+  /// [StraightSong]).
+  final Set<int> twice;
+
   /// How sure the parts are (0..1): how much of the song's steps they start on.
   final double sure;
   const SongMap({
@@ -103,6 +107,7 @@ class SongMap {
     required this.sung,
     required this.parts,
     required this.sure,
+    this.twice = const {},
   });
 
   SongPart partAt(int bar) =>
@@ -497,9 +502,48 @@ List<SongPart> _named(
   ];
 }
 
+/// Where the cut from the end of bar [to] to the start of bar [from] goes: this
+/// many quarters of a beat before both lines, so a word sung ahead of the line
+/// stays whole, and how much singing it still cuts (0..1). [calm]: no kicks play
+/// after it, so everything about it is heard: a voice that comes in halfway
+/// through its line there sounds like a mistake, and so does a bit of a loud
+/// part before a quiet one. [soft]: how long the new part takes to come in,
+/// quarters of a beat, where there is no place without a voice.
+({int early, int soft, double sung}) cutBefore(
+  SongMap m,
+  int to,
+  int from, {
+  bool calm = false,
+}) {
+  if (m.sung.isEmpty) return (early: 0, soft: 0, sung: 0);
+  double at(int q) => q < 0 || q >= m.sung.length ? 0 : m.sung[q];
+  // (Singing on both sides of it.)
+  double over(int q) => math.min(at(q - 1), at(q));
+  // What plays before the new part is louder than it: it would jump out.
+  final loud = from <= 0 || from >= m.bars
+      ? 0.0
+      : ((m.level[from - 1] - m.level[from] - 1) / 5).clamp(0.0, 1.0);
+  var best = 0, least = double.infinity, cuts = 0.0, runs = 0.0;
+  for (var e = 0; e <= (calm ? 12 : 6); e++) {
+    if (e > 0 && (16 * from - e < 0 || 16 * to - e < 16)) break;
+    final out = over(16 * to - e), into = over(16 * from - e);
+    final sung = calm ? 0.4 * out + 0.9 * into : 0.5 * out + 0.35 * into;
+    final s = sung + (calm ? 0.02 : 0.03) * e + (calm ? 0.09 * loud * e : 0);
+    if (s < least - 1e-9) (least, best, cuts, runs) = (s, e, sung, into);
+  }
+  return (
+    early: best,
+    soft: calm && runs > 0.35 ? 8 : 0,
+    sung: math.min(1, math.max(cuts, least - 0.1)),
+  );
+}
+
 /// A song with every part a multiple of 4 bars long, so that its kicks, fills
-/// and builds, which go by fours, fit all of them: a part with two or three bars
-/// over plays its last ones twice, one with a single bar over leaves it out.
+/// and builds, which go by fours, fit all of them. Two odd parts beside each
+/// other that are even together are one, and what is over before the ending goes
+/// with it. Else a loud part with two or three bars over plays its last ones
+/// twice, and one with a single bar over leaves it out. A quiet one has its
+/// bars taken out, or played twice, where that cuts the least singing.
 class StraightSong {
   /// The song's bar behind each of these.
   final List<int> bars;
@@ -511,20 +555,134 @@ class StraightSong {
   final int lead;
   const StraightSong(this.bars, this.map, this.lead);
 
+  /// The parts of [m] with what is odd about them put right where the song
+  /// itself says how.
+  static List<SongPart> _evened(SongMap m) {
+    final out = <SongPart>[];
+    SongPart cut(SongPart p, int from, int to, [SongPart? q]) {
+      double of(List<double> v) => _mean(v, from, to);
+      return SongPart(
+        from,
+        to,
+        level: of(m.level),
+        low: of(m.low),
+        lift: from == 0 ? 0 : m.lift[from],
+        voice: of(m.voice),
+        kind: p.kind,
+        hook: q == null
+            ? p.hook
+            : (p.hook * p.bars + q.hook * q.bars) / (p.bars + q.bars),
+        role: p.role,
+      );
+    }
+
+    for (final p in m.parts) {
+      final b = out.isEmpty ? null : out.last;
+      if (b != null &&
+          b.bars % 4 != 0 &&
+          p.bars % 4 != 0 &&
+          (b.bars + p.bars) % 4 == 0 &&
+          b.bars + p.bars <= 32 &&
+          b.up == p.up) {
+        // (The longer one says what it is.)
+        out[out.length - 1] = b.bars > p.bars
+            ? cut(b, b.from, p.to, p)
+            : cut(p, b.from, p.to, b);
+        continue;
+      }
+      out.add(p);
+    }
+    // What is quiet right before the ending belongs to it.
+    while (out.length > 2 &&
+        !out.last.up &&
+        !out[out.length - 2].up &&
+        out[out.length - 2].bars % 4 != 0 &&
+        out.last.bars + out[out.length - 2].bars <= 24) {
+      final l = out.removeLast(), p = out.removeLast();
+      out.add(cut(l, p.from, l.to, p));
+    }
+    // The bars over before the ending are its start.
+    if (out.length > 1) {
+      final l = out.last, p = out[out.length - 2], over = p.bars % 4;
+      if (over > 0 && p.bars > 4 && l.bars + over <= 24 && !l.up) {
+        out[out.length - 2] = cut(p, p.from, p.to - over);
+        out[out.length - 1] = cut(l, p.to - over, l.to);
+      }
+    }
+    return out;
+  }
+
+  static SongPart _from(SongPart p, int from, int to) => SongPart(
+    from,
+    to,
+    level: p.level,
+    low: p.low,
+    lift: p.lift,
+    voice: p.voice,
+    kind: p.kind,
+    hook: p.hook,
+    role: p.role,
+  );
+
+  /// The bars of the quiet part [p] ([over] too many for fours), and which of
+  /// them play again: bars left out or played twice where nobody is cut off.
+  /// [intoDrop]: a loud part comes after it, whose way in stays whole.
+  static List<(int, bool)> _madeEven(
+    SongMap m,
+    SongPart p,
+    int over,
+    bool intoDrop,
+  ) {
+    var least = double.infinity, at = p.from, out = true;
+    for (var x = p.from; x + over <= p.to; x++) {
+      final c =
+          cutBefore(m, x, x + over, calm: true).sung +
+          0.06 * over +
+          (x + over == p.to && intoDrop ? 0.5 : 0) +
+          (x == p.from ? 0.05 : 0);
+      if (c < least) (least, at, out) = (c, x, true);
+    }
+    final more = 4 - over;
+    for (var x = p.from + more; x <= p.to; x++) {
+      final c =
+          cutBefore(m, x, x - more, calm: true).sung +
+          0.2 +
+          0.5 * _mean(m.voice, x - more, x);
+      if (c < least) (least, at, out) = (c, x, false);
+    }
+    return [
+      for (var b = p.from; b < at; b++) (b, false),
+      if (!out)
+        for (var b = at - more; b < at; b++) (b, true),
+      for (var b = out ? at + over : at; b < p.to; b++) (b, false),
+    ];
+  }
+
   factory StraightSong.of(SongMap m) {
     final bars = <int>[];
     final parts = <SongPart>[];
+    final twice = <int>{};
     var lead = 0;
-    for (final (i, p) in m.parts.indexed) {
+    final own = _evened(m);
+    for (final (i, p) in own.indexed) {
       final from = bars.length;
       // (A bar or two before the first part are its lead-in. The end of the
       // song is as long as it is.)
-      if (i == 0 && p.bars < 4 && m.parts.length > 1) {
+      if (i == 0 && p.bars < 4 && own.length > 1) {
         lead = p.bars;
         continue;
       }
-      final last = i == m.parts.length - 1;
+      final last = i == own.length - 1;
       final over = last ? 0 : p.bars % 4;
+      if (over > 0 && !p.up && p.bars > 4 && m.sung.isNotEmpty) {
+        final next = own[i + 1];
+        for (final (b, again) in _madeEven(m, p, over, next.up)) {
+          if (again) twice.add(bars.length);
+          bars.add(b);
+        }
+        parts.add(_from(p, from, bars.length));
+        continue;
+      }
       final keep = over == 1 ? p.to - 1 : p.to;
       for (var b = p.from; b < keep; b++) {
         bars.add(b);
@@ -532,23 +690,12 @@ class StraightSong {
       if (over >= 2) {
         final want = 4 - over;
         for (var b = p.to - want; b < p.to; b++) {
+          twice.add(bars.length);
           bars.add(math.max(p.from, b));
         }
       }
       if (bars.length == from) continue;
-      parts.add(
-        SongPart(
-          from,
-          bars.length,
-          level: p.level,
-          low: p.low,
-          lift: p.lift,
-          voice: p.voice,
-          kind: p.kind,
-          hook: p.hook,
-          role: p.role,
-        ),
-      );
+      parts.add(_from(p, from, bars.length));
     }
     List<double> of(List<double> v, [int per = 1]) => [
       for (final b in bars)
@@ -573,6 +720,7 @@ class StraightSong {
         sung: m.sung.isEmpty ? const [] : of(m.sung, 16),
         parts: parts,
         sure: m.sure,
+        twice: twice,
       ),
       lead,
     );
