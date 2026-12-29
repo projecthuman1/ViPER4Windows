@@ -26,24 +26,20 @@ const _lowest = 36.7;
 StrikeFn _of(List<KrachKick> kicks, {double follows = 1}) =>
     (s) => strikeKrach(s, kicks[s.variation % kicks.length], follows: follows);
 
-/// The way of the break's low note: ms, and its pitch over the note.
-const _subBy = [
-  (0.0, 2.12),
-  (230.0, 1.73),
-  (560.0, 1.3),
-  (860.0, 1.08),
-  (1150.0, 1.0),
-];
+/// The way of the break's low note: ms, and its pitch over the note. (It is on the
+/// note at once: one that stands high for a while is no longer a deep one.)
+const _subBy = [(0.0, 1.9), (14.0, 1.42), (34.0, 1.12), (70.0, 1.0)];
 const _subLevel = [
   (0.0, 1.0),
-  (900.0, 1.0),
-  (1500.0, 0.72),
-  (2200.0, 0.36),
-  (2700.0, 0.12),
+  (120.0, 0.9),
+  (500.0, 0.78),
+  (1100.0, 0.58),
+  (1800.0, 0.32),
+  (2500.0, 0.09),
   (3000.0, 0.0),
 ];
 
-/// The low alone, without its squeal: it sinks onto its note and dies away.
+/// The low alone, without its squeal: a push onto its note, and it dies away.
 Float32List _strikeSub(BeatStrike s) {
   s.check();
   final n = s.frames, sr = s.sr;
@@ -568,6 +564,7 @@ final List<KickFlavor> krachFlavors = [
     strike: _of(const [krachWall1, krachWall2, krachWall3]),
     lowest: _lowest,
     variations: 3,
+    singsItself: true,
     slow: true,
     len: _len,
     mix: _mix(0.7),
@@ -586,6 +583,7 @@ final List<KickFlavor> krachFlavors = [
     strike: _of(const [krachDark1, krachDark2, krachDark3]),
     lowest: _lowest,
     variations: 3,
+    singsItself: true,
     slow: true,
     len: _len,
     mix: _mix(0.7),
@@ -604,6 +602,7 @@ final List<KickFlavor> krachFlavors = [
     lowest: _lowest,
     variations: 3,
     later: 1,
+    singsItself: true,
     slow: true,
     len: _len,
     mix: _mix(0.7),
@@ -620,6 +619,7 @@ final List<KickFlavor> krachFlavors = [
     lowest: _lowest,
     variations: 3,
     later: 1,
+    singsItself: true,
     slow: true,
     len: _len,
     mix: _mix(0.8),
@@ -638,6 +638,7 @@ final List<KickFlavor> krachFlavors = [
     lowest: _lowest,
     variations: 3,
     later: 1,
+    singsItself: true,
     slow: true,
     len: _len,
     mix: _mix(0.8),
@@ -656,6 +657,7 @@ final List<KickFlavor> krachFlavors = [
     lowest: _lowest,
     variations: 3,
     later: 1,
+    singsItself: true,
     slow: true,
     len: _len,
     mix: _mix(0.8),
@@ -675,6 +677,7 @@ final List<KickFlavor> krachFlavors = [
     lowest: _lowest,
     variations: 3,
     later: 1,
+    singsItself: true,
     slow: true,
     len: _len,
     mix: _mix(0.75),
@@ -696,6 +699,7 @@ final List<KickFlavor> krachFlavors = [
     variations: 3,
     later: 3,
     gainDb: 0.5,
+    singsItself: true,
     slow: true,
     len: _len,
     mix: _mix(0.8),

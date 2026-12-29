@@ -546,45 +546,48 @@ void main() {
       }
     });
 
-    test('a kick that rings on after a drop starts as loud as that ends', () {
-      const beat = 0.35, end = 1 + 16 * beat;
-      for (final amp in const [0.2, 0.5]) {
-        final song = _tone(12, 1000, 0.03), x = Float32List.fromList(song);
-        final loud = _tone(12, 47, 0.5), last = _tone(12, 47, amp);
-        for (var i = 2 * _sr; i < x.length; i++) {
-          final t = (i ~/ 2) / _sr;
-          if (t < end) {
-            x[i] += loud[i];
-          } else if (t < end + 3) {
-            x[i] += last[i] * math.exp(-(t - end) / 1.5);
+    test(
+      'a kick that rings on after a drop starts a little under how it ends',
+      () {
+        const beat = 0.35, end = 1 + 16 * beat;
+        for (final amp in const [0.2, 0.5]) {
+          final song = _tone(12, 1000, 0.03), x = Float32List.fromList(song);
+          final loud = _tone(12, 47, 0.5), last = _tone(12, 47, amp);
+          for (var i = 2 * _sr; i < x.length; i++) {
+            final t = (i ~/ 2) / _sr;
+            if (t < end) {
+              x[i] += loud[i];
+            } else if (t < end + 3) {
+              x[i] += last[i] * math.exp(-(t - end) / 1.5);
+            }
           }
+          final d = [const DropSpan(1, end, end + 3)];
+          final p = DropPress(
+            x.length ~/ 2,
+            _sr,
+            d,
+            master: 1,
+            ceiling: ceiling,
+            kicks: [
+              for (var b = 0; b < 16; b++) (1 + b * beat, 1 + (b + 1) * beat),
+              (end, end + 3),
+            ],
+          );
+          final g = p.landings(p.of(x, 6, song: song), x, song, 6, beat).single;
+          expect(g, amp < 0.4 ? greaterThan(1.5) : lessThan(1.5));
+          for (var i = 2 * (end * _sr).round(); i < x.length; i++) {
+            x[i] = song[i] + (x[i] - song[i]) * g;
+          }
+          final y = p.of(x, 6, song: song);
+          expect(
+            _level(y, end + 0.01, end + 2 * beat) -
+                _level(y, end - 8 * beat, end),
+            closeTo(-kLandUnderDb, 0.7),
+            reason: '$amp',
+          );
         }
-        final d = [const DropSpan(1, end, end + 3)];
-        final p = DropPress(
-          x.length ~/ 2,
-          _sr,
-          d,
-          master: 1,
-          ceiling: ceiling,
-          kicks: [
-            for (var b = 0; b < 16; b++) (1 + b * beat, 1 + (b + 1) * beat),
-            (end, end + 3),
-          ],
-        );
-        final g = p.landings(p.of(x, 6, song: song), x, song, 6, beat).single;
-        expect(g, amp < 0.4 ? greaterThan(1.5) : lessThan(1.5));
-        for (var i = 2 * (end * _sr).round(); i < x.length; i++) {
-          x[i] = song[i] + (x[i] - song[i]) * g;
-        }
-        final y = p.of(x, 6, song: song);
-        expect(
-          _level(y, end + 0.01, end + 2 * beat) -
-              _level(y, end - 8 * beat, end),
-          closeTo(0, 0.7),
-          reason: '$amp',
-        );
-      }
-    });
+      },
+    );
 
     test('the song alone is as loud as it is in the whole', () {
       final kick = _tone(4, 50, 1), song = _tone(4, 1000, 0.2);

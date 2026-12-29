@@ -329,8 +329,12 @@ void main() {
       expect((m.busy, m.steps.length), (null, 2));
       expect(m.note.value!.text, 'Meet ${m.kick.name}');
       final id = m.kick.id;
+      // (Another one than the dice gave: of the same one only the tone would change.)
+      final other = m.kick.base.kick == 'krach_dark'
+          ? 'krach_wall'
+          : 'krach_dark';
       m
-        ..start(const KickBase('KRACH', 'krach_dark'))
+        ..start(KickBase('KRACH', other))
         ..wand = true
         ..touch(KickPart.low);
       expect(m.wand, isFalse);

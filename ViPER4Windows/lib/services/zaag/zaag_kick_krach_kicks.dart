@@ -4,6 +4,25 @@ part of 'zaag_kick_krach.dart';
 // and how much low and metal there is after a hit and through every beat of a
 // long kick.
 
+/// What the kicks with a loud tone keep to (see [KrachCalm]).
+const _calm = KrachCalm();
+
+/// The same for a bark: one shout, and what comes after it stays well under it.
+const _calmBark = KrachCalm(fall: 0.45);
+
+/// For the clear ones: they stay as they are, but for the hardest hits on the high
+/// notes.
+const _calmLast = KrachCalm(
+  hit: -5,
+  then: -12.5,
+  sinks: 40,
+  fall: 0,
+  gallop: 0,
+);
+
+/// The same for those that are struck like a pot: its ring may stand out at first.
+const _calmPot = KrachCalm(hit: -8, then: -18, ms: 60, fall: 0);
+
 // ---- Wall: the roar that never leaves
 
 /// How it moves, its first clip and its levels: the same for all walls.
@@ -129,6 +148,7 @@ const krachWall1 = KrachKick(
   knockUpMs: 2,
   monoHz: 250,
   quick: 0.8,
+  calm: _calmPot,
 );
 
 /// The same wall of another piece of metal, with a light gallop: in every beat
@@ -178,6 +198,7 @@ const krachWall2 = KrachKick(
   knockUpMs: 2,
   monoHz: 250,
   quick: 0.8,
+  calm: _calmPot,
 );
 
 /// A lower one: all of its metal stands a little under that of the first. A long
@@ -306,6 +327,7 @@ const krachTone1 = KrachKick(
   opensMs: 276,
   monoHz: 400,
   dips: 0.1,
+  calm: _calm,
 );
 
 /// The squeal stays on, with a dense row of tones over it.
@@ -383,6 +405,7 @@ const krachTone2 = KrachKick(
   monoHz: 400,
   dips: 0.5,
   levelDb: -0.6,
+  calm: _calm,
 );
 
 /// The first one with its squeal lower.
@@ -460,6 +483,7 @@ const krachTone3 = KrachKick(
   opensMs: 276,
   monoHz: 400,
   dips: 0.1,
+  calm: _calm,
 );
 
 // ---- Dark wall: one clean tone made of jumps, a really empty low, and one clear
@@ -991,6 +1015,7 @@ const krachBark1 = KrachKick(
   monoHz: 500,
   quick: 0.8,
   dips: 0.3,
+  calm: _calmBark,
 );
 
 /// Bark 2: the shout is higher (1350 Hz). Held, it gallops with a shorter shout
@@ -1061,6 +1086,7 @@ const krachBark2 = KrachKick(
   opensMs: 8,
   monoHz: 500,
   dips: 0.3,
+  calm: _calmBark,
 );
 
 /// Bark 3: as bark 2, its shout a third lower and rougher. Held, it gallops with
@@ -1131,6 +1157,7 @@ const krachBark3 = KrachKick(
   opensMs: 8,
   monoHz: 500,
   dips: 0.3,
+  calm: _calmBark,
 );
 
 // ---- Triplets: two tones that take turns in every wave
@@ -1190,6 +1217,7 @@ const krachTriplet1 = KrachKick(
   waits: 0.33,
   dips: 0.2,
   levelDb: -0.4,
+  calm: _calm,
 );
 
 /// Triplet 2: the same with 1340 and 800 Hz; a little of the low stays under
@@ -1245,6 +1273,7 @@ const krachTriplet2 = KrachKick(
   quick: 0.85,
   dips: 0.1,
   levelDb: 1,
+  calm: _calm,
 );
 
 /// Triplet 3: as triplet 1, both tones a third higher. A long one has a short
@@ -1309,6 +1338,7 @@ const krachTriplet3 = KrachKick(
   quick: 0.85,
   dips: 0.15,
   levelDb: -0.6,
+  calm: _calm,
 );
 
 // ---- Two tones: one on the way up of the low, one on its way down
@@ -1385,6 +1415,7 @@ const krachTwin1 = KrachKick(
   opensMs: 58,
   monoHz: 500,
   dips: 0.5,
+  calm: _calmLast,
 );
 
 /// Twin 2: as twin 1 with darker tones. Held, its light gallop comes later in
@@ -1452,6 +1483,7 @@ const krachTwin2 = KrachKick(
   opensMs: 58,
   monoHz: 500,
   dips: 0.6,
+  calm: _calm,
 );
 
 /// Twin 3, the one that stands: a clear metal tone in the lower half of every
@@ -1521,6 +1553,7 @@ const krachTwin3 = KrachKick(
   monoHz: 160,
   dips: 0.1,
   levelDb: 0.6,
+  calm: _calmLast,
 );
 
 // ---- High metal
@@ -1586,6 +1619,7 @@ const krachHigh1 = KrachKick(
   quick: 1,
   dips: 0.6,
   levelDb: -0.4,
+  calm: KrachCalm(hit: -6, then: -13, sinks: 3, fall: 0, gallop: 0),
 );
 
 /// High 2: a falling low and metal around 1600 Hz, on the ninth, the fifth or the
@@ -1735,6 +1769,7 @@ const krachHigh2 = KrachKick(
   dips: 1.1,
   shapely: true,
   levelDb: 0.9,
+  calm: _calmLast,
 );
 
 /// High 3: as high 2 with brighter metal. The hole in every beat of a long one is
@@ -1878,6 +1913,7 @@ const krachHigh3 = KrachKick(
   dips: 1,
   shapely: true,
   levelDb: 0.9,
+  calm: _calmLast,
 );
 
 /// What high 2 and high 3 have in common: how their metal moves, the hit, and how

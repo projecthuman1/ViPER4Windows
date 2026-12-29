@@ -99,6 +99,7 @@ Float32List strikeBase(KickBase base, BeatStrike s) {
         cut: s.cut,
         held: s.held,
         bend: s.bend,
+        calm: s.calm,
       ),
     );
     return _gained(x, f.gainDb);
@@ -212,10 +213,15 @@ KrachGallop? _gallopOf(KickDesign design, int beats, KickFit fit) {
   return all.every((b) => b == null) ? null : KrachGallop(all);
 }
 
+/// [s] with the metal as [design] was made with it ([KickDesign.calm]).
+BeatStrike _asMade(KickDesign design, BeatStrike s) =>
+    design.calm || !s.calm ? s : s.asItWas;
+
 /// The base of [design] with only that changed about it which has to be in the
 /// strike itself: its gallop where [movesInRecipe], for a held strike. What
 /// [shapeKick] is given. [fit]: what the base needs (null: [kickFitOf]).
 Float32List strikeRaw(KickDesign design, BeatStrike s, {KickFit? fit}) {
+  s = _asMade(design, s);
   final base = design.base;
   if (s.held && movesInRecipe(base)) {
     final recipe = krachRecipe(base.kick, base.tone);
@@ -244,7 +250,7 @@ Float32List _rawOf(KickDesign design, BeatStrike s) {
       ? '${design.move.map((m) => m.key).join('+')}~${design.depth}'
       : '';
   final key =
-      '${design.base}|$moved|${s.homeHz}|${s.interval}|${s.beat}|${s.frames}|'
+      '${design.calm}|${design.base}|$moved|${s.homeHz}|${s.interval}|${s.beat}|${s.frames}|'
       '${s.sr}|${s.take}|${s.stepUp}|${s.cut.name}|${s.held}|${s.bend.name}';
   final x = _raws.remove(key) ?? strikeRaw(design, s);
   if (_raws.length >= _keepsRaws) _raws.remove(_raws.keys.first);
@@ -262,7 +268,7 @@ Float32List _rawOf(KickDesign design, BeatStrike s) {
 /// It is [shapeKick] of [strikeRaw]. Whoever has to do something in between
 /// (join two strikes to one that sings) calls the two of them.
 Float32List strikeDesign(KickDesign design, BeatStrike s) {
-  if (design.isNeutral) return strikeBase(design.base, s);
+  if (design.isNeutral) return strikeBase(design.base, _asMade(design, s));
   // (Checked before the time ahead makes them good ones.)
   s.check();
   final raw = _rawOf(

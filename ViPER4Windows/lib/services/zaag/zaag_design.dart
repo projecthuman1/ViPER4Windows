@@ -482,6 +482,10 @@ class KickDesign {
   /// The kicks it was mixed from.
   final List<String> from;
 
+  /// Whether its base is struck with calm metal ([BeatStrike.calm]), as in the edits.
+  /// A kick that was made before there was such a thing stays as it was heard.
+  final bool calm;
+
   /// What a newer version saved with it: at its place in [toJson].
   final Map<String, Object?> extra;
 
@@ -507,6 +511,7 @@ class KickDesign {
     this.rhythmId = 'straight',
     double loud = 0,
     List<String> from = const [],
+    this.calm = true,
     this.extra = const {},
   }) : rev = math.max(1, rev),
        name = _nameOr(name, 'My kick'),
@@ -586,7 +591,7 @@ class KickDesign {
   String get sound =>
       '$base|$beats|$hitDb,${hitMs ?? ''}|$lowDb,$fall,$fallMs|'
       '$metalDb,$bright|$dirt|${move.map((m) => m.key).join('+')}|'
-      '$depth,${ticks ?? ''}|${rhythm.id}|$loud';
+      '$depth,${ticks ?? ''}|${rhythm.id}|$loud${calm ? '' : '|as it was'}';
 
   KickDesign copyWith({
     String? id,
@@ -632,12 +637,15 @@ class KickDesign {
     rhythmId: rhythmId ?? this.rhythmId,
     loud: loud ?? this.loud,
     from: from ?? this.from,
+    // (Another base is a new kick.)
+    calm: calm || base != null && base != this.base,
     extra: extra,
   );
 
   static const _known = {
     'v', 'id', 'rev', 'name', 'seed', 'made', 'base', 'beats', 'hit', 'low', //
     'metal', 'dirt', 'move', 'depth', 'ticks', 'rhythm', 'loud', 'from',
+    'calm',
   };
   static const _inside = {
     'base': {'style', 'kick', 'tone'},
@@ -677,6 +685,7 @@ class KickDesign {
       'rhythm': rhythmId,
       'loud': _num(loud),
       'from': from,
+      if (calm && base.style == 'KRACH') 'calm': true,
       ..._rest(extra, _known),
     };
   }
@@ -719,6 +728,7 @@ class KickDesign {
           for (final x in from)
             if (x is String) x,
       ],
+      calm: base.style != 'KRACH' || m['calm'] == true,
       extra: {
         if (v > kDesignVersion) 'v': v,
         ..._rest(m, _known),
@@ -1345,6 +1355,8 @@ final List<KickDesign> readyKicks = List.unmodifiable([
     depth: 0.892,
     ticks: 0.789,
     loud: -1.325,
+    // (Picked by ear as it is.)
+    calm: false,
   ),
   KickDesign(
     id: 'k_midnight',

@@ -92,6 +92,13 @@ class BeatStrike {
   /// shorter or brighter here.
   final KickCut cut;
 
+  /// Semitones over its note its metal sings, for a kick that can do that by itself
+  /// ([KickFlavor.singsItself]): its low stays on the note.
+  final int sings;
+
+  /// Whether its metal gives way where one tone of it would stand alone (KRACH).
+  final bool calm;
+
   /// A long kick: the same hit, then its sound held for all of [sec],
   /// steady, with no new hit and no pumping.
   final bool held;
@@ -108,10 +115,29 @@ class BeatStrike {
     this.variation = 0,
     this.cut = KickCut.whole,
     this.held = false,
+    this.sings = 0,
+    this.calm = true,
     this.bend = KickBend.none,
   });
 
   int get frames => math.max(64, (sec * sr).round());
+
+  /// The same with [calm] off.
+  BeatStrike get asItWas => BeatStrike(
+    homeHz: homeHz,
+    interval: interval,
+    beat: beat,
+    sec: sec,
+    sr: sr,
+    take: take,
+    stepUp: stepUp,
+    variation: variation,
+    cut: cut,
+    sings: sings,
+    calm: false,
+    held: held,
+    bend: bend,
+  );
 
   void check() {
     if (!homeHz.isFinite ||
@@ -447,6 +473,11 @@ class KickFlavor {
   /// Whether whoever plans or plays kicks gives it no notes of its own.
   bool get keepsPitch => ownMetal;
 
+  /// Whether a long one of it that sings is one strike ([BeatStrike.sings]): its
+  /// metal stands higher over the same low, in the same clip. Else two strikes are
+  /// joined.
+  final bool singsItself;
+
   /// The low note it plays, Hz, where the song's is [homeHz].
   double noteHz(double homeHz) => foldHome(homeHz, lowest: lowest);
 
@@ -523,6 +554,7 @@ class KickFlavor {
     this.more = const [],
     this.lowest = 36.7,
     this.ownMetal = false,
+    this.singsItself = false,
     this.variations = 1,
     this.later = 0,
     this.len = const KickLen(),

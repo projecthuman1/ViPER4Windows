@@ -299,6 +299,51 @@ class KrachFigure {
   }
 }
 
+/// What keeps a kick from screaming. Metal that goes into the clip far louder than
+/// the low pushes it out: what is left is one tone, chopped flat at the full
+/// height of the kick, a shriek with no low under it. More so on a high note
+/// (its multiples are far apart, so one of them has it all) and in the harder
+/// kicks of a later drop. So the metal gives way until its loudest tone stands
+/// where it may, on every note and however hard it is struck, and the low is there
+/// from the start.
+class KrachCalm {
+  /// How loud one tone may be against the whole kick, dB: at the hit, and from
+  /// [ms] after it on.
+  final double hit, then, ms;
+
+  /// How far the low of the hit may be under its best from [lowMs] on, dB.
+  final double sinks, lowMs;
+
+  /// How much of what the metal gives way at its loudest it gives way everywhere (0
+  /// to 1): in the hit and what comes after it, and in every beat of a long one.
+  final double fall, gallop;
+  const KrachCalm({
+    this.hit = -11,
+    this.then = -16,
+    this.ms = 80,
+    this.sinks = 1.5,
+    this.lowMs = 25,
+    this.fall = 0.15,
+    this.gallop = 0.7,
+  });
+
+  /// The same for a long one that sings: another note is heard as it is, it need not
+  /// cry out.
+  KrachCalm get sung => KrachCalm(
+    hit: math.min(hit, -9),
+    then: math.min(then, -15),
+    ms: ms,
+    sinks: math.min(sinks, 3),
+    lowMs: lowMs,
+    fall: fall,
+    gallop: gallop,
+  );
+
+  /// How loud one tone may be [at] ms after the hit, dB.
+  double at(double at) =>
+      hit + (then - hit) * ((at - 20) / (ms - 20)).clamp(0.0, 1.0);
+}
+
 /// One kick.
 class KrachKick {
   final List<KrachMetal> metals;
@@ -386,6 +431,9 @@ class KrachKick {
   /// roars no longer than that. (Of more room it may take more.)
   final double waits;
 
+  /// How loud its loudest single tone may be; null: as loud as it comes.
+  final KrachCalm? calm;
+
   /// How far the low of a long kick may go under its best, dB: where its curve
   /// would leave it lower, it is pushed harder. That holds for the metal it is
   /// really struck with ([BeatStrike.stepUp]), so a harder strike has more metal
@@ -445,12 +493,56 @@ class KrachKick {
     this.monoHz = 200,
     this.quick = 0.6,
     this.waits = 0.24,
+    this.calm,
     this.dips = 0.4,
     this.shapely = false,
     this.levelDb = 0,
     this.halves = const [],
     this.held,
   });
+
+  /// The same with other levels.
+  KrachKick _with(List<KrachAt> hit, List<KrachAt> roll) => KrachKick(
+    metals: metals,
+    move: move,
+    grind: grind,
+    ring: ring,
+    figure: figure,
+    hit: hit,
+    roll: roll,
+    beatMs: beatMs,
+    rollsFrom: rollsFrom,
+    hitStays: hitStays,
+    fall: fall,
+    lowTop: lowTop,
+    rise: rise,
+    riseAt: riseAt,
+    top: top,
+    lowAt: lowAt,
+    knock: knock,
+    knockHz: knockHz,
+    knockMs: knockMs,
+    knockUp: knockUp,
+    knockUpMs: knockUpMs,
+    hiss: hiss,
+    hissMs: hissMs,
+    hissHz: hissHz,
+    hissTop: hissTop,
+    rub: rub,
+    rubHz: rubHz,
+    rubMs: rubMs,
+    wide: wide,
+    opensMs: opensMs,
+    monoHz: monoHz,
+    quick: quick,
+    waits: waits,
+    calm: calm,
+    dips: dips,
+    shapely: shapely,
+    levelDb: levelDb,
+    halves: halves,
+    held: held,
+  );
 }
 
 double _lin(double db) => math.exp(db * 0.11512925464970229);
@@ -1003,6 +1095,198 @@ double _lowFrom(_Curve hit, double beatMs, KrachKick k) {
   return i * by;
 }
 
+// ---- calm metal
+
+/// The last few kicks with calm metal: a drop strikes the same few again and again.
+final _calms = <(KrachKick, double, double, double, bool), KrachKick>{};
+
+const _calmSize = 512, _calmPlaces = 4;
+final _calmFft = FastFft(_calmSize);
+
+/// The metal of [k] over one wave of the low, with its copies at a few places of
+/// their swing, one after the other. [rings]: the tones that ring at that moment,
+/// as multiples and levels.
+Float64List _metalOver(
+  KrachKick k,
+  double hz,
+  double color,
+  List<_Wave> waves,
+  List<(int, double)> rings,
+  double back,
+) {
+  const n = _calmSize;
+  final move = k.move, y = Float64List(n * _calmPlaces);
+  final loud = back / math.sqrt(move.copies + move.still * move.still);
+  for (var w = 0; w < waves.length; w++) {
+    final share = loud * math.max(0.0, 1 - (color - w).abs());
+    if (share <= 0) continue;
+    final at = _places(k.metals[w], move, false), wave = waves[w].left;
+    final swing = move.swing / 1000 * hz * k.metals[w].swings;
+    for (var q = 0; q < _calmPlaces; q++) {
+      for (var v = 0; v <= move.copies; v++) {
+        final turn = 2 * math.pi * (q / _calmPlaces + (v - 1) / move.copies);
+        final from = at[v] - (v == 0 ? 0 : swing * math.sin(turn));
+        final level = share * (v == 0 ? move.still : 1);
+        for (var i = 0; i < n; i++) {
+          y[q * n + i] += level * _read(wave, from + i / n);
+        }
+      }
+    }
+  }
+  for (final (on, level) in rings) {
+    for (var i = 0; i < n; i++) {
+      final v = level * _read(_sine, (on * i / n + 0.37 * on) % 1);
+      for (var q = 0; q < _calmPlaces; q++) {
+        y[q * n + i] += v;
+      }
+    }
+  }
+  return y;
+}
+
+/// How much of a kick is its loudest tone, dB, with [low] and [metal] times [over]
+/// ([_metalOver]) in the clip.
+double _loudest(
+  KrachKick k,
+  double hz,
+  double low,
+  double metal,
+  Float64List over,
+) {
+  const n = _calmSize;
+  final power = Float64List(n ~/ 2 + 1), lows = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    lows[i] = _topped(low * _read(_sine, i / n), k.lowTop);
+  }
+  double out(int q, int i) {
+    final v = _topped((lows[i] + metal * over[q * n + i]) / _clip, k.top);
+    return k.rise > 0 ? _risen(v, k.rise, k.riseAt) : v.clamp(-1.0, 1.0);
+  }
+
+  final re = Float64List(n), im = Float64List(n);
+  // (Two places in one go: together the two halves of what comes out are the sum of
+  // both.)
+  for (var q = 0; q < _calmPlaces; q += 2) {
+    for (var i = 0; i < n; i++) {
+      re[i] = out(q, i);
+      im[i] = out(q + 1, i);
+    }
+    _calmFft.run(re, im);
+    for (var j = 1; j < n ~/ 2; j++) {
+      final o = n - j;
+      power[j] += re[j] * re[j] + im[j] * im[j] + re[o] * re[o] + im[o] * im[o];
+    }
+  }
+  var all = 1e-12, most = 0.0;
+  for (var j = 1; j < n ~/ 2; j++) {
+    all += power[j];
+    if (j * hz > 500 && power[j] > most) most = power[j];
+  }
+  return 10 * math.log(most / all + 1e-12) / math.ln10;
+}
+
+/// [k] as it is struck on [hz], [harder], with its metal [by] higher than
+/// written: its [KrachKick.calm] in its curves.
+KrachKick _calmed(
+  KrachKick k,
+  double hz,
+  double by,
+  double harder, {
+  bool sings = false,
+}) {
+  final calm = sings ? k.calm?.sung : k.calm;
+  if (calm == null) return k;
+  final key = (k, hz, by, harder, sings);
+  final had = _calms.remove(key);
+  if (had != null) return _calms[key] = had;
+  final waves = [for (final m in k.metals) _waveOf(m, k.move, hz, by, 0)];
+  KrachAt held(KrachAt p, double most, {double? ringAt}) {
+    final ring = ringAt == null ? null : k.ring;
+    final ringing = [
+      if (ring != null)
+        for (final m in ring.modes)
+          if (ring.modeAt(m, ringAt!) case final v when v > 0.01)
+            (math.max(2, (m.hz * ring.tune * by / hz).round()), v),
+    ];
+    final over = _metalOver(
+      k,
+      hz,
+      p.color,
+      waves,
+      ringing,
+      ring == null ? 1 : ring.metalAt(ringAt!),
+    );
+    double loudest(double metal) =>
+        _loudest(k, hz, p.low, metal * harder, over);
+    if (loudest(p.metal) <= most) return p;
+    var a = 0.0, b = p.metal;
+    for (var i = 0; i < 7; i++) {
+      final c = (a + b) / 2;
+      if (loudest(c) <= most) {
+        a = c;
+      } else {
+        b = c;
+      }
+    }
+    return KrachAt(p.ms, p.low, a, p.color);
+  }
+
+  // First the low, then what metal fits over it.
+  double lowOut(KrachAt p) => _lowOut(p.low, p.metal * harder, k);
+  double best(List<KrachAt> way) =>
+      way.isEmpty ? 0 : way.map(lowOut).reduce(math.max) * _lin(-calm.sinks);
+  KrachAt based(KrachAt p, double least) {
+    if (lowOut(p) >= least) return p;
+    var a = math.max(p.low, 0.05), b = 8.0;
+    for (var i = 0; i < 16; i++) {
+      final c = math.sqrt(a * b);
+      if (_lowOut(c, p.metal * harder, k) < least) {
+        a = c;
+      } else {
+        b = c;
+      }
+    }
+    return KrachAt(p.ms, b, p.metal, p.color);
+  }
+
+  final least = best(k.hit), under = best(k.roll);
+  final hit = [
+    for (final p in k.hit)
+      held(
+        p.ms < calm.lowMs ? p : based(p, least),
+        calm.at(p.ms),
+        ringAt: p.ms,
+      ),
+  ];
+  // (It keeps its way all the same, the shout of the hit and the gallop of every
+  // beat: where the metal gives way at its loudest, it goes a little further where
+  // it is away already. Else what comes after a hit is as loud as the hit itself.)
+  List<KrachAt> kept(List<KrachAt> was, List<KrachAt> now, double share) {
+    var less = 0.0;
+    for (final (i, p) in was.indexed) {
+      less = math.max(less, math.log(p.metal / math.max(now[i].metal, 1e-3)));
+    }
+    return [
+      for (final (i, p) in was.indexed)
+        KrachAt(
+          p.ms,
+          now[i].low,
+          math.min(now[i].metal, p.metal * math.exp(-share * less)),
+          p.color,
+        ),
+    ];
+  }
+
+  final done = k._with(
+    kept(k.hit, hit, calm.fall),
+    kept(k.roll, [
+      for (final p in k.roll) held(based(p, under), calm.then),
+    ], calm.gallop),
+  );
+  if (_calms.length >= _keeps) _calms.remove(_calms.keys.first);
+  return _calms[key] = done;
+}
+
 // ---- a long kick with another gallop
 
 /// How far the metal of a long kick gives way in its beats, in place of the
@@ -1224,6 +1508,27 @@ class _Moved {
 /// Before a hit closer than this, ms, a kick is quicker.
 const _whole = 320.0;
 
+/// The highest its loudest tone may stand when it sings, Hz: from there on up it is
+/// a shriek.
+const _singsTo = 1700.0;
+
+/// The semitones the metal of [k] stands higher when it is to sing [sings] over its
+/// note, [up] higher than written already: the same note an octave lower where that
+/// would be too high.
+double _singing(KrachKick k, double up, int sings) {
+  if (sings == 0) return 0;
+  var tone = const KrachTone(1000, db: -99);
+  for (final t in k.metals.expand((m) => m.tones)) {
+    if (t.db > tone.db) tone = t;
+  }
+  var by = sings;
+  while (by > 0 && tone.hz * math.exp((up + by) * math.ln2 / 12) > _singsTo) {
+    by -= 12;
+  }
+  // (An octave up it would be back where it is: the fifth under it.)
+  return (by == 0 ? -5 : by).toDouble();
+}
+
 /// Strikes [k]. [follows]: how much of the way its metal goes along when the
 /// kick is on another note than the bass of the song. A long
 /// kick breathes with the beat of the edit, counted from its hit; [gallop]:
@@ -1241,7 +1546,11 @@ Float32List strikeKrach(
   final n = s.frames, sr = s.sr, rate = sr * _over;
   final home = foldHome(s.homeHz, lowest: _lowest);
   final hz = home * math.exp(s.interval * math.ln2 / 12);
-  final by = math.exp(s.interval * follows * math.ln2 / 12);
+  final by = math.exp(
+    (s.interval * follows + _singing(k, s.interval * follows, s.sings)) *
+        math.ln2 /
+        12,
+  );
   final beatMs = s.beat * 1000;
   final room = s.cut.beats * beatMs;
   final hurry = s.held || room >= _whole
@@ -1250,10 +1559,12 @@ Float32List strikeKrach(
   final bent = s.held && s.bend != KickBend.none;
   final move = k.move;
 
+  final harder = _lin((k.shapely ? 1.2 : 1.5) * s.stepUp);
+  if (s.calm) k = _calmed(k, hz, by, harder, sings: s.sings != 0);
+
   // The curves: where the hit ends and the beats of a long kick start.
   final rolls = k.roll.isNotEmpty || k.held != null;
   final hit = _Curve(k.hit);
-  final harder = _lin((k.shapely ? 1.2 : 1.5) * s.stepUp);
   final top = k.shapely ? k.top * _lin(-0.65 * s.stepUp) : k.top;
   final roll = rolls && s.held ? _Curve(_steady(k, harder)) : hit;
 
