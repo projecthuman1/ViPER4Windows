@@ -645,6 +645,20 @@ class PartFlavors {
     this.seed = 0,
   });
 
+  /// The same in another place of the edit.
+  PartFlavors asLast(bool last) => last == lastPart
+      ? this
+      : PartFlavors(
+          blocks,
+          fills: fills,
+          stops: stops,
+          lastPart: last,
+          breathes: breathes,
+          stopsAtEnd: stopsAtEnd,
+          playsOut: playsOut,
+          seed: seed,
+        );
+
   FlavorBlock blockAt(int kickBar) {
     var x = blocks.first;
     for (final b in blocks) {

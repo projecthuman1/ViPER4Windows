@@ -6077,7 +6077,17 @@ int runSeed(int base, int block, int reroll) {
 
 /// The song's part of every take seed.
 int songSeed(Analysis a) =>
+    a.seed ??
     (a.key.root * 7919 + a.bars * 104729 + a.beats.length) & 0x7fffffff;
+
+/// Whose turn each of the kick parts from the blocks [firsts] is (0, 1, ...):
+/// in the order they had before the user moved any (see [Analysis.home]), a
+/// doubled one the same turn twice.
+List<int> turnsOf(Analysis a, List<int> firsts) {
+  final was = [for (final b in firsts) a.diceOf(b)];
+  final order = {...was}.toList()..sort();
+  return [for (final b in was) order.indexOf(b)];
+}
 
 /// planKicks' base seed for [take] (its dice before the first draw).
 int takeSeed(Analysis a, int take) =>
@@ -6535,6 +6545,9 @@ ZaagPlan planKicks(
   // (DJ mode's mixable outro is a kick part of its own; the intro runs on
   // into a drop that starts the song.)
   bool edgeLine(int k) => dj != null && 4 * k == dj.outroFrom;
+  // (And where the user put two of them side by side: the second starts there,
+  // but nothing builds into it.)
+  bool seam(int k) => e != null && e.seams.contains(k);
   double? outroDrop;
   var i = 0;
   while (i < on.length) {
@@ -6543,7 +6556,7 @@ ZaagPlan planKicks(
       continue;
     }
     var j = i;
-    while (j < on.length && on[j] && (j == i || !edgeLine(j))) {
+    while (j < on.length && on[j] && (j == i || !edgeLine(j) && !seam(j))) {
       j++;
     }
     final s = blockStart(i);
@@ -6553,7 +6566,7 @@ ZaagPlan planKicks(
     sections.add(Section(s, math.min(e, a.duration)));
     // (An outro the song's last drop runs on into is no drop: nothing builds
     // into it. After a break it is one, but never the song's last.)
-    if (i > 0 && !(edgeLine(i) && on[i - 1])) {
+    if (i > 0 && !((edgeLine(i) || seam(i)) && on[i - 1])) {
       drops.add(s);
       if (edgeLine(i)) outroDrop = s;
     }
@@ -6957,6 +6970,10 @@ ZaagPlan planKicks(
   // and level.
   // (A kick of the user's that is to join them takes its share of the drops of
   // the song: bars to mix in or out are none, unless there is nothing else.)
+  // (A drop the user moved keeps its turn.)
+  final turns = a.home.isEmpty
+      ? null
+      : turnsOf(a, [for (final s in sections) blockAt(starts, s.start + 1e-3)]);
   final joined = joinedStyle(o, styleLib);
   final joins = joined == null
       ? const <int>{}
@@ -6978,6 +6995,7 @@ ZaagPlan planKicks(
                 si,
           ];
           if (own.isEmpty) own = [for (var i = 0; i < sections.length; i++) i];
+          if (turns != null) own.sort((x, y) => turns[x].compareTo(turns[y]));
           return {
             for (final i in joinedDrops(own.length, designs!.share, take))
               own[i],
@@ -6985,7 +7003,7 @@ ZaagPlan planKicks(
         }();
   ZaagOptions styleOf(int si) {
     if (joins.contains(si)) return joined!;
-    final n = si % (mix.length + 1);
+    final n = (turns?[si] ?? si) % (mix.length + 1);
     return n == 0 ? o : mix[n - 1];
   }
 
@@ -7186,10 +7204,22 @@ ZaagPlan planKicks(
     if (!runs.any((r) => r.kick == own)) continue;
     // (With the parts the user switched to another style: see
     // [FlavorPart.guest].)
-    final mine = [
+    final placed = [
       for (final (si, r) in runs.indexed)
         if (r.kick == own || r.turn == own) si,
     ];
+    // (Drops the user moved play what they played: they are gone through as
+    // they were, a doubled one once.)
+    final mine = [...placed];
+    int barsIn(int si) =>
+        beatIndex(sections[si].end) - beatIndex(sections[si].start);
+    if (turns != null) {
+      mine.sort((x, y) => (turns[x] - turns[y]) * 4096 + x - y);
+      for (var i = mine.length - 1; i > 0; i--) {
+        final x = mine[i - 1], y = mine[i];
+        if (turns[x] == turns[y] && barsIn(x) == barsIn(y)) mine.removeAt(i);
+      }
+    }
     final chosen = own == mainOwn && own.has(o.kickFlavor)
         ? o.kickFlavor
         : kAutoFlavor;
@@ -7235,6 +7265,15 @@ ZaagPlan planKicks(
     ], take: take);
     for (final (i, si) in mine.indexed) {
       if (runs[si].kick == own) partFlavors[si] = laid[i];
+    }
+    if (turns != null) {
+      for (final si in placed) {
+        if (runs[si].kick != own) continue;
+        final i = mine.indexWhere(
+          (x) => turns[x] == turns[si] && barsIn(x) == barsIn(si),
+        );
+        partFlavors[si] = laid[i].asLast(si == placed.last);
+      }
     }
   }
   final hits = <KickHit>[];
@@ -7361,7 +7400,7 @@ ZaagPlan planKicks(
               : (isLast && run.kick == null ? 2.0 : 1.0);
           autoBuild = autoBuildKind(
             baseSeed: baseSeed,
-            firstBlock: run.first,
+            firstBlock: a.diceOf(run.first),
             reroll: run.edit.reroll,
             dropIdx: dropIdx,
             first: first,
@@ -7382,6 +7421,7 @@ ZaagPlan planKicks(
         return ScriptPart(
           si: si,
           firstBlock: run.first,
+          dice: a.diceOf(run.first),
           bars: bars,
           phraseLen: phraseLenOf(po),
           perBar: (4 * k).round(),
@@ -7607,7 +7647,7 @@ ZaagPlan planKicks(
     // Each part rolls its own dice, from its first block (an edit to an
     // earlier part never moves this one's riffs) and the editor's "new
     // idea" count.
-    seed = runSeed(baseSeed, run.first, r.reroll);
+    seed = runSeed(baseSeed, a.diceOf(run.first), r.reroll);
     final phraseSeed = seed;
     // A part whose style plays another kind of kick plays from that pool.
     // (Or from the pool the editor gave it: its sound profile. Until a
@@ -7731,7 +7771,7 @@ ZaagPlan planKicks(
           : switch (want) {
               BuildStyle.auto => autoBuildKind(
                 baseSeed: baseSeed,
-                firstBlock: run.first,
+                firstBlock: a.diceOf(run.first),
                 reroll: r.reroll,
                 dropIdx: drops.indexOf(sec.start),
                 first: si == 0,
@@ -9113,7 +9153,7 @@ ZaagPlan planKicks(
     final latinPlan = latin
         ? latinBarPlan(
             partLen,
-            latinSeed(baseSeed, run.first, r.reroll),
+            latinSeed(baseSeed, a.diceOf(run.first), r.reroll),
             skip: (bar) =>
                 halfOpen(bar) ||
                 inBreakdown(bar) ||
@@ -9932,7 +9972,7 @@ ZaagPlan planKicks(
             j < n &&
             (blockStart(j) - sec.end).abs() < 0.05 &&
             // (Not into DJ mode's outro: the song plays on through it.)
-            !(edgeLine(j) && on[j]) &&
+            !((edgeLine(j) || seam(j)) && on[j]) &&
             blockDb[j] - blockDb[j - 1] >= 3;
         final stop = Pause(
           beatTime(beatIndex(sec.end) - kickBeats(stopBeats.toDouble(), kS)),
@@ -10158,7 +10198,7 @@ ZaagPlan planKicks(
                 ? LongKicks.off
                 : flavor ?? own ?? mode,
             planned: flavor ?? mode,
-            first: run.first,
+            first: a.diceOf(run.first),
             reroll: run.edit.reroll,
             keep: {
               ...keepBars[si],
@@ -10922,7 +10962,11 @@ ZaagPlan planKicks(
             first: drops.indexOf(sec.start) == 0,
             pattern: run.o.pattern.sixteenths,
             grooveBars: grooveBars[si],
-            seed: runSeed(baseSeed ^ kPercSeed, run.first, run.edit.reroll),
+            seed: runSeed(
+              baseSeed ^ kPercSeed,
+              a.diceOf(run.first),
+              run.edit.reroll,
+            ),
             // The take's intro / tease / extras: the script's draw
             // ([PartScript.perc], [DiceTag.perc]) on a randomized take with
             // a structure; without a structure the part's own perc dice

@@ -85,10 +85,17 @@ extension ZaagTakes on ZaagEditorController {
   /// The changes are [e] (a version kept before); Undo takes it back. [long]:
   /// how long its long kicks rang (see [KeptKicks.long]).
   void goTo(ZaagEdits e, String name, {Map<int, double> long = const {}}) {
-    if (!e.fits(edits.input, blocks, edits.cut)) return;
+    if (!_canShow(e)) {
+      _say(
+        '$name has parts of the song that are not in this edit any more. '
+        'Zaagify! makes a new edit with all of them.',
+      );
+      _tell();
+      return;
+    }
     final to = _here(e), was = jsonEncode(edits.toJson());
     if (jsonEncode(to.toJson()) != was) {
-      _commit(to);
+      _commit(to, moved: !sameBars(to.cut, edits.cut));
       _clearUnder(long);
       // (Here already, without the kicks that were just taken out again.)
       if (jsonEncode(edits.toJson()) == was) _undo.removeLast();
@@ -125,11 +132,13 @@ extension ZaagTakes on ZaagEditorController {
     final was = r.options ?? const {}, now = service.options.toJson();
     bool other(String k) => was.containsKey(k) && was[k] != now[k];
     return [
+      if (orderChanged) 'the new order of the parts',
       if (other('ending')) 'the ending',
       if ([
         for (var i = 0; i < blocks; i++)
           if (plan.blockOn[i] &&
-              edits.parts[i]?.sound != _renderedEdits.parts[i]?.sound)
+              edits.parts[i]?.sound !=
+                  _renderedEdits.parts[_madeBlock(i)]?.sound)
             i,
       ].isNotEmpty)
         'the sound profile',
@@ -138,8 +147,13 @@ extension ZaagTakes on ZaagEditorController {
   }
 
   /// Why no take of [kind] can be recorded (null: it can).
-  String? whyNot(TakeKind kind) =>
+  String? _whyNoTake(TakeKind kind) =>
       whyNoTakes ??
+      // (What plays is the file, in the order it was made in.)
+      (orderChanged
+          ? 'You moved parts. Press Remake once to hear them there, then you '
+                'can record on them.'
+          : null) ??
       (kind == TakeKind.melody && !canMelody
           ? 'This edit was made with an older version. Press Remake once, '
                 'then you can record a melody on it.'
@@ -191,7 +205,7 @@ extension ZaagTakes on ZaagEditorController {
         if (n.pos > -0.3 && n.pos < end - 0.05)
           TakeNote(math.max(0, n.pos), n.beats, n.midi),
     ]..sort((x, y) => x.pos.compareTo(y.pos));
-    if (own.isEmpty || whyNot(kind) != null) return null;
+    if (own.isEmpty || _whyNoTake(kind) != null) return null;
     var e = edits;
     final (from, to) = Take(id: 1, kind: kind, notes: own).bars;
     final over = [

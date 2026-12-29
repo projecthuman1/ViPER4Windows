@@ -623,7 +623,24 @@ class KickEdits {
 
   /// The changes in blocks [from, to) only (a block's key for counting
   /// what changed since the render).
-  String blockKey(int block) {
+  /// [at]: as if it were that block (a part that was moved, see SongOrder in
+  /// zaag_edits.dart).
+  String blockKey(int block, {int? at}) {
+    if (at != null && at != block) {
+      final by = at - block;
+      return KickEdits(
+        hits: {
+          for (final e in hits.values)
+            if (e.block == block)
+              e.tick: e.copyWith(
+                pos: e.pos + 16 * by,
+                from: e.from == null ? null : e.from! + 16 * by,
+              ),
+        },
+        owned: {for (final b in owned) b + 4 * by},
+        played: {for (final b in played) b + 4 * by},
+      ).blockKey(at);
+    }
     final b = StringBuffer();
     for (final e
         in hits.values.where((e) => e.block == block).toList()

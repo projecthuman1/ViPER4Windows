@@ -21,6 +21,7 @@ import 'zaag_kick_regen.dart';
 import 'zaag_kick_voice.dart' show LongSound;
 import 'zaag_long_kick.dart';
 import 'zaag_melody.dart' show RemixSound, SynthTone;
+import 'zaag_recut.dart';
 import 'zaag_remix.dart';
 import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
@@ -29,9 +30,12 @@ import 'zaag_service.dart';
 import 'zaag_style_voice.dart' show KickSource, SynthBank, arrangeStyle;
 import 'zaag_remelody.dart';
 import 'zaag_take_kicks.dart';
+import 'zaag_thinker.dart' show PieceRole;
 import 'zaag_versions.dart';
 
+part 'zaag_editor_magic.dart';
 part 'zaag_editor_own.dart';
+part 'zaag_editor_parts.dart';
 part 'zaag_editor_takes.dart';
 
 class ZaagEditorController extends ChangeNotifier {
@@ -56,7 +60,14 @@ class ZaagEditorController extends ChangeNotifier {
   final _ownBanks = <int, OwnKickAt?>{};
 
   ZaagResult? result;
+
+  /// The song as the timeline shows it: in the order of [edits], which may be
+  /// another than the file has ([_made]).
   late Analysis a;
+  late Analysis _made;
+  List<RemixHit> _madeNotes = const [];
+  final _views = <String, _View>{};
+  _View? _shown;
   late List<double> starts;
   List<BarInfo> bars = const []; // chord root and bass per bar
   late ZaagEdits edits;
@@ -94,13 +105,19 @@ class ZaagEditorController extends ChangeNotifier {
 
   void load(ZaagResult r) {
     result = r;
-    a = Analysis.fromJson(r.analysis!);
+    a = _made = Analysis.fromJson(r.analysis!);
     starts = blockStarts(a);
     bars = barInfos(a);
     final n = starts.length;
     final e = service.edits;
     _loadPlannedNotes();
-    if (e != null && e.fits(r.input, n, a.cut)) {
+    _views.clear();
+    _shown = null;
+    // (Parts moved while it was made: as long as it has them all, they stay
+    // moved.)
+    if (e != null &&
+        e.input == r.input &&
+        (e.fits(r.input, n, a.cut) || e.order != null && _canShow(e))) {
       edits = _here(e);
       // (The next Remake may be at another tempo: it has to know this one.)
       if (!identical(edits, e)) service.edits = edits;
@@ -145,8 +162,10 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// [e], maybe made at another tempo, on this edit's beat.
   ZaagEdits _here(ZaagEdits e) {
-    final x = e.at(a);
-    final m = x.melody.near(_plannedNotes);
+    final v = _viewOf(e);
+    if (v == null) return e;
+    final x = (sameBars(e.cut, _made.cut) ? e.onCut(_made.cut) : e).at(v.a);
+    final m = x.melody.near(v.notes);
     return identical(m, x.melody) ? x : x.withMelody(m);
   }
 
@@ -202,6 +221,7 @@ class ZaagEditorController extends ChangeNotifier {
   void replan() {
     final r = result;
     if (r == null) return;
+    _follow();
     _optsKey = _keyOf();
     var o = previewOptions();
     // A frozen arrangement made for another style is dropped; the pins stay
@@ -219,7 +239,12 @@ class ZaagEditorController extends ChangeNotifier {
     // The notes the plan plays (they follow its sections).
     bars = barInfos(a, plan: plan);
     _autoPlans.clear();
-    parts = partsOf(plan.blockOn, endTime: plan.endTime, starts: starts);
+    parts = partsOf(
+      plan.blockOn,
+      endTime: plan.endTime,
+      starts: starts,
+      seams: edits.seams,
+    );
     _indexKicks();
     _remelody();
     revision++;
@@ -316,15 +341,21 @@ class ZaagEditorController extends ChangeNotifier {
     if (!ready) return 0;
     var c = 0;
     for (var i = 0; i < blocks; i++) {
-      final ron = i < rendered.blockOn.length ? rendered.blockOn[i] : false;
+      final m = _madeBlock(i);
+      final ron = m < rendered.blockOn.length ? rendered.blockOn[m] : false;
       final on = i < plan.blockOn.length ? plan.blockOn[i] : false;
       if (ron != on ||
-          _renderedEdits.shiftAt(i) != edits.shiftAt(i) ||
-          _renderedEdits.stopAt(i) != edits.stopAt(i) ||
-          _runKey(_renderedEdits.parts[i]) != _runKey(edits.parts[i]) ||
-          _renderedEdits.kicks.blockKey(i) != edits.kicks.blockKey(i)) {
+          _renderedEdits.shiftAt(m) != edits.shiftAt(i) ||
+          _renderedEdits.stopAt(m) != edits.stopAt(i) ||
+          _runKey(_renderedEdits.parts[m]) != _runKey(edits.parts[i]) ||
+          _renderedEdits.kicks.blockKey(m, at: i) != edits.kicks.blockKey(i)) {
         c++;
       }
+    }
+    if (orderChanged) {
+      c++;
+    } else if (!setEquals(_renderedEdits.seams, edits.seams)) {
+      c++;
     }
     if (_renderedEdits.ending != edits.ending) c++;
     return c == 0 && melodyUnheard ? 1 : c;
@@ -460,7 +491,15 @@ class ZaagEditorController extends ChangeNotifier {
   /// mix): what it plays when no style is picked for it.
   String _turnStyle(Part p) {
     final mix = service.sectionStyles;
-    final idx = parts.where((q) => q.kicks && q.from < p.from).length;
+    final drops = [
+      for (final q in parts)
+        if (q.kicks) q.from,
+    ];
+    // (As planKicks counts them: a drop the user moved keeps its turn.)
+    final at = drops.indexOf(p.from);
+    final idx = a.home.isEmpty || at < 0
+        ? drops.where((b) => b < p.from).length
+        : turnsOf(a, drops)[at];
     final n = idx % (mix.length + 1);
     if (n == 0) return songStyle;
     final name = mix[n - 1].style;
@@ -657,9 +696,14 @@ class ZaagEditorController extends ChangeNotifier {
   /// New dice for the riffs and fills of the selected drops (the rest of
   /// the song keeps its own). Each drop gets a new number, never one it
   /// had just before.
-  void rerollSelection() {
-    final runs = _selRuns;
-    if (runs.isEmpty) return;
+  /// With nothing picked those of the drop at block [fallback].
+  void rerollSelection({int? fallback}) {
+    final runs = _runsAt(fallback);
+    if (runs.isEmpty) {
+      _say('Pick a drop first.');
+      notifyListeners();
+      return;
+    }
     _perRunOf(
       runs,
       (b, r) => b.copyWith(reroll: r.reroll + 1 + _random.nextInt(9998)),
@@ -985,11 +1029,12 @@ class ZaagEditorController extends ChangeNotifier {
 
   // ------------------------------------------------------------- commands
 
-  void _commit(ZaagEdits e) {
+  /// [moved]: the parts of [e] are in other places than those shown now.
+  void _commit(ZaagEdits e, {bool moved = false}) {
     _undo.add(jsonEncode(edits.toJson()));
     if (_undo.length > 100) _undo.removeAt(0);
     _redo.clear();
-    final was = parts;
+    final was = moved ? const <Part>[] : parts;
     edits = service.edits = _here(_withOwn(e));
     replan();
     // The parts may have moved: their sounds follow (see [_syncRuns]).
@@ -1031,7 +1076,10 @@ class ZaagEditorController extends ChangeNotifier {
 
   bool get canLonger {
     final p = selectedPart;
-    return p != null && p.to + 2 <= blocks && p.label != 'Cut (ending)';
+    return p != null &&
+        p.to + 2 <= blocks &&
+        p.label != 'Cut (ending)' &&
+        !edits.seams.contains(p.to);
   }
 
   bool get canShorter {
@@ -1075,7 +1123,7 @@ class ZaagEditorController extends ChangeNotifier {
     var bestD = tolSec;
     for (var i = 1; i < parts.length; i++) {
       final p = parts[i];
-      if (p.label == 'Cut (ending)') continue;
+      if (p.label == 'Cut (ending)' || p.kicks == parts[i - 1].kicks) continue;
       final d = (blockStart(p.from) - t).abs();
       if (d <= bestD) {
         best = p.from;
@@ -1089,6 +1137,8 @@ class ZaagEditorController extends ChangeNotifier {
   (Part, Part)? _sides(int boundary) {
     final i = parts.indexWhere((p) => p.from == boundary);
     if (i <= 0 || parts[i].label == 'Cut (ending)') return null;
+    // (Two side by side of the user's: each is as long as it is.)
+    if (parts[i - 1].kicks == parts[i].kicks) return null;
     return (parts[i - 1], parts[i]);
   }
 
@@ -1190,6 +1240,10 @@ class ZaagEditorController extends ChangeNotifier {
     _commit(
       edits
           .updateBlocks(idx, (b) => b.copyWith(kicks: true))
+          .withSeams({
+            for (final b in edits.seams)
+              if (b <= p.from || b > q.from) b,
+          })
           .withArrangement(_frozen(on)),
     );
   }
@@ -1311,8 +1365,10 @@ class ZaagEditorController extends ChangeNotifier {
   void restoreEditsOf(ZaagResult r) {
     final cur = result;
     if (cur == null || r.input != cur.input || r.take != cur.take) return;
-    var p = _editsOf(r.editsJson) ?? ZaagEdits.empty(cur.input, blocks, a.cut);
-    if (!p.fits(cur.input, blocks, a.cut)) return;
+    var p =
+        _editsOf(r.editsJson) ??
+        ZaagEdits.empty(cur.input, _made.bars ~/ 4, _made.cut);
+    if (!_canShow(p)) return;
     // (Where they don't say on which beat they are: it is that render's.)
     if (p.grid == null && !p.melody.isEmpty && r.analysis != null) {
       p = p.at(Analysis.fromJson(r.analysis!));
@@ -1321,7 +1377,7 @@ class ZaagEditorController extends ChangeNotifier {
     if (jsonEncode(p.toJson()) == jsonEncode(edits.toJson())) {
       return;
     }
-    _commit(p);
+    _commit(p, moved: !sameBars(p.cut, edits.cut));
     _say('Back to the changes of the render before (Undo takes it back).');
     notifyListeners();
   }
@@ -1336,8 +1392,17 @@ class ZaagEditorController extends ChangeNotifier {
 
   void resetAll() {
     if (edits.isEmpty) return;
-    _commit(ZaagEdits.empty(edits.input, edits.blocks, edits.cut));
-    _say('All changes reset (Undo brings them back).');
+    final (e, all) = _resetOrder();
+    if (jsonEncode(e.toJson()) != jsonEncode(edits.toJson())) {
+      _commit(e, moved: true);
+    }
+    _say(
+      all
+          ? 'All changes reset (Undo brings them back).'
+          : 'All changes reset, but the parts stay in your order: this edit '
+                'was made with it. Zaagify! makes a new one.',
+    );
+    notifyListeners();
   }
 
   void undo() {
@@ -1538,7 +1603,7 @@ class ZaagEditorController extends ChangeNotifier {
         'gallop: ${g.label.toLowerCase()}',
       if (e?.mark == KickMark.keep) 'kept',
       if (e?.mark == KickMark.bad) 'marked bad',
-      if (e?.added == true) 'added by you',
+      if (e?.added == true && !e!.gen) 'added by you',
       if (e?.from != null) 'moved',
       if (e?.gen == true) 'new from Regenerate',
       if (k.hit.hold case final hold?)
@@ -2488,8 +2553,12 @@ class ZaagEditorController extends ChangeNotifier {
 
   /// Kicks whose note clashes with their bar's key get the nearest note
   /// of it (in the selection, or the whole song).
-  void fixOffKeyKicks() {
-    final bars = selection == null && hitSel.isEmpty ? null : regenBars();
+  /// (With nothing picked: of the drop at block [fallback], where there is one
+  /// given.)
+  void fixOffKeyKicks({int? fallback}) {
+    final bars = selection == null && hitSel.isEmpty && fallback == null
+        ? null
+        : regenBars(fallback: fallback);
     final pool = [
       for (final k in kicks)
         if (bars == null || bars.contains(k.bar))
@@ -2630,7 +2699,7 @@ class ZaagEditorController extends ChangeNotifier {
       if (e.mark == KickMark.keep) kept++;
       if (e.mark == KickMark.bad) bad++;
       if (e.deleted) deleted++;
-      if (e.added) added++;
+      if (e.added && !e.gen) added++;
     }
     return (
       kept: kept,
@@ -2658,6 +2727,15 @@ class ZaagEditorController extends ChangeNotifier {
       a.beats.length >= 2 &&
       _melodyMap != null &&
       result!.melodyBase?['two'] != true;
+
+  /// Why [what] can't be done now (null: it can): one of the [MagicTool]s, for
+  /// what is picked (else the part at block [fallback]), or recording a take of
+  /// a [TakeKind].
+  String? whyNot(Object what, {int? fallback}) => switch (what) {
+    MagicTool t => _whyNoMagic(t, fallback: fallback),
+    TakeKind k => _whyNoTake(k),
+    _ => null,
+  };
 
   /// Whether the melody has a row in the editor: there are remix parts, or
   /// notes the user added.
@@ -2719,7 +2797,7 @@ class ZaagEditorController extends ChangeNotifier {
 
   void _loadPlannedNotes() {
     final list = result?.remix?['notes'];
-    _plannedNotes = [
+    _plannedNotes = _madeNotes = [
       for (final x in list is List ? list : const []) ?RemixHit.fromJson(x),
     ];
   }

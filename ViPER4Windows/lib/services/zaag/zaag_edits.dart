@@ -11,6 +11,7 @@ import 'zaag_design.dart';
 import 'zaag_design_registry.dart';
 import 'zaag_kick_edits.dart';
 import 'zaag_long_kick.dart' show LongKicks;
+import 'zaag_recut.dart' show sameBars;
 import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
 import 'zaag_take.dart';
@@ -421,6 +422,42 @@ class EditGrid {
   }
 }
 
+/// The song's parts in an order of the user's own: the edit plays its
+/// [ZaagEdits.cut] as it is, and no planner puts another in its place.
+class SongOrder {
+  /// The cut the edit had before the user moved anything ('': the song as it
+  /// is).
+  final String from;
+
+  /// The dice of that edit (see [Analysis.seed] and [Analysis.home]), so that
+  /// what is moved plays what it played.
+  final int seed;
+  final List<int> home;
+
+  /// Where one part goes over into the next is still to be put between the
+  /// sung lines: only the song itself says where they are, so the next Remake
+  /// does it.
+  final bool join;
+  const SongOrder(this.from, this.seed, this.home, {this.join = false});
+
+  SongOrder get joined => join ? SongOrder(from, seed, home) : this;
+
+  Map<String, dynamic> toJson() => {
+    'from': from,
+    'seed': seed,
+    'home': home,
+    if (join) 'join': true,
+  };
+
+  static SongOrder? fromJson(Object? j) {
+    if (j is! Map || j['from'] is! String || j['seed'] is! int) return null;
+    return SongOrder(j['from'] as String, j['seed'] as int, [
+      if (j['home'] case final List l)
+        for (final b in l) b is int ? b : 0,
+    ], join: j['join'] == true);
+  }
+}
+
 class ZaagEdits {
   static const version = 1;
   final String input; // the song
@@ -459,6 +496,15 @@ class ZaagEdits {
   /// Full copies of the user's own kicks that parts or single kicks here
   /// play; null: none do. Saved under 'designs' only when there are any.
   final DesignUse? designs;
+
+  /// Set when the user moved, doubled or took out parts of the song: [cut] is
+  /// theirs then. Saved under 'order' only then.
+  final SongOrder? order;
+
+  /// The blocks a part starts on though the one before it has kicks (or none)
+  /// just as it does: two drops side by side stay two. Saved under 'seams' only
+  /// when there are any.
+  final Set<int> seams;
   const ZaagEdits({
     required this.input,
     required this.blocks,
@@ -472,6 +518,8 @@ class ZaagEdits {
     this.grid,
     this.ending,
     this.designs,
+    this.order,
+    this.seams = const {},
   });
 
   factory ZaagEdits.empty(String input, int blocks, [String cut = '']) =>
@@ -492,9 +540,36 @@ class ZaagEdits {
       melody.isEmpty &&
       takes.isEmpty &&
       ending == null &&
-      designs == null;
+      designs == null &&
+      order == null &&
+      seams.isEmpty;
+
+  /// Whether it is for this song with these bars. (Where exactly one part goes
+  /// over into the next may differ: that moves no bar.)
   bool fits(String input, int blocks, [String cut = '']) =>
-      this.input == input && this.blocks == blocks && this.cut == cut;
+      this.input == input &&
+      this.blocks == blocks &&
+      (this.cut == cut || sameBars(this.cut, cut));
+
+  /// The same on [cut], which has the same bars: its joins are done.
+  ZaagEdits onCut(String cut) => this.cut == cut && !(order?.join ?? false)
+      ? this
+      : ZaagEdits(
+          input: input,
+          blocks: blocks,
+          cut: cut,
+          pitch: pitch,
+          parts: parts,
+          arrangement: arrangement,
+          kicks: kicks,
+          melody: melody,
+          takes: takes,
+          grid: grid,
+          ending: ending,
+          designs: designs,
+          order: order?.joined,
+          seams: seams,
+        );
 
   ZaagEdits _with({
     int? pitch,
@@ -506,6 +581,7 @@ class ZaagEdits {
     EditGrid? grid,
     Object? ending = _keep,
     Object? designs = _keep,
+    Set<int>? seams,
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
@@ -521,6 +597,8 @@ class ZaagEdits {
     grid: grid ?? this.grid,
     ending: identical(ending, _keep) ? this.ending : ending as Ending?,
     designs: identical(designs, _keep) ? this.designs : designs as DesignUse?,
+    order: order,
+    seams: seams ?? this.seams,
   );
 
   /// These edits on the song as [a] has it: at another tempo or pitch than
@@ -589,6 +667,7 @@ class ZaagEdits {
   ZaagEdits withMelody(MelodyEdits m) => _with(melody: m);
   ZaagEdits withTakes(List<Take> t) => _with(takes: t);
   ZaagEdits withEnding(Ending? e) => _with(ending: e);
+  ZaagEdits withSeams(Set<int> s) => _with(seams: s);
 
   /// With copies of the user's kicks [u] beside the ones it has (null: with
   /// none at all). Whatever puts one on a part or a single kick puts its copy
@@ -659,6 +738,8 @@ class ZaagEdits {
       'grid': grid!.toJson(),
     if (ending != null) 'ending': ending!.name,
     'designs': ?designs?.toJson(),
+    'order': ?order?.toJson(),
+    if (seams.isNotEmpty) 'seams': [...seams]..sort(),
   };
 
   factory ZaagEdits.fromJson(Map j) {
@@ -693,6 +774,12 @@ class ZaagEdits {
       grid: EditGrid.fromJson(j['grid']),
       ending: Ending.values.asNameMap()[j['ending']],
       designs: _known(DesignUse.fromJson(j['designs'])),
+      order: SongOrder.fromJson(j['order']),
+      seams: {
+        if (j['seams'] case final List l)
+          for (final b in l)
+            if (b is int && b > 0) b,
+      },
     );
   }
 }
@@ -829,10 +916,19 @@ class Part {
   const Part(this.from, this.to, this.kicks, this.label);
 }
 
-List<Part> partsOf(List<bool> on, {double? endTime, List<double>? starts}) {
+/// [seams]: where one starts though nothing changes there (see
+/// [ZaagEdits.seams]).
+List<Part> partsOf(
+  List<bool> on, {
+  double? endTime,
+  List<double>? starts,
+  Set<int> seams = const {},
+}) {
   final n = on.length;
   if (n == 0) return const [];
-  if (!on.contains(false)) return [Part(0, n, true, 'Whole song')];
+  if (!on.contains(false) && seams.isEmpty) {
+    return [Part(0, n, true, 'Whole song')];
+  }
   // Blocks starting at or after the ending's cut.
   var cut = n;
   if (endTime != null && starts != null) {
@@ -847,7 +943,7 @@ List<Part> partsOf(List<bool> on, {double? endTime, List<double>? starts}) {
   var drops = 0, breaks = 0;
   for (var i = 0; i < cut;) {
     var j = i;
-    while (j < cut && on[j] == on[i]) {
+    while (j < cut && on[j] == on[i] && (j == i || !seams.contains(j))) {
       j++;
     }
     final String label;
