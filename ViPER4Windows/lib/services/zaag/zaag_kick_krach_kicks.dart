@@ -1568,6 +1568,8 @@ const krachTwin3 = KrachKick(
 /// dips, then comes back with metal on both its flanks. In every beat of a
 /// long one the metal hits bright, is gone for a moment, and is back early.
 const krachHigh1 = KrachKick(
+  // (One clear tone: with its rough metal in step it would only be a screech.)
+  hums: false,
   metals: [
     KrachMetal(
       tones: [KrachTone(2100, db: -2), KrachTone(4160, db: 7.5)],

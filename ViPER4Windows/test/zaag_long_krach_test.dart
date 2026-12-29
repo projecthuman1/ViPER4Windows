@@ -1,4 +1,4 @@
-// "Long KRACH kicks": Electric for everyone, Rough in what was made before there
+// "KRACH kicks": Electric for everyone, Rough in what was made before there
 // was a choice, and a rough one is the very kick it was.
 import 'dart:convert';
 import 'dart:io';
@@ -158,7 +158,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Open all'));
     await t.pumpAndSettle();
-    expect(find.text('Long KRACH kicks'), findsOneWidget);
+    expect(find.text('KRACH kicks'), findsOneWidget);
     await t.tap(find.byType(ComboBox<LongKrach>));
     await t.pumpAndSettle();
     await t.tap(find.text(LongKrach.rough.label).last);

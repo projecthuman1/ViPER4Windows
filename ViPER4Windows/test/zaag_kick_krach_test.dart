@@ -968,14 +968,27 @@ void main() {
   test('a long one hits as before, then hums on its low note', () {
     const hums = ['krach_wall', 'krach_bark', 'krach_roll'];
     for (final (why, f, hz, x, was) in pairs(const [0])) {
-      // (The dark ones have hard metal: there is no roughness to take out.)
-      if (f.id == 'krach_dark') {
+      // (The dark ones have hard metal: there is no roughness to take out. The
+      // first high one is one clear tone.)
+      if (f.id == 'krach_dark' || why.startsWith('krach_high 0')) {
         expect(x, was, reason: why);
         continue;
       }
       final hit = 2 * (0.05 * _sr).round();
       if (f.id != 'krach_wall' && f.id != 'krach_twin') {
-        expect(x.sublist(0, hit), was.sublist(0, hit), reason: why);
+        // (Its level goes by the hit alone now: not 0.2 dB of difference.)
+        var a = 0.0, b = 0.0;
+        for (var i = 0; i < hit; i++) {
+          a += x[i] * was[i];
+          b += was[i] * was[i];
+        }
+        final g = a / b;
+        expect(_db(g * g).abs(), lessThan(0.2), reason: why);
+        var off = 0.0;
+        for (var i = 0; i < hit; i++) {
+          off = math.max(off, (x[i] - g * was[i]).abs());
+        }
+        expect(off, lessThan(1e-4), reason: why);
       }
       expect(x.sublist(2 * hit), isNot(was.sublist(2 * hit)), reason: why);
       // All of its multiples come at one place of the wave: what is over 500 Hz
@@ -1029,12 +1042,12 @@ void main() {
         ].reduce(math.max);
       }
 
-      // (Where none did at all there is room. The first high one is one clear
-      // tone anyway, and hums on it.)
+      // (Where none did at all there is room.)
       final now = worst(x), more = now - worst(was);
-      final high = why.startsWith('krach_high 0');
-      if (now > -10.5) expect(more, lessThan(high ? 5.5 : 3.5), reason: why);
-      if (!high) expect(now, lessThan(-4), reason: why);
+      if (now > -10.5) expect(more, lessThan(3.5), reason: why);
+      if (!why.startsWith('krach_high 0')) {
+        expect(now, lessThan(-4), reason: why);
+      }
     }
   });
 

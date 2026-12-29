@@ -1775,7 +1775,7 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           help: o.holdMix.help,
         ),
         _combo<LongKrach>(
-          'Long KRACH kicks',
+          'KRACH kicks',
           'bolt',
           o.longKrach,
           // (What comes with the app first.)

@@ -1608,6 +1608,9 @@ void _crisp(Float64List out, Float64List from, double rate) {
 /// From when to when a long kick goes over from its hit to its body, seconds.
 const _hitTo = 0.05, _bodyFrom = 0.08;
 
+/// How much is made of its hit, seconds: a little more, its end is closed.
+const _hitMade = 0.09;
+
 /// How far the copies of a body that buzzes swing, against those of the hit: just
 /// enough for it to live.
 const _bodySwings = 0.15;
@@ -1622,22 +1625,29 @@ Float32List strikeKrach(
   double follows = 1,
   KrachGallop? gallop,
 }) {
-  final hit = _strikeKrach(s, k, follows: follows, gallop: gallop);
   final long = k.held ?? k;
   if (!s.calm || !s.held || !long.hums || long.metals.first.hard > 0) {
-    return hit;
+    return _strikeKrach(s, k, follows: follows, gallop: gallop);
   }
   // The rough metal is what makes the hit bite, but held on it is only static. So
-  // a long one is struck twice, and goes over from the one to the other.
+  // a long one is struck twice, and goes over from the one to the other. (Of the
+  // hit only as much is made as is heard of it.)
+  final hit = _strikeKrach(
+    s,
+    k,
+    follows: follows,
+    gallop: gallop,
+    upTo: (_hitMade * s.sr).round(),
+  );
   final body = _strikeKrach(s, k, follows: follows, gallop: gallop, hums: true);
   final from = _hitTo * s.sr, joins = (_bodyFrom - _hitTo) * s.sr;
-  for (var i = from.round(); i < hit.length ~/ 2; i++) {
-    final u = math.min(1.0, (i - from) / joins), w = u * u * (3 - 2 * u);
+  for (var i = 0; i < hit.length ~/ 2 && i < from + joins; i++) {
+    final u = math.max(0.0, (i - from) / joins), w = u * u * (3 - 2 * u);
     for (var j = 2 * i; j < 2 * i + 2; j++) {
-      hit[j] += w * (body[j] - hit[j]);
+      body[j] = hit[j] + w * (body[j] - hit[j]);
     }
   }
-  return hit;
+  return body;
 }
 
 /// One strike of [k] as it is, or as the body of a long one that [hums].
@@ -1647,12 +1657,14 @@ Float32List _strikeKrach(
   required double follows,
   KrachGallop? gallop,
   bool hums = false,
+  int? upTo,
 }) {
   // (From here on all goes by what is really played, also how steady its low is
   // when it is struck harder.)
   if (s.held) k = k.held ?? k;
   s.check();
-  final n = s.frames, sr = s.sr, rate = sr * _over;
+  final n = math.min(s.frames, upTo ?? s.frames), sr = s.sr;
+  final rate = sr * _over;
   final home = foldHome(s.homeHz, lowest: _lowest);
   final hz = home * math.exp(s.interval * math.ln2 / 12);
   final by = math.exp(
