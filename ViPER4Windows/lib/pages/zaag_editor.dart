@@ -19,8 +19,6 @@ import 'package:viper4windows/services/zaag/zaag_analysis.dart';
 import 'package:viper4windows/services/zaag/zaag_design.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
-import 'package:viper4windows/services/zaag/zaag_editor_magic.dart';
-import 'package:viper4windows/services/zaag/zaag_editor_parts.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_strikes.dart';
 import 'package:viper4windows/services/zaag/zaag_even_song.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
@@ -559,11 +557,35 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       if (c.flash.isNotEmpty) _flash.forward(from: 0);
     }
     if (c.ready && playhead.value > c.a.duration) playhead.value = 0;
+    _followOrder();
     _queueLive();
     _piano.refresh(playhead.value);
     _mineNeeded();
     _showPicked();
     setState(() {});
+  }
+
+  /// What the player's order is of (see [_followOrder]).
+  Object? _orderOf;
+
+  /// Parts that were moved are heard in their new places at once.
+  void _followOrder() {
+    final from = player.unmoved;
+    if (!c.ready || from == null) return;
+    if (!identical(_decoded, c.result)) return;
+    if (!c.orderChanged) {
+      if (_orderOf == null) return;
+      _orderOf = null;
+      player.setOrder(null);
+      _wantLive();
+      return;
+    }
+    final of = (from, c.edits.cut);
+    if (_orderOf == of) return;
+    // (It would be made for the order there was.)
+    if (_liveLoading) _dropLive();
+    _orderOf = of;
+    player.setOrder(c.inShownOrder(from, ZaagPlayer.sr));
   }
 
   /// Picking a kick or a note shows what can be done with it.
@@ -813,7 +835,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   /// nothing to play, or a job started (or the editor closed) meanwhile.
   Future<bool> _ensureAudio() async {
     final ok = await _ensureRender();
-    if (ok) _wantLive();
+    if (ok) {
+      _followOrder();
+      _wantLive();
+    }
     return ok;
   }
 
@@ -1043,7 +1068,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   /// Gets the live mix ready for the render the player has (once).
   Future<void> _wantLive() async {
     final r = c.result;
-    if (r == null || !_liveOn || _liveLoading) return;
+    if (r == null || !_liveOn || _liveLoading || c.orderChanged) return;
     if (identical(_liveFor, r) && _live != null) return;
     final pcm = player.pcm;
     final bedPath = r.bed;
@@ -1133,7 +1158,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (live == null || r == null || !_liveReady || !mounted) return;
     // (With other tempo settings the kicks are not where the file has
     // them: only a render can play that.)
-    if (c.tempoStale) return;
+    if (c.tempoStale || c.orderChanged) return;
     if (_liveBusy) {
       _queueLive();
       return;
@@ -1237,7 +1262,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       final part = '$out.part$ext';
       await encodeFile(
         z.ffmpegPath,
-        Float32List.fromList(live.out),
+        Float32List.fromList(player.heard ?? live.out),
         ZaagPlayer.sr,
         part,
         metadataFrom: File(r.output).existsSync() ? r.output : null,
@@ -1284,7 +1309,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   );
 
   Widget _liveChip() {
-    final on = _liveReady;
+    final on = _liveReady && !c.orderChanged;
     final label = _liveLoading
         ? 'Live: getting ready…'
         : on
@@ -1299,7 +1324,10 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           : _liveLoading
           ? 'Getting the live sound ready…'
           : _liveWhyNot ??
-                (_liveOn
+                (c.orderChanged
+                    ? 'You hear your new order of the parts. Other changes '
+                          'come with Save song.'
+                    : _liveOn
                     ? 'Press Play: the live sound gets ready with it.'
                     : 'Live sound is switched off: you hear the file as '
                           'it was last rendered, and Zaagify is a few '
@@ -1643,7 +1671,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       } else if (k == LogicalKeyboardKey.keyY) {
         c.redo();
       } else if (k == LogicalKeyboardKey.enter) {
-        if (c.whyNotMagic(MagicTool.finish, fallback: _playheadBlock) == null) {
+        if (c.whyNot(MagicTool.finish, fallback: _playheadBlock) == null) {
           _useMagic(MagicTool.finish);
         }
       } else if (k == LogicalKeyboardKey.keyR || k == LogicalKeyboardKey.keyS) {
@@ -2353,6 +2381,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         c.selectRange(b < s.$1 ? s.$2 - 1 : s.$1, b);
       } else {
         c.selectPartAt(b);
+        final part = c.selectedPart;
+        if (part != null && _tool == EditTool.cut && !z.busy) {
+          // (At the nearest place where 4 bars begin.)
+          final t = g.xToTime(p.dx);
+          final late = t - c.blockStart(b) > c.blockEnd(b) - t;
+          c.splitPart(part, late ? b + 1 : b);
+        } else if (_tool == EditTool.hear) {
+          _playSelection();
+        }
       }
     } else if (lane == TimelineLane.kicks) {
       _track = StudioTrack.kicks;
@@ -3541,7 +3578,7 @@ class TimelinePainter extends CustomPainter {
     final plan = c.plan;
     final n = c.starts.length;
     final w = size.width;
-    final env = c.result!.envelope;
+    final env = c.envelope;
     final dirty = c.unheard > 0;
 
     // Grid on block starts (stronger every 4 blocks).

@@ -270,6 +270,10 @@ class TakeScript {
 class ScriptPart {
   final int si, firstBlock, bars, phraseLen;
 
+  /// What its dice are thrown with: [firstBlock], or the block it was before
+  /// the user moved it (see [Analysis.diceOf]).
+  final int dice;
+
   /// Kick beats per song bar.
   final int perBar;
 
@@ -324,6 +328,7 @@ class ScriptPart {
   const ScriptPart({
     required this.si,
     required this.firstBlock,
+    int? dice,
     required this.bars,
     this.phraseLen = 8,
     this.perBar = 4,
@@ -346,7 +351,7 @@ class ScriptPart {
     this.looseBuild = false,
     required this.o,
     this.edit = const BlockEdit(),
-  });
+  }) : dice = dice ?? firstBlock;
 }
 
 /// Bars an opening takes: mutedBass/filtered 4 when barSec <= 1.75 (a
@@ -870,7 +875,7 @@ TakeScript scriptTake(
   final budget = lots ? 2 : 1;
   final chops = main.pauses == Pauses.chops;
   final n = parts.length;
-  int sub(ScriptPart p, int s) => p.firstBlock * 256 + s;
+  int sub(ScriptPart p, int s) => p.dice * 256 + s;
 
   ScriptPart? firstDrop;
   for (final p in parts) {

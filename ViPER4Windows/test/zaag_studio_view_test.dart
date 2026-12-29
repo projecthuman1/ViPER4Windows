@@ -253,6 +253,43 @@ void main() {
     await done(t);
   });
 
+  testWidgets('song parts: cut one, drag one, take it back', (t) async {
+    final tl = await pump(t);
+    List<(int, int)> parts() {
+      final c = ZaagEditorController(z);
+      final r = [for (final p in c.parts) (p.from, p.to)];
+      c.dispose();
+      return r;
+    }
+
+    final was = parts();
+    expect(was, [(0, 1), (1, 5), (5, 6)]);
+    final block = tl.width / 6, y = tl.top + TimelineLanes.partsTop + 12;
+    await tap(t, 'zaag-tool-cut');
+    await t.tapAt(Offset(tl.left + 3.1 * block, y));
+    await t.pump();
+    expect(parts(), [(0, 1), (1, 3), (3, 5), (5, 6)]);
+    // The break at the start dragged behind the first drop.
+    await tap(t, 'zaag-tool-pick');
+    await t.tapAt(Offset(tl.left + .5 * block, y));
+    await t.pump();
+    final g = await t.startGesture(
+      Offset(tl.left + .5 * block, y),
+      kind: PointerDeviceKind.mouse,
+    );
+    for (var i = 0; i < 5; i++) {
+      await g.moveBy(Offset(.45 * block, 0));
+      await t.pump();
+    }
+    await g.up();
+    await t.pump();
+    expect(parts(), [(0, 2), (2, 3), (3, 5), (5, 6)]);
+    await tap(t, 'zaag-undo');
+    await tap(t, 'zaag-undo');
+    expect(parts(), was);
+    await done(t);
+  });
+
   group('the big notes', () {
     /// Where a note is in the notes of [from]..[to) beats.
     late Rect roll;

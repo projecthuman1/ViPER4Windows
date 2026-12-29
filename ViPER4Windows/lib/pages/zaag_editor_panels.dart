@@ -344,6 +344,18 @@ extension _Panels on _ZaagEditorState {
               can && c.parts.length > 1 ? () => c.removePart(part) : null,
               'zaag-part-out',
             ),
+            ValueListenableBuilder(
+              valueListenable: playhead,
+              builder: (_, _, _) => move(
+                'Split',
+                FluentIcons.cut,
+                'Two parts from here: the split is where the playhead is',
+                can && c.canSplitPart(part, _playheadBlock)
+                    ? () => c.splitPart(part, _playheadBlock)
+                    : null,
+                'zaag-part-split',
+              ),
+            ),
           ],
         ),
         if (no != null) _hint(no),

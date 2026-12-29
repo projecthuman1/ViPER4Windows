@@ -44,6 +44,37 @@ void main() {
       calls.lastWhere((c) => c.method == 'playClip').arguments['pcm']
           as Float32List;
 
+  test('parts in another order: it goes on at the same second', () async {
+    final p = ZaagPlayer(channel: channel);
+    p.debugSetPcm('a.mp3', constant(10, 0.25));
+    await p.load('', 'a.mp3');
+    await p.play(from: 4);
+    final other = constant(12, 0.5);
+    await p.setOrder(other);
+    expect(p.playing, isTrue);
+    expect(p.duration, 12);
+    expect(p.position, closeTo(4, 0.3));
+    expect(lastClip().first, 0.5);
+    expect(lastClip().length / 2 / sr, closeTo(8, 0.3));
+    // The live mix goes on being made under it, unheard.
+    p.setLive(constant(10, 0.75));
+    expect(identical(p.heard, other), isTrue);
+    expect(p.unmoved!.first, 0.75);
+    await p.pause();
+    // Shorter than where it stands; then as it was.
+    await p.setOrder(constant(2, 0.5));
+    expect(p.position, lessThanOrEqualTo(2));
+    await p.setOrder(null);
+    expect(p.duration, 10);
+    await p.play(from: 1);
+    expect(lastClip().first, 0.75);
+    // Another file starts in its own order.
+    await p.setOrder(other);
+    await p.load('', 'a.mp3');
+    expect(p.duration, 10);
+    p.dispose();
+  });
+
   test('a loop clip: whole repeats, at least 60 s, faded joins', () {
     final seg = constant(1.25, 0.5);
     final clip = ZaagPlayer.loopClip(seg);

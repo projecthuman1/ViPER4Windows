@@ -352,6 +352,12 @@ extension _Studio on _ZaagEditorState {
               'Save song uses the new one; your changes are kept.',
           severity: InfoBarSeverity.warning,
         ),
+      if (c.orderChanged)
+        bar(
+          'New order of the parts',
+          'You hear it already. Smooth joins, and other changes you make now, '
+              'come with Save song.',
+        ),
       if (z.remakeNote case final s?)
         bar(
           'Saved as a new file',
@@ -910,7 +916,7 @@ extension _Studio on _ZaagEditorState {
           for (final (t, label, icon, tip) in _Studio._spells)
             Builder(
               builder: (context) {
-                final no = c.whyNotMagic(t, fallback: _playheadBlock);
+                final no = c.whyNot(t, fallback: _playheadBlock);
                 return Tooltip(
                   message: no ?? tip,
                   child: Button(

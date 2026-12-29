@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import 'zaag_analysis.dart';
 import 'zaag_edits.dart';
 import 'zaag_flavor.dart';
+import 'zaag_recut.dart' show sameBars;
 import 'zaag_style_voice.dart' show SynthBank;
 
 /// Nearer than this (beats) to where a long kick starts or ends, another one
@@ -262,7 +263,11 @@ class EditVersions {
 
   static bool _fits(EditVersion v, ZaagEdits now) {
     try {
-      return ZaagEdits.fromJson(v.edits).fits(now.input, now.blocks, now.cut);
+      final e = ZaagEdits.fromJson(v.edits);
+      if (e.fits(now.input, now.blocks, now.cut)) return true;
+      // (Or in another order of the user's: of the same edit all the same.)
+      return (e.order != null || now.order != null) &&
+          sameBars(e.order?.from ?? e.cut, now.order?.from ?? now.cut);
     } catch (_) {
       return false;
     }

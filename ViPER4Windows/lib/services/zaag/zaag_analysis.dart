@@ -232,6 +232,13 @@ class Analysis {
   /// the song as it is.
   final String cut;
 
+  /// The dice of a song whose parts the user moved (see SongOrder in
+  /// zaag_edits.dart): the seed of the song as it was ([songSeed]; null: its
+  /// own), and which 4-bar block each one here was. A part that is moved keeps
+  /// its riffs and fills that way. Empty: every block is where it was.
+  final int? seed;
+  final List<int> home;
+
   const Analysis({
     required this.bpm,
     required this.beats,
@@ -269,7 +276,15 @@ class Analysis {
     this.phraseSure = 0,
     this.barHook = const [],
     this.cut = '',
+    this.seed,
+    this.home = const [],
   });
+
+  /// The number the dice of block [b] are thrown with.
+  int diceOf(int b) => b >= 0 && b < home.length ? home[b] : b;
+
+  /// The same with the dice of the song [seed] is of, its blocks from [home].
+  Analysis withDice(int? seed, List<int> home) => _copy(seed: seed, home: home);
 
   /// Bar [b] starts an 8-bar phrase (a phrase line).
   bool isPhraseLine(int b) => b >= 0 && (b - phraseBar) % 8 == 0;
@@ -406,6 +421,8 @@ class Analysis {
     List<int>? halfNotes,
     int? keyRunnerUp,
     double? shiftCents,
+    int? seed,
+    List<int>? home,
   }) => Analysis(
     bpm: bpm ?? this.bpm,
     beats: beats ?? this.beats,
@@ -443,6 +460,8 @@ class Analysis {
     phraseSure: phraseSure,
     barHook: barHook,
     cut: cut,
+    seed: seed ?? this.seed,
+    home: home ?? this.home,
   );
 
   /// The same song played [speed] times faster, moved by [semitones].
@@ -527,6 +546,8 @@ class Analysis {
     if (phraseSure > 0) 'phraseSure': phraseSure,
     if (barHook.isNotEmpty) 'barHook': barHook,
     if (cut.isNotEmpty) 'cut': cut,
+    'seed': ?seed,
+    if (home.isNotEmpty) 'home': home,
   };
 
   /// Reads [toJson]'s map. Fields an older version did not write read as
@@ -563,6 +584,8 @@ class Analysis {
       phraseSure: n('phraseSure'),
       barHook: d('barHook'),
       cut: j['cut'] as String? ?? '',
+      seed: (j['seed'] as num?)?.toInt(),
+      home: ints('home'),
       bpm: (j['bpm'] as num).toDouble(),
       beats: d('beats'),
       downbeat: j['downbeat'] as int,

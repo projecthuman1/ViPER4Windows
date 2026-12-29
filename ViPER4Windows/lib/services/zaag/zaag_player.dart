@@ -51,6 +51,7 @@ class ZaagPlayer extends ChangeNotifier {
   Float32List? _pcm; // the latest render
   Int16List? _prev; // the render before it (half the memory of floats)
   Float32List? _live; // the editor's live mix, played instead of [_pcm]
+  Float32List? _order; // what plays, with its parts in another order
   bool _hearingPrev = false;
   bool _loading = false;
   bool _playing = false;
@@ -100,7 +101,7 @@ class ZaagPlayer extends ChangeNotifier {
   (double, double)? get loop => _loop;
 
   int get _frames =>
-      (hearingPrevious ? _prev!.length : (_pcm?.length ?? 0)) ~/ 2;
+      (hearingPrevious ? _prev!.length : ((_order ?? _pcm)?.length ?? 0)) ~/ 2;
   double get duration => _frames / sr;
 
   /// Seconds into the edit (follows the clock while playing).
@@ -184,7 +185,7 @@ class ZaagPlayer extends ChangeNotifier {
       _prev = _toInt16(now);
     }
     _hearingPrev = false;
-    _live = null;
+    _live = _order = null;
     _loading = true;
     _path = file;
     _pcm = null;
@@ -362,6 +363,31 @@ class ZaagPlayer extends ChangeNotifier {
     _loopPcm = null;
   }
 
+  /// What of the latest render plays now: with the live changes in it, in the
+  /// order it plays in.
+  Float32List? get heard => _order ?? _live ?? _pcm;
+
+  /// The latest render as it plays, its parts not moved.
+  Float32List? get unmoved => _live ?? _pcm;
+
+  /// Plays [pcm] ([unmoved] with its parts in another order, so maybe of
+  /// another length); null: as it is again. What plays goes on from the same
+  /// second.
+  Future<void> setOrder(Float32List? pcm) async {
+    if (identical(pcm, _order) || _pcm == null) return;
+    final p = position, was = playing, l = _loop;
+    _order = pcm;
+    _loopPcm = null;
+    if (hearingPrevious) return;
+    if (l != null && l.$2 > duration) _endLoop();
+    if (!was) {
+      _from = p.clamp(0, duration).toDouble();
+      _notify();
+    } else {
+      await (_loop == null ? _playStraight(p) : refresh(0, duration));
+    }
+  }
+
   /// [from, to) seconds of what plays changed: when that is still to come
   /// (or in the loop), it is sent again from where it plays now.
   Future<void> refresh(double from, double to) async {
@@ -534,7 +560,11 @@ class ZaagPlayer extends ChangeNotifier {
   /// Frames [from, to) of the render being heard, as floats.
   Float32List _floats(int from, int to) {
     if (!hearingPrevious) {
-      return Float32List.sublistView(_live ?? _pcm!, 2 * from, 2 * to);
+      return Float32List.sublistView(
+        _order ?? _live ?? _pcm!,
+        2 * from,
+        2 * to,
+      );
     }
     final p = _prev!;
     final out = Float32List(2 * (to - from));

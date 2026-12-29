@@ -127,6 +127,7 @@ class RemixHit {
     int? midi,
     double? gain,
     RemixSound? sound,
+    int? bar,
   }) => RemixHit(
     t ?? this.t,
     len ?? this.len,
@@ -135,7 +136,7 @@ class RemixHit {
     midi: midi ?? this.midi,
     gain: gain ?? this.gain,
     tone: tone,
-    bar: bar,
+    bar: bar ?? this.bar,
     sound: sound ?? this.sound,
   );
 

@@ -151,6 +151,54 @@ class SongCut {
   }
 }
 
+/// The bars [code] goes through and what each is there for, as text: the same
+/// for two cuts that only differ in how their stretches go over into each
+/// other. null: it is no cut.
+String? _barsOf(String code) {
+  final c = SongCut.of(code);
+  if (c == null) return null;
+  final roles = c.roles;
+  final bars = [
+    for (final p in c.pieces)
+      for (final r in p.ranges)
+        for (var b = r.from; b < r.to; b++) b,
+  ];
+  return [
+    for (final (i, b) in bars.indexed) '$b${roles[i]?.index ?? ''}',
+  ].join(' ');
+}
+
+/// Whether the cuts [a] and [b] play the same bars in the same order.
+bool sameBars(String a, String b) {
+  if (a == b) return true;
+  if (a.isEmpty || b.isEmpty) return false;
+  final x = _barsOf(a);
+  return x != null && x == _barsOf(b);
+}
+
+/// [cut] with every jump from one stretch into another that has no way over yet
+/// put where the thinker would put it (see [cutBefore]), from the [map] of the
+/// song. [kicks]: whether bar b of the edit has kicks.
+SongCut joinCut(SongCut cut, SongMap map, bool Function(int bar) kicks) {
+  final out = <CutPiece>[];
+  var last = -1, bar = 0;
+  for (final p in cut.pieces) {
+    final ranges = <CutRange>[];
+    for (final r in p.ranges) {
+      if (last < 0 || r.from == last || r.early > 0 || r.soft > 0) {
+        ranges.add(r);
+      } else {
+        final c = cutBefore(map, last, r.from, calm: !kicks(bar));
+        ranges.add((from: r.from, to: r.to, early: c.early, soft: c.soft));
+      }
+      last = r.to;
+      bar += r.to - r.from;
+    }
+    out.add((role: p.role, ranges: ranges));
+  }
+  return SongCut(out);
+}
+
 /// How long before a line a cut goes, seconds: a hit on the line stays whole.
 const kCutLead = 0.012;
 

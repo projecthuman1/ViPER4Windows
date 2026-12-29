@@ -421,7 +421,7 @@ extension _Simple on _ZaagEditorState {
     return _card(
       t,
       'Vocals',
-      MiniPicture(t.color, wave: _wave(voice ?? c.result!.envelope, from, len)),
+      MiniPicture(t.color, wave: _wave(voice ?? c.envelope, from, len)),
       below: !on
           ? [_off('Without kicks the singing is as in the song')]
           : [
@@ -529,7 +529,7 @@ extension _Simple on _ZaagEditorState {
       'How it ends',
       MiniPicture(
         t.color,
-        wave: _wave(c.result!.envelope, from + len - tail, tail),
+        wave: _wave(c.envelope, from + len - tail, tail),
       ),
       below: [
         if (last)
@@ -570,7 +570,7 @@ extension _Simple on _ZaagEditorState {
       List<Color> colors,
       MagicTool t,
     ) {
-      final no = c.whyNotMagic(t, fallback: at);
+      final no = c.whyNot(t, fallback: at);
       return Expanded(
         child: Tooltip(
           message: no ?? _Studio._spells.firstWhere((s) => s.$1 == t).$4,

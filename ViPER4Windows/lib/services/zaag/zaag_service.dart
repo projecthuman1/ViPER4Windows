@@ -1029,23 +1029,57 @@ SongCut? cutFor(
 }) {
   if (o.shape == SongShape.classic || a0.bars < 24) return null;
   try {
-    SongVoice? voice;
-    try {
-      voice = findVoice(song);
-    } catch (_) {}
-    final map = SongMap.of(
-      mono,
-      sr,
-      a0,
-      sungAt: voice == null
-          ? null
-          : (t) => voice!.sungAt((t / speed * zaagSampleRate).round()),
-    );
+    final map = _mapOf(mono, sr, a0, song, speed);
     final cut = cutOf(o, map, a0, speed, take: take);
     return cut == null || cut.fits(a0.bars) ? cut : null;
   } catch (_) {
     // (Whatever a strange song does to it, there is an edit: the old way.)
     return null;
+  }
+}
+
+/// The map of a song, with where it is sung (see [cutFor]).
+SongMap _mapOf(
+  Float32List mono,
+  int sr,
+  Analysis a0,
+  Float32List song,
+  double speed,
+) {
+  SongVoice? voice;
+  try {
+    voice = findVoice(song);
+  } catch (_) {}
+  return SongMap.of(
+    mono,
+    sr,
+    a0,
+    sungAt: voice == null
+        ? null
+        : (t) => voice!.sungAt((t / speed * zaagSampleRate).round()),
+  );
+}
+
+/// The user's own order of the parts ([ZaagEdits.order]): the parts go over
+/// into each other between the sung lines, as they do in the thinker's.
+SongCut joinedCut(
+  ZaagEdits edits,
+  SongCut cut,
+  Float32List mono,
+  int sr,
+  Analysis a0,
+  Float32List song,
+  double speed,
+) {
+  try {
+    final on = edits.arrangement?.on ?? const <bool>[], roles = cut.roles;
+    return joinCut(cut, _mapOf(mono, sr, a0, song, speed), (bar) {
+      final b = bar ~/ 4;
+      return b < on.length ? on[b] : roles[bar] == PieceRole.drop;
+    });
+  } catch (_) {
+    // (As with the thinker's: a strange song still gives an edit.)
+    return cut;
   }
 }
 
@@ -1354,12 +1388,18 @@ Future<ZaagResult> runZaagify({
     if (kept == null && o.shape != SongShape.classic) {
       step('Finding the best parts', 0.45);
     }
-    final cut = kept != null
+    var cut = kept != null
         ? SongCut.of(kept)
         : cutFor(o, mono, 22050, a0, song, tp.speed, take: take);
     if (cut != null && cut.fits(a.bars)) {
+      final order = kept == null ? null : edits!.order;
+      if (order != null && order.join) {
+        step('Putting your parts together', 0.45);
+        cut = joinedCut(edits!, cut, mono, 22050, a0, song, tp.speed);
+      }
       final r = recutSong(song, zaagSampleRate, a, cut);
       (a, music) = (r.a, r.music);
+      if (order != null) a = a.withDice(order.seed, order.home);
     }
   }
 
@@ -1375,7 +1415,7 @@ Future<ZaagResult> runZaagify({
   // (Made at another tempo: their melody notes move to this one's beat.)
   final ed =
       second == null && edits != null && edits.fits(input, a.bars ~/ 4, a.cut)
-      ? edits.at(a)
+      ? edits.onCut(a.cut).at(a)
       : null;
   // (Its own ending; the result keeps the settings as they were asked for.)
   final settings = o;

@@ -19,10 +19,18 @@ import 'package:viper4windows/theme/app_colors.dart';
 enum EditTool {
   pick('Pick', FluentIcons.touch_pointer, 'Click a note to pick it, drag it'),
   draw('Draw', FluentIcons.edit, 'Click an empty spot: a new note'),
-  cut('Cut', FluentIcons.cut, 'Click a long kick: two kicks from there'),
+  cut(
+    'Cut',
+    FluentIcons.cut,
+    'Click a long kick or a song part: two from there',
+  ),
   stretch('Stretch', FluentIcons.scale_volume, 'Drag a note: longer, shorter'),
   erase('Erase', FluentIcons.erase_tool, 'Click or drag over notes: gone'),
-  hear('Listen', FluentIcons.headset, 'Click a note: only hear it');
+  hear(
+    'Listen',
+    FluentIcons.headset,
+    'Click a note or a song part: only hear it',
+  );
 
   final String label, help;
   final IconData icon;
