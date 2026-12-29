@@ -597,7 +597,7 @@ extension _Studio on _ZaagEditorState {
         if (z.canSplitVoice && !z.voiceSplit(c.result!))
           MenuFlyoutItem(
             leading: const Icon3D('mic', size: 16),
-            text: const Text('Vocals on their own track (about a minute)'),
+            text: const Text('Vocals on their own track (a minute or two)'),
             onPressed: z.splitting || z.busy ? null : z.splitVoice,
           ),
       ],
@@ -791,7 +791,7 @@ extension _Studio on _ZaagEditorState {
     return Tooltip(
       message: can
           ? 'Puts the singing on a track of its own, to mute it, hear it '
-                'alone or draw its volume. Takes about a minute, once per '
+                'alone or draw its volume. Takes a minute or two, once per '
                 'song.'
           : 'Needs the Studio cleaning model: get it on the Remaster & '
                 'Cleanify page (Cleanify, Studio).',
