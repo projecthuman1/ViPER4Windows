@@ -335,7 +335,10 @@ extension _Simple on _ZaagEditorState {
     if (in_.isEmpty) return const [];
     var lo = in_.map((n) => n.$3).reduce(math.min);
     var hi = in_.map((n) => n.$3).reduce(math.max);
-    if (hi - lo < 6) hi = lo + 6;
+    if (hi - lo < 6) {
+      lo = (hi + lo) / 2 - 3; // (all on one note: in the middle)
+      hi = lo + 6;
+    }
     return [
       for (final n in in_)
         ((n.$1 - t0) / len, n.$2 / len, (n.$3 - lo) / (hi - lo)),
