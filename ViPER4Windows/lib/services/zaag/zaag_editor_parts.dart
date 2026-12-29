@@ -362,17 +362,50 @@ extension ZaagParts on ZaagEditorController {
     _tell();
   }
 
+  /// How the song ends with its parts in the order [list]. A break from its
+  /// middle that is left over at the end leads nowhere: the song then ends with
+  /// its last drop. One that the user put there ([picked]) plays.
+  Ending _endingFor(List<Part> list, int? picked) {
+    final last = list.lastIndexWhere((p) => p.kicks);
+    if (last < 0 || last == list.length - 1) return ending;
+    if (picked != null && picked > last) {
+      return switch (ending) {
+        Ending.lastKick || Ending.tapeStop => Ending.natural,
+        final e => e,
+      };
+    }
+    return ending == Ending.natural &&
+            !list.skip(last).any((p) => p.label == 'Outro')
+        ? Ending.lastKick
+        : ending;
+  }
+
   /// The parts [list] (of those shown) one after the other, [picked] of them
   /// selected; one Undo step.
   void _reorder(List<Part> list, int? picked, String what) {
     // (What the ending cuts off stays behind all of them.)
-    final all = [...list, ...parts.where((p) => p.label == 'Cut (ending)')];
-    final (next, lost) = _carried([
+    final end = _endingFor(list, picked);
+    final all = [
+      ...list,
+      // (Nor does it come back with a break that the user puts at the end.)
+      if (end != Ending.natural || end == ending)
+        ...parts.where((p) => p.label == 'Cut (ending)'),
+    ];
+    var (next, lost) = _carried([
       for (final p in all) [for (var b = p.from; b < p.to; b++) b],
     ]);
+    final own = end == service.options.ending ? null : end;
+    if (end != ending) {
+      next = next.withEnding(own);
+    } else if (_autoEnding && sameBars(next.cut, _made.cut)) {
+      // (Back in its places: it ends as it did.)
+      next = next.withEnding(_renderedEdits.ending);
+    }
+    final ends = (next.ending ?? service.options.ending) != ending;
     // (Two of the same changed places.)
     if (jsonEncode(next.toJson()) != jsonEncode(edits.toJson())) {
       _commit(next, moved: true);
+      if (ends) _autoEnding = !sameBars(next.cut, _made.cut);
     }
     if (picked != null) {
       var from = 0;
@@ -387,6 +420,7 @@ extension ZaagParts on ZaagEditorController {
     revision++;
     _say(
       '$what, with all your changes in it. '
+      '${ends && ending == Ending.lastKick ? 'The song now ends with its last drop. ' : ''}'
       '${lost == 0 ? '' : '$lost change${lost == 1 ? '' : 's'} in the last bars of the song went with them. '}'
       '${orderChanged ? 'Save song makes the joins smooth.' : 'That is the order you hear.'}',
     );

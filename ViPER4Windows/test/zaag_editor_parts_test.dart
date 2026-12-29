@@ -115,6 +115,48 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final z = studioService();
 
+  test('a break left over at the end: the song ends with its last drop', () {
+    for (final style in ['Uptempo', 'Terror', 'Hardstyle']) {
+      final o = preset(style, randomize: Randomize.some)
+        ..ending = Ending.natural;
+      final c = studio(z, style, options: o);
+      List<String> labels() => [for (final p in c.parts) p.label];
+      final was = _json(c), shown = labels();
+      // A real outro stays as it is.
+      expect(shown.last, 'Outro', reason: style);
+      c.movePart(_drops(c).last, 0);
+      expect(c.ending, Ending.natural, reason: style);
+      c.undo();
+      expect(_json(c), was, reason: style);
+      // Without it, moving the last drop leaves the break before it behind.
+      c.removePart(c.parts.last);
+      expect(c.parts.last.kicks, isTrue, reason: style);
+      expect(c.ending, Ending.natural, reason: style);
+      c.movePart(_drops(c).last, 0);
+      expect(c.ending, Ending.lastKick, reason: style);
+      expect(c.status, contains('ends with its last drop'));
+      expect(labels().last, 'Cut (ending)', reason: style);
+      expect(
+        c.plan.endTime,
+        closeTo(c.blockStart(c.parts.last.from), 0.1),
+        reason: style,
+      );
+      expect(c.kicks.last.hit.t, closeTo(c.plan.endTime!, 0.1));
+      // A break the user puts there plays to its end.
+      final rest = c.parts.firstWhere((p) => !p.kicks);
+      c.movePart(rest, c.parts.length);
+      expect(c.ending, Ending.natural, reason: style);
+      expect(labels().last, 'Outro', reason: style);
+      expect(labels(), isNot(contains('Cut (ending)')), reason: style);
+      c.undo();
+      expect(c.ending, Ending.lastKick, reason: style);
+      c.undo();
+      c.undo();
+      expect(_json(c), was, reason: style);
+      expect(labels(), shown, reason: style);
+    }
+  });
+
   test('moved parts are heard in their new order at once', () {
     final c = studio(z, 'Terror');
     // Every second of the file sounds like its own number.

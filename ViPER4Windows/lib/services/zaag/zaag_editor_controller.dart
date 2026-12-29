@@ -68,6 +68,9 @@ class ZaagEditorController extends ChangeNotifier {
   List<RemixHit> _madeNotes = const [];
   final _views = <String, _View>{};
   _View? _shown;
+
+  /// The ending was chosen for the order of the parts, not by the user.
+  bool _autoEnding = false;
   late List<double> starts;
   List<BarInfo> bars = const []; // chord root and bass per bar
   late ZaagEdits edits;
@@ -1387,6 +1390,7 @@ class ZaagEditorController extends ChangeNotifier {
   Ending get ending => edits.ending ?? service.options.ending;
   void setEnding(Ending e) {
     if (e == ending) return;
+    _autoEnding = false;
     _commit(edits.withEnding(e == service.options.ending ? null : e));
   }
 
