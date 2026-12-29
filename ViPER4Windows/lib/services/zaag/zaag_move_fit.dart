@@ -335,8 +335,7 @@ const _table = <String, List<String>>{
   'KRACH/krach_twin': [
     '-2.0 -18.5 0 13.0 0.0 .s baaabehjkjihfeddcdcccbbb',
     '-2.0 - 0 11.7 0.0 .s bbaaaabcefgggffeddcccbbb',
-    '-2.0 - 0 13.3 1.0 . aaaabbbbcbbcbbccccccdccc '
-        'bbbbbaaabbbbbbccccbcdccc',
+    '-2.0 -14.7 0 12.9 0.0 .s baabdeeeedccccddccbbbccc',
   ],
   'KRACH/krach_bark': [
     '-2.0 - 0 11.3 0.0 .s cbbaabddgkmmlkkjiigggeed',

@@ -406,8 +406,8 @@ const kKickPictures = <String, (String, List<String>)>{
           'rtuvwxxxyyyyyyyyyyxxxxxxxxxyyyzzzzzzzyyyyyyyyyyy',
       'ztwupqnnponomnmnplmqloqmrsnvqnsmjmhijhkkkollpmnr'
           'rstuwxxxxyyyyyyyyxxxxxxxxxxxxxxyyzzzzzzyyyyyyyyx',
-      'zsqolnmkonmnnnknojnpinojrqksnkqnjpllnmmllnjlmjkm'
-          'uvwxyzzzzzzzzzzzzzyyzzyyyyyyyyyyyzzyyyzzzzyyzzzy',
+      'wsuwpmolnrqtzuwvqvxwtwvouzrvuknqmotpqtportsvusrp'
+          'wwxyyzzzzyyxxxxxxxxxxxxxxxxxyyyyyyyyyyyyyyyyyxyy',
     ],
   ),
   'KRACH/krach_bark': (

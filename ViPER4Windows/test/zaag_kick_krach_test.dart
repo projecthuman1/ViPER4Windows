@@ -119,7 +119,9 @@ double _hz(KickFlavor f, double home, [int up = 0]) =>
 /// others at a higher peak: by what their flavor takes away again, no more. In a
 /// mix they come up to where the others do.
 double _most(KickFlavor f, int v) =>
-    f.id == 'krach_triplet' && v == 1 || f.id == 'krach_high' && v > 0
+    f.id == 'krach_triplet' && v == 1 ||
+        f.id == 'krach_high' && v > 0 ||
+        f.id == 'krach_twin' && v == 2
     ? math.min(1, 0.892 * math.pow(10, -f.gainDb / 20)).toDouble()
     : 0.892;
 
