@@ -133,6 +133,11 @@ void main() {
       expect(p.pieces.first.role, PieceRole.intro);
       expect(p.pieces.last.role, PieceRole.outro);
       expect(p.pieces.where((x) => x.kicks).length, greaterThanOrEqualTo(2));
+      // It goes back in the song somewhere, or it would be no remix.
+      expect([
+        for (var i = 1; i < p.pieces.length; i++)
+          p.pieces[i].from < p.pieces[i - 1].to,
+      ], contains(true));
       for (final x in p.pieces.where((x) => x.kicks)) {
         expect(x.bars % 4, 0);
         expect(straight.map.meanLevel(x.from, x.to), greaterThan(-6));

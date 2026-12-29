@@ -339,6 +339,10 @@ class _Way {
 
   /// The drop so far with the most hook, and the last one's.
   final double topHook, lastHook;
+
+  /// Whether it went back in the song somewhere: a remix, not the song with
+  /// kicks.
+  final bool turned;
   const _Way(
     this.back,
     this.last,
@@ -349,6 +353,7 @@ class _Way {
     this.topHook,
     this.lastHook,
     this.kinds,
+    this.turned,
   );
 
   List<Piece> get pieces {
@@ -482,6 +487,8 @@ List<SongPlan> thinkPlans(
     s -= (remix ? 1.1 : 1.3) * (sec - want).abs() / 45;
     // The last drop is the biggest.
     s += w.drops >= 2 ? 0.5 * (w.lastHook >= w.topHook - 0.02 ? 1 : 0) : -0.8;
+    // (The song as it goes, with kicks on it, is no remix.)
+    if (remix && !w.turned) s -= 1.2;
     // Not too long without kicks, all in all.
     s -= 2.5 * math.max(0.0, w.offBars / w.bars - 0.48);
     if (w.last.role == PieceRole.drop && w.last.to < n - 4) {
@@ -502,6 +509,7 @@ List<SongPlan> thinkPlans(
         -9,
         -9,
         0,
+        false,
       ),
   ];
   final done = <(double, _Way)>[];
@@ -558,6 +566,7 @@ List<SongPlan> thinkPlans(
               math.max(w.topHook, hook),
               hook,
               w.kinds | kind,
+              w.turned || q.from < p.to,
             ),
           );
         }
