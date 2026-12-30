@@ -1,58 +1,62 @@
-# ViPER4Windows · Projecthuman1 Edition
+<h1 align="center">
+  <img src="docs/images/readme/wave.gif" width="100%" alt="ViPER4Windows · Projecthuman1 Edition — System-wide audio for Windows">
+</h1>
 
-**Better sound for everything on your PC, plus tools for music, voice and streaming. All free.**
+<p align="center">
+  <a href="https://github.com/projecthuman1/ViPER4Windows/releases/latest/download/ViPER4Windows_Setup.exe"><img src="docs/images/readme/download.svg" height="44" alt="Download for Windows"></a>
+  &nbsp;
+  <a href="https://www.youtube.com/watch?v=Xlun8SlVJRY"><img src="docs/images/readme/demo.svg" height="44" alt="Watch the demo"></a>
+  &nbsp;
+  <a href="https://ko-fi.com/projectandbunny"><img src="docs/images/readme/support.svg" height="44" alt="Support on Ko-fi"></a>
+</p>
 
-[**⬇ Download the latest version**](https://github.com/projecthuman1/ViPER4Windows/releases/latest) · [What's new](https://github.com/projecthuman1/ViPER4Windows/releases) · [Streaming guide](docs/STREAMING.md)
+<p align="center">
+  <strong>Free for 64-bit Windows 10 (1809+) and Windows 11</strong><br>
+  <a href="#install">Install</a> &nbsp; · &nbsp;
+  <a href="#features">Features</a> &nbsp; · &nbsp;
+  <a href="docs/STREAMING.md">Streaming guide</a> &nbsp; · &nbsp;
+  <a href="#reference">Reference</a> &nbsp; · &nbsp;
+  <a href="https://github.com/projecthuman1/ViPER4Windows/releases">Release notes</a>
+</p>
 
-> **Support the project:** everything in the app is free. If you enjoy it, your
-> support helps keep this project going: [ko-fi.com/projectandbunny](https://ko-fi.com/projectandbunny)
+**ViPER4Windows** applies audio effects across your PC. Switch presets when you plug in headphones, give chat and games separate volume controls, or send a different mix to OBS. The Projecthuman1 Edition also includes a kick designer, song editor and microphone tools.
 
-![Home page](docs/images/home.jpg)
+![ViPER4Windows tour showing Home, Zaagify, Cleanify, Voice and Presets](docs/images/readme/tour.gif)
 
-## What is it?
-
-ViPER4Windows makes everything you hear on your PC sound better: music, games, films and
-calls. Turn it on, pick a sound you like, and it works in every app.
-
-This edition adds a lot on top of that:
-
-- 🎵 **Zaagify**: turn any song into a hard kick edit
-- ✨ **Cleanify**: clean up a song and make it sharp
-- 🎙️ **Voice**: a clearer microphone, or a voice changer
-- 🎛️ **Mixer**: a volume and an output for every app, also for streaming
-- 🔊 **Soundboard** and **Text to speech** in your calls
-- 🛠️ **Windows 11 fix** for when the sound doesn't change
+<p align="center">
+  <a href="docs/images/home.jpg">Home</a> ·
+  <a href="docs/images/zaagify.jpg">Zaagify</a> ·
+  <a href="docs/images/cleanify.jpg">Cleanify</a> ·
+  <a href="docs/images/voice.jpg">Voice</a> ·
+  <a href="docs/images/presets.jpg">Presets</a> ·
+  <a href="docs/images/remaster.jpg">Remaster</a> ·
+  <a href="docs/images/text-to-speech.jpg">Text to speech</a>
+</p>
 
 ## Install
 
-1. Download `ViPER4Windows_Setup.exe` from the [Releases](https://github.com/projecthuman1/ViPER4Windows/releases/latest) page and run it.
-   Setup restarts Windows Audio (sound stops for a few seconds). No reboot is needed.
-2. Open the app. On the **Driver Status** page, register the outputs you want it to work on.
-3. If the sound doesn't change, use **Devices → Repair all outputs**.
-4. Pick a sound on the Home page and enjoy.
+1. Download **`ViPER4Windows_Setup.exe`** from the [latest release](https://github.com/projecthuman1/ViPER4Windows/releases/latest) and run it. Setup briefly restarts Windows Audio. No reboot is needed.
+2. Open **Driver Status** and register the speakers or headphones you use.
+3. On **Home**, choose a preset. Toggle the power button to compare it with your original sound.
 
-**Needs:** Windows 10 (version 1809 or later) or Windows 11, 64-bit. Tested on both.
+> [!TIP]
+> **No change in sound?** Go to **Devices → Repair all outputs**. This can also help if Driver Status shows “APO connected, idle” at 0 Hz on Windows 11.
 
-**Updating:** use the **Updates** page or the **Check for updates** button in the title
-bar. The app closes, updates and opens again by itself.
+To update, open **Updates** or select **Check for updates** in the title bar. The app will close and reopen automatically.
 
-## A look inside
-https://www.youtube.com/watch?v=Xlun8SlVJRY
-| Zaagify: turn any song into a hard kick edit | Cleanify: clean up and sharpen a song |
-| --- | --- |
-| ![Zaagify](docs/images/zaagify.jpg) | ![Cleanify](docs/images/cleanify.jpg) |
+## Features
 
-| Remaster a file with your sound | Voice: a clearer mic, or a voice changer |
-| --- | --- |
-| ![Remaster](docs/images/remaster.jpg) | ![Voice](docs/images/voice.jpg) |
+| | Tool | What you can do |
+| :---: | --- | --- |
+| <img src="ViPER4Windows/assets/icons3d/equalizer.png" width="36" alt=""> | **Playback** | Tune up to 31 EQ bands, shape bass and surround sound, and save a profile for each device. |
+| <img src="ViPER4Windows/assets/icons3d/saw.png" width="36" alt=""> | **Zaagify** | Design a kick, match it to the song’s key and tempo, then edit the drops, fills and melodies. |
+| <img src="ViPER4Windows/assets/icons3d/gem.png" width="36" alt=""> | **Cleanify** | Tame harsh vocals, restore soft attacks and repair individual stems in Studio mode. |
+| <img src="ViPER4Windows/assets/icons3d/vinyl.png" width="36" alt=""> | **Remaster** | Apply your sound settings to a file and export WAV, MP3 or OGG Vorbis. |
+| <img src="ViPER4Windows/assets/icons3d/mic.png" width="36" alt=""> | **Voice** | Reduce noise, change your voice or play soundboard clips and text to speech through your mic. |
+| <img src="ViPER4Windows/assets/icons3d/faders.png" width="36" alt=""> | **Mixer** | Route games, chat and music to separate devices. Set different levels for yourself and your stream. |
 
-| Presets: ready-made sounds | Text to speech through your mic |
-| --- | --- |
-| ![Presets](docs/images/presets.jpg) | ![Text to speech](docs/images/text-to-speech.jpg) |
-
-## What this edition adds
-
-### Music
+<details>
+<summary><strong>Music editing, kick design and mastering</strong></summary>
 
 - **Zaagify** turns any song into a hard kick edit.
   - Pick a style: Uptempo, Hardstyle, Frenchcore, Terror, Industrial (kicks made of
@@ -85,7 +89,10 @@ https://www.youtube.com/watch?v=Xlun8SlVJRY
 - **Remaster file** runs an audio file through your current sound settings and saves it
   as WAV (24-bit), MP3 or OGG Vorbis.
 
-### Voice and calls
+</details>
+
+<details>
+<summary><strong>Microphone effects, soundboard and speech</strong></summary>
 
 - **Voice** makes your microphone sound better in every app: noise suppression, noise
   gate, voice EQ, compressor, ready-made voice presets, a voice changer, mic monitoring,
@@ -95,7 +102,10 @@ https://www.youtube.com/watch?v=Xlun8SlVJRY
 - **Soundboard**: play sounds into your mic with shortcuts, at a safe volume, with an
   effect per sound. Your sounds are kept when you update.
 
-### Mixer and streaming
+</details>
+
+<details>
+<summary><strong>Mixer routing, Discord and OBS</strong></summary>
 
 - **Mixer**: drag apps that are playing sound into the Game / Chat / Media / Aux
   channels. Each channel has its own output device, volume and mute, and a volume per app.
@@ -112,7 +122,10 @@ https://www.youtube.com/watch?v=Xlun8SlVJRY
 Step-by-step setup for all of these: **[docs/STREAMING.md](docs/STREAMING.md)**.
 VB-CABLE is not bundled; install it yourself from vb-audio.com (donationware).
 
-### The app itself
+</details>
+
+<details>
+<summary><strong>Presets, shortcuts and Windows 11 repair</strong></summary>
 
 - **A new look and a Home page**: big buttons for the things people do most, 3D icons
   and colour gradients across the app.
@@ -123,8 +136,10 @@ VB-CABLE is not bundled; install it yourself from vb-audio.com (donationware).
 - **Windows 11 repair** (Devices page → *Repair* / *Repair all outputs*): fixes outputs
   where the effects never load (status stuck at "APO connected, idle", sample rate 0 Hz).
 
+</details>
+
 <details>
-<summary>Technical details of these additions</summary>
+<summary><strong>Audio drivers, plug-ins and rendering tools</strong></summary>
 
 - **Windows 11 repair** is also available as `tools\Repair-ViPER4Windows.ps1`. It removes
   effect slots that point at COM classes which are not installed, rewrites missing
@@ -151,7 +166,12 @@ VB-CABLE is not bundled; install it yourself from vb-audio.com (donationware).
 
 </details>
 
-## All sound effects
+## Reference
+
+<details>
+<summary><strong>Sound effects and processing</strong></summary>
+
+### All sound effects
 
 ViPER4Windows installs as a Windows Audio Processing Object (APO): it hooks into the
 system audio pipeline and applies the ViPER effects in real time to everything you hear.
@@ -189,7 +209,7 @@ Effects are grouped by the page they live on in the UI:
   - ViPER-DDC device correction (.vdc profiles)
   - Convolver with WAV/IRS impulse responses
 
-### Other app features
+#### Other app features
 
 - Fluent design UI with a system-tray icon
 - Per-device profiles with automatic switching on output change
@@ -199,8 +219,12 @@ Effects are grouped by the page they live on in the UI:
 - Optional start-at-boot
 - In-app driver status and per-endpoint APO registration
 
+</details>
 
-## Building from source
+<details>
+<summary><strong>Build from source</strong></summary>
+
+### Building from source
 
 You need Visual Studio 2022 or later with the C++ desktop workload, Flutter 3.47+ and
 Inno Setup 6. Ensure `MSBuild`, `flutter`, and `ISCC` are on your PATH, then:
@@ -219,7 +243,12 @@ make app                 # Flutter UI only
 make installer           # Full build: driver + app + installer
 ```
 
-## Presets and Profiles
+</details>
+
+<details>
+<summary><strong>Import and export presets</strong></summary>
+
+### Presets and Profiles
 
 User data is stored in `%APPDATA%\ViPER4Windows\`. You can import and export:
 
@@ -248,7 +277,12 @@ ViPER4Mac — a preset saved on one platform loads identically on the others.
 A preset holds a single unified effect state; it no longer stores separate headphone and speaker
 copies. State is applied to an output through the per-device profile system, and settings are saved automatically.
 
-## Command-line interface
+</details>
+
+<details>
+<summary><strong>Command-line interface (v4w-cli)</strong></summary>
+
+### Command-line interface
 
 ViPER4Windows installs a command-line tool, `v4w-cli`, alongside the app. Enable the
 "Add v4w-cli to PATH" option during installation to call it from any terminal.
@@ -277,29 +311,39 @@ v4w-cli status                      Show master, driver, APO, and device status
 v4w-cli help                        Show usage
 ```
 
-## Per-Device Profiles
+</details>
+
+<details>
+<summary><strong>Per-device profiles</strong></summary>
+
+### Per-Device Profiles
 
 Each audio output device keeps its **own** full effect profile. When you switch outputs, the app
 automatically loads the incoming device's profile, so your speakers and each pair of headphones
 remember their own tuning.
 
-### How a device is identified
+#### How a device is identified
 
 The active output is detected from the Windows Core Audio API (the default render endpoint), and
 each device is keyed by its endpoint ID. The device's form factor (from its Windows properties)
 determines whether it is treated as **headphone** or **speaker**.
 
-### When profiles are saved and loaded
+#### When profiles are saved and loaded
 
 - **On app background / close-to-tray / quit**: the current settings are saved to the active device's profile.
 - **First time a device is seen**: a profile is created automatically from the current settings.
 
-### Managing profiles
+#### Managing profiles
 
 Open the **Devices** page (or use `v4w-cli device ...`) to manage saved profiles: view the current
 device, list known devices, or delete a device's saved settings.
 
-## Uninstall
+</details>
+
+<details>
+<summary><strong>Uninstall and remove settings</strong></summary>
+
+### Uninstall
 
 Run the uninstaller from Add/Remove Programs. It removes all APO registrations, restores the
 original audio endpoint effect chains and `DisableProtectedAudioDG` value, deletes the start-at-boot
@@ -310,6 +354,8 @@ you want to clear your presets and profiles.
 
 If you chose "Add v4w-cli to PATH" during installation, it is left in the system `Path` after uninstall,
 remove it manually from System Properties > Environment Variables if you want to clear it.
+
+</details>
 
 ## Using these tools in your own work
 
@@ -336,3 +382,7 @@ own authors and keep their own terms.
 - **Projecthuman1 Edition** by [projecthuman1](https://github.com/projecthuman1): Zaagify, Cleanify, Voice, Mixer, Soundboard, Text to speech, the Windows 11 fix and the new look
 - **ViPER4Android** by Zhuhang and ViPER520
 - **ViPERDSP** reverse engineering by Martmists, Iscle, and likelikeslike ([ViPERDSP](https://github.com/likelikeslike/ViPERDSP))
+
+---
+
+<p align="center">All features are free. <a href="https://ko-fi.com/projectandbunny">Support development on Ko-fi</a> &nbsp; · &nbsp; <a href="#top">Back to top ↑</a></p>

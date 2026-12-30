@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="181" height="44" viewBox="0 0 181 44">
+  <title>Watch demo</title>
+  <rect x=".5" y=".5" width="180" height="43" rx="10" fill="#22223d" stroke="#69577c"/>
+  <path transform="translate(22 10)" d="M8 5l11 7-11 7Z" fill="#87e8ff" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="54" y="28" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="bold" fill="white">Watch demo</text>
+</svg>
