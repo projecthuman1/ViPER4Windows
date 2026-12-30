@@ -338,7 +338,10 @@ List<_Step> _dropSteps(List<KickDesign> places) {
 
   // (As in an edit: one with a thin low has slower quick hits.)
   double least(KickJob job) {
-    final fit = kickFitOf(places[job.index].base);
+    final fit = kickFitOf(
+      places[job.index].base,
+      driven: places[job.index].driven,
+    );
     return fit.weakRow
         ? 1 / 2
         : fit.thirdsOnly
@@ -1211,14 +1214,14 @@ class DesignPlayer extends ChangeNotifier {
   /// Between the levels of the bases the kicks are half evened out, as in an
   /// edit, so that one is not only better for being louder.
   static KickDesign _even(KickDesign k, [double? by]) =>
-      k.copyWith(loud: k.loud + (by ?? evenDb(k.base)));
+      k.copyWith(loud: k.loud + (by ?? evenDb(k.base, driven: k.driven)));
 
   void _plan() {
     final song = _mode == HearMode.song ? _bed : null;
     final beat = song?.beatSec ?? 60 / _bpm, home = song?.homeHz ?? _homeHz;
     final alone = _mode == HearMode.beat;
     final raw = alone ? [_kick] : _filled();
-    final by = evenDb(raw.first.base);
+    final by = evenDb(raw.first.base, driven: raw.first.driven);
     final places = alone
         ? [_even(raw.first)]
         : [for (final k in evenPlaces(raw)) _even(k, by)];

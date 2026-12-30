@@ -227,6 +227,7 @@ class ExtraPart {
 /// kicks the user changed or played. [noRows]: where only no row is: the figures (a long kick of one may
 /// gallop, which moves no kick). [mutes]: where the song is silent and the kicks
 /// go on: nothing is laid there, but a long kick may ring on into it.
+/// [driven]: whether the KRACH kicks are the driven ones.
 /// [seed]: of the edit's take. Its dice are the pass's own; the planner's are
 /// never touched.
 List<KickHit> layExtraMoves(
@@ -240,6 +241,7 @@ List<KickHit> layExtraMoves(
   List<Section> noRows = const [],
   List<Section> mutes = const [],
   int seed = 0,
+  bool driven = true,
 }) {
   if (what.isNothing || hits.isEmpty) return hits;
   final drops = [
@@ -257,6 +259,7 @@ List<KickHit> layExtraMoves(
           beatTime: beatTime,
           keepOut: [...keepOut, ...mutes, ...noRows],
           seed: seed,
+          driven: driven,
         )
       : hits;
   final was = Set<KickHit>.identity()..addAll(hits);
@@ -275,6 +278,7 @@ List<KickHit> layExtraMoves(
         if (!was.contains(h)) Section(h.t, h.t + h.gate),
     ],
     seed: seed,
+    driven: driven,
   );
 }
 
@@ -331,6 +335,7 @@ List<KickHit> _layGallops(
   required List<Section> keepOut,
   required List<Section> noLong,
   required int seed,
+  required bool driven,
 }) {
   final mine = what.mine == null || what.mine!.isNothing ? null : what.mine;
   final share = what.favourite ? _shareOf(what.amount) : 0.0;
@@ -338,7 +343,7 @@ List<KickHit> _layGallops(
   final blocks = <_Block>[
     for (final p in parts)
       for (var b = 0; b * _block < p.beats - 0.5; b++)
-        _blockOf(hits, p, b, baseOf, beatTime, keepOut),
+        _blockOf(hits, p, b, baseOf, beatTime, keepOut, driven),
   ];
   final laid = <int, HitMove>{}, made = <_Made>[];
 
@@ -382,7 +387,7 @@ List<KickHit> _layGallops(
           b: _madeIn(
             hits,
             b,
-            (base) => _mayGallop(b.part.style, base),
+            (base) => _mayGallop(b.part.style, base, driven),
             baseOf,
             beatTime,
             noLong,
@@ -440,6 +445,7 @@ _Block _blockOf(
   KickBase? Function(int) baseOf,
   double Function(double) beatTime,
   List<Section> keepOut,
+  bool driven,
 ) {
   final from = index * _block.toDouble();
   final to = math.min(p.beats, from + _block);
@@ -464,18 +470,18 @@ _Block _blockOf(
     final base = baseOf(h.bank);
     if (base == null) continue;
     any.add(i);
-    if (_mayGallop(p.style, base)) usual.add(i);
+    if (_mayGallop(p.style, base, driven)) usual.add(i);
   }
   return _Block(p, index, any, usual);
 }
 
 /// Whether the favourite may be on the kick [base] in a part in [style].
-bool _mayGallop(String style, KickBase base) {
+bool _mayGallop(String style, KickBase base, bool driven) {
   final rule = extraRules[style];
   return rule != null &&
       (rule.gallops?.contains(base.kick) ?? true) &&
       extraRules.containsKey(base.style) &&
-      !kickFitOf(base).softGallop;
+      !kickFitOf(base, driven: driven).softGallop;
 }
 
 /// The long kicks that could be made in the block [b], of the kicks that [may].
@@ -603,6 +609,7 @@ List<KickHit> _layRows(
   required double Function(double) beatTime,
   required List<Section> keepOut,
   required int seed,
+  required bool driven,
 }) {
   final out = <int>{}, added = <KickHit>[];
   final others = <({List<int> out, List<KickHit> hits})>[];
@@ -625,6 +632,7 @@ List<KickHit> _layRows(
         bankOf,
         beatTime,
         keepOut,
+        driven,
       );
       if (row == null) continue;
       if (!here) {
@@ -663,6 +671,7 @@ List<KickHit> _layRows(
   int? Function(KickBase) bankOf,
   double Function(double) beatTime,
   List<Section> keepOut,
+  bool driven,
 ) {
   final beats = runs.fold(0.0, (s, x) => s + x.hits * x.apart);
   final from = end - (identical(runs, kLongRow) ? 4 : beats);
@@ -696,7 +705,8 @@ List<KickHit> _layRows(
   bool? can(KickBase b) {
     final rows = rule.rows, tone = '${b.tone + 1}';
     if (rows == null) {
-      final fit = kickFitOf(b), low = kickLevelsOf(b).row;
+      final fit = kickFitOf(b, driven: driven);
+      final low = kickLevelsOf(b, driven: driven).row;
       return fit.weakRow || fit.thirdsOnly || low < kRowLow ? null : true;
     }
     final x = rows[b.kick];
@@ -722,7 +732,7 @@ List<KickHit> _layRows(
     }
   }
   if (good == null) return null;
-  final quarters = !good, more = kickLevelsOf(played).rowLow;
+  final quarters = !good, more = kickLevelsOf(played, driven: driven).rowLow;
 
   // As loud as the kicks around it.
   var gain = like.gain, duck = like.duck;

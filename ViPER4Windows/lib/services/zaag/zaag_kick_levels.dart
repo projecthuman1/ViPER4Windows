@@ -56,21 +56,23 @@ const kRowLow = -6.0;
 /// The most a kick is brought up or down to go with another one, dB.
 const _mostUp = 3.0, _mostDown = 6.0;
 
-final _read = <KickBase, KickLevels>{};
+final _read = <(KickBase, bool), KickLevels>{};
 
 /// The one of [base]; nothing for one that is not in the table.
-KickLevels kickLevelsOf(KickBase base) => _read[base] ??= () {
-  final rows = _table['${base.style}/${base.kick}'];
-  return rows == null || rows.isEmpty
-      ? const KickLevels()
-      : KickLevels.ofRow(rows[base.tone % rows.length]);
-}();
+KickLevels kickLevelsOf(KickBase base, {bool driven = true}) =>
+    _read[(base, driven)] ??= () {
+      final name = '${base.style}/${base.kick}';
+      final rows = driven ? _driven[name] ?? _table[name] : _table[name];
+      return rows == null || rows.isEmpty
+          ? const KickLevels()
+          : KickLevels.ofRow(rows[base.tone % rows.length]);
+    }();
 
 /// dB that bring a kick on [base] half of the way to one that is [to] dB loud
 /// to the ear, for where kicks of several bases are heard one after another. On
 /// top of its [KickDesign.loud], and never kept in it.
-double evenDb(KickBase base, {double to = kUsualLevel}) {
-  final by = (to - kickLevelsOf(base).ear) / 2;
+double evenDb(KickBase base, {double to = kUsualLevel, bool driven = true}) {
+  final by = (to - kickLevelsOf(base, driven: driven).ear) / 2;
   return (by.clamp(-_mostDown, _mostUp) * 10).round() / 10;
 }
 
@@ -375,5 +377,49 @@ const _table = <String, List<String>>{
     '-15.7 0.0 0.0 0.0 -2.9 -2.9',
     '-15.2 0.0 0.0 0.0 -2.8 -2.9',
     '-16.0 0.0 0.0 0.0 -2.9 -2.9',
+  ],
+};
+
+/// The same for the driven kicks of KRACH ([BeatStrike.driven]).
+const _driven = <String, List<String>>{
+  'KRACH/krach_wall': [
+    '-14.2 -2.0 3.0 0.0 -4.6 -4.2',
+    '-14.0 -2.0 3.0 0.0 -4.7 -4.3',
+    '-14.5 -2.0 3.0 0.0 -4.7 -4.3',
+  ],
+  'KRACH/krach_dark': [
+    '-13.7 1.5 0.0 0.0 -3.3 -2.9',
+    '-13.8 1.5 0.0 0.0 -3.2 -2.8',
+    '-13.6 1.5 0.0 0.0 -3.4 -2.9',
+  ],
+  'KRACH/krach_tone': [
+    '-15.0 0.0 0.0 0.0 -3.9 -3.0',
+    '-14.8 0.0 0.0 0.0 -3.9 -3.0',
+    '-14.9 0.0 0.0 0.0 -3.8 -2.9',
+  ],
+  'KRACH/krach_twin': [
+    '-11.4 -2.0 3.0 0.0 -2.8 -2.4',
+    '-11.7 -2.0 3.0 0.0 -2.8 -2.4',
+    '-11.2 -2.0 3.0 0.0 -2.9 -2.5',
+  ],
+  'KRACH/krach_bark': [
+    '-14.7 -2.0 3.0 0.0 -3.9 -4.2',
+    '-15.3 -2.0 3.0 0.0 -3.9 -4.1',
+    '-14.1 -2.0 3.0 0.0 -4.1 -4.3',
+  ],
+  'KRACH/krach_triplet': [
+    '-15.0 -2.0 2.0 0.0 -4.0 -3.6',
+    '-15.5 -2.0 2.0 0.0 -4.0 -3.7',
+    '-14.7 -2.0 2.0 0.0 -3.9 -3.6',
+  ],
+  'KRACH/krach_high': [
+    '-14.3 0.0 0.0 0.0 -3.5 -3.0',
+    '-14.2 0.0 0.0 0.0 -3.5 -3.1',
+    '-14.4 0.0 0.0 0.0 -3.5 -3.0',
+  ],
+  'KRACH/krach_roll': [
+    '-14.2 -0.5 0.5 0.0 -3.1 -2.7',
+    '-14.4 0.0 0.0 0.0 -3.2 -2.8',
+    '-13.9 -1.5 1.5 0.0 -3.1 -2.7',
   ],
 };

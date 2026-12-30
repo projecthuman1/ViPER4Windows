@@ -604,7 +604,7 @@ class KickDesignerModel extends ChangeNotifier {
   /// (A kick with a thin low plays its quick hits slower than its rhythm says:
   /// they are not to be measured as quick ones.)
   static KickDesign _asPlayed(KickDesign k) {
-    final fit = kickFitOf(k.base);
+    final fit = kickFitOf(k.base, driven: k.driven);
     return (fit.weakRow || fit.thirdsOnly) &&
             (k.rhythm == KickRhythm.ttt || k.rhythm == KickRhythm.speedUp)
         ? k.copyWith(rhythmId: KickRhythm.straight.id)

@@ -15,6 +15,8 @@ import 'dart:typed_data';
 import 'zaag_beat_kick.dart';
 import 'zaag_stretch.dart' show FastFft;
 
+part 'zaag_kick_krach_chain.dart';
+part 'zaag_kick_krach_chains.dart';
 part 'zaag_kick_krach_engine.dart';
 part 'zaag_kick_krach_kicks.dart';
 
@@ -23,8 +25,14 @@ const _lowest = 36.7;
 
 // ---- how each kick is struck
 
-StrikeFn _of(List<KrachKick> kicks, {double follows = 1}) =>
-    (s) => strikeKrach(s, kicks[s.variation % kicks.length], follows: follows);
+StrikeFn _of(
+  List<KrachKick> kicks, {
+  double follows = 1,
+  List<KrachChain> driven = const [],
+}) =>
+    (s) => s.driven && s.calm && driven.isNotEmpty
+    ? strikeChain(s, driven[s.variation % driven.length], follows: follows)
+    : strikeKrach(s, kicks[s.variation % kicks.length], follows: follows);
 
 /// The way of the break's low note: ms, and its pitch over the note. (It is on the
 /// note at once: one that stands high for a while is no longer a deep one.)
@@ -582,7 +590,7 @@ final List<KickFlavor> krachFlavors = [
     bpm: _bpm,
     // The sound of the style.
     fit: (f) => _fit(f, 0.64 + 0.2 * f.energy + (f.minor ? 0.05 : 0)),
-    strike: _of(const [krachWall1, krachWall2, krachWall3]),
+    strike: _of(const [krachWall1, krachWall2, krachWall3], driven: chainWalls),
     lowest: _lowest,
     variations: 3,
     singsItself: true,
@@ -601,7 +609,7 @@ final List<KickFlavor> krachFlavors = [
     bpm: _bpm,
     // It leaves the most room for a voice, and for a bright song.
     fit: (f) => _fit(f, 0.52 + 0.32 * f.vocals + 0.1 * f.brightness),
-    strike: _of(const [krachDark1, krachDark2, krachDark3]),
+    strike: _of(const [krachDark1, krachDark2, krachDark3], driven: chainDarks),
     lowest: _lowest,
     variations: 3,
     singsItself: true,
@@ -619,7 +627,7 @@ final List<KickFlavor> krachFlavors = [
     // A clear tone over a clear bass line.
     fit: (f) =>
         _fit(f, 0.52 + 0.28 * f.bassClarity + 0.08 * (1 - f.brightness)),
-    strike: _of(const [krachTone1, krachTone2, krachTone3]),
+    strike: _of(const [krachTone1, krachTone2, krachTone3], driven: chainTones),
     lowest: _lowest,
     variations: 3,
     later: 1,
@@ -636,7 +644,7 @@ final List<KickFlavor> krachFlavors = [
     help: 'Two metal tones that take turns, on every beat and in fast rolls.',
     bpm: _bpm,
     fit: (f) => _fit(f, 0.55 + 0.3 * f.energy + 0.05 * f.brightness),
-    strike: _of(const [krachTwin1, krachTwin2, krachTwin3]),
+    strike: _of(const [krachTwin1, krachTwin2, krachTwin3], driven: chainTwins),
     lowest: _lowest,
     variations: 3,
     later: 1,
@@ -655,7 +663,7 @@ final List<KickFlavor> krachFlavors = [
     bpm: _bpm,
     // It is where a voice would be.
     fit: (f) => _fit(f, 0.52 + 0.28 * (1 - f.vocals) + (f.minor ? 0.05 : 0)),
-    strike: _of(const [krachBark1, krachBark2, krachBark3]),
+    strike: _of(const [krachBark1, krachBark2, krachBark3], driven: chainBarks),
     lowest: _lowest,
     variations: 3,
     later: 1,
@@ -674,7 +682,11 @@ final List<KickFlavor> krachFlavors = [
     bpm: _bpm,
     // Best where no bass line of the song argues with its swing.
     fit: (f) => _fit(f, 0.58 + 0.2 * (1 - f.bassClarity) + 0.12 * f.energy),
-    strike: _of(const [krachTriplet1, krachTriplet2, krachTriplet3]),
+    strike: _of(const [
+      krachTriplet1,
+      krachTriplet2,
+      krachTriplet3,
+    ], driven: chainTriplets),
     lowest: _lowest,
     variations: 3,
     later: 1,
@@ -694,7 +706,11 @@ final List<KickFlavor> krachFlavors = [
     // Over the singing and not in it; a dark song has room for it.
     fit: (f) => _fit(f, 0.52 + 0.24 * (1 - f.brightness) + 0.1 * f.vocals),
     // (An octave up it would only be sharp.)
-    strike: _of(const [krachHigh1, krachHigh2, krachHigh3], follows: 0.5),
+    strike: _of(
+      const [krachHigh1, krachHigh2, krachHigh3],
+      follows: 0.5,
+      driven: chainHighs,
+    ),
     lowest: _lowest,
     variations: 3,
     later: 1,
@@ -715,7 +731,7 @@ final List<KickFlavor> krachFlavors = [
     bpm: _bpm,
     // For full, fast songs; its holes leave a voice some room.
     fit: (f) => _fit(f, 0.54 + 0.3 * f.energy + 0.08 * (1 - f.vocals)),
-    strike: _of(const [krachRoll1, krachRoll2, krachRoll3]),
+    strike: _of(const [krachRoll1, krachRoll2, krachRoll3], driven: chainRolls),
     lowest: _lowest,
     variations: 3,
     later: 3,

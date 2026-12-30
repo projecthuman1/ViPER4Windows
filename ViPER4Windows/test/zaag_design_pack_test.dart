@@ -236,7 +236,7 @@ void main() {
         for (var i = 0; i < 3; i++) KickDesign(id: 'k_$i', base: base),
       ];
       expect(evenPlaces(same), same);
-      expect(evenDb(base), lessThan(-3));
+      expect(evenDb(base, driven: false), lessThan(-3));
     });
 
     test('each place is its own kick, as low as alone', () {

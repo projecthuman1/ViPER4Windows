@@ -253,7 +253,12 @@ double _left(KickDesign kick, double beat) {
   // (The hit itself always stays.)
   if (!kick.canGallop || beat < .11) return 1;
   final n = beat.floor(), m = kick.moveAt(n);
-  final steps = gallopSteps(m.move, at: m.at, base: kick.base);
+  final steps = gallopSteps(
+    m.move,
+    at: m.at,
+    base: kick.base,
+    driven: kick.driven,
+  );
   final i = ((beat - n) * kMoveSteps).floor().clamp(0, kMoveSteps - 1);
   return math.pow(10, -steps[i] * kick.depth / 26).toDouble();
 }
@@ -472,7 +477,8 @@ class KickShapeState extends State<KickShape>
     Color(0xFFFF8A1F),
   ];
 
-  bool _dead(KickPart p) => kickFitOf(widget.kick.base).dead.contains(p);
+  bool _dead(KickPart p) =>
+      kickFitOf(widget.kick.base, driven: widget.kick.driven).dead.contains(p);
 
   /// Moves the ball that was touched last a step, as the arrow keys do.
   void nudge(int right, int down) {

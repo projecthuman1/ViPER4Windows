@@ -207,7 +207,7 @@ void main() {
         // (Rolling metal has a few sparks of its own just where this one is
         // open, and a calm bark by itself has less of them.)
         final most = switch (base.kick) {
-          'krach_roll' => 1.5,
+          'krach_roll' => 1.7,
           'krach_bark' => 1.2,
           _ => 1,
         };
@@ -326,14 +326,18 @@ void main() {
       for (var t = 0; t < 3; t++) {
         // Through the recipe: to the last sample what it is today.
         final tone = base.withTone(t);
-        final x = strikeRaw(_kick(tone, move: _favourite), s);
-        expect(_apart(x, strikeBase(tone, s), s.frames), 0, reason: '$t');
+        final x = strikeRaw(_kick(tone, move: _favourite), s.electric);
+        expect(
+          _apart(x, strikeBase(tone, s.electric), s.frames),
+          0,
+          reason: '$t',
+        );
       }
     });
 
     test('moves the metal of every kick in the same way', () {
       final s = _held(5.2);
-      final like = metal(strikeBase(_named('krach_dark'), s));
+      final like = metal(strikeBase(_named('krach_dark'), s.electric));
       // Kicks with next to nothing but low after the hit, and two whose metal
       // must not go down as far: near it, not the same.
       const near = {'Hardtekk', 'Tekk bounce', 'terror_fall', 'terror_pulse'};

@@ -289,13 +289,21 @@ bool movesInRecipe(KickBase base) =>
 /// beat [at] (from 0) of the gallop [move], 0 to [kMoveGone]: for pictures,
 /// and where a drawn one starts from. [base]: whose own movement
 /// [Gallop.own] shows (null: a still one).
-List<int> gallopSteps(BeatMove move, {int at = 0, KickBase? base}) {
+List<int> gallopSteps(
+  BeatMove move, {
+  int at = 0,
+  KickBase? base,
+  bool driven = true,
+}) {
   if (move.steps case final s?) return s;
   final g = move.gallop!;
   if (g == Gallop.own) {
     return base == null
         ? List.filled(kMoveSteps, 0)
-        : [for (final v in kickFitOf(base).own) math.min(v, kMoveGone)];
+        : [
+            for (final v in kickFitOf(base, driven: driven).own)
+              math.min(v, kMoveGone),
+          ];
   }
   if (_stepped[g] case final s?) return s;
   final way = beatWay(move, at);
@@ -605,7 +613,7 @@ Float32List shapeKick(
   bool held = true,
   KickFit? fit,
 }) {
-  final f = fit ?? kickFitOf(design.base);
+  final f = fit ?? kickFitOf(design.base, driven: design.driven);
   final recipe = movesInRecipe(design.base);
   final beats = (frames / sr / beat).ceil();
   var moves = false, strokes = false;

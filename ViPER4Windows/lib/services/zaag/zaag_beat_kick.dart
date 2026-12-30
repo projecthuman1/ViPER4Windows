@@ -101,6 +101,9 @@ class BeatStrike {
   /// before.
   final bool calm;
 
+  /// Whether KRACH is struck through its chain of clips (with [calm]).
+  final bool driven;
+
   /// A long kick: the same hit, then its sound held for all of [sec],
   /// steady, with no new hit and no pumping.
   final bool held;
@@ -119,12 +122,13 @@ class BeatStrike {
     this.held = false,
     this.sings = 0,
     this.calm = true,
+    this.driven = true,
     this.bend = KickBend.none,
   });
 
   int get frames => math.max(64, (sec * sr).round());
 
-  /// The same with [calm] off.
+  /// The same with [calm] and [driven] off.
   BeatStrike get asItWas => BeatStrike(
     homeHz: homeHz,
     interval: interval,
@@ -137,6 +141,25 @@ class BeatStrike {
     cut: cut,
     sings: sings,
     calm: false,
+    driven: false,
+    held: held,
+    bend: bend,
+  );
+
+  /// The same with [driven] off.
+  BeatStrike get electric => BeatStrike(
+    homeHz: homeHz,
+    interval: interval,
+    beat: beat,
+    sec: sec,
+    sr: sr,
+    take: take,
+    stepUp: stepUp,
+    variation: variation,
+    cut: cut,
+    sings: sings,
+    calm: calm,
+    driven: false,
     held: held,
     bend: bend,
   );

@@ -5818,7 +5818,7 @@ Map withFastTempo(Map options) {
 const kMainExtraGallops = ExtraGallops.some;
 
 /// The long KRACH kicks of settings that say nothing about them, in the same way.
-const kMainLongKrach = LongKrach.electric;
+const kMainLongKrach = LongKrach.driven;
 
 /// The options [json], written by the app, with all it leaves out about the
 /// extra gallops and the long KRACH kicks: in settings and saved styles Off (or
@@ -5832,10 +5832,14 @@ Map<String, dynamic> withExtras(Map<String, dynamic> json) => {
 };
 
 /// The app's settings [options] from before there was a choice of long KRACH kicks,
-/// with them as they come.
+/// with them as they come. (So do the electric ones: they were only how it came for a
+/// while, and are no choice any more.)
 Map withLongKrach(Map options) => {
-  'longKrach': kMainLongKrach.name,
   ...options,
+  'longKrach': switch (options['longKrach']) {
+    null || 'electric' => kMainLongKrach.name,
+    final v => v,
+  },
 };
 
 /// The app's settings [options] from before there were extra gallops, with

@@ -117,10 +117,13 @@ List<KickDesign> placesOf(
 /// one: half of what is between their bases is made up for ([evenDb]). The first
 /// one stays as it is, and so does every one on a kick as loud as its.
 List<KickDesign> evenPlaces(List<KickDesign> places) {
-  final to = kickLevelsOf(places.first.base).ear;
+  final first = places.first;
+  final to = kickLevelsOf(first.base, driven: first.driven).ear;
   return [
     for (final k in places)
-      switch (k.base == places.first.base ? 0.0 : evenDb(k.base, to: to)) {
+      switch (k.base == places.first.base
+          ? 0.0
+          : evenDb(k.base, to: to, driven: k.driven)) {
         0 => k,
         final by => k.copyWith(loud: k.loud + by),
       },
@@ -211,7 +214,7 @@ class _Writer {
 
   /// How near its hits may be, beats.
   double _least(KickJob job) {
-    final fit = kickFitOf(_of(job).base);
+    final fit = kickFitOf(_of(job).base, driven: _of(job).driven);
     return fit.weakRow
         ? 1 / 2
         : fit.thirdsOnly

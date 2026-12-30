@@ -63,7 +63,7 @@ KickDesign withBeat(KickDesign kick, int beat, BeatMove move) {
 /// The dB the metal gives way in each step of beat [beat] of [kick].
 List<int> beatSteps(KickDesign kick, int beat) {
   final (:move, :at) = kick.moveAt(beat);
-  return gallopSteps(move, at: at, base: kick.base);
+  return gallopSteps(move, at: at, base: kick.base, driven: kick.driven);
 }
 
 /// From here on down a step of a drawn gallop counts as a gap, dB, and the

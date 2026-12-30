@@ -98,6 +98,9 @@ Float32List _strike(
   bool held = false,
   KickBend bend = KickBend.none,
   bool rough = false,
+  // (What is tested here one by one are the kicks from before the driven ones: they
+  // are in saved edits. The driven ones: zaag_long_krach_test.dart.)
+  bool driven = false,
 }) => f.strike(
   BeatStrike(
     homeHz: home,
@@ -111,6 +114,7 @@ Float32List _strike(
     held: held,
     bend: bend,
     calm: !rough,
+    driven: driven,
   ),
 );
 

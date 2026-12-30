@@ -141,15 +141,17 @@ class KickFit {
   ].join(' ');
 }
 
-final _read = <KickBase, KickFit>{};
+final _read = <(KickBase, bool), KickFit>{};
 
 /// The one of [base]; that of a usual kick for one that is not in the table.
-KickFit kickFitOf(KickBase base) => _read[base] ??= () {
-  final rows = _table['${base.style}/${base.kick}'];
-  return rows == null || rows.isEmpty
-      ? KickFit(recipe: base.style == 'KRACH')
-      : KickFit.ofRow(rows[base.tone % rows.length], base.style);
-}();
+KickFit kickFitOf(KickBase base, {bool driven = true}) =>
+    _read[(base, driven)] ??= () {
+      final name = '${base.style}/${base.kick}';
+      final rows = driven ? _driven[name] ?? _table[name] : _table[name];
+      return rows == null || rows.isEmpty
+          ? KickFit(recipe: base.style == 'KRACH')
+          : KickFit.ofRow(rows[base.tone % rows.length], base.style);
+    }();
 
 /// A row per tone, measured on 170 beats a minute and an F sharp.
 const _table = <String, List<String>>{
@@ -464,5 +466,61 @@ const _table = <String, List<String>>{
     '-2.0 -24.0 0 12.0 0.0 . baabbabbbbbbbbbbbbbbbabb',
     '-2.0 -24.0 0 11.7 0.0 . baabbabbbbbbbbbbbbbbbabb',
     '-2.0 -24.0 0 12.4 0.0 . baabbabbbbbbbbbbbbbbbabb',
+  ],
+};
+
+/// The same for the driven kicks of KRACH ([BeatStrike.driven]).
+const _driven = <String, List<String>>{
+  'KRACH/krach_wall': [
+    '-2.0 -17.8 0 12.9 1.0 . bbbaaaaabcccccbcbbcbbbbb '
+        'dddccaaabccbbbbbbcdccddd',
+    '-2.0 -18.4 0 12.9 1.0 . cccbbaaabccbbbbcccccccbb '
+        'eeddcbaabccbbbbcccdddddd',
+    '-2.0 -17.3 0 13.0 1.0 . aaabbaabbccccccccbbbbbaa '
+        'cccdcbaabbcbbbbccccccccc',
+  ],
+  'KRACH/krach_dark': [
+    '-2.0 -23.9 0 12.3 1.0 .s edbaemwwutrjgeeefffffffe '
+        'baacdcddccbbbbbbbbcbbbba',
+    '-2.0 -23.9 0 12.8 1.0 .s edbaenwwutqkgedeffgfffff '
+        'baacdcccbbbaababbbbbbbbb',
+    '-2.0 -23.9 0 12.6 0.0 .s edbaemwvutqjfddeeeffeffe',
+  ],
+  'KRACH/krach_tone': [
+    '-2.0 -15.7 0 13.0 0.0 .s baaabceefhgfffeeddddcccb',
+    '-2.0 -16.8 0 12.9 0.0 .s bbaabcdeeggffeeeddcccbbb',
+    '-2.0 -16.8 0 12.9 0.0 .s baaabceffggfeeeedddcccbb',
+  ],
+  'KRACH/krach_twin': [
+    '-2.0 -24.0 0 13.6 0.0 .s cdccccccbbbaaaababbabbbc',
+    '-2.0 -24.0 0 13.7 0.0 . cdcbbbcbbbaaaabbabaabbbb',
+    '-2.0 -24.0 0 13.6 0.0 .s cdccccccbbbbbaaaaaaabbcc',
+  ],
+  'KRACH/krach_bark': [
+    '-2.0 - 0 11.3 1.0 .s dfecbddddddcddcbbbaabbcc '
+        'bccbabbbbbbbcdcbccbbbbbb',
+    '-2.0 - 0 10.1 1.0 .s dfgffghggfedcbbabaabcccb '
+        'bcefeeeeedddcbbbcbbcccba',
+    '-2.0 - 0 11.4 0.0 .s dfeccdeffeddcccbbaabcccc',
+  ],
+  'KRACH/krach_triplet': [
+    '-2.0 -14.7 0 12.9 0.0 . cbbbaaaaaaabbbcccdcdcccc',
+    '-2.0 -15.4 0 12.9 0.0 . ccbbbbbaababbbbbbbbccccc',
+    '-2.0 -14.9 0 12.9 1.0 .s ccbbbabbaaabcddddedddddc '
+        'cbabbabbaaabbbbccdcddddd',
+  ],
+  'KRACH/krach_high': [
+    '-2.0 -21.2 0 12.9 0.0 .s baaaacdegggfedddddddddcc',
+    '-2.0 -24.0 0 14.0 0.0 .s caaaaccdfffeddeedddddddc',
+    '-2.0 -24.0 0 13.6 1.0 .s baaaabbbdddeeddddddddccc '
+        'dcddcbaaaaacdddddddddddc',
+  ],
+  'KRACH/krach_roll': [
+    '-2.0 - 0 11.4 1.0 .s behiijklnoonlkkigfeeccba '
+        'bbccccccccdddeededdcbbba',
+    '-2.0 - 0 11.7 1.0 .s bdghhijlnoonllkigfeeccba '
+        'abbbbcccccdddeeeedddcbba',
+    '-2.0 - 0 11.1 1.0 .s beghijjkmnnmkkjhgfeedcba '
+        'aabbbcbbbbcccdddddcccbba',
   ],
 };

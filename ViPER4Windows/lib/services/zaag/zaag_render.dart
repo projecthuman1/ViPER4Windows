@@ -10580,6 +10580,7 @@ ZaagPlan planKicks(
     ];
     List<KickHit> lay(List<double> changed) => layExtraMoves(
       hits,
+      driven: o.longKrach == LongKrach.driven,
       what: what,
       parts: parts,
       baseOf: (bank) => bases[bank],

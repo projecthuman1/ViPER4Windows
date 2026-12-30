@@ -194,8 +194,20 @@ void main(List<String> args) {
       for (final l in File(f).readAsLinesSync())
         if (l.contains('|')) l.split('|')[0]: l.split('|')[1],
   };
+  final file = File('lib/services/zaag/zaag_kick_levels.dart');
+  final text = file.readAsStringSync().replaceAll('\r\n', '\n');
+  final at = text.indexOf('const _table = ');
+  // (What is struck here of KRACH are its driven kicks. The rows of those before
+  // them, which are in saved edits, stay as they are.)
+  final was = {
+    for (final m in RegExp(
+      r"  '(KRACH/\w+)': \[.*?\n  \],\n",
+      dotAll: true,
+    ).allMatches(text.substring(at, text.indexOf('\n};', at) + 1)))
+      m[1]: m[0]!,
+  };
   final out = StringBuffer('const _table = <String, List<String>>{\n');
-  for (final b in baseKicks) {
+  void write(BaseKick b) {
     out.writeln("  '${b.base.style}/${b.base.kick}': [");
     for (var t = 0; t < b.tones; t++) {
       final row = rows['${b.base.withTone(t)}'];
@@ -204,10 +216,19 @@ void main(List<String> args) {
     }
     out.writeln('  ],');
   }
+
+  for (final b in baseKicks) {
+    b.base.style == 'KRACH' ? out.write(was['KRACH/${b.base.kick}']) : write(b);
+  }
+  out.writeln('};\n');
+  out.writeln(
+    '/// The same for the driven kicks of KRACH ([BeatStrike.driven]).\n'
+    'const _driven = <String, List<String>>{',
+  );
+  for (final b in baseKicks) {
+    if (b.base.style == 'KRACH') write(b);
+  }
   out.writeln('};');
-  final file = File('lib/services/zaag/zaag_kick_levels.dart');
-  final text = file.readAsStringSync();
-  final at = text.indexOf('const _table = ');
   file.writeAsStringSync('${text.substring(0, at)}$out');
   stdout.writeln('${rows.length} rows written.');
 }

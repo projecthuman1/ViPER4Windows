@@ -100,6 +100,7 @@ Float32List strikeBase(KickBase base, BeatStrike s) {
         held: s.held,
         bend: s.bend,
         calm: s.calm,
+        driven: s.driven,
       ),
     );
     return _gained(x, f.gainDb);
@@ -174,7 +175,12 @@ const _ownGallops = <Gallop, (String, Set<int>)>{
 
 /// The gallops of [design] as the recipe of its base takes them, for the first
 /// [beats] beats; null: it only has its own.
-KrachGallop? _gallopOf(KickDesign design, int beats, KickFit fit) {
+KrachGallop? _gallopOf(
+  KickDesign design,
+  int beats,
+  KickFit fit, {
+  required bool driven,
+}) {
   final base = design.base, depth = design.depth;
   final ways = <String, List<(double, double)>>{};
   final evening = [for (final v in fit.evening) v * fit.evens];
@@ -203,7 +209,7 @@ KrachGallop? _gallopOf(KickDesign design, int beats, KickFit fit) {
     if (_ownGallops[move.gallop] case (
       final kick,
       final tones,
-    ) when kick == base.kick && tones.contains(base.tone)) {
+    ) when !driven && kick == base.kick && tones.contains(base.tone)) {
       return KrachGiving.own(depth: depth, half: half);
     }
     return KrachGiving(ways['${move.key}:$at'] ??= way(move, at), half: half);
@@ -214,8 +220,11 @@ KrachGallop? _gallopOf(KickDesign design, int beats, KickFit fit) {
 }
 
 /// [s] with the metal as [design] was made with it ([KickDesign.calm]).
-BeatStrike _asMade(KickDesign design, BeatStrike s) =>
-    design.calm || !s.calm ? s : s.asItWas;
+BeatStrike _asMade(KickDesign design, BeatStrike s) => !design.calm && s.calm
+    ? s.asItWas
+    : !design.driven && s.driven
+    ? s.electric
+    : s;
 
 /// The base of [design] with only that changed about it which has to be in the
 /// strike itself: its gallop where [movesInRecipe], for a held strike. What
@@ -224,12 +233,20 @@ Float32List strikeRaw(KickDesign design, BeatStrike s, {KickFit? fit}) {
   s = _asMade(design, s);
   final base = design.base;
   if (s.held && movesInRecipe(base)) {
+    final chain = s.calm && s.driven ? krachChain(base.kick, base.tone) : null;
     final recipe = krachRecipe(base.kick, base.tone);
     final gallop = _gallopOf(
       design,
       (s.sec / s.beat).ceil() + 1,
-      fit ?? kickFitOf(base),
+      fit ?? kickFitOf(base, driven: chain != null),
+      driven: chain != null,
     );
+    if (chain != null && gallop != null) {
+      return _gained(
+        strikeChain(s, chain.kick, follows: chain.follows, gallop: gallop),
+        flavorOfBase(base)?.gainDb ?? 0,
+      );
+    }
     if (recipe != null && gallop != null) {
       return _gained(
         strikeKrach(s, recipe.kick, follows: recipe.follows, gallop: gallop),
@@ -250,7 +267,7 @@ Float32List _rawOf(KickDesign design, BeatStrike s) {
       ? '${design.move.map((m) => m.key).join('+')}~${design.depth}'
       : '';
   final key =
-      '${design.calm && s.calm}|${design.base}|$moved|${s.homeHz}|${s.interval}|${s.beat}|${s.frames}|'
+      '${design.calm && s.calm}|${design.driven && s.driven}|${design.base}|$moved|${s.homeHz}|${s.interval}|${s.beat}|${s.frames}|'
       '${s.sr}|${s.take}|${s.stepUp}|${s.cut.name}|${s.held}|${s.bend.name}';
   final x = _raws.remove(key) ?? strikeRaw(design, s);
   if (_raws.length >= _keepsRaws) _raws.remove(_raws.keys.first);
@@ -285,6 +302,7 @@ Float32List strikeDesign(KickDesign design, BeatStrike s) {
       held: s.held,
       bend: s.bend,
       calm: s.calm,
+      driven: s.driven,
     ),
   );
   final out = shapeKick(

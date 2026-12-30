@@ -38,6 +38,11 @@ enum LongKrach {
     'Electric',
     'The hit stays rough, then a long KRACH kick buzzes on its low note, '
         'without static.',
+  ),
+  driven(
+    'Driven',
+    'One falling low note pushed through three clips: wide, deep, and all of it '
+        'in tune.',
   );
 
   final String label, help;

@@ -403,7 +403,7 @@ void main() {
 
     test('sound as their banks do, also in a design without changes', () {
       const beat = 60 / 170;
-      final o = ZaagOptions(longKrach: LongKrach.electric)
+      final o = ZaagOptions(longKrach: LongKrach.driven)
         ..kickFinish = KickFinish.studio;
       final striker = BankStriker(o, kickBeat: beat, sr: 44100, takes: false);
       for (final b in baseKicks) {

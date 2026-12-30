@@ -486,6 +486,9 @@ class KickDesign {
   /// A kick that was made before there was such a thing stays as it was heard.
   final bool calm;
 
+  /// Whether it is struck through the chain of clips ([BeatStrike.driven]). In the same way.
+  final bool driven;
+
   /// What a newer version saved with it: at its place in [toJson].
   final Map<String, Object?> extra;
 
@@ -512,8 +515,10 @@ class KickDesign {
     double loud = 0,
     List<String> from = const [],
     this.calm = true,
+    bool driven = true,
     this.extra = const {},
-  }) : rev = math.max(1, rev),
+  }) : driven = calm && driven,
+       rev = math.max(1, rev),
        name = _nameOr(name, 'My kick'),
        beats = nearestBeats(beats),
        hitDb = _in(KickRange.hitDb, hitDb),
@@ -591,7 +596,13 @@ class KickDesign {
   String get sound =>
       '$base|$beats|$hitDb,${hitMs ?? ''}|$lowDb,$fall,$fallMs|'
       '$metalDb,$bright|$dirt|${move.map((m) => m.key).join('+')}|'
-      '$depth,${ticks ?? ''}|${rhythm.id}|$loud${calm ? '' : '|as it was'}';
+      '$depth,${ticks ?? ''}|${rhythm.id}|$loud$_asMade';
+
+  String get _asMade => !calm
+      ? '|as it was'
+      : driven || base.style != 'KRACH'
+      ? ''
+      : '|electric';
 
   KickDesign copyWith({
     String? id,
@@ -639,13 +650,14 @@ class KickDesign {
     from: from ?? this.from,
     // (Another base is a new kick.)
     calm: calm || base != null && base != this.base,
+    driven: driven || base != null && base != this.base,
     extra: extra,
   );
 
   static const _known = {
     'v', 'id', 'rev', 'name', 'seed', 'made', 'base', 'beats', 'hit', 'low', //
     'metal', 'dirt', 'move', 'depth', 'ticks', 'rhythm', 'loud', 'from',
-    'calm',
+    'calm', 'driven',
   };
   static const _inside = {
     'base': {'style', 'kick', 'tone'},
@@ -686,6 +698,7 @@ class KickDesign {
       'loud': _num(loud),
       'from': from,
       if (calm && base.style == 'KRACH') 'calm': true,
+      if (driven && base.style == 'KRACH') 'driven': true,
       ..._rest(extra, _known),
     };
   }
@@ -729,6 +742,7 @@ class KickDesign {
             if (x is String) x,
       ],
       calm: base.style != 'KRACH' || m['calm'] == true,
+      driven: base.style != 'KRACH' || m['driven'] == true,
       extra: {
         if (v > kDesignVersion) 'v': v,
         ..._rest(m, _known),
@@ -1379,6 +1393,8 @@ final List<KickDesign> readyKicks = List.unmodifiable([
     ticks: 0.8,
     // (As checkKick measures it.)
     loud: -0.241,
+    // (Picked by ear as it is.)
+    driven: false,
   ),
 ]);
 

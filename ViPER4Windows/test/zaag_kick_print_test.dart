@@ -87,38 +87,49 @@ void main() {
           ('whole', KickCut.whole, 0.375, false),
           ('held', KickCut.double, 1.5, true),
         ]) {
-          known.add('${f.id} ${v + 1} $name');
-          test('${f.id} ${v + 1} $name', () {
-            final got = _print(
-              f.strike(
-                BeatStrike(
-                  homeHz: 43.65,
-                  beat: 0.375,
-                  sec: sec,
-                  variation: v,
-                  cut: cut,
-                  held: held,
+          // (KRACH twice: the driven ones, and those from before them, which are in
+          // saved edits.)
+          final both = style == kKrachStyle && f.id != 'krach_drop';
+          for (final driven in both ? const [false, true] : const [true]) {
+            final id =
+                '${f.id} ${v + 1} $name${both && driven ? ' driven' : ''}';
+            known.add(id);
+            test(id, () {
+              final got = _print(
+                f.strike(
+                  BeatStrike(
+                    homeHz: 43.65,
+                    beat: 0.375,
+                    sec: sec,
+                    variation: v,
+                    cut: cut,
+                    held: held,
+                    driven: driven,
+                  ),
                 ),
-              ),
-            );
-            final id = '${f.id} ${v + 1} $name';
-            now[id] = got;
-            if (update) return;
-            final want = [
-              for (final w in (kKickPrints[id] ?? '').split(' '))
-                ?double.tryParse(w),
-            ];
-            expect(want, hasLength(got.length), reason: 'a kick not known yet');
-            for (final (i, w) in want.indexed) {
-              expect(
-                math.max(_floor, got[i]),
-                closeTo(math.max(_floor, w), 0.1),
-                reason:
-                    'level $i (two a band, at the start and after; the last one '
-                    'is the sides)',
               );
-            }
-          });
+              now[id] = got;
+              if (update) return;
+              final want = [
+                for (final w in (kKickPrints[id] ?? '').split(' '))
+                  ?double.tryParse(w),
+              ];
+              expect(
+                want,
+                hasLength(got.length),
+                reason: 'a kick not known yet',
+              );
+              for (final (i, w) in want.indexed) {
+                expect(
+                  math.max(_floor, got[i]),
+                  closeTo(math.max(_floor, w), 0.1),
+                  reason:
+                      'level $i (two a band, at the start and after; the last one '
+                      'is the sides)',
+                );
+              }
+            });
+          }
         }
       }
     }

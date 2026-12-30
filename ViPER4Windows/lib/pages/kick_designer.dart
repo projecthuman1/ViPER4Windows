@@ -931,7 +931,10 @@ class KickGallops extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final m = model, k = m.shown, beat = m.chosen, fit = kickFitOf(k.base);
+    final m = model,
+        k = m.shown,
+        beat = m.chosen,
+        fit = kickFitOf(k.base, driven: k.driven);
     final can = k.canGallop;
     final help = !can
         ? 'Short kicks have none.'

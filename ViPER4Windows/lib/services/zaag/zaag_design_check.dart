@@ -323,12 +323,13 @@ final Map<String, ({Float32List raw, _Sound sound})> _bases = {};
   int sr,
 ) {
   final base = design.base, calm = design.calm;
-  final key = '$calm|$base|${f.key}|${at.bpm}|${at.homeHz}|$sr';
+  final driven = design.driven;
+  final key = '$calm|$driven|$base|${f.key}|${at.bpm}|${at.homeHz}|$sr';
   final got = _bases.remove(key);
   if (got != null) return _bases[key] = got;
   final beat = 60 / at.bpm;
   final raw = strikeRaw(
-    KickDesign(id: 'base', base: base, calm: calm),
+    KickDesign(id: 'base', base: base, calm: calm, driven: driven),
     BeatStrike(
       homeHz: at.homeHz,
       beat: beat,
@@ -349,6 +350,7 @@ final Map<String, ({Float32List raw, _Sound sound})> _bases = {};
       cut: f.cut,
       held: f.held,
       calm: calm,
+      driven: driven,
     ),
   );
   while (_bases.length >= 32) {

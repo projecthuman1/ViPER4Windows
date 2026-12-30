@@ -274,7 +274,9 @@ KickDesign touchKick(
     KickPart.metal || KickPart.dirt => KickStay.metal,
     KickPart.length => KickStay.length,
   };
-  if (stays.contains(stay) || kickFitOf(k.base).dead.contains(part)) return k;
+  if (stays.contains(stay) ||
+      kickFitOf(k.base, driven: k.driven).dead.contains(part))
+    return k;
   // 10 to 45 % of the range, to the side where there is room for it.
   double step(double x, (double, double) range) {
     final (lo, hi) = range;
@@ -354,7 +356,7 @@ double _ticksOf(KickDesign k) =>
   KickWish wish, {
   Set<KickStay> stays = const {},
 }) {
-  final dead = kickFitOf(k.base).dead;
+  final dead = kickFitOf(k.base, driven: k.driven).dead;
   bool may(KickStay s, KickPart? p) => !stays.contains(s) && !dead.contains(p);
   final hit = may(KickStay.hit, KickPart.hit);
   final low = may(KickStay.low, KickPart.low);
@@ -552,7 +554,7 @@ bool _sameMoves(List<BeatMove> a, List<BeatMove> b) =>
   if (first != null) return first;
   // (With all the low there is, less of the rest makes it heavier.)
   if (wish == KickWish.heavier && !stays.contains(KickStay.low)) {
-    final dead = kickFitOf(k.base).dead;
+    final dead = kickFitOf(k.base, driven: k.driven).dead;
     bool may(KickStay s, KickPart p) => !stays.contains(s) && !dead.contains(p);
     final next = good(
       k.copyWith(
@@ -1054,7 +1056,7 @@ const _jobs =
   Iterable<String> taken = const [],
 }) {
   final made = <KickDesign>[], names = [main.name, ...taken];
-  final fit = kickFitOf(main.base);
+  final fit = kickFitOf(main.base, driven: main.driven);
   for (final MapEntry(key: job, value: what) in _jobs.entries) {
     if (c[job] != null) continue;
     final r = _dice(seed, 'rest ${job.name} ${main.sound}');

@@ -103,6 +103,9 @@ class BankStriker {
 
   /// Whether the KRACH kicks are the calm ones ([BeatStrike.calm]).
   final bool calm;
+
+  /// Whether they go through the chain ([BeatStrike.driven]).
+  final bool driven;
   final double kickBeat;
   final int sr;
 
@@ -120,7 +123,8 @@ class BankStriker {
        vowel = o.kickVowel,
        growls = o.growlEngine,
        screech = o.screech,
-       calm = o.longKrach != LongKrach.rough {
+       calm = o.longKrach != LongKrach.rough,
+       driven = o.longKrach == LongKrach.driven {
     DesignRegistry.use(o.designs);
   }
 
@@ -129,7 +133,11 @@ class BankStriker {
   /// What tells its kicks from those of other settings.
   String get key =>
       '${kickBeat.toStringAsFixed(6)}:$sr:$takes:${engine.name}:${sound.name}:'
-      '${finish.name}:${vowel.name}:${growls.name}:$screech${calm ? '' : ':rough'}';
+      '${finish.name}:${vowel.name}:${growls.name}:$screech${driven
+          ? ':driven'
+          : calm
+          ? ''
+          : ':rough'}';
 
   double _beat(KickHit h) => h.kickBeat > 0 ? h.kickBeat : kickBeat;
 
@@ -255,6 +263,7 @@ class BankStriker {
         held: h.sustain,
         bend: _bend(f, h),
         calm: calm,
+        driven: driven,
       );
       final design = _design(b, h);
       if (design == null) return _level(f, f.strike(of(sec)));
@@ -372,6 +381,7 @@ class BankStriker {
               cut: KickCut.double,
               held: true,
               calm: calm,
+              driven: driven,
             ),
           );
       if (up == 0) return level(at(own));
