@@ -1792,6 +1792,13 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           o.ownFrench,
           (o, v) => o.ownFrench = v,
         ),
+        _check(
+          'New Hardstyle sounds: the Swell kick and the big leads '
+              '(off: as before)',
+          'rocket',
+          o.newHard,
+          (o, v) => o.newHard = v,
+        ),
       ]),
       _Group('rhythm', 'Rhythm', 'pads', 'When the kicks hit', [
         _combo<KickPattern>(

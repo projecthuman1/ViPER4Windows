@@ -1462,6 +1462,24 @@ enum RemixSound {
     'A honking, narrow lead.',
     RemixPatch(osc: 2, drive: 3, hp: 500, cutA: 1800, cutB: 1800, q: 5, db: -2),
   ),
+  festival(
+    'Festival lead',
+    'Hard leads',
+    'A huge wall of saws, driven hard, with echo and room.',
+    RemixPatch(osc: 2, voices: 7, detune: 24, drive: 3, hp: 250, send: 0.3),
+  ),
+  rolling(
+    'Rolling lead',
+    'Hard leads',
+    'Two walls of saws, low and high, that pulse with the beat.',
+    RemixPatch(osc: 2, voices: 7, detune: 20, drive: 3, hp: 250, send: 0.25),
+  ),
+  crying(
+    'Crying lead',
+    'Hard leads',
+    'A hoarse wall of saws that screams like a voice.',
+    RemixPatch(osc: 2, voices: 7, detune: 16, drive: 6, hp: 300, send: 0.15),
+  ),
   metal(
     'Metal lead',
     'Hard leads',
@@ -1926,6 +1944,10 @@ enum RemixSound {
 
   /// How the sound is built (null: one with a build of its own).
   final RemixPatch? patch;
+
+  /// The big leads, which are always built with all of the synth's layers and
+  /// effects, whatever the synth sound is ([SynthTone]).
+  bool get big => this == festival || this == rolling || this == crying;
 
   static RemixSound named(Object? name) =>
       values.where((v) => v.name == name).firstOrNull ?? auto;

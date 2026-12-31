@@ -47,6 +47,10 @@ class _Osc {
   /// level against the centre one.
   final double width, sideMix;
 
+  /// How the voices crowd around the note (1: evenly spread; more: most of
+  /// them near it, a few far out, as the big leads have it).
+  final double crowd;
+
   /// Seconds it rings down over (0: it holds).
   final double ring;
   final double fmRatio, fmIndex, fmDecay;
@@ -61,6 +65,7 @@ class _Osc {
     this.g = 0,
     this.width = 0,
     this.sideMix = 1,
+    this.crowd = 1,
     this.ring = 0,
     this.fmRatio = 1,
     this.fmIndex = 0,
@@ -114,6 +119,9 @@ class _Spec {
   /// 0.25 + 0.75 (t / len)^swell (the reverse bass). [trem]: a 5 Hz level
   /// tremolo.
   final double att, dec, sus, rel, minLen, swell, trem;
+
+  /// How deep the note dips on every quarter of a beat (0: not at all).
+  final double pulse;
   final bool rings;
 
   /// Notes alternate a little left and right (mallets).
@@ -153,10 +161,114 @@ class _Spec {
     this.minLen = 0,
     this.swell = 0,
     this.trem = 0,
+    this.pulse = 0,
     this.rings = false,
     this.alternate = false,
   });
 }
+
+/// The big leads ([RemixSound.big]): many saws far apart but crowded around the
+/// note, a layer below and one above, all of it driven hard before the echo.
+_Spec _bigSpec(RemixSound s) => switch (s) {
+  RemixSound.festival => const _Spec(
+    oscs: [
+      _Osc(voices: 15, detune: 46, crowd: 1.7, sideMix: 0.85, width: 1),
+      _Osc(
+        voices: 7,
+        detune: 26,
+        crowd: 1.4,
+        ratio: 2,
+        width: 1,
+        sideMix: 0.8,
+        db: -7,
+      ),
+      _Osc(wave: 3, ratio: 0.5, db: -10),
+    ],
+    drift: 1.2,
+    keyHp: true,
+    airDb: -20,
+    airMs: 0.035,
+    airHp: 5000,
+    filter: 1,
+    cut: 7500,
+    kt: 0.3,
+    envOct: 0.6,
+    envT: 0.15,
+    drive: 3.2,
+    eq: [(380, -3, 0.8), (1700, 3.5, 0.7), (3600, 1.5, 1)],
+    lp: 13000,
+    att: 0.004,
+    rel: 0.16,
+  ),
+  RemixSound.rolling => const _Spec(
+    oscs: [
+      _Osc(voices: 11, detune: 40, crowd: 1.6, sideMix: 0.85, width: 0.9),
+      _Osc(
+        voices: 7,
+        detune: 30,
+        crowd: 1.5,
+        ratio: 4,
+        width: 1,
+        sideMix: 0.85,
+        db: -8,
+      ),
+      _Osc(voices: 5, detune: 14, ratio: 0.5, width: 0.3, db: -8),
+    ],
+    drift: 1.2,
+    keyHp: true,
+    filter: 1,
+    cut: 9000,
+    drive: 4,
+    eq: [(700, -5, 0.6), (2600, 2, 0.8), (6500, 0.5, 0.8)],
+    lp: 11000,
+    att: 0.003,
+    rel: 0.12,
+    pulse: 0.75,
+  ),
+  _ => const _Spec(
+    oscs: [
+      _Osc(voices: 13, detune: 34, crowd: 1.8, sideMix: 0.9, width: 0.8),
+      _Osc(wave: 3, pw: 0.3, voices: 3, detune: 9, ratio: 0.5, db: -4),
+    ],
+    drift: 1.5,
+    preHp: 250,
+    filter: 1,
+    cut: 5200,
+    kt: 0.3,
+    q: 1.6,
+    envOct: 0.7,
+    envT: 0.2,
+    drive: 7,
+    hp: 280,
+    eq: [(950, 7, 1.8), (1700, -4, 1.6), (2750, 9, 1.8), (6500, -3, 1)],
+    lp: 9500,
+    att: 0.004,
+    rel: 0.1,
+  ),
+};
+
+_Route _bigRoute(RemixSound s) => switch (s) {
+  RemixSound.festival => const _Route(
+    'b:festival',
+    _BusFx(glue: 0.6, dlBeats: 0.75, dlFb: 0.4, rvSec: 2.6, rvHp: 400),
+    chorus: 0.12,
+    delay: 0.2,
+    reverb: 0.34,
+  ),
+  RemixSound.rolling => const _Route(
+    'b:rolling',
+    _BusFx(glue: 0.6, dlBeats: 0.5, dlFb: 0.45, rvSec: 1.4, rvHp: 400),
+    delay: 0.14,
+    reverb: 0.3,
+  ),
+  _ => const _Route(
+    'b:crying',
+    _BusFx(glue: 0.5, dlBeats: 0.75, dlFb: 0.33, rvSec: 1.5, rvHp: 500),
+    chorus: 0.15,
+    delay: 0.13,
+    reverb: 0.22,
+  ),
+};
 
 /// A part's own effects (see [_SynthBus]).
 class _BusFx {
@@ -228,6 +340,7 @@ _Spec? _synthSpec(
   SynthTone tone,
   String style,
 ) {
+  if (sound.big) return _bigSpec(sound);
   final deep = tone == SynthTone.deep;
   if (sound != RemixSound.auto) {
     if (sound.group == 'Chip') return null;
@@ -798,6 +911,7 @@ _Route _synthRoute(
   SynthTone tone,
   String style,
 ) {
+  if (sound.big) return _bigRoute(sound);
   final deep = tone == SynthTone.deep;
   final (send, dry) = _send(kind, sound);
   if (!deep || sound.group == 'Chip') {
@@ -1092,6 +1206,7 @@ int _fnv(String s) {
   int seed = 0,
   double tone = 1,
   double pan = 0,
+  double beat = 0.5,
 }) {
   const tau = 2 * math.pi;
   final hold = math.max(1, (len * sr).round());
@@ -1118,7 +1233,7 @@ int _fnv(String s) {
   final mainG = first.g > 0 ? first.g : 1 / first.voices;
   final mainRss = mainG * math.sqrt(first.voices.toDouble());
   for (final o in spec.oscs) {
-    final v = o.voices.clamp(1, 7);
+    final v = o.voices.clamp(1, 15);
     // Offsets: the JP spacing on seven voices, else even steps (the
     // positive side × 0.97 in all but a single pair, so no two beat alike).
     final offs = List<double>.generate(
@@ -1129,7 +1244,10 @@ int _fnv(String s) {
           ? _jp7[i]
           : () {
               final x = 2 * i / (v - 1) - 1;
-              return x > 0 ? 0.97 * x : x;
+              final y = o.crowd == 1
+                  ? x
+                  : x.sign * math.pow(x.abs(), o.crowd).toDouble();
+              return y > 0 ? 0.97 * y : y;
             }(),
     );
     // The centre voice (offset 0) at 1, the side ones at sideMix, scaled
@@ -1329,6 +1447,12 @@ int _fnv(String s) {
         e *= 0.25 + 0.75 * math.pow(i / hold, spec.swell);
       }
       if (!spec.rings && i >= hold) e *= math.exp(-3 * (i - hold) / relN);
+      if (spec.pulse > 0) {
+        // (Down at once after the hit of each quarter, and up again to the
+        // next: a cosine, so nothing clicks.)
+        final u = i / (sr * beat / 4) % 1.0;
+        e *= 1 - spec.pulse * (0.5 - 0.5 * math.cos(tau * math.sqrt(u)));
+      }
       if (spec.trem > 0) e *= 1 + spec.trem * math.sin(tau * 5 * i / sr);
       if (n - 1 - i < fade) e *= (n - 1 - i) / fade;
       l[i] *= e;
@@ -1658,6 +1782,7 @@ Map<String, (int, int)> _busSpans(
     if (tune != null && h.kind.tune != tune) continue;
     final sound = h.kind.tune ? h.sound : RemixSound.auto;
     if (!h.kind.synth && sound == RemixSound.auto) continue;
+    if (synth == SynthTone.classic && !sound.big) continue;
     if (_synthSpec(h.kind, sound, synth, style) == null) continue;
     final r = _synthRoute(h.kind, sound, synth, style);
     final fx = r.fx;

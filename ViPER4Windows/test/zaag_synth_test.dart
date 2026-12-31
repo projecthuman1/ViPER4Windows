@@ -371,7 +371,8 @@ void main() {
       now[k.name] = _fp(_classic(k, RemixSound.auto));
       now['${k.name} clean'] = _fp(_classic(k, RemixSound.auto, clean: true));
     }
-    for (final s in RemixSound.values.skip(1)) {
+    // (The big leads came later: they have no before.)
+    for (final s in RemixSound.values.skip(1).where((s) => !s.big)) {
       now['lead ${s.name}'] = _fp(_classic(RemixKind.lead, s));
     }
     expect(now, _before);

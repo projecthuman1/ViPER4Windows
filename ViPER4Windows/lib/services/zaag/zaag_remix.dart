@@ -734,7 +734,7 @@ class RemixRecipe {
   });
 
   /// The same with a lead in its drops.
-  RemixRecipe withLead() => RemixRecipe(
+  RemixRecipe withLead([RemixSound? sound]) => RemixRecipe(
     drop: drop,
     throws: throws,
     synths: {...synths, RemixKind.lead},
@@ -743,9 +743,12 @@ class RemixRecipe {
     swell: swell,
     brk: brk,
     pad: pad,
-    leadSound: leadSound,
+    leadSound: sound ?? leadSound,
   );
 }
+
+/// The leads a hardstyle song may get.
+const kBigLeads = [RemixSound.festival, RemixSound.rolling, RemixSound.crying];
 
 /// How far under its old level a chop of a written tune sits (-4 dB): it
 /// answers the melody, it doesn't cover it.
@@ -1172,6 +1175,8 @@ double remixTopRms(Float32List music, int sr, ZaagPlan plan) {
 /// the synth parts still play. [writing]: how the melody notes are picked
 /// (see zaag_tune.dart). [asked]: the user picked the sound of the lead, so it
 /// plays over kicks that ring on as a tone too (see [KickFlavor.rings]).
+/// [bigLeads]: whether a hardstyle lead is one of the big ones
+/// ([RemixSound.big]), another one on another take.
 RemixParts? planRemixParts(
   Float32List music,
   int sr,
@@ -1183,6 +1188,7 @@ RemixParts? planRemixParts(
   RemixChops? chops,
   MelodyWriting writing = MelodyWriting.dice,
   bool asked = false,
+  bool bigLeads = false,
 }) {
   final bars = a.bars;
   final frames = music.length ~/ 2;
@@ -1192,7 +1198,12 @@ RemixParts? planRemixParts(
   // (A hardstyle drop is a melody over its kicks. Edits from before it had one
   // keep to their bass.)
   if (style == 'Hardstyle' && written && (plan.picks[style]?.laid ?? false)) {
-    recipe = recipe.withLead();
+    recipe = recipe.withLead(
+      bigLeads
+          ? kBigLeads[(_unit(seed, 4711) * kBigLeads.length).floor() %
+                kBigLeads.length]
+          : null,
+    );
   }
   seed ^= 0x52454d58;
 
@@ -2422,7 +2433,8 @@ Float32List buildRemixTrack(
   // Richer and Deep: each part's bus, over the frames its notes and their
   // tails take (see zaag_synth.dart).
   final buses = <String, _SynthBus>{};
-  final spans = classic
+  final big = parts.hits.any((h) => h.kind.tune && h.sound.big);
+  final spans = classic && !big
       ? const <String, (int, int)>{}
       : _busSpans(hits, frames, sr, tune, from, synth, style, beat);
   final ownSynth = <int, double>{};
@@ -2433,7 +2445,9 @@ Float32List buildRemixTrack(
     if (s0 >= frames) continue;
     // (A note from before [from] may still ring into the track; Richer
     // and Deep ring longer, in their echoes and rooms.)
-    if (s0 < 0 && (from <= 0 || h.t + h.len + (classic ? 1.2 : 3.0) < from)) {
+    if (s0 < 0 &&
+        (from <= 0 ||
+            h.t + h.len + (classic && !h.sound.big ? 1.2 : 3.0) < from)) {
       continue;
     }
     final sound = h.kind.tune ? h.sound : RemixSound.auto;
@@ -2448,7 +2462,7 @@ Float32List buildRemixTrack(
         (h.slice < 0 || h.slice >= parts.slices.length)) {
       continue; // (its chop is not here)
     }
-    if (!classic && (h.kind.synth || sound != RemixSound.auto)) {
+    if ((!classic || sound.big) && (h.kind.synth || sound != RemixSound.auto)) {
       final spec = _synthSpec(h.kind, sound, synth, style);
       if (spec != null) {
         final route = _synthRoute(h.kind, sound, synth, style);
@@ -2467,7 +2481,8 @@ Float32List buildRemixTrack(
         final key =
             '${synth.index}|$style|${h.kind.index}|${sound.index}|'
             '${hz.toStringAsFixed(3)}|${(h.len * 1000).round()}|$hs|'
-            '${(h.tone * 20).round()}|$pan|$sr';
+            '${(h.tone * 20).round()}|$pan|$sr'
+            '${spec.pulse > 0 ? '|${beat.toStringAsFixed(5)}' : ''}';
         final (nl, nr) = memo[key] ??= _cachedNote(key, () {
           final v = _synthNote(
             spec,
@@ -2477,6 +2492,7 @@ Float32List buildRemixTrack(
             seed: hs,
             tone: h.tone,
             pan: pan,
+            beat: beat,
           );
           // (A build's filter still opens over a picked sound.)
           if (sound != RemixSound.auto && h.tone < 0.999) {
@@ -2640,7 +2656,7 @@ Float32List buildRemixTrack(
       track[2 * i + 1] += right[i];
     }
   }
-  if (!classic) {
+  if (!classic || big) {
     _mixBuses(
       buses.values,
       track,

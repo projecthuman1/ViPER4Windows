@@ -405,7 +405,11 @@ List<MelodyNote> melodyNotes(
           len: h.len * (e?.len ?? 1),
           gain: h.gain * up,
           sound: h.kind.tune
-              ? soundAt(t, e?.sound, h.kind.voiced)
+              ? switch (soundAt(t, e?.sound, h.kind.voiced)) {
+                  // (Nobody picked one: a big lead of the style's own stays.)
+                  RemixSound.auto when h.sound.big => h.sound,
+                  final s => s,
+                }
               : RemixSound.auto,
         ),
         planned: h,

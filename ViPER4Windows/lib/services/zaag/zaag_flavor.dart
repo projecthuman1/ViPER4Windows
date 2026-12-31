@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import 'zaag_beat_kick.dart';
 import 'zaag_kick_french.dart';
 import 'zaag_kick_hardstyle.dart';
+import 'zaag_kick_swell.dart';
 import 'zaag_kick_industrial.dart';
 import 'zaag_kick_krach.dart';
 import 'zaag_kick_mixup.dart';
@@ -24,6 +25,7 @@ const kIndustrialStyle = 'Industrial';
 
 /// The style whose kick has a rough bass that swells up between the beats.
 const kFrenchStyle = 'Frenchcore';
+const kHardStyle = 'Hardstyle';
 
 /// The style of long, hard kicks with a squeal that stands still in them.
 const kKrachStyle = 'KRACH';
@@ -237,6 +239,14 @@ class FlavorChoice {
   const FlavorChoice(this.id, this.label, this.help);
 }
 
+/// Hardstyle as it was before the swelling kick ([ZaagOptions.newHard]).
+final hardstyleBefore = OwnKick(
+  kHardStyle,
+  hardstyleFlavors,
+  lay: DropLay.home,
+  home: 'hardstyle_one_note_tok',
+);
+
 /// The styles with kicks of their own. (In this order their pools follow each
 /// other in an edit that has parts of more than one.)
 final Map<String, OwnKick> ownKicks = {
@@ -244,8 +254,8 @@ final Map<String, OwnKick> ownKicks = {
     OwnKick('Terror', terrorFlavors),
     OwnKick('Uptempo', uptempoFlavors),
     OwnKick(
-      'Hardstyle',
-      hardstyleFlavors,
+      kHardStyle,
+      [...hardstyleFlavors, swellKick],
       lay: DropLay.home,
       home: 'hardstyle_one_note_tok',
     ),

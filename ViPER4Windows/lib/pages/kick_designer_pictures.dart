@@ -211,6 +211,17 @@ const kKickPictures = <String, (String, List<String>)>{
           'llljlptwyzzywvuttttttttttttttttttttttttttttttttt',
     ],
   ),
+  'Hardstyle/hardstyle_swell': (
+    '',
+    [
+      'yuurjjjmrsvxyvyyuzzuyzvzxvzxvyxwyxwxxyvyyuzzuyyt'
+          'deimswzzyxwvuttttttttttttttttttttttttttttttttttu',
+      'vssqijiosrwwvxxwwxxvwyvxwwxwvyvvzvvzwvxwwwxxvwyu'
+          'efinsxzzyxvutttttttttttsstsssssttttttttttttttstt',
+      'zvvskjjkopstswvrvvttvtvuuvutuvtuvttwtswvsvvtuvtt'
+          'dehmrvyzzyxwwvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv',
+    ],
+  ),
   'Mix up/mixup_swell': (
     '',
     [

@@ -1262,6 +1262,7 @@ void main() {
         'shape': 'auto',
         'closer': true,
         'ownFrench': true,
+        'newHard': true,
         'holdMix': 'steady',
         'longKrach': 'driven',
         'extraGallops': 'some',

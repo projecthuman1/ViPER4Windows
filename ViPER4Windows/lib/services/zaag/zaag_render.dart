@@ -1365,8 +1365,9 @@ class ZaagOptions {
     // (A kick of the user's is what it is, whatever makes the others.)
     if (DesignRegistry.own(part.style) case final own?) return own;
     if (kickSound != KickSound3.style) return null;
-    final own = ownKicks[kickVoiceOf(part, kickEngine, kickSound)];
+    var own = ownKicks[kickVoiceOf(part, kickEngine, kickSound)];
     if (own?.voice == kFrenchStyle && !ownFrench) return null;
+    if (own?.voice == kHardStyle && !newHard) own = hardstyleBefore;
     return own != null && kickEngine.forStyle(own.voice) == KickEngine.p44
         ? own
         : null;
@@ -1420,10 +1421,17 @@ class ZaagOptions {
   /// everything saved before it had any.
   bool ownFrench;
 
+  /// Whether Hardstyle has its swelling kick and its big leads. Off in
+  /// everything saved before it had them.
+  bool newHard;
+
   /// The styles of [ownKicks] an edit with these settings knows.
   List<OwnKick> get styleKicks => [
     for (final own in ownKicks.values)
-      if (ownFrench || own.voice != kFrenchStyle) own,
+      if (own.voice == kHardStyle && !newHard)
+        hardstyleBefore
+      else if (ownFrench || own.voice != kFrenchStyle)
+        own,
   ];
 
   /// How the remix parts' synths are built (Classic: as they always were,
@@ -1469,6 +1477,7 @@ class ZaagOptions {
     this.holdMix = HoldMix.classic,
     this.longKrach = LongKrach.rough,
     this.ownFrench = true,
+    this.newHard = true,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
@@ -1558,6 +1567,7 @@ class ZaagOptions {
     'holdMix': holdMix.name,
     if (longKrach != LongKrach.rough) 'longKrach': longKrach.name,
     'ownFrench': ownFrench,
+    'newHard': newHard,
     'shape': shape.name,
     'closer': closer,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
@@ -1654,6 +1664,7 @@ class ZaagOptions {
     holdMix: HoldMix.named(j['holdMix']),
     longKrach: LongKrach.named(j['longKrach']),
     ownFrench: j['ownFrench'] == true,
+    newHard: j['newHard'] == true,
     shape: SongShape.named(j['shape']),
     closer: j['closer'] == true,
     synthTone: SynthTone.named(j['synthTone']),
@@ -7253,7 +7264,9 @@ ZaagPlan planKicks(
       ownStart[own.voice] = (nextBank += own.banks.length) - own.banks.length;
     }
   }
-  OwnKick ownOf(String voice) => packs[voice] ?? ownKicks[voice]!;
+  OwnKick ownOf(String voice) =>
+      packs[voice] ??
+      (voice == kHardStyle && !o.newHard ? hardstyleBefore : ownKicks[voice]!);
   for (final voice in ownStart.keys.toList()) {
     if (made(ownOf(voice)) case final i?) ownStart[voice] = i;
   }
@@ -7271,7 +7284,7 @@ ZaagPlan planKicks(
   // Which of them each part plays, bar by bar (null: another kind of kick).
   final usedPicks = <String, FlavorPick>{};
   final partFlavors = List<PartFlavors?>.filled(runs.length, null);
-  for (final own in [...ownKicks.values, ...packs.values]) {
+  for (final own in [...ownKicks.values, hardstyleBefore, ...packs.values]) {
     if (!runs.any((r) => r.kick == own)) continue;
     // (With the parts the user switched to another style: see
     // [FlavorPart.guest].)
@@ -10579,7 +10592,7 @@ ZaagPlan planKicks(
     final own = {...ownStart}..removeWhere((v, _) => packs.containsKey(v));
     SynthBank? bankAt(int bank) {
       for (final MapEntry(key: voice, value: from) in own.entries) {
-        final all = SynthBank.of(ownKicks[voice]!);
+        final all = SynthBank.of(ownOf(voice));
         if (bank >= from && bank < from + all.length) return all[bank - from];
       }
       if (packNames.containsKey(bank)) return null;

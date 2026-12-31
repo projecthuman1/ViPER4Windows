@@ -249,6 +249,11 @@ const _table = <String, List<String>>{
     '-2.9 - 0 11.6 0.0 . abaabbbbbbbbaabbaabaaaaa',
     '-3.9 - 0 11.6 0.0 . aaaaaaaabbababaabaabaaaa',
   ],
+  'Hardstyle/hardstyle_swell': [
+    '-4.2 - 1 11.6 0.0 . aaaaaaaaaaaaaaabbbbbaaaa',
+    '-2.3 - 1 11.6 0.0 . aaaaaaaaaaaaaaaaaaaaaaaa',
+    '-5.1 - 0 11.6 0.0 . aaaaaaaaaaaaaaaaaaaaaaaa',
+  ],
   'Mix up/mixup_swell': [
     '-9.0 - 1 10.1 0.0 . bbbaaabbbbaabbaabbbbbaaa',
     '-7.6 - 1 11.6 0.0 . bbbbabbbbbaabbbabbbbbaaa',

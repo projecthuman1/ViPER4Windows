@@ -115,6 +115,7 @@ const _kickIcons = {
   'hardstyle_one_note_tok': 'note',
   'hardstyle_double_strike': 'drum',
   'hardstyle_half_beat_buzz': 'bolt',
+  'hardstyle_swell': 'wave',
   'mixup_story': 'chip',
   'mixup_round_first': 'planet',
   'mixup_two_faces': 'swap',
