@@ -294,6 +294,15 @@ const kKickPictures = <String, (String, List<String>)>{
           'lkkloswyzyxwwvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv',
     ],
   ),
+  'Mix up/mixup_snarl': (
+    '',
+    [
+      'smiiiijnsykzzoyyrwysvytuzuszwqzyozymzzoyyrwytvyr'
+          'mpsvyzzzzyxxwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwx',
+      'rmiiilpptstyxtywszxtxxtwxuvzuuzvtzvuyxtywszxtxxr'
+          'nqtxzzzyyyxwwvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvww',
+    ],
+  ),
   'Industrial/industrial_anvil': (
     'deep metal',
     [

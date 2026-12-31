@@ -1263,6 +1263,7 @@ void main() {
         'closer': true,
         'ownFrench': true,
         'newHard': true,
+        'newMixUp': true,
         'holdMix': 'steady',
         'longKrach': 'driven',
         'extraGallops': 'some',

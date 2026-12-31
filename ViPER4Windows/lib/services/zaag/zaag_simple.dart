@@ -122,6 +122,7 @@ const _kickIcons = {
   'mixup_growl': 'flame',
   'mixup_all': 'layers',
   'mixup_clean_start': 'sun',
+  'mixup_snarling': 'bolt',
   'industrial_anvil': 'anvil',
   'industrial_press': 'press',
   'industrial_pipe': 'pipe',

@@ -1799,6 +1799,13 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           o.newHard,
           (o, v) => o.newHard = v,
         ),
+        _check(
+          'New Mix up kick: the nasal Snarl, in an order of its own '
+              '(off: as before)',
+          'rocket',
+          o.newMixUp,
+          (o, v) => o.newMixUp = v,
+        ),
       ]),
       _Group('rhythm', 'Rhythm', 'pads', 'When the kicks hit', [
         _combo<KickPattern>(

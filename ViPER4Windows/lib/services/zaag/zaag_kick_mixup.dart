@@ -21,6 +21,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'zaag_beat_kick.dart';
+import 'zaag_kick_snarl.dart';
 
 /// Where the bands of the noise stand, Hz, and how narrow they are. They
 /// never move, whatever the note does.
@@ -2282,11 +2283,28 @@ final List<KickFlavor> mixUpFlavors = [
   ),
 ];
 
+/// The one that came after them.
+final snarlKick = KickFlavor(
+  id: _snarl,
+  label: 'Snarl',
+  help: 'A hard punch, then a nasal growl that opens up between two kicks.',
+  bpm: _bpm,
+  fit: (f) => _fit(f, 0.5 + 0.3 * f.energy + (f.minor ? 0.06 : 0)),
+  strike: strikeSnarl,
+  lowest: _lowest,
+  variations: snarlTones.length,
+  len: _keepsRinging,
+  mix: _squareMix,
+  grooves: _squareGrooves('snarl'),
+  gainDb: -2,
+  hardness: 0.85,
+);
+
 // ---- the order of the sounds
 
 const _swell = 'mixup_swell', _round = 'mixup_round', _sweep = 'mixup_sweep';
 const _crackle = 'mixup_crackle', _head = 'mixup_head';
-const _offbeat = 'mixup_offbeat';
+const _offbeat = 'mixup_offbeat', _snarl = 'mixup_snarl';
 
 final _stabBars = [
   _stabs([12, 12, 3, 3]),
@@ -2309,6 +2327,26 @@ KickPlan _plan(
   String help,
   List<List<KickBlock>> drops,
 ) => KickPlan(id, label, help, drops, stabs: _stabBars, dives: _diveBars);
+
+/// The order the snarling kick comes in: a different one goes before or after it
+/// in every drop.
+final snarlPlan = _plan(
+  'mixup_snarling',
+  'Snarl',
+  'The nasal, snarling kick takes turns with a different one in every drop.',
+  const [
+    [KickBlock(_round), KickBlock(_snarl, end: BlockEnd.stabs)],
+    [
+      KickBlock(_sweep, end: BlockEnd.stabs),
+      KickBlock(_snarl, end: BlockEnd.dive),
+    ],
+    [
+      KickBlock(_snarl, end: BlockEnd.stabs),
+      KickBlock(_swell, end: BlockEnd.stabs),
+      KickBlock(_crackle, end: BlockEnd.dive),
+    ],
+  ],
+);
 
 /// Rough or round first, squares last, and never the same sound twice in a
 /// row: not where a drop goes round again either.

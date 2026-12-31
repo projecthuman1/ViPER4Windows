@@ -2,6 +2,7 @@
 // a stop, stabs or a dive in the last bar before it. (What it shares with the
 // other styles that have flavors is in zaag_flavor_test.dart.)
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,7 @@ import 'package:viper4windows/services/zaag/zaag_beat_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_mixup.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
@@ -374,6 +376,93 @@ void main() {
           if (!flavorsIn(mixed, s).contains('-')) s,
       ].length,
     );
+  });
+
+  test('the snarling kick: beside the others, and gone where it is off', () {
+    final o = ZaagOptions.fromJson(
+      withV36(fresh(kMixUpStyle).toJson()..remove('newMixUp')),
+    );
+    expect(o.newMixUp, isTrue);
+    expect(o.ownKickOf(o), same(_own));
+    expect(_own.flavors, [...mixUpFlavors, snarlKick]);
+    expect(_own.plans, [...mixUpPlans, snarlPlan]);
+    expect(_own.breakDrop, same(mixUpBefore.breakDrop));
+    // (It is in no order from before, so those play what they played.)
+    for (final p in mixUpPlans) {
+      expect(
+        p.drops.expand((d) => d).map((b) => b.flavor),
+        isNot(contains(snarlKick.id)),
+      );
+    }
+    o.newMixUp = false;
+    expect(o.ownKickOf(o), same(mixUpBefore));
+    expect(o.styleKicks, contains(mixUpBefore));
+    expect(o.styleKicks.map((k) => k.voice), ownKicks.keys);
+    final p = planOf(o, on: _song(o.targetBpm));
+    expect(p.hits.map((h) => p.flavorOf(h)?.id), isNot(contains(snarlKick.id)));
+  });
+
+  test('what was saved before the snarling kick stays without it', () {
+    final old = ZaagOptions().toJson()..remove('newMixUp');
+    expect(ZaagOptions.fromJson(old).newMixUp, isFalse);
+    expect(ZaagOptions.fromJson(withV36(old)).newMixUp, isTrue);
+    final off = ZaagOptions().toJson()..['newMixUp'] = false;
+    expect(ZaagOptions.fromJson(withV36(off)).newMixUp, isFalse);
+  });
+
+  test('the snarling kick is in some takes, not in all', () {
+    final o = fresh(kMixUpStyle), a = _song(o.targetBpm);
+    final recent = <FlavorPick>[];
+    for (var take = 0; take < 60; take++) {
+      recent.add(
+        pickFlavor(
+          _own,
+          songFacts(a, 1),
+          take: take,
+          recent: recent.length > 8
+              ? recent.sublist(recent.length - 8)
+              : recent.toList(),
+        ),
+      );
+    }
+    final n = recent.where((p) => p.id == snarlPlan.id).length;
+    printOnFailure('$n of ${recent.length}');
+    expect(n, inInclusiveRange(4, 18));
+  });
+
+  test('its long note is even, and it is as loud as the others', () {
+    double level(Float32List x, double from, double to) {
+      var sum = 0.0;
+      final a = (from * 44100).round() * 2, b = (to * 44100).round() * 2;
+      for (var i = a; i < b; i++) {
+        sum += x[i] * x[i];
+      }
+      return 10 * math.log(sum / (b - a)) / math.ln10;
+    }
+
+    for (var v = 0; v < snarlKick.variations; v++) {
+      final x = snarlKick.strike(
+        BeatStrike(
+          homeHz: 46.25,
+          beat: 0.375,
+          sec: 3,
+          held: true,
+          variation: v,
+        ),
+      );
+      final at = [for (var t = 0.4; t < 2.7; t += 0.2) level(x, t, t + 0.2)];
+      expect(at.reduce(math.max) - at.reduce(math.min), lessThan(0.5));
+      double beat(KickFlavor f, int v) =>
+          f.gainDb +
+          level(
+            f.strike(
+              BeatStrike(homeHz: 46.25, beat: 0.375, sec: 0.375, variation: v),
+            ),
+            0,
+            0.37,
+          );
+      expect(beat(snarlKick, v), closeTo(beat(mixUpFlavors[4], 0), 3));
+    }
   });
 
   test('with P4.3 it plays the kick of Uptempo', () {

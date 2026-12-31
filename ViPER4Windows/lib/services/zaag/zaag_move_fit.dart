@@ -288,6 +288,10 @@ const _table = <String, List<String>>{
     '-2.0 -24.0 0 13.2 0.0 .f aaabbbbabaaabaaabaaabaaa',
     '-2.0 -24.0 0 11.5 0.0 .f aaababbaaaaaaaaaaaaaaaaa',
   ],
+  'Mix up/mixup_snarl': [
+    '-2.0 -24.0 1 12.7 0.0 . aaaaaaaaaaaabaabaaaaaaaa',
+    '-2.0 -24.0 1 11.8 0.0 . aaaaaaaaaaaaaaaaaaaaaaaa',
+  ],
   'Industrial/industrial_press': [
     '-5.1 - 0 11.6 0.0 .f aaaabaaaaaaaaaaaaaaaaaab',
     '-9.0 - 1 10.1 0.0 .f aaaabbbaaaaaaaaaaaaaaaab',

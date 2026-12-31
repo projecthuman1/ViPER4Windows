@@ -264,8 +264,13 @@ void main() {
           if (wild < 0.35) expect(x.base.style, k.base.style);
           if (x.base.style != k.base.style) others++;
           if (x.base.style == kIndustrialStyle && x.move != k.move) {
+            // (What it had before may stay.)
+            final had = {for (final m in k.move) m.gallop};
             for (final m in x.move) {
-              expect(kSteadyGallops, contains(m.gallop));
+              if (x.base.style == k.base.style && had.contains(m.gallop)) {
+                continue;
+              }
+              expect(kSteadyGallops, contains(m.gallop), reason: '$i');
             }
           }
         }

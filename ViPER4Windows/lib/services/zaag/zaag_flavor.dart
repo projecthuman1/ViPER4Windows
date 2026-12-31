@@ -247,6 +247,28 @@ final hardstyleBefore = OwnKick(
   home: 'hardstyle_one_note_tok',
 );
 
+final KickFlavor? _mixUpBreak = switch (mixUpBreakDrop) {
+  null => null,
+  final strike => KickFlavor(
+    id: 'mixup_break_drop',
+    label: 'Break drop',
+    help: 'The long low note that opens a break.',
+    bpm: (0, 1000),
+    fit: (_) => 0,
+    strike: strike,
+    grooves: const [],
+    len: const KickLen(most: 16, rest: 16, stopFade: 0.05, fade: 0.02),
+  ),
+};
+
+/// Mix up as it was before the snarling kick ([ZaagOptions.newMixUp]).
+final mixUpBefore = OwnKick(
+  kMixUpStyle,
+  mixUpFlavors,
+  plans: mixUpPlans,
+  breakDrop: _mixUpBreak,
+);
+
 /// The styles with kicks of their own. (In this order their pools follow each
 /// other in an edit that has parts of more than one.)
 final Map<String, OwnKick> ownKicks = {
@@ -261,21 +283,9 @@ final Map<String, OwnKick> ownKicks = {
     ),
     OwnKick(
       kMixUpStyle,
-      mixUpFlavors,
-      plans: mixUpPlans,
-      breakDrop: switch (mixUpBreakDrop) {
-        null => null,
-        final strike => KickFlavor(
-          id: 'mixup_break_drop',
-          label: 'Break drop',
-          help: 'The long low note that opens a break.',
-          bpm: (0, 1000),
-          fit: (_) => 0,
-          strike: strike,
-          grooves: const [],
-          len: const KickLen(most: 16, rest: 16, stopFade: 0.05, fade: 0.02),
-        ),
-      },
+      [...mixUpFlavors, snarlKick],
+      plans: [...mixUpPlans, snarlPlan],
+      breakDrop: _mixUpBreak,
     ),
     // (A machine that stands still for a bar or two, then works at half its
     // speed until the next drop.)

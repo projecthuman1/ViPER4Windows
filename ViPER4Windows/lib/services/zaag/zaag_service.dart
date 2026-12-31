@@ -3341,6 +3341,7 @@ class ZaagService extends ChangeNotifier {
     ..closer = true
     ..ownFrench = true
     ..newHard = true
+    ..newMixUp = true
     ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
@@ -5884,6 +5885,7 @@ Map withV36(Map options) => {
   if (!options.containsKey('closer')) 'closer': true,
   if (!options.containsKey('ownFrench')) 'ownFrench': true,
   if (!options.containsKey('newHard')) 'newHard': true,
+  if (!options.containsKey('newMixUp')) 'newMixUp': true,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -5980,6 +5982,7 @@ const kAppWideOptions = {
   'closer',
   'ownFrench',
   'newHard',
+  'newMixUp',
   'extraGallops',
   'extraFav',
   'extraRow',
@@ -6078,6 +6081,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'shape': (o) => 'Song parts: ${o.shape.label}',
   'ownFrench': (o) => 'Frenchcore kicks: ${o.ownFrench ? 'new' : 'before'}',
   'newHard': (o) => 'Hardstyle sounds: ${o.newHard ? 'new' : 'before'}',
+  'newMixUp': (o) => 'Mix up kicks: ${o.newMixUp ? 'with Snarl' : 'before'}',
   'closer': (o) => 'Careful listening: ${_onOff(o.closer)}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'extraGallops': (o) => 'Extra gallops: ${o.extraGallops.label}',
