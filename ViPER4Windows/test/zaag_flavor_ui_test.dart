@@ -267,7 +267,7 @@ void main() {
         }
       }
       // Nothing is set where it isn't asked.
-      final base = fresh('Frenchcore'), o = fresh('Frenchcore');
+      final base = fresh('Rawstyle'), o = fresh('Rawstyle');
       final r = math.Random(4);
       for (var i = 0; i < 40; i++) {
         surpriseMe(o, base, r);
@@ -299,7 +299,7 @@ void main() {
         find.text(ownKicks['Hardstyle']!.choices.last.label),
         findsOneWidget,
       );
-      z.applyPreset(presetNamed('Frenchcore')!);
+      z.applyPreset(presetNamed('Rawstyle')!);
       await t.pumpAndSettle();
       expect(find.text('Which kick?'), findsNothing);
       expect(tile(0), findsNothing);
@@ -363,7 +363,7 @@ void main() {
         named.kickFlavor = ids.first;
         expect(tasteKey(auto, auto), tasteKey(named, named));
       }
-      expect(tasteFlavors(fresh('Frenchcore')), isEmpty);
+      expect(tasteFlavors(fresh('Rawstyle')), isEmpty);
     });
 
     testWidgets('pressed again it plays the next one, a pick stays', (t) async {
@@ -486,7 +486,7 @@ void main() {
       z
         ..tuneAdvanced = true
         ..tuneOpen = {'kick'};
-      style('Frenchcore');
+      style('Rawstyle');
       await card(t);
       expect(find.text('Kick engine'), findsOneWidget);
       expect(find.text('Kick flavor'), findsNothing);
@@ -550,7 +550,7 @@ void main() {
         kickFlavorLine(mixed),
         'Kick order: ${plan.label}, picked by Auto.',
       );
-      expect(kickFlavorLine(made(dir.path, 'Frenchcore')), isNull);
+      expect(kickFlavorLine(made(dir.path, 'Rawstyle')), isNull);
     });
 
     test('by turns with another style: one for each', () {
@@ -671,7 +671,7 @@ void main() {
       c.selectPartAt(0);
       expect(c.partFlavorChoices, isEmpty);
       c.selectPartAt(drop(c, 1).from);
-      c.setPartStyle('Frenchcore');
+      c.setPartStyle('Rawstyle');
       expect(c.partFlavorChoices, isEmpty);
       c.clearSelection();
       expect(c.partFlavorChoices, isEmpty);

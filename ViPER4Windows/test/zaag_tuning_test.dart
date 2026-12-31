@@ -215,7 +215,7 @@ void main() {
   });
 
   test('Start over: a style saved before v3.6 gets the sound of now', () {
-    z.applyPreset(presetNamed('Frenchcore')!);
+    z.applyPreset(presetNamed('Rawstyle')!);
     z.update((o) => o.kickDb = 2);
     // (Written before the app had these options.)
     final old = z.options.toJson()
@@ -303,7 +303,7 @@ void main() {
     // The user's own pick in Advanced goes with every style.
     z.update((o) => o.highZaag = HighZaag.some);
     sometimes();
-    z.applyPreset(presetNamed('Frenchcore')!);
+    z.applyPreset(presetNamed('Rawstyle')!);
     expect(z.options.highZaag, HighZaag.some);
     // A saved style keeps its "Sometimes", and to itself.
     z.startOver();

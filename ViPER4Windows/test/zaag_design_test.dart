@@ -377,8 +377,8 @@ void main() {
   group('the kicks to start from', () {
     test('are all of the app but those that only open or lead in', () {
       final own = baseKicks.where((b) => !b.base.ofStyle);
-      expect(own.length, 42);
-      expect(baseKicks.length, 62);
+      expect(own.length, 45);
+      expect(baseKicks.length, 65);
       final styles = {for (final b in baseKicks) b.base.style};
       expect(styles, {
         for (final p in zaagPresets)

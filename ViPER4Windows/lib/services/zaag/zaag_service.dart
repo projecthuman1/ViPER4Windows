@@ -1882,7 +1882,7 @@ Future<ZaagResult> runZaagify({
   // of them (see planKicks: their pools come in this order).
   final ownPools = [
     if (o.ownPools)
-      for (final own in ownKicks.values)
+      for (final own in o.styleKicks)
         if (own != mainOwn) ...flavored(own),
     // (The user's own ones behind them.)
     if (synth)
@@ -2146,7 +2146,7 @@ Future<ZaagResult> runZaagify({
     final facts = played.isEmpty
         ? songFacts(a, tp.kickRatio)
         : songFactsOf(music, zaagSampleRate, a, tp.kickRatio);
-    for (final own in [if (o.ownPools) ...ownKicks.values, ...mine]) {
+    for (final own in [if (o.ownPools) ...o.styleKicks, ...mine]) {
       final chosen = own == mainOwn && own.has(o.kickFlavor)
           ? o.kickFlavor
           : kAutoFlavor;
@@ -3338,6 +3338,7 @@ class ZaagService extends ChangeNotifier {
     ..longKrach = kMainLongKrach
     ..shape = SongShape.auto
     ..closer = true
+    ..ownFrench = true
     ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
@@ -5337,12 +5338,13 @@ final zaagPresets = <ZaagPreset>[
   ),
   ZaagPreset(
     'Frenchcore',
-    '200 BPM frenchcore: punchy distorted kicks on every beat with a double '
-        'kick at bar ends, lots of fills, melodic breaks; ends on one last '
-        'kick.',
+    '200 BPM frenchcore, the song sped up to match: a hard knock on every '
+        'beat with a rough bass that bounces in between, double kicks and '
+        'rolls at bar ends, melodic breaks; ends on one last kick.',
     _style(
       bpm: 200,
-      range: (190, 215),
+      range: (165, 215),
+      feel: TempoFeel.faster,
       pattern: KickPattern.gallop,
       kickDb: 1,
       sidechain: 0.7,
@@ -5784,6 +5786,7 @@ const _tempoBefore = {
   'Terror': (160, 150, 200),
   'Uptempo': (200, 190, 220),
   'Raw uptempo': (205, 195, 225),
+  'Frenchcore': (200, 190, 215),
   '': (200, 188, 212),
 };
 
@@ -5877,6 +5880,7 @@ Map withV36(Map options) => {
   if (!options.containsKey('holdMix')) 'holdMix': HoldMix.steady.name,
   if (!options.containsKey('shape')) 'shape': SongShape.auto.name,
   if (!options.containsKey('closer')) 'closer': true,
+  if (!options.containsKey('ownFrench')) 'ownFrench': true,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -5971,6 +5975,7 @@ const kAppWideOptions = {
   'longKrach',
   'shape',
   'closer',
+  'ownFrench',
   'extraGallops',
   'extraFav',
   'extraRow',
@@ -6067,6 +6072,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'holdMix': (o) => 'Long kick mix: ${o.holdMix.label}',
   'longKrach': (o) => 'KRACH kicks: ${o.longKrach.label}',
   'shape': (o) => 'Song parts: ${o.shape.label}',
+  'ownFrench': (o) => 'Frenchcore kicks: ${o.ownFrench ? 'new' : 'before'}',
   'closer': (o) => 'Careful listening: ${_onOff(o.closer)}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'extraGallops': (o) => 'Extra gallops: ${o.extraGallops.label}',

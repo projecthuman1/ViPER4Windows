@@ -367,6 +367,21 @@ const _table = <String, List<String>>{
     '-2.0 -18.2 0 12.9 1.0 .s cbabcdglpqqqqpnmkigfffed '
         'ccbcdefgghhgfffgfcbaabcd',
   ],
+  'Frenchcore/french_bounce': [
+    '-2.0 -24.0 1 11.1 0.0 .d aaaaaaaaaaaaaaaaaaaaaaaa',
+    '-2.0 -24.0 1 11.3 0.0 .d aaaaaaaaaaaaaaaaaaabaaaa',
+    '-4.5 - 1 11.7 0.0 .d aaaaaaaaaaaaaaaabaaaaaaa',
+  ],
+  'Frenchcore/french_roll': [
+    '-2.0 -24.0 1 10.9 0.0 . aaaaaaaaaaaaaaaaaaabaaaa',
+    '-2.0 -24.0 1 10.8 0.0 . babbabbaaaaaaaaaaaaaaaaa',
+    '-2.7 - 0 11.7 0.0 . bbabbbbbbbbbabbaabaabaaa',
+  ],
+  'Frenchcore/french_growl': [
+    '-2.0 -24.0 1 10.6 0.0 .d bbbbbbaaaaaaaaabbbbbbbbb',
+    '-2.0 -24.0 1 11.3 0.0 .d aaaaaaaaaaaaaaaaaaaaaaaa',
+    '-2.2 - 1 11.7 0.0 .d baaaaaaaaaaaabbbaaaaaaab',
+  ],
   'Zaagphoric/style': [
     '-2.0 -24.0 0 11.8 0.0 . baabbabbbbbbbbbbbbbbbabb',
     '-2.0 -24.0 0 11.5 0.0 . baabbabbbbbbbbbbabbbbabb',

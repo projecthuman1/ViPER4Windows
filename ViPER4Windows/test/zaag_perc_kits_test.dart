@@ -1261,6 +1261,7 @@ void main() {
         'kickChops': 'some',
         'shape': 'auto',
         'closer': true,
+        'ownFrench': true,
         'holdMix': 'steady',
         'longKrach': 'driven',
         'extraGallops': 'some',

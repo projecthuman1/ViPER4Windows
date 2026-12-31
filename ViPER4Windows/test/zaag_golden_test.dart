@@ -369,6 +369,18 @@ const _goldenFlavors = <String, String>{
   'R|KRACH|1': '1200e6cd0405a9a5',
   'R|KRACH|2': '119e5bbe36a35066',
   'R|KRACH|3': '1db8a9101c099bd4',
+  'G|Frenchcore|0': 'a5d20142d9238795',
+  'G|Frenchcore|1': 'a904b68b10b8e5bf',
+  'G|Frenchcore|2': 'c3e4d78fca6d8655',
+  'G|Frenchcore|3': 'ee038cc5458c23da',
+  'E|Frenchcore|0': '66dd2e089164c8f7',
+  'E|Frenchcore|1': 'b06caefd575f607f',
+  'E|Frenchcore|2': '9f22add97d2434b7',
+  'E|Frenchcore|3': '83fe5113936f8075',
+  'R|Frenchcore|0': '70388f13965c693e',
+  'R|Frenchcore|1': 'f1b32b6a5320975a',
+  'R|Frenchcore|2': 'f4c3663d317145b7',
+  'R|Frenchcore|3': '4e14674c29c7fcfd',
 };
 
 const _golden = <String, String>{

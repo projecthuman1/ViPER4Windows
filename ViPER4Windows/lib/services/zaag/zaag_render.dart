@@ -619,7 +619,7 @@ enum ShortKicks {
     'Every short kick ends before the next one starts, so each one hits on '
         'its own, and the ones between the beats of a fast burst are a '
         'little softer. Long kicks stay long, and so do the kicks of '
-        'Terror, Uptempo, Hardstyle, Mix up, Industrial, KRACH, Hardtekk '
+        'Terror, Uptempo, Hardstyle, Frenchcore, Mix up, Industrial, KRACH, Hardtekk '
         'and Tekk bounce: their second half is the bass.',
   );
 
@@ -1366,6 +1366,7 @@ class ZaagOptions {
     if (DesignRegistry.own(part.style) case final own?) return own;
     if (kickSound != KickSound3.style) return null;
     final own = ownKicks[kickVoiceOf(part, kickEngine, kickSound)];
+    if (own?.voice == kFrenchStyle && !ownFrench) return null;
     return own != null && kickEngine.forStyle(own.voice) == KickEngine.p44
         ? own
         : null;
@@ -1415,6 +1416,16 @@ class ZaagOptions {
   /// was a choice.
   LongKrach longKrach;
 
+  /// Whether Frenchcore plays the kicks of its own ([ownKicks]). Off in
+  /// everything saved before it had any.
+  bool ownFrench;
+
+  /// The styles of [ownKicks] an edit with these settings knows.
+  List<OwnKick> get styleKicks => [
+    for (final own in ownKicks.values)
+      if (ownFrench || own.voice != kFrenchStyle) own,
+  ];
+
   /// How the remix parts' synths are built (Classic: as they always were,
   /// in everything saved before there was a choice).
   SynthTone synthTone;
@@ -1457,6 +1468,7 @@ class ZaagOptions {
     this.kickChops = KickChops.off,
     this.holdMix = HoldMix.classic,
     this.longKrach = LongKrach.rough,
+    this.ownFrench = true,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
@@ -1545,6 +1557,7 @@ class ZaagOptions {
     'kickChops': kickChops.name,
     'holdMix': holdMix.name,
     if (longKrach != LongKrach.rough) 'longKrach': longKrach.name,
+    'ownFrench': ownFrench,
     'shape': shape.name,
     'closer': closer,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
@@ -1640,6 +1653,7 @@ class ZaagOptions {
     kickChops: KickChops.named(j['kickChops']),
     holdMix: HoldMix.named(j['holdMix']),
     longKrach: LongKrach.named(j['longKrach']),
+    ownFrench: j['ownFrench'] == true,
     shape: SongShape.named(j['shape']),
     closer: j['closer'] == true,
     synthTone: SynthTone.named(j['synthTone']),
@@ -7220,7 +7234,7 @@ ZaagPlan planKicks(
   final ownStart = <String, int>{
     if (mainOwn != null) mainOwn.voice: 0,
     if (o.ownPools)
-      for (final own in ownKicks.values)
+      for (final own in o.styleKicks)
         if (own.voice != mainOwn?.voice)
           own.voice: (nextBank += own.banks.length) - own.banks.length,
   };
@@ -10280,7 +10294,14 @@ ZaagPlan planKicks(
                 ...edge,
             },
             ends: {
-              for (final bar in endBars[si])
+              for (final bar in {
+                ...endBars[si],
+                // (With fills every four bars there is one in each of them: the
+                // high zaag of this kick then stands in for one of them.)
+                if (run.kick?.voice == kFrenchStyle)
+                  for (var bar = 11; bar < bars; bar += 16)
+                    if (!edge.contains(bar)) bar,
+              })
                 if (!shut.contains(bar) &&
                     // (A breath fill mutes the song.)
                     !mutes.any(

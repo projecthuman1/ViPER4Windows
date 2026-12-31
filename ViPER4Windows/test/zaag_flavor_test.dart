@@ -171,6 +171,7 @@ void main() {
         kMixUpStyle,
         kIndustrialStyle,
         kKrachStyle,
+        kFrenchStyle,
       ]);
       final ids = <String>{}, names = <String>{};
       var banks = 0;
@@ -204,7 +205,7 @@ void main() {
         );
       }
       expect(banks, names.length);
-      expect(flavorChoicesFor('Frenchcore'), isEmpty);
+      expect(flavorChoicesFor('Rawstyle'), isEmpty);
     });
 
     test('Recommended is P4.4 for them, and P4.3 for every other style', () {
@@ -651,7 +652,7 @@ void main() {
             for (final e in [
               for (final f in own.flavors) BlockEdit(flavor: f.id),
               const BlockEdit(reroll: 3),
-              const BlockEdit(style: 'Frenchcore'),
+              const BlockEdit(style: 'Rawstyle'),
               const BlockEdit(pattern: KickPattern.gallop),
               const BlockEdit(fills: Fills.off),
             ]) {
@@ -692,9 +693,7 @@ void main() {
     });
 
     test('by turns with another style: each its own kicks', () {
-      final o = fresh('Terror'),
-          up = fresh('Uptempo'),
-          fr = fresh('Frenchcore');
+      final o = fresh('Terror'), up = fresh('Uptempo'), fr = fresh('Rawstyle');
       final p = planOf(o, mix: [up, fr]);
       final voices = [
         for (final s in p.kickSections)
@@ -917,6 +916,7 @@ void main() {
           kMixUpStyle,
           kIndustrialStyle,
           kKrachStyle,
+          kFrenchStyle,
         ])
           for (final b in SynthBank.of(ownKicks[voice]!)) b.name,
       ]);

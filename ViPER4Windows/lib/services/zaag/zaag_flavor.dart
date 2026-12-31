@@ -8,6 +8,7 @@
 import 'dart:math' as math;
 
 import 'zaag_beat_kick.dart';
+import 'zaag_kick_french.dart';
 import 'zaag_kick_hardstyle.dart';
 import 'zaag_kick_industrial.dart';
 import 'zaag_kick_krach.dart';
@@ -20,6 +21,9 @@ const kMixUpStyle = 'Mix up';
 
 /// The style whose kicks are struck metal.
 const kIndustrialStyle = 'Industrial';
+
+/// The style whose kick has a rough bass that swells up between the beats.
+const kFrenchStyle = 'Frenchcore';
 
 /// The style of long, hard kicks with a squeal that stands still in them.
 const kKrachStyle = 'KRACH';
@@ -288,6 +292,9 @@ final Map<String, OwnKick> ownKicks = {
       pedal: true,
       turns: true,
     ),
+    // (Later than the others, so last: the banks of an edit count through
+    // them.)
+    OwnKick(kFrenchStyle, frenchFlavors),
   ])
     own.voice: own,
 };

@@ -509,6 +509,39 @@ const kKickPictures = <String, (String, List<String>)>{
           'ptvyyzzzzzzyyyyyyyyyyyyyyyzzzzzzzzzyyyyyyyyyyyxx',
     ],
   ),
+  'Frenchcore/french_bounce': (
+    'metal',
+    [
+      'rnnkggegegptvyyxxyyxyywyyxzxxzywzxxyxxyyxxyyxyyv'
+          'gilqtwyzzywtqnmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm',
+      'vqmkhgfhfhknvwxxwwywwyvyyuyxvzwwywxxwxwxxwwywxyu'
+          'hkosvxyzzzyxvtssssssssssssssssssssssssssssssssss',
+      'vqqmhhfgfgmvzuyywyywyyvzxwzwxywyxxywyzvzywyywyyu'
+          'gilptwyzzywtqnnmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmn',
+    ],
+  ),
+  'Frenchcore/french_roll': (
+    '',
+    [
+      'vpojlmqrnkqouwuyxtywtzxrzxtxxuwxwuxwuxwtyxtywtzv'
+          'knquwyyyzzzyyxwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww',
+      'smmihuptnkprtywvywwxvywwyuxzszxuzwuzwvywvywwxvyv'
+          'knruxyyyzzzyxwvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv',
+      'xqpjiprokkojtzmyymyynyypwyqxxvtxwrxypxzmyymyynyy'
+          'kmqtwxyzzzzyyxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxww',
+    ],
+  ),
+  'Frenchcore/french_growl': (
+    'metal',
+    [
+      'qljhhgfkkntvwwyzwyzwyyxyzxyyyxyyyxzxyywyzwyzwyyw'
+          'loruwyzzzxvsqpnnmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmn',
+      'pkjhhhfhjpuuvyxxyxyxyzxyzwzywzywzyxzxxzxxyxyxyzw'
+          'loruxyzzywusqonnnnnnnnnnnnnnnmmmmmmmmmmnnnnnnnmm',
+      'pljhggfhhprqyuvyxwyxwwxxxxwxxwwyxvywvzwwyxwxxwww'
+          'loruwyzzzywvtsrqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpq',
+    ],
+  ),
   'Frenchcore/style': (
     '',
     [

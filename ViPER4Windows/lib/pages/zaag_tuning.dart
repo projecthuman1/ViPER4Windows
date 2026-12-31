@@ -1785,6 +1785,13 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           help: o.longKrach.help,
           words: 'krach static buzz driven rough',
         ),
+        _check(
+          'New Frenchcore kicks: a hard knock and a rough bass that bounces '
+              'in between (off: the one from before)',
+          'rocket',
+          o.ownFrench,
+          (o, v) => o.ownFrench = v,
+        ),
       ]),
       _Group('rhythm', 'Rhythm', 'pads', 'When the kicks hit', [
         _combo<KickPattern>(

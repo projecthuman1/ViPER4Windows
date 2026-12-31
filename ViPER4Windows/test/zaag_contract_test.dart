@@ -473,7 +473,7 @@ void main() {
       final fc = of('Frenchcore');
       expect(
         (fc.targetBpm, fc.minBpm, fc.maxBpm, fc.kicks, fc.pattern),
-        (200.0, 190.0, 215.0, KickKind.oldschool, KickPattern.gallop),
+        (200.0, 165.0, 215.0, KickKind.oldschool, KickPattern.gallop),
       );
       expect(
         (fc.kickDb, fc.sidechain, fc.fills, fc.ending, fc.groove),

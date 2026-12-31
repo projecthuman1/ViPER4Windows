@@ -482,6 +482,7 @@ const _styles = [
   'Terror',
   'Uptempo',
   'Hardstyle',
+  'Frenchcore',
   'Industrial',
   'Mix up',
 ];

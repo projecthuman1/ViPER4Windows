@@ -23,6 +23,7 @@ const kKickColors = {
   'Terror': Color(0xFFFF3D5E),
   'Uptempo': Color(0xFFFF3D9A),
   'Hardstyle': Color(0xFF2E8BFF),
+  'Frenchcore': Color(0xFFFFC531),
   'Industrial': Color(0xFF14C8E8),
   'Mix up': Color(0xFF12C98A),
 };

@@ -24,7 +24,7 @@ enum KickEngine {
   auto(
     'Recommended',
     'Every style plays its newest kick: P4.4 in Terror, Uptempo, '
-        'Hardstyle, Mix up, Industrial and KRACH, which have several kicks '
+        'Hardstyle, Frenchcore, Mix up, Industrial and KRACH, which have several kicks '
         'each, and P4.3 in the others (the other kick sounds: Version 3.5).',
   ),
 
@@ -109,7 +109,7 @@ enum KickEngine {
   /// [p43], with the flavors of [ownKicks] for the styles that have them.
   p44(
     'P4.4',
-    'P4.3, but Terror, Uptempo, Hardstyle, Mix up, Industrial and KRACH '
+    'P4.3, but Terror, Uptempo, Hardstyle, Frenchcore, Mix up, Industrial and KRACH '
         'have several kicks of their own each: they pick one that suits the '
         'song, another one on every new take, and change it from drop to '
         'drop.',

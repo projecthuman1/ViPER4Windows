@@ -34,6 +34,7 @@ ZaagOptions beforeFast(ZaagOptions o) {
   final (bpm, lo, hi) = switch (o.style) {
     'Uptempo' => (200.0, 190.0, 220.0),
     'Raw uptempo' => (205.0, 195.0, 225.0),
+    'Frenchcore' => (200.0, 190.0, 215.0),
     _ => (o.targetBpm, o.minBpm, o.maxBpm),
   };
   if (bpm == o.targetBpm && lo == o.minBpm && hi == o.maxBpm) return o;

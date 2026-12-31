@@ -69,7 +69,14 @@ const extraRules = <String, ExtraRule>{
   'Rawstyle': ExtraRule(makesLong: true),
   'Long zaag': ExtraRule(),
   'High zaag': ExtraRule(),
-  'Frenchcore': ExtraRule(),
+  'Frenchcore': ExtraRule(
+    makesLong: true,
+    rows: {
+      'french_bounce': (all: '123', quarters: ''),
+      'french_roll': (all: '123', quarters: ''),
+      'french_growl': (all: '123', quarters: ''),
+    },
+  ),
   'Zaagphoric': ExtraRule(),
   'Hard': ExtraRule(),
   // (Its kick is a knock and then its bass: no row holds it together.)

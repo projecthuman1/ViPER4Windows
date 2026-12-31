@@ -366,7 +366,7 @@ void main() {
       ownKicks[kMixUpStyle]!.choices.map((c) => c.id),
       isNot(contains('test_note')),
     );
-    final mixed = planOf(o, on: a, mix: [fresh('Frenchcore')]);
+    final mixed = planOf(o, on: a, mix: [fresh('Rawstyle')]);
     expect(
       mixed.hits.where((h) => mixed.flavorOf(h)?.id == 'test_note').length,
       [

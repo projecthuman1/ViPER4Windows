@@ -50,6 +50,7 @@ const kUseStyles = [
   'Terror',
   'Uptempo',
   'Hardstyle',
+  'Frenchcore',
   'Industrial',
   'Mix up',
 ];

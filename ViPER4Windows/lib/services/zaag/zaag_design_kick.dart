@@ -44,8 +44,14 @@ final List<BaseKick> baseKicks = List.unmodifiable([
         math.max(1, f.variations),
       ),
   for (final v in styleVoices)
-    if (!ownKicks.containsKey(v.name))
-      BaseKick(KickBase.style(v.name), v.name, 'The kick of ${v.name}.', 3),
+    // (The one Frenchcore had before is still one to start from.)
+    if (!ownKicks.containsKey(v.name) || v.name == kFrenchStyle)
+      BaseKick(
+        KickBase.style(v.name),
+        v.name == kFrenchStyle ? '${v.name} classic' : v.name,
+        'The kick of ${v.name}.',
+        3,
+      ),
 ]);
 
 /// The one [base] is a tone of; null: there is none (any more).

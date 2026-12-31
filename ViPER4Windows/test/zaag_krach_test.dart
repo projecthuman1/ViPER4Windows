@@ -93,7 +93,7 @@ void main() {
     test('after Mix up, about 170 BPM, no drums, a picture and a help', () {
       final names = [for (final p in zaagPresets) p.name];
       expect(names.indexOf(kKrachStyle), names.indexOf(kMixUpStyle) + 1);
-      expect(ownKicks.keys.last, kKrachStyle);
+      expect(ownKicks.keys, contains(kKrachStyle));
       expect(presetNamed(kKrachStyle)!.help, contains('every 8 bars'));
       final o = fresh(kKrachStyle);
       expect((o.targetBpm, o.minBpm, o.maxBpm), (170.0, 150.0, 185.0));
@@ -131,9 +131,11 @@ void main() {
         expect(f.len.longHolds, isTrue, reason: f.id);
         expect(f.lowest, inInclusiveRange(30, 40));
       }
-      // The others hold theirs within a bar, as before.
+      // The others hold theirs within a bar, as before (but Frenchcore's).
       for (final own in ownKicks.values) {
-        if (own.voice != kKrachStyle) expect(own.longHolds, isFalse);
+        if (own.voice != kKrachStyle && own.voice != kFrenchStyle) {
+          expect(own.longHolds, isFalse, reason: own.voice);
+        }
       }
       for (final p in _own.plans) {
         for (final d in p.drops) {
