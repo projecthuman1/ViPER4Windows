@@ -374,6 +374,24 @@ const kBassBetweenCents = 25.0;
     return true;
   }
 
+  // Whether bar [i] plays the third and the fifth over [pc].
+  bool chordOf(int i, int pc) {
+    if (a.barTopPcs.isEmpty) return false;
+    final t = a.barTopPcs[i.clamp(0, a.barTopPcs.length - 1)].take(4).toSet();
+    return t.contains((pc + 7) % 12) &&
+        (t.contains((pc + 3) % 12) || t.contains((pc + 4) % 12));
+  }
+
+  // Whether its bass, steady or not, lies on [pc].
+  bool lies(int i, int pc) {
+    if (i >= a.barBassHz.length || a.barBassHz[i] <= 0) return false;
+    final midi =
+        12 * math.log(a.barBassHz[i] / 440) / math.ln2 +
+        69 -
+        a.tuningCents / 100;
+    return (midi - midi.round()).abs() <= 0.3 && (midi.round() - pc) % 12 == 0;
+  }
+
   bool keyHas(int i, int pc) {
     final k = a.keyAt(i);
     return (k.minor ? minorSteps : majorSteps).contains(
@@ -387,7 +405,10 @@ const kBassBetweenCents = 25.0;
     // Without a steady bass the chroma root is a guess at the chord: the
     // bar has to play it.
     if (a.stableBassPc(i, stable: rootChromaBass) == null &&
-        !heard(i, roots[i])) {
+        !heard(i, roots[i]) &&
+        !(a.closer &&
+            conf >= 0.9 &&
+            (chordOf(i, roots[i]) || lies(i, roots[i])))) {
       return false;
     }
     // A note outside the key that the bass doesn't hold here has to be one
@@ -462,6 +483,16 @@ const kBassBetweenCents = 25.0;
   }
   // The half-steady bass when it is in the key: the kick is the bass.
   if (low != null && inKey(low)) return (pc: low, backed: true);
+  // A whole chord of the key: better than what was played before it, or the tonic.
+  if (a.closer && a.barTopPcs.isNotEmpty) {
+    for (final r in a.barTopPcs[b.clamp(0, a.barTopPcs.length - 1)].take(4)) {
+      if (chordOf(b, r) &&
+          keyHas(b, r) &&
+          (low == null || !_bassRubs(r, low))) {
+        return (pc: r, backed: true);
+      }
+    }
+  }
   for (var p = b - 1; p >= math.max(0, b - 2); p--) {
     if (split?.call(p, b) ?? false) break;
     if (!sure(p)) continue;
@@ -1316,6 +1347,12 @@ class ZaagOptions {
   ExtraGallops extraGallops;
   bool extraFav, extraRow;
 
+  /// Whether the song is heard more closely: the edit does not start in the
+  /// middle of a sung line, a chord counts where its other notes are heard, and a
+  /// long kick made for a gallop leaves the beat in place ([Analysis.closer]).
+  /// (A saved edit that says nothing about it was made without.)
+  bool closer;
+
   /// Set by the planner on a part that plays the rhythms of its flavor: its
   /// [pattern] is a groove over four bars then, for everything that goes by
   /// it. Not a setting.
@@ -1470,6 +1507,7 @@ class ZaagOptions {
     this.designs,
     this.extraGallops = ExtraGallops.off,
     this.extraFav = true,
+    this.closer = false,
     this.extraRow = true,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
        maxBpm = maxBpm ?? targetBpm * 1.06;
@@ -1508,6 +1546,7 @@ class ZaagOptions {
     'holdMix': holdMix.name,
     if (longKrach != LongKrach.rough) 'longKrach': longKrach.name,
     'shape': shape.name,
+    'closer': closer,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
     'variety': variety.name,
     'fills': fills.name,
@@ -1602,6 +1641,7 @@ class ZaagOptions {
     holdMix: HoldMix.named(j['holdMix']),
     longKrach: LongKrach.named(j['longKrach']),
     shape: SongShape.named(j['shape']),
+    closer: j['closer'] == true,
     synthTone: SynthTone.named(j['synthTone']),
     variety: KickVariety.values.firstWhere(
       (v) => v.name == j['variety'],
@@ -6812,7 +6852,11 @@ ZaagPlan planKicks(
     final d = ((target - c) % 12 + 12) % 12;
     final bass = bassCut ? null : a.stableBassPc(bar);
     final db = bass == null ? 0 : ((a.key.root + target - bass) % 12 + 12) % 12;
-    if (d != 1 && d != 6 && d != 11 && db != 2 && db != 10) return target;
+    // (A whole step against the chord is heard without its bass as well.)
+    final whole = a.closer && !last && (d == 2 || d == 10);
+    if (d != 1 && d != 6 && d != 11 && db != 2 && db != 10 && !whole) {
+      return target;
+    }
     if (!last) return c;
     if (pos >= drop - 0.5 - 1e-9) return target;
     final backed =
@@ -10582,6 +10626,7 @@ ZaagPlan planKicks(
       hits,
       driven: o.longKrach == LongKrach.driven,
       what: what,
+      noGap: a.closer,
       parts: parts,
       baseOf: (bank) => bases[bank],
       bankOf: (base) => ofBase[base],

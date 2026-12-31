@@ -1053,14 +1053,17 @@ Analysis analyzeFor(
   Float32List mono,
   int sr, {
   double? bpmHint,
-}) => analyze(
-  mono,
-  sr,
-  bpmHint: bpmHint,
-  even: o.ownKickOf(o)?.pedal ?? false,
-  evenGrid:
-      (ownKicks[o.style] ?? DesignRegistry.own(o.style))?.evenGrid ?? false,
-);
+}) {
+  final a = analyze(
+    mono,
+    sr,
+    bpmHint: bpmHint,
+    even: o.ownKickOf(o)?.pedal ?? false,
+    evenGrid:
+        (ownKicks[o.style] ?? DesignRegistry.own(o.style))?.evenGrid ?? false,
+  );
+  return o.closer ? a.heardClosely : a;
+}
 
 /// How the edit of a song goes through it by the thinker (see thinkPlans), for
 /// settings [o]: [mono] at [sr] and its analysis [a0], and the song as the edit
@@ -1161,13 +1164,17 @@ SongCut? cutOf(
       barSec: 4 * beat,
       remix: remix,
       seed: takeSeed(a0, take),
+      closer: a0.closer,
+      lead: straight.lead,
       loose: switch (o.randomize) {
         Randomize.off => 0,
         Randomize.some => remix ? 0.35 : 0.15,
         Randomize.lots => remix ? 0.6 : 0.3,
       },
     );
-    if (plans.isNotEmpty) return SongCut.from(plans.first, straight, map);
+    if (plans.isNotEmpty) {
+      return SongCut.from(plans.first, straight, map, closer: a0.closer);
+    }
   }
   // By the song itself: only its odd parts made even.
   final even = straight.bars.length < 24
@@ -3330,6 +3337,7 @@ class ZaagService extends ChangeNotifier {
     ..holdMix = HoldMix.steady
     ..longKrach = kMainLongKrach
     ..shape = SongShape.auto
+    ..closer = true
     ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
@@ -5868,6 +5876,7 @@ Map withV36(Map options) => {
   if (!options.containsKey('kickChops')) 'kickChops': KickChops.some.name,
   if (!options.containsKey('holdMix')) 'holdMix': HoldMix.steady.name,
   if (!options.containsKey('shape')) 'shape': SongShape.auto.name,
+  if (!options.containsKey('closer')) 'closer': true,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -5961,6 +5970,7 @@ const kAppWideOptions = {
   'holdMix',
   'longKrach',
   'shape',
+  'closer',
   'extraGallops',
   'extraFav',
   'extraRow',
@@ -6057,6 +6067,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'holdMix': (o) => 'Long kick mix: ${o.holdMix.label}',
   'longKrach': (o) => 'KRACH kicks: ${o.longKrach.label}',
   'shape': (o) => 'Song parts: ${o.shape.label}',
+  'closer': (o) => 'Careful listening: ${_onOff(o.closer)}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'extraGallops': (o) => 'Extra gallops: ${o.extraGallops.label}',
   'synthTone': (o) => 'Synth sound: ${o.synthTone.label}',

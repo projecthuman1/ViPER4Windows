@@ -228,6 +228,8 @@ class ExtraPart {
 /// gallop, which moves no kick). [mutes]: where the song is silent and the kicks
 /// go on: nothing is laid there, but a long kick may ring on into it.
 /// [driven]: whether the KRACH kicks are the driven ones.
+/// [noGap]: whether a long kick that is made keeps the kicks that come before a
+/// stop: without them there is no beat for two bars.
 /// [seed]: of the edit's take. Its dice are the pass's own; the planner's are
 /// never touched.
 List<KickHit> layExtraMoves(
@@ -242,6 +244,7 @@ List<KickHit> layExtraMoves(
   List<Section> mutes = const [],
   int seed = 0,
   bool driven = true,
+  bool noGap = false,
 }) {
   if (what.isNothing || hits.isEmpty) return hits;
   final drops = [
@@ -279,6 +282,7 @@ List<KickHit> layExtraMoves(
     ],
     seed: seed,
     driven: driven,
+    noGap: noGap,
   );
 }
 
@@ -336,6 +340,7 @@ List<KickHit> _layGallops(
   required List<Section> noLong,
   required int seed,
   required bool driven,
+  bool noGap = false,
 }) {
   final mine = what.mine == null || what.mine!.isNothing ? null : what.mine;
   final share = what.favourite ? _shareOf(what.amount) : 0.0;
@@ -356,7 +361,16 @@ List<KickHit> _layGallops(
       // (No long kick anywhere: some are made for it.)
       long = {
         for (final b in blocks)
-          b: _madeIn(hits, b, (_) => true, baseOf, beatTime, noLong, mine),
+          b: _madeIn(
+            hits,
+            b,
+            (_) => true,
+            baseOf,
+            beatTime,
+            noLong,
+            mine,
+            noGap,
+          ),
       }..removeWhere((_, l) => l.isEmpty);
       can = [...long.keys];
     }
@@ -392,6 +406,7 @@ List<KickHit> _layGallops(
             beatTime,
             noLong,
             kFavouriteMove,
+            noGap,
           ),
     };
     final can = [
@@ -493,6 +508,7 @@ List<_Made> _madeIn(
   double Function(double) beatTime,
   List<Section> keepOut,
   HitMove move,
+  bool noGap,
 ) {
   final p = b.part, at = b.index * _block.toDouble();
   if (!p.holdsKick || !p.mayHold) return const [];
@@ -509,6 +525,7 @@ List<_Made> _madeIn(
           beatTime,
           keepOut,
           move,
+          noGap,
         ),
   ];
 }
@@ -525,6 +542,7 @@ List<_Made> _madeLong(
   double Function(double) beatTime,
   List<Section> keepOut,
   HitMove move,
+  bool noGap,
 ) {
   final out = <_Made>[], beat = _beatOf(p, from, beatTime);
   final last = beatTime(p.at(math.min(p.beats, to + 1))) - 0.012;
@@ -556,6 +574,18 @@ List<_Made> _madeLong(
     var till = end < hits.length ? math.min(hits[end].t, last) : last;
     for (final k in keepOut) {
       if (k.end > h.t + 1e-6 && k.start < till) till = k.start;
+    }
+    if (noGap && till - h.t > 4.5 * beat) {
+      // (Into a stop of more than a beat: only to the next bar, whose own kicks
+      // lead there.)
+      final next = _from(hits, till - 0.012), line = h.t + 4 * beat;
+      final there = _from(hits, line - 0.03);
+      if ((next >= hits.length || hits[next].t - till > 1.1 * beat) &&
+          there < hits.length &&
+          (hits[there].t - line).abs() <= 0.03) {
+        till = hits[there].t;
+        end = there;
+      }
     }
     final len = till - h.t, level = kickLevelsOf(base);
     if (len < _leastHeld * beat - 0.02) break;

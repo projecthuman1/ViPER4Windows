@@ -1974,6 +1974,13 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               ? 'DJ mode goes by the 8-bar phrases of the song.'
               : o.shape.help,
         ),
+        _check(
+          'Careful listening: starts between sung lines, '
+              'kicks closer to the chords',
+          'headphones',
+          o.closer,
+          (o, v) => o.closer = v,
+        ),
         _combo<Structure>(
           'Structure',
           'layers',

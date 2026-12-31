@@ -173,6 +173,7 @@ DjFrame djExtend(Float32List music, int sr, Analysis a, {required int p}) {
         ];
   int keyOf(SongKey k) => keyCode(k.root, k.minor);
   final aOut = Analysis(
+    closer: a.closer,
     bpm: a.bpm,
     beats: beats,
     downbeat: 0,
@@ -403,6 +404,7 @@ Analysis joinAnalysis(
   }
 
   return Analysis(
+    closer: lead.closer,
     bpm: lead.bpm,
     beats: beats,
     downbeat: downbeat,

@@ -68,8 +68,14 @@ class SongCut {
     return SongCut(out);
   }
 
-  /// [plan], made on [straight], in the bars of the song [map] is of.
-  factory SongCut.from(SongPlan plan, StraightSong straight, SongMap map) {
+  /// [plan], made on [straight], in the bars of the song [map] is of. [closer]:
+  /// whether it gets a way in, where it starts in the song (see [startAt]).
+  factory SongCut.from(
+    SongPlan plan,
+    StraightSong straight,
+    SongMap map, {
+    bool closer = false,
+  }) {
     final out = <CutPiece>[];
     var last = -1; // the bar after the last one so far
     for (final p in plan.pieces) {
@@ -80,7 +86,9 @@ class SongCut {
           final r = ranges.removeLast();
           ranges.add((from: r.from, to: b + 1, early: r.early, soft: r.soft));
         } else {
-          final c = b == last || last < 0
+          final c = last < 0 && closer && b >= 4
+              ? startAt(map, b)
+              : b == last || last < 0
               ? (early: 0, soft: 0, sung: 0.0)
               : cutBefore(map, last, b, calm: !p.kicks);
           ranges.add((from: b, to: b + 1, early: c.early, soft: c.soft));
@@ -225,7 +233,10 @@ const _fade = 0.010;
   double line(int bar) => at(a.downbeatIndex(bar));
 
   final beats = <double>[];
-  final head = all.first.from < 4 ? line(all.first.from) : kCutLead;
+  final first = all.first;
+  final head = first.from < 4
+      ? line(first.from)
+      : kCutLead + first.early * beat / 4;
   var downbeat = 0;
   if (all.first.from < 4) {
     downbeat = a.downbeatIndex(all.first.from);
@@ -253,7 +264,8 @@ const _fade = 0.010;
       to: till,
       at: t - before,
       fade: math.max(_fade, r.soft * beat / 4),
-      jump: k > 0,
+      // (A start with no way in begins at once: its hit is on the line.)
+      jump: k > 0 || first.from >= 4 && (first.early > 0 || first.soft > 0),
     ));
     for (var i = a.downbeatIndex(r.from); i < a.downbeatIndex(r.to); i++) {
       beats.add(t + at(i) - s0);

@@ -129,22 +129,35 @@ class _Judge {
   final bool remix;
   final int seed;
   final double loose;
+
+  /// Whether the edit keeps from starting in the middle of a line, and which bar
+  /// of the song the first of these is.
+  final bool closer;
+  final int lead;
   final List<double> _hook, _level, _low, _voice, _drop, _twice;
   final Set<int> starts;
 
-  _Judge(this.m, this.size, this.barSec, this.remix, this.seed, this.loose)
-    : _hook = _sums([for (var b = 0; b < m.bars; b++) m.partAt(b).hook]),
-      _level = _sums(m.level),
-      _low = _sums(m.low),
-      _voice = _sums(m.voice),
-      _drop = _sums([
-        for (var b = 0; b < m.bars; b++)
-          m.partAt(b).role == PartRole.drop ? 1 : 0,
-      ]),
-      _twice = _sums([
-        for (var b = 0; b < m.bars; b++) m.twice.contains(b) ? 1.0 : 0.0,
-      ]),
-      starts = {for (final p in m.parts) p.from};
+  _Judge(
+    this.m,
+    this.size,
+    this.barSec,
+    this.remix,
+    this.seed,
+    this.loose, {
+    this.closer = false,
+    this.lead = 0,
+  }) : _hook = _sums([for (var b = 0; b < m.bars; b++) m.partAt(b).hook]),
+       _level = _sums(m.level),
+       _low = _sums(m.low),
+       _voice = _sums(m.voice),
+       _drop = _sums([
+         for (var b = 0; b < m.bars; b++)
+           m.partAt(b).role == PartRole.drop ? 1 : 0,
+       ]),
+       _twice = _sums([
+         for (var b = 0; b < m.bars; b++) m.twice.contains(b) ? 1.0 : 0.0,
+       ]),
+       starts = {for (final p in m.parts) p.from};
 
   static List<double> _sums(List<double> v) {
     final out = List.filled(v.length + 1, 0.0);
@@ -259,13 +272,22 @@ class _Judge {
         return 0.35 +
             0.35 * vo +
             0.04 * (-lv).clamp(0.0, 8.0) +
-            (f < 8 ? (remix ? 0.8 : 0.6) : 0) +
+            // (With a way in anywhere, a remix need not begin as the song does.)
+            (f < 8
+                ? (!remix
+                      ? 0.6
+                      : closer
+                      ? 0.3
+                      : 0.8)
+                : 0) +
             0.2 * own -
             // (The song in full swing: an intro starts smaller than its drop.)
             0.08 * _loud(f, t) -
             0.05 * math.max(0.0, -20 - lv) +
             _len(p.bars, size.intro, 0.55) -
-            again +
+            again -
+            // (From the first four bars on it plays all that comes before.)
+            (closer && f + lead >= 4 ? 2.5 * startAt(m, f).sung : 0) +
             0.6 * u;
       case PieceRole.outro:
         return 0.2 +
@@ -381,6 +403,8 @@ class _Way {
 /// plan, or one the map found no parts of). [barSec]: a bar of the edit in
 /// seconds; [seed]: the take's; [loose]: how much a take may weigh the parts
 /// another way (0: not).
+/// [closer]: not to start in the middle of a sung line; [lead]: how many bars the
+/// song has before the first of [m] (see StraightSong).
 List<SongPlan> thinkPlans(
   SongMap m, {
   required PieceSizes size,
@@ -389,10 +413,21 @@ List<SongPlan> thinkPlans(
   int seed = 0,
   double loose = 0,
   int most = 6,
+  bool closer = false,
+  int lead = 0,
 }) {
   final n = m.bars;
   if (n < 24) return const [];
-  final j = _Judge(m, size, barSec, remix, seed, loose);
+  final j = _Judge(
+    m,
+    size,
+    barSec,
+    remix,
+    seed,
+    loose,
+    closer: closer,
+    lead: lead,
+  );
   // The lines a piece may start on: every 4 bars from the start of each part.
   final lines = <int>{};
   for (final p in m.parts) {
@@ -440,6 +475,12 @@ List<SongPlan> thinkPlans(
     PieceRole.build,
   ]) {
     byRole[r]!.removeWhere((p) => p.to > out);
+  }
+  // Nobody starts in the middle of a line, where there is any other way.
+  if (closer) {
+    bool clean(Piece p) => p.from + lead < 4 || startAt(m, p.from).sung <= 0.35;
+    final intros = byRole[PieceRole.intro]!;
+    if (intros.any(clean)) intros.removeWhere((p) => !clean(p));
   }
   // (A drop on a part that is far too quiet is none.)
   byRole[PieceRole.drop]!.removeWhere((p) => j.piece(p, 1) < 0.2);

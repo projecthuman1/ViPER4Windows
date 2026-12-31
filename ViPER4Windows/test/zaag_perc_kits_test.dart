@@ -1260,6 +1260,7 @@ void main() {
         'highZaag': 'auto',
         'kickChops': 'some',
         'shape': 'auto',
+        'closer': true,
         'holdMix': 'steady',
         'longKrach': 'driven',
         'extraGallops': 'some',

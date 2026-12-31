@@ -538,6 +538,25 @@ List<SongPart> _named(
   );
 }
 
+/// How an edit starts that starts with bar [from] of the song, and not at its
+/// beginning: this many quarters of a beat ahead of the line, so that a line sung
+/// into it is whole, or, where someone is in the middle of one, how long the song
+/// takes to come in. [sung]: how much of a voice it starts in (0..1).
+({int early, int soft, double sung}) startAt(SongMap m, int from) {
+  if (m.sung.isEmpty) return (early: 0, soft: 0, sung: 0);
+  double at(int q) => q < 0 || q >= m.sung.length ? 0 : m.sung[q];
+  var best = 0, least = double.infinity, into = 0.0;
+  for (var e = 0; e <= 12 && 16 * from - e >= 0; e++) {
+    final q = 16 * from - e;
+    // (A voice that is there before it as well is in the middle of a line.)
+    final v = math.min(math.max(at(q - 1), at(q - 2)), at(q));
+    if (v + 0.02 * e < least - 1e-9) (least, best, into) = (v + 0.02 * e, e, v);
+  }
+  return into > 0.35
+      ? (early: 0, soft: 16, sung: into)
+      : (early: best, soft: 0, sung: into);
+}
+
 /// A song with every part a multiple of 4 bars long, so that its kicks, fills
 /// and builds, which go by fours, fit all of them. Two odd parts beside each
 /// other that are even together are one, and what is over before the ending goes

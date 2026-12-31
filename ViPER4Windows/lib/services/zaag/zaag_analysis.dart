@@ -239,6 +239,11 @@ class Analysis {
   final int? seed;
   final List<int> home;
 
+  /// Whether an edit of it is planned with a closer ear: for what chords the bars
+  /// play, where the edit starts, and how its long kicks end. (Edits from before
+  /// stay as they were made.)
+  final bool closer;
+
   const Analysis({
     required this.bpm,
     required this.beats,
@@ -278,6 +283,7 @@ class Analysis {
     this.cut = '',
     this.seed,
     this.home = const [],
+    this.closer = false,
   });
 
   /// The number the dice of block [b] are thrown with.
@@ -285,6 +291,9 @@ class Analysis {
 
   /// The same with the dice of the song [seed] is of, its blocks from [home].
   Analysis withDice(int? seed, List<int> home) => _copy(seed: seed, home: home);
+
+  /// The same with [closer] on.
+  Analysis get heardClosely => _copy(closer: true);
 
   /// Bar [b] starts an 8-bar phrase (a phrase line).
   bool isPhraseLine(int b) => b >= 0 && (b - phraseBar) % 8 == 0;
@@ -336,6 +345,7 @@ class Analysis {
     List<T> cut<T>(List<T> v, [int per = 1]) =>
         v.length > per * k ? v.sublist(per * k) : (v.isEmpty ? v : <T>[]);
     return Analysis(
+      closer: closer,
       bpm: bpm,
       beats: beats,
       downbeat: downbeat + 4 * k,
@@ -423,6 +433,7 @@ class Analysis {
     double? shiftCents,
     int? seed,
     List<int>? home,
+    bool? closer,
   }) => Analysis(
     bpm: bpm ?? this.bpm,
     beats: beats ?? this.beats,
@@ -462,6 +473,7 @@ class Analysis {
     cut: cut,
     seed: seed ?? this.seed,
     home: home ?? this.home,
+    closer: closer ?? this.closer,
   );
 
   /// The same song played [speed] times faster, moved by [semitones].
@@ -548,6 +560,7 @@ class Analysis {
     if (cut.isNotEmpty) 'cut': cut,
     'seed': ?seed,
     if (home.isNotEmpty) 'home': home,
+    if (closer) 'closer': true,
   };
 
   /// Reads [toJson]'s map. Fields an older version did not write read as
@@ -586,6 +599,7 @@ class Analysis {
       cut: j['cut'] as String? ?? '',
       seed: (j['seed'] as num?)?.toInt(),
       home: ints('home'),
+      closer: j['closer'] == true,
       bpm: (j['bpm'] as num).toDouble(),
       beats: d('beats'),
       downbeat: j['downbeat'] as int,
