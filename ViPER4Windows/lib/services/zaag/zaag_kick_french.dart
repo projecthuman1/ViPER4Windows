@@ -13,10 +13,15 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'zaag_beat_kick.dart';
+import 'zaag_kick_uptempo.dart' show uptempoLock;
 
 /// The character of one kick. Times are in ms for the hit, which is as fast at
 /// every tempo, and in beats for the tone, which goes with it.
 class FrenchTone {
+  /// A steady beep on the hit, and bites the tone opens in (null: neither).
+  final FrenchBeep? beep;
+  final FrenchBites? bites;
+
   /// Where the fall is: (ms, semitones over the note), slowing down between two
   /// points as [fallBow] says.
   final List<(double, double)> fall;
@@ -53,6 +58,8 @@ class FrenchTone {
   final double wide;
 
   const FrenchTone({
+    this.beep,
+    this.bites,
     required this.fall,
     this.fallBow = 4,
     this.fold = 0.3,
@@ -219,6 +226,67 @@ void _shelf(Float64List x, double hz, double db, int sr, {bool high = false}) {
   }
 }
 
+/// A beep that stands still on a whole multiple of the note: about where, how
+/// long it is whole and when it is gone (beats), its level into the clip, what
+/// is left of the low under it, and its overtones from the first up, dB.
+class FrenchBeep {
+  final double hz, whole, gone, level, low;
+  final List<double> tones;
+  const FrenchBeep({
+    this.hz = 700,
+    this.whole = 0.3,
+    this.gone = 0.42,
+    this.level = 0.8,
+    this.low = 0.55,
+    this.tones = const [0, -8, -7, -14, -13, -20],
+  });
+
+  double at(double u) => u <= whole
+      ? 1
+      : u >= gone
+      ? 0
+      : 0.5 + 0.5 * math.cos(math.pi * (u - whole) / (gone - whole));
+}
+
+/// The highs of the tone open [count] times in a beat, [deep] (0 to 1) each: its
+/// low does not move with them.
+class FrenchBites {
+  final int count;
+  final double deep, bow;
+  const FrenchBites({this.count = 4, this.deep = 0.9, this.bow = 1.6});
+
+  /// How open it is, 0 to 1.
+  double at(double u) {
+    if (u < 0 || u >= 1) return 1 - 0.45 * deep;
+    final x = u * count, f = x - x.floorToDouble();
+    // (It opens in a tenth of a bite: no step.)
+    final open = f < 0.1 ? f / 0.1 : math.pow((1 - f) / 0.9, bow).toDouble();
+    return 1 - deep + deep * open;
+  }
+}
+
+double _tenth(double db) => math.exp(db * 0.11512925464970229);
+
+/// One turn [w] without its highs, from about 300 Hz.
+Float64List _dark(Float64List w, double note, int sr) {
+  final y = Float64List.fromList(w),
+      c = 1 - math.exp(-2 * math.pi * 300 / (note * w.length));
+  for (var pass = 0; pass < 2; pass++) {
+    // (There and back, twice round: it stays in step and has no seam.)
+    var l = 0.0;
+    for (var i = 0; i < 2 * w.length; i++) {
+      l += c * (y[i % w.length] - l);
+      if (i >= w.length) y[i - w.length] = l;
+    }
+    l = 0;
+    for (var i = 2 * w.length - 1; i >= 0; i--) {
+      l += c * (y[i % w.length] - l);
+      if (i < w.length) y[i] = l;
+    }
+  }
+  return y;
+}
+
 /// One frenchcore kick of the character [k].
 Float32List strikeFrench(BeatStrike s, FrenchTone k, {double lowest = 41.2}) {
   s.check();
@@ -241,6 +309,11 @@ Float32List strikeFrench(BeatStrike s, FrenchTone k, {double lowest = 41.2}) {
 
   final mid = Float64List(n), side = Float64List(n);
   final noise = KickNoise(41 + s.take);
+  final beep = k.beep, bites = k.bites;
+  final beepHz = beep == null ? 0.0 : note * uptempoLock(beep.hz, note);
+  // (The tone with its highs shut: the same wave, dark.)
+  final shut = bites == null ? null : _dark(w, note, sr);
+  var ring = 0.0, bk = 0.0, bkStep = 0.0, bite = 1.0, biteStep = 0.0;
   var turn = 0.0, stand = 0.0, stand2 = 0.0, hp = 0.0;
   // (On a long kick both layers stand still: out of tune they would come and go
   // against each other, and the low with them.)
@@ -274,6 +347,14 @@ Float32List strikeFrench(BeatStrike s, FrenchTone k, {double lowest = 41.2}) {
       swellStep = (swellAt(t1) - swell) / step;
       low = 1 - (1 - k.under) * swell;
       lowStep = (1 - (1 - k.under) * swellAt(t1) - low) / step;
+      if (beep != null) {
+        bk = beep.at(t / beat);
+        bkStep = (beep.at(t1 / beat) - bk) / step;
+      }
+      if (bites != null) {
+        bite = bites.at(t / beat);
+        biteStep = (bites.at(t1 / beat) - bite) / step;
+      }
     }
     final f = i % step;
     turn += note * (fall + fallStep * f) / sr;
@@ -286,12 +367,29 @@ Float32List strikeFrench(BeatStrike s, FrenchTone k, {double lowest = 41.2}) {
     var m = k.hit * hit * (low + lowStep * f);
     if (up > 0) {
       var x = _read(w, stand);
+      if (shut != null) {
+        final d = _read(shut, stand);
+        x = d + (x - d) * (bite + biteStep * f);
+      }
       final y = _read(w2, k.second > 0 ? stand2 : stand);
       if (k.second > 0) x = (x + k.second * y) / (1 + 0.5 * k.second);
       m += k.tone * up * x;
       final d = y - x;
       hp += sk * (d - hp);
       side[i] = k.tone * up * (d - hp) * k.wide;
+    }
+    if (beep != null) {
+      ring += beepHz / sr;
+      final b = bk + bkStep * f;
+      if (b > 0) {
+        var x = 0.0;
+        for (final (h, db) in beep.tones.indexed) {
+          if ((h + 1) * beepHz < top) {
+            x += _tenth(db) * _read(_sines, ring * (h + 1));
+          }
+        }
+        m = m * (1 - (1 - beep.low) * b) + beep.level * b * x;
+      }
     }
     if (k.click > 0 && i < 0.006 * sr) {
       m += k.click * noise.next() * math.exp(-i / (0.0012 * sr));

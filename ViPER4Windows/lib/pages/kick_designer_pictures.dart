@@ -136,6 +136,24 @@ const kKickPictures = <String, (String, List<String>)>{
           'nqsuuvwwxxxyyyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz',
     ],
   ),
+  'Uptempo/uptempo_riser': (
+    '',
+    [
+      'yzzzzzzztgfhjgrrsvqsvqtvqturststssustssursvqsvpr'
+          'dddeeegmrwyzzxwuuttttttttttttttttttttttttttttttu',
+      'yyzyyyzywhfjhlsrvvrvvqvwrvvrvvsvutuvtsvvrvvrvvqv'
+          'effggghmrwyzyxvtssssssssssssssssssssssssssssssss',
+    ],
+  ),
+  'Uptempo/uptempo_biter': (
+    '',
+    [
+      'qpupjjzrurgjzurrjiyxqplhuuquuquwnuwotwqrwssuuqut'
+          'psvxzzyxyzzzyxxyzzxxxyzzyyxxxxyyyyyxxxxxxxxxxxxx',
+      'orxxuvsnyzuxvssrwzxwusspwvvxvvxwtywtxwvwvwwvwwvv'
+          'qstvwyzzxwwwxyzzywwwxyzzyxwwwwwwwwxwwwwwwwwwwwww',
+    ],
+  ),
   'Hardstyle/hardstyle_gated_tok': (
     'rough',
     [

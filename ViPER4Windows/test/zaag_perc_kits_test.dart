@@ -1264,6 +1264,7 @@ void main() {
         'ownFrench': true,
         'newHard': true,
         'newMixUp': true,
+        'newUptempo': true,
         'holdMix': 'steady',
         'longKrach': 'driven',
         'extraGallops': 'some',

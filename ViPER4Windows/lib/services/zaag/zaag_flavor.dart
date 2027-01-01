@@ -14,11 +14,14 @@ import 'zaag_kick_swell.dart';
 import 'zaag_kick_industrial.dart';
 import 'zaag_kick_krach.dart';
 import 'zaag_kick_mixup.dart';
+import 'zaag_kick_riser.dart';
 import 'zaag_kick_terror.dart';
 import 'zaag_kick_uptempo.dart';
 
 /// The style whose kick changes its sound every 8 bars.
 const kMixUpStyle = 'Mix up';
+
+const kUptempoStyle = 'Uptempo';
 
 /// The style whose kicks are struck metal.
 const kIndustrialStyle = 'Industrial';
@@ -239,6 +242,9 @@ class FlavorChoice {
   const FlavorChoice(this.id, this.label, this.help);
 }
 
+/// Uptempo as it was before its two new kicks ([ZaagOptions.newUptempo]).
+final uptempoBefore = OwnKick(kUptempoStyle, uptempoFlavors);
+
 /// Hardstyle as it was before the swelling kick ([ZaagOptions.newHard]).
 final hardstyleBefore = OwnKick(
   kHardStyle,
@@ -274,7 +280,7 @@ final mixUpBefore = OwnKick(
 final Map<String, OwnKick> ownKicks = {
   for (final own in [
     OwnKick('Terror', terrorFlavors),
-    OwnKick('Uptempo', uptempoFlavors),
+    OwnKick(kUptempoStyle, [...uptempoFlavors, ...newUptempoKicks]),
     OwnKick(
       kHardStyle,
       [...hardstyleFlavors, swellKick],

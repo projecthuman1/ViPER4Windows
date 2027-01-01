@@ -105,6 +105,8 @@ const _kickIcons = {
   'uptempo_buzz': 'bolt',
   'uptempo_step': 'pads',
   'uptempo_rumble': 'subwoofer',
+  'uptempo_riser': 'wave',
+  'uptempo_biter': 'flame',
   'french_bounce': 'spring',
   'french_roll': 'subwoofer',
   'french_growl': 'flame',

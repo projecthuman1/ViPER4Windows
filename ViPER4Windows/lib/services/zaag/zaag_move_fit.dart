@@ -215,6 +215,14 @@ const _table = <String, List<String>>{
     '-2.0 -24.0 0 10.7 0.0 . baabbabbbbbbbbbbbbbbbbbb',
     '-2.0 -24.0 0 11.2 0.0 . aabbbbbbbbbabbbbbbbbbbbb',
   ],
+  'Uptempo/uptempo_riser': [
+    '-2.0 -24.0 1 13.7 0.0 .f abaaaaaaaaaaaaaaaaaaaaaa',
+    '-2.2 - 0 11.6 0.0 . aaaaaaaaaaaaaaaaaaaaaaaa',
+  ],
+  'Uptempo/uptempo_biter': [
+    '-3.1 - 0 11.6 0.0 . baaaaaaaaabbbbbbbabbaaaa',
+    '-2.4 - 0 11.6 0.0 .d aaaaaaaaaaaaaaaaaaaaaaaa',
+  ],
   'Hardstyle/hardstyle_gated_tok': [
     '-2.0 -24.0 0 12.6 0.0 . bbaaaaaabbaaaaaabbaaaaab',
     '-2.0 -24.0 0 13.8 0.0 .f bbbbabbbaaabbaaaaaabbaaa',

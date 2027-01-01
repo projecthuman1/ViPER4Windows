@@ -1429,10 +1429,15 @@ class ZaagOptions {
   /// had it.
   bool newMixUp;
 
+  /// Whether Uptempo has its two new kicks, the riser and the bites. Off in
+  /// everything saved before it had them.
+  bool newUptempo;
+
   /// [own] with the kicks an edit with these settings knows of it.
   OwnKick _kicksOf(OwnKick own) => switch (own.voice) {
     kHardStyle when !newHard => hardstyleBefore,
     kMixUpStyle when !newMixUp => mixUpBefore,
+    kUptempoStyle when !newUptempo => uptempoBefore,
     _ => own,
   };
 
@@ -1487,6 +1492,7 @@ class ZaagOptions {
     this.ownFrench = true,
     this.newHard = true,
     this.newMixUp = true,
+    this.newUptempo = true,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
@@ -1578,6 +1584,7 @@ class ZaagOptions {
     'ownFrench': ownFrench,
     'newHard': newHard,
     'newMixUp': newMixUp,
+    'newUptempo': newUptempo,
     'shape': shape.name,
     'closer': closer,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
@@ -1676,6 +1683,7 @@ class ZaagOptions {
     ownFrench: j['ownFrench'] == true,
     newHard: j['newHard'] == true,
     newMixUp: j['newMixUp'] == true,
+    newUptempo: j['newUptempo'] == true,
     shape: SongShape.named(j['shape']),
     closer: j['closer'] == true,
     synthTone: SynthTone.named(j['synthTone']),
@@ -7297,6 +7305,7 @@ ZaagPlan planKicks(
     ...ownKicks.values,
     hardstyleBefore,
     mixUpBefore,
+    uptempoBefore,
     ...packs.values,
   ]) {
     if (!runs.any((r) => r.kick == own)) continue;

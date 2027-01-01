@@ -1806,6 +1806,13 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           o.newMixUp,
           (o, v) => o.newMixUp = v,
         ),
+        _check(
+          'New Uptempo kicks: Riser and Bites, beside the other six '
+              '(off: as before)',
+          'rocket',
+          o.newUptempo,
+          (o, v) => o.newUptempo = v,
+        ),
       ]),
       _Group('rhythm', 'Rhythm', 'pads', 'When the kicks hit', [
         _combo<KickPattern>(
