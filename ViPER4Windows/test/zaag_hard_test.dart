@@ -83,7 +83,10 @@ void main() {
         expect(x, _lead(s, SynthTone.classic));
       }
     }
-    expect(RemixSound.values.where((s) => s.big), unorderedEquals(kBigLeads));
+    expect(
+      RemixSound.values.where((s) => s.big),
+      unorderedEquals([...kBigLeads, ...kUptempoLeads]),
+    );
   });
 
   test('a lead of its own gets to the edit, one the user picked wins', () {

@@ -179,6 +179,58 @@ void main() {
     expect(cutBefore(m, 26, 30).early, lessThanOrEqualTo(6));
   });
 
+  test('a long drop stops for a short break where that is asked for', () {
+    // Two loud parts of 40 bars, each between quiet ones.
+    const parts = [
+      SongPart(0, 8, level: -14, role: PartRole.intro),
+      SongPart(8, 48, lift: 12, hook: 0.8, kind: 1, role: PartRole.drop),
+      SongPart(48, 56, level: -12, lift: -12, role: PartRole.quiet),
+      SongPart(56, 96, lift: 12, hook: 0.9, kind: 1, role: PartRole.drop),
+      SongPart(96, 104, level: -14, lift: -12, role: PartRole.outro),
+    ];
+    SongPart at(int b) => parts.lastWhere((p) => p.from <= b);
+    List<double> bars(double Function(int b) of) => [
+      for (var b = 0; b < 104; b++) of(b),
+    ];
+    final song = SongMap(
+      bars: 104,
+      beatBands: const [],
+      level: bars((b) => at(b).level),
+      low: bars((b) => at(b).level),
+      step: bars((b) => at(b).from == b ? 12 : 0),
+      lift: bars((b) => at(b).from == b ? at(b).lift : 0),
+      voice: bars((_) => 0),
+      sung: List.filled(16 * 104, 0),
+      parts: parts,
+      sure: 1,
+    );
+    SongPlan plan(bool breathers) => thinkPlans(
+      song,
+      size: (intro: 2, drop: 10, minDrop: 2, breakLen: 2),
+      barSec: 1.2,
+      remix: false,
+      breathers: breathers,
+    ).first;
+    final before = plan(false), after = plan(true);
+    printOnFailure('$before\n$after');
+    expect(before.pieces.any((p) => p.kicks && p.bars >= 24), isTrue);
+    expect(after.pieces.any((p) => p.kicks && p.bars > 28), isFalse);
+    // The same bars of the song, in the same order: only the kicks stop.
+    expect(after.stretches, before.stretches);
+    var breaks = 0;
+    for (final p in after.pieces) {
+      if (p.role != PieceRole.breakdown) continue;
+      for (final d in before.pieces) {
+        if (!d.kicks || p.from < d.from || p.to > d.to) continue;
+        breaks++;
+        expect(p.bars, 4);
+        expect(p.from - d.from, greaterThanOrEqualTo(12));
+        expect(d.to - p.to, greaterThanOrEqualTo(8));
+      }
+    }
+    expect(breaks, greaterThan(0));
+  });
+
   test('the ending only ends, and a build belongs to its break', () {
     for (var seed = 0; seed < 12; seed++) {
       for (final remix in [false, true]) {

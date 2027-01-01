@@ -223,6 +223,20 @@ const _table = <String, List<String>>{
     '-3.1 - 0 11.6 0.0 . baaaaaaaaabbbbbbbabbaaaa',
     '-2.4 - 0 11.6 0.0 .d aaaaaaaaaaaaaaaaaaaaaaaa',
   ],
+  'Uptempo/uptempo_howl': [
+    '-3.8 - 0 11.7 0.0 .t aaabbaabbbbaaaaabbaabbab',
+    '-4.0 - 0 11.7 0.0 .t aaaabbbbabbbaaabbbbbbaaa',
+  ],
+  'Uptempo/uptempo_stutter': [
+    '-2.0 -24.0 0 12.1 0.0 . aaaaaaaaabaaaaaaaaaaaaaa',
+    '-4.6 - 0 11.7 0.0 . aaaaaaaaaaaaaaaabbaaaaaa',
+    '-6.1 - 0 11.6 0.0 . aabbbbaaabaabaaabbbbbbab',
+  ],
+  'Uptempo/uptempo_ripper': [
+    '-5.9 - 0 11.6 0.0 .t aabbbbbbbbbaabaabbabbbba',
+    '-2.6 - 0 11.6 0.0 .t babbbabbbbcbbbbbcbbbcbab',
+  ],
+  'Uptempo/uptempo_plunge': ['-9.0 - 0 9.2 0.0 .ft aaaabaaaabaaaaaabbbbbaaa'],
   'Hardstyle/hardstyle_gated_tok': [
     '-2.0 -24.0 0 12.6 0.0 . bbaaaaaabbaaaaaabbaaaaab',
     '-2.0 -24.0 0 13.8 0.0 .f bbbbabbbaaabbaaaaaabbaaa',

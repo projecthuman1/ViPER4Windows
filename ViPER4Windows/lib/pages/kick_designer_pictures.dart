@@ -154,6 +154,42 @@ const kKickPictures = <String, (String, List<String>)>{
           'qstvwyzzxwwwxyzzywwwxyzzyxwwwwwwwwxwwwwwwwwwwwww',
     ],
   ),
+  'Uptempo/uptempo_howl': (
+    'rough',
+    [
+      'sxuxkeeoqvzwywttttussttsuutssuttsqttrusrtssustsr'
+          'kigipvzyvsrrrrssssssssssssssssssssssssssssssssss',
+      'xzusjbcsquzvyvuutttsstvutxvttwrrurutuuusutrustss'
+          'jhkotwzzywtsssssssssssssssssssssssssssssssssssss',
+    ],
+  ),
+  'Uptempo/uptempo_stutter': (
+    'rough',
+    [
+      'xwzhdcdfjnoqootqosrotsottostnstprtqqurpurptrptsn'
+          'nnnpsuwwwvvvvvwwxyyzzzzzzzzzzzzzzzzzzzzzzzzzzzzy',
+      'yxvlknmstpuvswvsuwuxuwwwzwxxwxzuuyvwxwxxuvxvyvyv'
+          'jlpsvwwxyzywusrqqpppoooooooooooooooooooooooooooo',
+      'vsrccccciqqqmoopovytuytvxtuwttztuwuuwxsxwsvusuvr'
+          'ooqtwyzzywvvwxxyyxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+    ],
+  ),
+  'Uptempo/uptempo_ripper': (
+    'rough',
+    [
+      'zsrrpqsutturtrmkjiihhihiihiihjihigiihhhiihhhhhhg'
+          'loqtuwxyzzywvuuuvvvwwwwwwwwwwwwwwwwwwwwwwwwwwwwv',
+      'xywpijoooorqszxspomjiiihijiihjiiihhhijhhighihihh'
+          'mprtvwyyxxxyzzzzzzyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy',
+    ],
+  ),
+  'Uptempo/uptempo_plunge': (
+    'deep',
+    [
+      'zkijkdgnjihgggfeeddcccdddcdcccdcdcdccdcccccccccc'
+          'dfilnprtwyzyxvutttssssssssssssssssssssssssssssss',
+    ],
+  ),
   'Hardstyle/hardstyle_gated_tok': (
     'rough',
     [

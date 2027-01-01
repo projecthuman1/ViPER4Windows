@@ -750,6 +750,9 @@ class RemixRecipe {
 /// The leads a hardstyle song may get.
 const kBigLeads = [RemixSound.festival, RemixSound.rolling, RemixSound.crying];
 
+/// The leads an uptempo song may get.
+const kUptempoLeads = [RemixSound.siren, RemixSound.chopped];
+
 /// How far under its old level a chop of a written tune sits (-4 dB): it
 /// answers the melody, it doesn't cover it.
 const kChopGain = 0.63;
@@ -1177,6 +1180,7 @@ double remixTopRms(Float32List music, int sr, ZaagPlan plan) {
 /// plays over kicks that ring on as a tone too (see [KickFlavor.rings]).
 /// [bigLeads]: whether a hardstyle lead is one of the big ones
 /// ([RemixSound.big]), another one on another take.
+/// [sirens]: whether an uptempo lead is one of its own ([kUptempoLeads]).
 RemixParts? planRemixParts(
   Float32List music,
   int sr,
@@ -1189,6 +1193,7 @@ RemixParts? planRemixParts(
   MelodyWriting writing = MelodyWriting.dice,
   bool asked = false,
   bool bigLeads = false,
+  bool sirens = false,
 }) {
   final bars = a.bars;
   final frames = music.length ~/ 2;
@@ -1203,6 +1208,15 @@ RemixParts? planRemixParts(
           ? kBigLeads[(_unit(seed, 4711) * kBigLeads.length).floor() %
                 kBigLeads.length]
           : null,
+    );
+  }
+  if (style == 'Uptempo' &&
+      sirens &&
+      written &&
+      (plan.picks[style]?.laid ?? false)) {
+    recipe = recipe.withLead(
+      kUptempoLeads[(_unit(seed, 4711) * kUptempoLeads.length).floor() %
+          kUptempoLeads.length],
     );
   }
   seed ^= 0x52454d58;

@@ -299,6 +299,49 @@ class _Judge {
     }
   }
 
+  /// [plan] with a short break of four bars in every drop of 24 bars and more:
+  /// the kicks stop where a line of singing starts or the song itself lets go,
+  /// and come back with it. The song plays on as it is.
+  List<Piece> breathe(List<Piece> plan) {
+    const most = 24, first = 12, rest = 4, last = 8;
+    final out = <Piece>[];
+    for (final p in plan) {
+      if (!p.kicks || p.bars < most) {
+        out.add(p);
+        continue;
+      }
+      int? at;
+      var best = -9.0;
+      for (var b = p.from + first; b + rest + last <= p.to; b += 4) {
+        final e = b + rest, lv = level(b, e);
+        final off = ((b - p.from) / p.bars - 0.5).abs();
+        final s =
+            voice(b, e) +
+            0.5 * lineStarts(b) +
+            0.07 * (-lv).clamp(0.0, 8.0) -
+            0.15 * math.max(0.0, -14 - lv) +
+            0.08 * m.lift[e].clamp(-2.0, 5.0) -
+            (starts.contains(b) && m.lift[b] >= 1.5 ? 0.6 : 0) +
+            ((b - p.from) % 8 == 0 ? 0.2 : 0) -
+            0.5 * off +
+            0.3 * _noise(seed, 17, b, p.bars);
+        if (s > best) {
+          best = s;
+          at = b;
+        }
+      }
+      if (at == null) {
+        out.add(p);
+        continue;
+      }
+      out
+        ..add(Piece(PieceRole.drop, p.from, at))
+        ..add(Piece(PieceRole.breakdown, at, at + rest))
+        ..add(Piece(PieceRole.drop, at + rest, p.to));
+    }
+    return out;
+  }
+
   /// How good it is to go from [p] to [q].
   double step(Piece p, Piece q) {
     var s = 0.0;
@@ -399,12 +442,16 @@ class _Way {
   }
 }
 
+/// The styles whose long drops stop for a short break.
+const kShortBreakStyles = {'Uptempo', 'Raw uptempo'};
+
 /// The best plans for the song [m], the best first (none: a song too short to
 /// plan, or one the map found no parts of). [barSec]: a bar of the edit in
 /// seconds; [seed]: the take's; [loose]: how much a take may weigh the parts
 /// another way (0: not).
 /// [closer]: not to start in the middle of a sung line; [lead]: how many bars the
 /// song has before the first of [m] (see StraightSong).
+/// [breathers]: long drops stop for four bars on their way.
 List<SongPlan> thinkPlans(
   SongMap m, {
   required PieceSizes size,
@@ -415,6 +462,7 @@ List<SongPlan> thinkPlans(
   int most = 6,
   bool closer = false,
   int lead = 0,
+  bool breathers = false,
 }) {
   final n = m.bars;
   if (n < 24) return const [];
@@ -641,7 +689,7 @@ List<SongPlan> thinkPlans(
   done.sort((x, y) => y.$1.compareTo(x.$1));
   final best = <SongPlan>[];
   for (final (s, w) in done) {
-    final plan = SongPlan(w.pieces, s);
+    final plan = SongPlan(breathers ? j.breathe(w.pieces) : w.pieces, s);
     final drops = {
       for (final p in plan.pieces)
         if (p.kicks) p.from,

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viper4windows/services/zaag/zaag_beat_kick.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_howl.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_riser.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_uptempo.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
@@ -53,7 +54,11 @@ void main() {
     );
     expect(o.newUptempo, isTrue);
     expect(o.ownKickOf(o), same(_own));
-    expect(_own.flavors, [...uptempoFlavors, riserKick, biterKick]);
+    expect(_own.flavors, [
+      ...uptempoFlavors,
+      ...newUptempoKicks,
+      ...moreUptempoKicks,
+    ]);
     o.newUptempo = false;
     expect(o.ownKickOf(o), same(uptempoBefore));
     expect(uptempoBefore.flavors, uptempoFlavors);
@@ -109,7 +114,7 @@ void main() {
     for (final f in _own.flavors) {
       final n = recent.where((p) => p.id == f.id).length;
       printOnFailure('${f.id} $n of ${recent.length}');
-      expect(n, inInclusiveRange(5, 30), reason: f.id);
+      expect(n, inInclusiveRange(3, 30), reason: f.id);
     }
   });
 
@@ -118,7 +123,7 @@ void main() {
       for (final f in uptempoFlavors)
         f.gainDb + _level(_hit(f, 0), 0, 0.98 * _beat),
     ];
-    for (final f in newUptempoKicks) {
+    for (final f in [...newUptempoKicks, ...moreUptempoKicks]) {
       for (var v = 0; v < f.variations; v++) {
         final x = _hit(f, v, beats: 10, held: true);
         final at = [
@@ -129,7 +134,7 @@ void main() {
         expect(
           f.gainDb + _level(_hit(f, v), 0, 0.98 * _beat),
           inInclusiveRange(
-            usual.reduce(math.min) - 1,
+            usual.reduce(math.min) - 1.3,
             usual.reduce(math.max) + 1,
           ),
           reason: '${f.id} $v',

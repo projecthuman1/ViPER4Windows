@@ -9,6 +9,7 @@ import 'dart:math' as math;
 
 import 'zaag_beat_kick.dart';
 import 'zaag_kick_french.dart';
+import 'zaag_kick_howl.dart';
 import 'zaag_kick_hardstyle.dart';
 import 'zaag_kick_swell.dart';
 import 'zaag_kick_industrial.dart';
@@ -245,6 +246,13 @@ class FlavorChoice {
 /// Uptempo as it was before its two new kicks ([ZaagOptions.newUptempo]).
 final uptempoBefore = OwnKick(kUptempoStyle, uptempoFlavors);
 
+/// Uptempo as it was before its next four kicks and its turns of eight bars
+/// ([ZaagOptions.moreUptempo]).
+final uptempoFew = OwnKick(kUptempoStyle, [
+  ...uptempoFlavors,
+  ...newUptempoKicks,
+]);
+
 /// Hardstyle as it was before the swelling kick ([ZaagOptions.newHard]).
 final hardstyleBefore = OwnKick(
   kHardStyle,
@@ -280,7 +288,11 @@ final mixUpBefore = OwnKick(
 final Map<String, OwnKick> ownKicks = {
   for (final own in [
     OwnKick('Terror', terrorFlavors),
-    OwnKick(kUptempoStyle, [...uptempoFlavors, ...newUptempoKicks]),
+    OwnKick(kUptempoStyle, [
+      ...uptempoFlavors,
+      ...newUptempoKicks,
+      ...moreUptempoKicks,
+    ], lay: DropLay.blocks),
     OwnKick(
       kHardStyle,
       [...hardstyleFlavors, swellKick],

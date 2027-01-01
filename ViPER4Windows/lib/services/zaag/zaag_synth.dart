@@ -170,6 +170,49 @@ class _Spec {
 /// The big leads ([RemixSound.big]): many saws far apart but crowded around the
 /// note, a layer below and one above, all of it driven hard before the echo.
 _Spec _bigSpec(RemixSound s) => switch (s) {
+  // (Hollow and narrow: nearly one line of pitch, chopped by the beat.)
+  RemixSound.siren => const _Spec(
+    oscs: [
+      _Osc(wave: 3, voices: 2, detune: 7, width: 0.25),
+      _Osc(voices: 2, detune: 9, width: 0.4, db: -10),
+      _Osc(wave: 3, ratio: 2, db: -17),
+    ],
+    drift: 1,
+    keyHp: true,
+    filter: 1,
+    cut: 6500,
+    kt: 0.5,
+    drive: 2.6,
+    eq: [(2600, 2, 0.8)],
+    att: 0.003,
+    rel: 0.03,
+    pulse: 0.85,
+  ),
+  // (A root, its fifth and its octave, with a hiss on the front.)
+  RemixSound.chopped => const _Spec(
+    oscs: [
+      _Osc(voices: 7, detune: 26, sideMix: 0.85, width: 1, crowd: 1.6),
+      _Osc(voices: 5, detune: 22, ratio: 1.5, width: 1, db: -5),
+      _Osc(voices: 5, detune: 18, ratio: 2, width: 1, db: -3),
+    ],
+    jp: true,
+    drift: 1.5,
+    airDb: -16,
+    airMs: 0.05,
+    airHp: 3000,
+    keyHp: true,
+    filter: 1,
+    cut: 9000,
+    envOct: 0.7,
+    envT: 0.1,
+    drive: 3.5,
+    eq: [(1900, 2, 0.8), (4200, 3, 0.8)],
+    att: 0.002,
+    dec: 0.22,
+    sus: 0.35,
+    rel: 0.04,
+    pulse: 0.95,
+  ),
   RemixSound.festival => const _Spec(
     oscs: [
       _Osc(voices: 15, detune: 46, crowd: 1.7, sideMix: 0.85, width: 1),
@@ -248,6 +291,18 @@ _Spec _bigSpec(RemixSound s) => switch (s) {
 };
 
 _Route _bigRoute(RemixSound s) => switch (s) {
+  RemixSound.siren => const _Route(
+    'b:siren',
+    _BusFx(dlBeats: 0.75, dlFb: 0.25, rvSec: 1.1, rvHp: 500),
+    dry: 1.6,
+    delay: 0.16,
+    reverb: 0.19,
+  ),
+  RemixSound.chopped => const _Route(
+    'b:chopped',
+    _BusFx(glue: 0.25, rvSec: 0.8, rvHp: 500),
+    reverb: 0.12,
+  ),
   RemixSound.festival => const _Route(
     'b:festival',
     _BusFx(glue: 0.6, dlBeats: 0.75, dlFb: 0.4, rvSec: 2.6, rvHp: 400),

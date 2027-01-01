@@ -1813,6 +1813,19 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           o.newUptempo,
           (o, v) => o.newUptempo = v,
         ),
+        _check(
+          'More for Uptempo: Howl, Stutter, Ripper and Plunge, another kick '
+              'every eight bars, two leads (off: as before)',
+          'rocket',
+          o.moreUptempo,
+          (o, v) => o.moreUptempo = v,
+        ),
+        _check(
+          'Short breaks in long Uptempo drops (off: as before)',
+          'rocket',
+          o.shortBreaks,
+          (o, v) => o.shortBreaks = v,
+        ),
       ]),
       _Group('rhythm', 'Rhythm', 'pads', 'When the kicks hit', [
         _combo<KickPattern>(

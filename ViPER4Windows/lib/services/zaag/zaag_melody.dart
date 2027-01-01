@@ -1480,6 +1480,18 @@ enum RemixSound {
     'A hoarse wall of saws that screams like a voice.',
     RemixPatch(osc: 2, voices: 7, detune: 16, drive: 6, hp: 300, send: 0.15),
   ),
+  siren(
+    'Siren lead',
+    'Hard leads',
+    'Hollow and narrow, one line of pitch chopped by the beat.',
+    RemixPatch(osc: 3, drive: 2, hp: 300, cutA: 3200, cutB: 3200, send: 0.12),
+  ),
+  chopped(
+    'Chopped chords',
+    'Hard leads',
+    'Wide, rough stabs of a fifth and an octave, chopped short.',
+    RemixPatch(osc: 2, voices: 7, detune: 24, drive: 4, hp: 250, send: 0.12),
+  ),
   metal(
     'Metal lead',
     'Hard leads',
@@ -1947,7 +1959,12 @@ enum RemixSound {
 
   /// The big leads, which are always built with all of the synth's layers and
   /// effects, whatever the synth sound is ([SynthTone]).
-  bool get big => this == festival || this == rolling || this == crying;
+  bool get big =>
+      this == festival ||
+      this == rolling ||
+      this == crying ||
+      this == siren ||
+      this == chopped;
 
   static RemixSound named(Object? name) =>
       values.where((v) => v.name == name).firstOrNull ?? auto;

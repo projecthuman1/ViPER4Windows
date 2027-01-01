@@ -1166,6 +1166,10 @@ SongCut? cutOf(
       seed: takeSeed(a0, take),
       closer: a0.closer,
       lead: straight.lead,
+      breathers:
+          o.shortBreaks &&
+          o.amount != KickAmount.whole &&
+          kShortBreakStyles.contains(o.style),
       loose: switch (o.randomize) {
         Randomize.off => 0,
         Randomize.some => remix ? 0.35 : 0.15,
@@ -2219,6 +2223,7 @@ Future<ZaagResult> runZaagify({
       writing: o.melodyWriting,
       asked: o.remixSound != RemixSound.auto,
       bigLeads: o.newHard,
+      sirens: o.moreUptempo,
     );
   }
   if (remixPlan != null || (ed?.melody.added.isNotEmpty ?? false)) {
@@ -3343,6 +3348,8 @@ class ZaagService extends ChangeNotifier {
     ..newHard = true
     ..newMixUp = true
     ..newUptempo = true
+    ..moreUptempo = true
+    ..shortBreaks = true
     ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
@@ -5888,6 +5895,8 @@ Map withV36(Map options) => {
   if (!options.containsKey('newHard')) 'newHard': true,
   if (!options.containsKey('newMixUp')) 'newMixUp': true,
   if (!options.containsKey('newUptempo')) 'newUptempo': true,
+  if (!options.containsKey('moreUptempo')) 'moreUptempo': true,
+  if (!options.containsKey('shortBreaks')) 'shortBreaks': true,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -5986,6 +5995,8 @@ const kAppWideOptions = {
   'newHard',
   'newMixUp',
   'newUptempo',
+  'moreUptempo',
+  'shortBreaks',
   'extraGallops',
   'extraFav',
   'extraRow',
@@ -6087,6 +6098,8 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'newMixUp': (o) => 'Mix up kicks: ${o.newMixUp ? 'with Snarl' : 'before'}',
   'newUptempo': (o) =>
       'Uptempo kicks: ${o.newUptempo ? 'with Riser and Bites' : 'before'}',
+  'moreUptempo': (o) => 'More for Uptempo: ${o.moreUptempo ? 'on' : 'before'}',
+  'shortBreaks': (o) => 'Short breaks: ${o.shortBreaks ? 'on' : 'off'}',
   'closer': (o) => 'Careful listening: ${_onOff(o.closer)}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'extraGallops': (o) => 'Extra gallops: ${o.extraGallops.label}',

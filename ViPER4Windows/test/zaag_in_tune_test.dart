@@ -404,7 +404,7 @@ void main() {
           isFalse,
         );
       }
-      for (final style in const ['Terror', 'Uptempo', kKrachStyle]) {
+      for (final style in const ['Terror', kKrachStyle]) {
         expect(pick(ownKicks[style]!, 2, 0.5).laid, isFalse);
       }
     });

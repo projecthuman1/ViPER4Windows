@@ -1433,11 +1433,20 @@ class ZaagOptions {
   /// everything saved before it had them.
   bool newUptempo;
 
+  /// Whether Uptempo has its next four kicks, another one every eight bars, and
+  /// leads of its own. Off in edits from before it.
+  bool moreUptempo;
+
+  /// Whether the long drops of an uptempo edit stop for a short break of four
+  /// bars. Off in edits from before it.
+  bool shortBreaks;
+
   /// [own] with the kicks an edit with these settings knows of it.
   OwnKick _kicksOf(OwnKick own) => switch (own.voice) {
     kHardStyle when !newHard => hardstyleBefore,
     kMixUpStyle when !newMixUp => mixUpBefore,
     kUptempoStyle when !newUptempo => uptempoBefore,
+    kUptempoStyle when !moreUptempo => uptempoFew,
     _ => own,
   };
 
@@ -1493,6 +1502,8 @@ class ZaagOptions {
     this.newHard = true,
     this.newMixUp = true,
     this.newUptempo = true,
+    this.moreUptempo = true,
+    this.shortBreaks = true,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
@@ -1585,6 +1596,8 @@ class ZaagOptions {
     'newHard': newHard,
     'newMixUp': newMixUp,
     'newUptempo': newUptempo,
+    'moreUptempo': moreUptempo,
+    'shortBreaks': shortBreaks,
     'shape': shape.name,
     'closer': closer,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
@@ -1684,6 +1697,8 @@ class ZaagOptions {
     newHard: j['newHard'] == true,
     newMixUp: j['newMixUp'] == true,
     newUptempo: j['newUptempo'] == true,
+    moreUptempo: j['moreUptempo'] == true,
+    shortBreaks: j['shortBreaks'] == true,
     shape: SongShape.named(j['shape']),
     closer: j['closer'] == true,
     synthTone: SynthTone.named(j['synthTone']),
@@ -7306,6 +7321,7 @@ ZaagPlan planKicks(
     hardstyleBefore,
     mixUpBefore,
     uptempoBefore,
+    uptempoFew,
     ...packs.values,
   ]) {
     if (!runs.any((r) => r.kick == own)) continue;
@@ -12890,9 +12906,17 @@ RenderStats renderZaag(
     return lift3 * (math.pow(10, db / 20) - 1) / (math.pow(10, 3 / 20) - 1);
   }
 
+  // (A short break in a drop is a breath, not another part: 4 dB more.)
+  final shortBreaks = o.shortBreaks && kShortBreakStyles.contains(o.style);
   final breakLift = [
     for (var k = 0; k < breaks.length; k++)
-      breakLoud[k] ? 0.0 : liftFor(breaks[k]),
+      if (breakLoud[k])
+        0.0
+      else if (shortBreaks &&
+          breaks[k].end - breaks[k].start < 21 * plan.kickBeat)
+        (1 + liftFor(breaks[k])) * 1.6 - 1
+      else
+        liftFor(breaks[k]),
   ];
   // The intro and the outro by the same rule, each on its own: an intro
   // as loud as the drops lifted by 3 dB only feeds the limiter. (Under
