@@ -140,7 +140,8 @@ class ZaagEditorController extends ChangeNotifier {
       edits = ZaagEdits.empty(r.input, n, a.cut);
     }
     _renderedEdits = _here(
-      _editsOf(r.editsJson) ?? ZaagEdits.empty(r.input, n, a.cut),
+      _editsOf(r.editsJson) ??
+          ZaagEdits.empty(r.input, n, a.cut).withStudio(_givenBy(r)),
     );
     rendered = planKicks(
       a,
@@ -165,6 +166,24 @@ class ZaagEditorController extends ChangeNotifier {
     _mixDrag = null;
     _loadMelody();
     replan();
+  }
+
+  /// What the app put on [r] by itself.
+  static StudioEdits _givenBy(ZaagResult r) {
+    final own = r.autoFx ?? (r.editsJson?['studio'] as Map?)?['given'];
+    return own == null ? StudioEdits.none : StudioEdits.fromJson(own).asGiven;
+  }
+
+  /// The app's own effects as this edit has them, as long as the user changed
+  /// nothing of them: none where they are turned off.
+  void _ownFx() {
+    final now = edits.studio;
+    if (!now.untouched || edits.order != null) return;
+    final next = service.options.autoFx ? _givenBy(result!) : StudioEdits.none;
+    if (next == now) return;
+    final same = service.edits == null || edits.isEmpty;
+    edits = edits.withStudio(next);
+    if (!same) service.edits = edits;
   }
 
   ZaagEdits? _editsOf(Map<String, dynamic>? j) {
@@ -238,6 +257,7 @@ class ZaagEditorController extends ChangeNotifier {
     final r = result;
     if (r == null) return;
     _follow();
+    _ownFx();
     _optsKey = _keyOf();
     var o = previewOptions();
     // A frozen arrangement made for another style is dropped; the pins stay

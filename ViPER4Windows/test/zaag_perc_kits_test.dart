@@ -1268,6 +1268,7 @@ void main() {
         'moreUptempo': true,
         'shortBreaks': true,
         'smoothVolume': true,
+        'autoFx': true,
         'latinPhrases': true,
         'holdMix': 'steady',
         'longKrach': 'driven',

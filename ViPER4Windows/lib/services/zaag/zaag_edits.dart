@@ -513,7 +513,7 @@ class ZaagEdits {
   final MixEdits mix;
 
   /// Effects, sounds and a beat over it. Saved under 'studio' only when there
-  /// are any.
+  /// are any (or the app put some on by itself).
   final StudioEdits studio;
   const ZaagEdits({
     required this.input,
@@ -556,7 +556,7 @@ class ZaagEdits {
       order == null &&
       seams.isEmpty &&
       mix.isEmpty &&
-      studio.isEmpty;
+      studio.untouched;
 
   /// Whether it is for this song with these bars. (Where exactly one part goes
   /// over into the next may differ: that moves no bar.)
@@ -763,7 +763,7 @@ class ZaagEdits {
     'order': ?order?.toJson(),
     if (seams.isNotEmpty) 'seams': [...seams]..sort(),
     if (!mix.isEmpty) 'mix': mix.toJson(),
-    if (!studio.isEmpty) 'studio': studio.toJson(),
+    if (!studio.isEmpty || studio.given != null) 'studio': studio.toJson(),
   };
 
   factory ZaagEdits.fromJson(Map j) {

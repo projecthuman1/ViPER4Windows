@@ -1447,6 +1447,10 @@ class ZaagOptions {
   /// [VolumeRide]). Off in edits from before it.
   bool smoothVolume;
 
+  /// Whether the app puts a few effects, sounds and claps on by itself (see
+  /// zaag_auto_fx.dart). Off in edits from before it.
+  bool autoFx;
+
   /// Whether Latin zaag comes in phrases (see [latinPhrasePlan]): each with a
   /// kick of its own, on one deep note, the drops pressed into one. Off in
   /// edits from before them.
@@ -1530,6 +1534,7 @@ class ZaagOptions {
     this.moreUptempo = true,
     this.shortBreaks = true,
     this.smoothVolume = true,
+    this.autoFx = false,
     this.latinPhrases = true,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
@@ -1626,6 +1631,7 @@ class ZaagOptions {
     'moreUptempo': moreUptempo,
     'shortBreaks': shortBreaks,
     'smoothVolume': smoothVolume,
+    'autoFx': autoFx,
     'latinPhrases': latinPhrases,
     'shape': shape.name,
     'closer': closer,
@@ -1729,6 +1735,7 @@ class ZaagOptions {
     moreUptempo: j['moreUptempo'] == true,
     shortBreaks: j['shortBreaks'] == true,
     smoothVolume: j['smoothVolume'] == true,
+    autoFx: j['autoFx'] == true,
     latinPhrases: j['latinPhrases'] == true,
     shape: SongShape.named(j['shape']),
     closer: j['closer'] == true,

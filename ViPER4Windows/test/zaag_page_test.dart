@@ -146,7 +146,7 @@ void main() {
     z
       ..tuneAdvanced = false
       ..tuneOpen = {};
-    t.view.physicalSize = const Size(560, 6400);
+    t.view.physicalSize = const Size(560, 6800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(

@@ -441,8 +441,29 @@ class StudioEdits {
   final List<FxBlock> blocks;
   final List<SoundClip> clips;
   final List<BeatLoop> loops;
-  const StudioEdits._(this._fx, this.blocks, this.clips, this.loops);
+
+  /// What the app put on by itself when the edit was made; null: that was not
+  /// asked (it may still do it).
+  final StudioEdits? given;
+  const StudioEdits._(
+    this._fx,
+    this.blocks,
+    this.clips,
+    this.loops, [
+    this.given,
+  ]);
   static const none = StudioEdits._({}, [], [], []);
+
+  /// The same as what the app itself put on (see zaag_auto_fx.dart): all that
+  /// is changed from here on is the user's.
+  StudioEdits get asGiven {
+    final bare = StudioEdits._(_fx, blocks, clips, loops);
+    return StudioEdits._(_fx, blocks, clips, loops, bare);
+  }
+
+  /// Whether the user changed nothing of it.
+  bool get untouched =>
+      given == null ? isEmpty : jsonEncode(_own()) == jsonEncode(given!._own());
 
   TrackFx fxOf(MixTrack t) => _fx[t] ?? TrackFx.none;
 
@@ -455,13 +476,14 @@ class StudioEdits {
     blocks,
     clips,
     loops,
+    given,
   );
   StudioEdits withBlocks(List<FxBlock> x) =>
-      StudioEdits._(_fx, List.unmodifiable(x), clips, loops);
+      StudioEdits._(_fx, List.unmodifiable(x), clips, loops, given);
   StudioEdits withClips(List<SoundClip> x) =>
-      StudioEdits._(_fx, blocks, List.unmodifiable(x), loops);
+      StudioEdits._(_fx, blocks, List.unmodifiable(x), loops, given);
   StudioEdits withLoops(List<BeatLoop> x) =>
-      StudioEdits._(_fx, blocks, clips, List.unmodifiable(x));
+      StudioEdits._(_fx, blocks, clips, List.unmodifiable(x), given);
 
   bool get isEmpty =>
       _fx.isEmpty && blocks.isEmpty && clips.isEmpty && loops.isEmpty;
@@ -532,6 +554,7 @@ class StudioEdits {
         for (final l in loops)
           for (final (x, y) in spans(l.from, l.to)) l.over(x, y),
       ]..sort((a, b) => a.from.compareTo(b.from)),
+      given?.carried(from, blocks: blocks, tail: tail),
     );
   }
 
@@ -565,6 +588,11 @@ class StudioEdits {
   };
 
   Map<String, Object> toJson() => {
+    ..._own(),
+    if (given case final g?) 'given': g._own(),
+  };
+
+  Map<String, Object> _own() => {
     if (_fx.isNotEmpty)
       'fx': {for (final e in _fx.entries) e.key.name: e.value.toJson()},
     if (blocks.isNotEmpty) 'blocks': [for (final b in blocks) b.toJson()],
@@ -587,6 +615,9 @@ class StudioEdits {
       all(j['blocks'], FxBlock.fromJson),
       all(j['sounds'], SoundClip.fromJson),
       all(j['beat'], BeatLoop.fromJson),
+      j['given'] is Map
+          ? fromJson({...j['given'] as Map}..remove('given'))
+          : null,
     );
   }
 

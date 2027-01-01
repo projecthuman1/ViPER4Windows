@@ -294,4 +294,19 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));
   });
+
+  testWidgets('Effects: a switch that every style keeps', (t) async {
+    final z = ZaagService.instance;
+    z.update((o) => o.autoFx = true);
+    await pumpPage(t, 560);
+    await t.tap(find.byKey(const ValueKey('zaag-auto-fx')));
+    await t.pump();
+    expect(z.options.autoFx, isFalse);
+    z.applyPreset(presetNamed('Terror')!);
+    expect(z.options.autoFx, isFalse);
+    expect(z.styleState.modified, isFalse);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
 }

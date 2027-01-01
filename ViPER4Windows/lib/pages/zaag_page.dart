@@ -694,6 +694,29 @@ class _ZaagPageState extends State<ZaagPage> {
               ],
             ),
           ),
+          const SizedBox(width: 18),
+          Tooltip(
+            message:
+                'The app puts a few effects, sounds and claps in where they '
+                'fit, other ones every time. You can move them or take them '
+                'out in the editor.',
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon3D('wand', size: 20),
+                const SizedBox(width: 6),
+                const Text('Effects', style: TextStyle(fontSize: 12)),
+                const SizedBox(width: 8),
+                ToggleSwitch(
+                  key: const ValueKey('zaag-auto-fx'),
+                  checked: _z.options.autoFx,
+                  onChanged: busy
+                      ? null
+                      : (v) => _z.update((o) => o.autoFx = v),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
       const SizedBox(height: 10),

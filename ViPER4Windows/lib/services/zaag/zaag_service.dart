@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:viper4windows/services/file_logger.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_auto_fx.dart';
 import 'package:viper4windows/services/zaag/zaag_design.dart';
 import 'package:viper4windows/services/zaag/zaag_design_registry.dart';
 export 'package:viper4windows/services/zaag/zaag_design_registry.dart'
@@ -273,6 +274,10 @@ class ZaagResult {
   /// before this was kept.
   final Map<String, dynamic>? melodyBase;
 
+  /// What the app put on the edit by itself ([StudioEdits.toJson]); null:
+  /// nothing was asked for, or the changes it was made with had their own.
+  final Map<String, dynamic>? autoFx;
+
   /// Each kick of the pool as it was tuned to the song's root (see
   /// [KickTuneInfo]); empty for results made before this was kept.
   final List<KickTuneInfo> kickTunings;
@@ -333,6 +338,7 @@ class ZaagResult {
     // --- end Sound FX ---
     this.remix,
     this.melodyBase,
+    this.autoFx,
     this.kickTunings = const [],
     this.kickCents = 0,
     this.kickCentsSource = 'harmony',
@@ -2387,9 +2393,51 @@ Future<ZaagResult> runZaagify({
       line = findVoice(music);
     } catch (_) {}
   }
+  // The app's own effects (see zaag_auto_fx.dart): where the user has not had
+  // them in the editor yet. Not on a set for DJs, whose bars stay plain, nor on
+  // two songs, where they could not be taken out.
+  StudioEdits? given;
+  if (o.autoFx &&
+      !o.djMode &&
+      second == null &&
+      (ed == null || (ed.studio.given == null && ed.studio.isEmpty))) {
+    try {
+      final who = line ?? findVoice(music);
+      final kit = songKitParts(music, zaagSampleRate, [
+        for (var b = 0; b < a.bars; b++)
+          if (plan.kickSections.any(
+            (s) =>
+                s.start < a.barStart(b) + .05 &&
+                s.end > a.barStart(b + 1) - .05,
+          ))
+            Section(a.barStart(b), a.barStart(b + 1)),
+      ]);
+      given = autoStudio(
+        plan,
+        a,
+        o,
+        seed: takeSeed(a, take),
+        facts: SongFacts(
+          claps: kit.backbeat,
+          hats: kit.hats,
+          sounds: sfxRun != null,
+          sung: (t0, t1) {
+            var sum = 0.0, n = 0;
+            for (var t = t0; t < t1; t += .05) {
+              sum += who.sungAt((t * zaagSampleRate).round());
+              n++;
+            }
+            return n == 0 ? 0 : sum / n;
+          },
+        ),
+      );
+    } catch (_) {
+      // (An edit without them is better than none.)
+    }
+  }
   // The mixer: what goes into the mix the second time (see [MixTape]).
   final tracks = TrackLevels(ed?.mix ?? MixEdits.none, split: sung != null);
-  final studio = ed?.studio ?? StudioEdits.none;
+  final studio = given ?? ed?.studio ?? StudioEdits.none;
   final voiceApart = tracks.voiceApart || (sung != null && studio.needsVoice);
   ({Float32List music, SongVoice? line, MixLevels levels})? turned;
   bool changes(MixTrack t) => !tracks.isPlain(t) || studio.touches(t);
@@ -2749,7 +2797,8 @@ Future<ZaagResult> runZaagify({
     },
     bankNames: [for (final c in chosen) c.$1.name],
     envelope: envelope,
-    editsJson: ed?.toJson(),
+    editsJson: (given == null ? ed : ed?.withStudio(given))?.toJson(),
+    autoFx: given?.toJson(),
     editsIgnored: edits != null && ed == null,
     take: take,
     picks: flavorPicks,
@@ -3223,6 +3272,7 @@ Map<String, dynamic> zaagResultToMap(ZaagResult r) {
     // --- end Sound FX ---
     if (r.remix != null) 'remix': r.remix,
     if (r.melodyBase != null) 'melodyBase': r.melodyBase,
+    if (r.autoFx != null) 'autoFx': r.autoFx,
     'kickTunings': [for (final k in r.kickTunings) k.toJson()],
     'kickCents': r.kickCents,
     'kickCentsSource': r.kickCentsSource,
@@ -3339,6 +3389,9 @@ ZaagResult zaagResultFromMap(Map m) {
     melodyBase: m['melodyBase'] is Map
         ? Map<String, dynamic>.from(m['melodyBase'] as Map)
         : null,
+    autoFx: m['autoFx'] is Map
+        ? Map<String, dynamic>.from(m['autoFx'] as Map)
+        : null,
     kickTunings: [
       for (final x
           in m['kickTunings'] is List ? m['kickTunings'] as List : const [])
@@ -3394,6 +3447,7 @@ class ZaagService extends ChangeNotifier {
     ..moreUptempo = true
     ..shortBreaks = true
     ..smoothVolume = true
+    ..autoFx = true
     ..latinPhrases = true
     ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
@@ -4994,7 +5048,12 @@ class ZaagService extends ChangeNotifier {
     final style = styleState;
     final tag = styleTag(style);
     final out = output ?? outputFor(input, tag: tag);
-    final editsJson = edits?.toJson();
+    // (A new take gets new effects, where the user left the last ones alone.)
+    final editsJson =
+        (remaking || !(edits?.studio.untouched ?? false)
+                ? edits
+                : edits?.withStudio(StudioEdits.none))
+            ?.toJson();
     try {
       await beforeJob?.call();
       if (_cancelled) throw const ZaagJobError('Cancelled');
@@ -5947,6 +6006,7 @@ Map withV36(Map options) => {
   if (!options.containsKey('moreUptempo')) 'moreUptempo': true,
   if (!options.containsKey('shortBreaks')) 'shortBreaks': true,
   if (!options.containsKey('smoothVolume')) 'smoothVolume': true,
+  if (!options.containsKey('autoFx')) 'autoFx': true,
   if (!options.containsKey('latinPhrases')) 'latinPhrases': true,
 };
 
@@ -6049,6 +6109,7 @@ const kAppWideOptions = {
   'moreUptempo',
   'shortBreaks',
   'smoothVolume',
+  'autoFx',
   'latinPhrases',
   'extraGallops',
   'extraFav',
@@ -6154,6 +6215,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'moreUptempo': (o) => 'More for Uptempo: ${o.moreUptempo ? 'on' : 'before'}',
   'shortBreaks': (o) => 'Short breaks: ${o.shortBreaks ? 'on' : 'off'}',
   'latinPhrases': (o) => 'Latin phrases: ${o.latinPhrases ? 'on' : 'off'}',
+  'autoFx': (o) => 'Effects: ${o.autoFx ? 'on' : 'off'}',
   'smoothVolume': (o) => 'Smooth volume: ${o.smoothVolume ? 'on' : 'off'}',
   'closer': (o) => 'Careful listening: ${_onOff(o.closer)}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
