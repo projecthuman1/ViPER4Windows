@@ -1071,6 +1071,7 @@ Analysis analyzeFor(
     even: o.ownKickOf(o)?.pedal ?? false,
     evenGrid:
         (ownKicks[o.style] ?? DesignRegistry.own(o.style))?.evenGrid ?? false,
+    look: o.beatCare,
   );
   return o.closer ? a.heardClosely : a;
 }
@@ -3440,6 +3441,7 @@ class ZaagService extends ChangeNotifier {
     ..longKrach = kMainLongKrach
     ..shape = SongShape.auto
     ..closer = true
+    ..beatCare = true
     ..ownFrench = true
     ..newHard = true
     ..newMixUp = true
@@ -5999,6 +6001,7 @@ Map withV36(Map options) => {
   if (!options.containsKey('holdMix')) 'holdMix': HoldMix.steady.name,
   if (!options.containsKey('shape')) 'shape': SongShape.auto.name,
   if (!options.containsKey('closer')) 'closer': true,
+  if (!options.containsKey('beatCare')) 'beatCare': options['closer'] != false,
   if (!options.containsKey('ownFrench')) 'ownFrench': true,
   if (!options.containsKey('newHard')) 'newHard': true,
   if (!options.containsKey('newMixUp')) 'newMixUp': true,
@@ -6102,6 +6105,7 @@ const kAppWideOptions = {
   'longKrach',
   'shape',
   'closer',
+  'beatCare',
   'ownFrench',
   'newHard',
   'newMixUp',
@@ -6217,6 +6221,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
   'latinPhrases': (o) => 'Latin phrases: ${o.latinPhrases ? 'on' : 'off'}',
   'autoFx': (o) => 'Effects: ${o.autoFx ? 'on' : 'off'}',
   'smoothVolume': (o) => 'Smooth volume: ${o.smoothVolume ? 'on' : 'off'}',
+  'beatCare': (o) => 'Beat check: ${_onOff(o.beatCare)}',
   'closer': (o) => 'Careful listening: ${_onOff(o.closer)}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'extraGallops': (o) => 'Extra gallops: ${o.extraGallops.label}',

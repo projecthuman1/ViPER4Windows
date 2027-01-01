@@ -1355,6 +1355,10 @@ class ZaagOptions {
   /// (A saved edit that says nothing about it was made without.)
   bool closer;
 
+  /// The beat is looked at a second time, as a whole, and put right where it
+  /// slipped (see zaag_beat_doctor.dart).
+  bool beatCare;
+
   /// Set by the planner on a part that plays the rhythms of its flavor: its
   /// [pattern] is a groove over four bars then, for everything that goes by
   /// it. Not a setting.
@@ -1587,6 +1591,7 @@ class ZaagOptions {
     this.extraGallops = ExtraGallops.off,
     this.extraFav = true,
     this.closer = false,
+    this.beatCare = false,
     this.extraRow = true,
   }) : minBpm = minBpm ?? targetBpm * 0.94,
        maxBpm = maxBpm ?? targetBpm * 1.06;
@@ -1635,6 +1640,7 @@ class ZaagOptions {
     'latinPhrases': latinPhrases,
     'shape': shape.name,
     'closer': closer,
+    'beatCare': beatCare,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
     'variety': variety.name,
     'fills': fills.name,
@@ -1739,6 +1745,7 @@ class ZaagOptions {
     latinPhrases: j['latinPhrases'] == true,
     shape: SongShape.named(j['shape']),
     closer: j['closer'] == true,
+    beatCare: j['beatCare'] == true,
     synthTone: SynthTone.named(j['synthTone']),
     variety: KickVariety.values.firstWhere(
       (v) => v.name == j['variety'],

@@ -2035,7 +2035,9 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
               'kicks closer to the chords',
           'headphones',
           o.closer,
-          (o, v) => o.closer = v,
+          (o, v) => o
+            ..closer = v
+            ..beatCare = v,
         ),
         _combo<Structure>(
           'Structure',

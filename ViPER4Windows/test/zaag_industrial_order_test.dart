@@ -485,7 +485,13 @@ void main() {
       // An edit in this style asks for it.
       final made = analyzeFor(fresh(kIndustrialStyle), x, sr);
       expect((made.steady, made.beats.length), (true, 225));
-      expect(analyzeFor(fresh('Terror'), x, sr).steady, isFalse);
+      // (Any other follows its beats by ear, and is put right by the second
+      // look at them, where that is on.)
+      final other = fresh('Terror');
+      expect(analyzeFor(other..beatCare = false, x, sr).steady, isFalse);
+      final again = analyzeFor(other..beatCare = true, x, sr);
+      expect(again.steady, isTrue);
+      expect(off(again, at), lessThan(0.02));
     });
 
     test('one that drifts is followed all the same', () {

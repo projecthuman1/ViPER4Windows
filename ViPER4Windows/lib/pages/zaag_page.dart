@@ -9,6 +9,7 @@ import 'package:viper4windows/pages/zaag_my_kicks.dart';
 import 'package:viper4windows/pages/zaag_sfx_card.dart';
 import 'package:viper4windows/pages/zaag_tuning.dart';
 import 'package:viper4windows/services/zaag/zaag_analysis.dart';
+import 'package:viper4windows/services/zaag/zaag_beat_doctor.dart';
 import 'package:viper4windows/services/zaag/zaag_design.dart';
 import 'package:viper4windows/services/zaag/zaag_design_store.dart';
 import 'package:viper4windows/services/zaag/zaag_dj.dart';
@@ -1166,6 +1167,7 @@ class _ZaagPageState extends State<ZaagPage> {
         ? ', the beat sits on the song\'s hits ${(r.beatLock * 100).round()}% '
               'of the time'
         : '';
+    final fix = a?.beatFix ?? BeatFix.none;
     final keyText = r.songKey.isEmpty || r.songKey == r.key
         ? r.key
         : '${r.songKey} (the song) → ${r.key} (played)';
@@ -1180,6 +1182,7 @@ class _ZaagPageState extends State<ZaagPage> {
             '${hint != null ? ' (your tempo fix)' : ''}'
             '${r.steadyTempo ? '' : ', drifting (live)'}$lock',
       ),
+      if (fix != BeatFix.none) ('Beat', fix.help),
       (
         'Key',
         // "A minor · A=431 Hz · 81%" for the song (older results: the key

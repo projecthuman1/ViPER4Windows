@@ -6,6 +6,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'zaag_beat_doctor.dart';
+
 import 'zaag_key.dart';
 
 export 'zaag_key.dart'
@@ -141,6 +143,9 @@ class Analysis {
   /// 0 when not measured (results from older versions).
   final double beatLock;
 
+  /// What the second look at the beat did about it.
+  final BeatFix beatFix;
+
   /// Onset strength on the beats over half a beat later (see
   /// [lockOnHalf]); 0 when not measured.
   final double lockOnHalf;
@@ -258,6 +263,7 @@ class Analysis {
     this.steady = true,
     this.tempoDrift = 0,
     this.beatLock = 0,
+    this.beatFix = BeatFix.none,
     this.lockOnHalf = 0,
     this.bassHz = 0,
     this.bassHzQ75 = 0,
@@ -359,6 +365,7 @@ class Analysis {
       steady: steady,
       tempoDrift: tempoDrift,
       beatLock: beatLock,
+      beatFix: beatFix,
       lockOnHalf: lockOnHalf,
       bassHz: bassHz,
       bassHzQ75: bassHzQ75,
@@ -416,6 +423,8 @@ class Analysis {
       _copy(beats: [for (final t in beats) t + seconds]);
 
   Analysis _copy({
+    double? beatLock,
+    BeatFix? beatFix,
     double? bpm,
     List<double>? beats,
     SongKey? key,
@@ -447,7 +456,8 @@ class Analysis {
     duration: duration ?? this.duration,
     steady: steady,
     tempoDrift: tempoDrift ?? this.tempoDrift,
-    beatLock: beatLock,
+    beatLock: beatLock ?? this.beatLock,
+    beatFix: beatFix ?? this.beatFix,
     lockOnHalf: lockOnHalf,
     bassHz: bassHz ?? this.bassHz,
     bassHzQ75: bassHzQ75 ?? this.bassHzQ75,
@@ -535,6 +545,7 @@ class Analysis {
     'steady': steady,
     'tempoDrift': tempoDrift,
     'beatLock': beatLock,
+    if (beatFix != BeatFix.none) 'beatFix': beatFix.name,
     'lockOnHalf': lockOnHalf,
     'bassHz': bassHz,
     'bassHzQ75': bassHzQ75,
@@ -619,6 +630,7 @@ class Analysis {
       steady: j['steady'] as bool? ?? true,
       tempoDrift: (j['tempoDrift'] as num?)?.toDouble() ?? 0,
       beatLock: (j['beatLock'] as num?)?.toDouble() ?? 0,
+      beatFix: BeatFix.named(j['beatFix']),
       lockOnHalf: (j['lockOnHalf'] as num?)?.toDouble() ?? 0,
       bassHz: (j['bassHz'] as num?)?.toDouble() ?? 0,
       bassHzQ75: (j['bassHzQ75'] as num?)?.toDouble() ?? 0,
@@ -911,7 +923,8 @@ double estimateTempo(
   if (best > 1 && best < ac.length - 1) {
     final a = ac[best - 1], b = ac[best], c = ac[best + 1];
     final d = a - 2 * b + c;
-    if (d < 0) lag += 0.5 * (a - c) / d;
+    // (At an end of the range it need not be a peak: no further than one.)
+    if (d < 0) lag += (0.5 * (a - c) / d).clamp(-0.5, 0.5);
   }
   // Half-tempo trap: a backbeat (stronger hits on 2 and 4) makes the
   // two-beat period look strongest. If the half lag is nearly as periodic,
@@ -2191,6 +2204,8 @@ _bassAnalysis(
 /// Full analysis of a mono signal at [sr] Hz. [even]: beats that had to be
 /// tracked go on even lines where the song does (see [evenBeats]).
 ///
+/// [look]: the beat is looked at a second time (see [secondLook]).
+///
 /// [evenGrid]: as [even], and a song whose attacks lie on one even grid from its
 /// start to its end keeps that grid, also where its low end comes late now and
 /// then and pulls the beats that are followed by ear off it.
@@ -2200,8 +2215,28 @@ Analysis analyze(
   double? bpmHint,
   bool even = false,
   bool evenGrid = false,
+  bool look = false,
+}) => _analyze(
+  mono,
+  sr,
+  _features(mono, sr),
+  bpmHint: bpmHint,
+  even: even,
+  evenGrid: evenGrid,
+  look: look,
+);
+
+/// The same with what is heard in it, [feat]. [beatOnly]: no more than the beat.
+Analysis _analyze(
+  Float32List mono,
+  int sr,
+  _Features feat, {
+  double? bpmHint,
+  bool even = false,
+  bool evenGrid = false,
+  bool look = false,
+  bool beatOnly = false,
 }) {
-  final feat = _features(mono, sr);
   final env = _whiten(feat.onset, (1.0 / feat.frameSec).round());
   final lowEnv = _whiten(feat.low, (1.0 / feat.frameSec).round());
   // Kick-heavy music: the low band marks the beat most clearly.
@@ -2376,6 +2411,39 @@ Analysis analyze(
         feat.frameOffset,
       )) {
     useTracked();
+  }
+
+  if (beatOnly) {
+    final bpm = steady
+        ? 60 / beatSec
+        : 60 * (beats.length - 1) / (beats.last - beats.first);
+    return Analysis(
+      bpm: bpm,
+      beats: beats,
+      downbeat: 0,
+      key: const SongKey(0, true, 0),
+      barDb: const [],
+      duration: duration,
+      beatLock: beatLock(
+        beats,
+        60 / bpm,
+        mixEnv,
+        feat.frameSec,
+        feat.frameOffset,
+      ),
+    );
+  }
+
+  // Once more, as a whole (see zaag_beat_doctor.dart).
+  final ears = BeatEars(mixEnv, lowEnv, feat.frameSec, feat.frameOffset);
+  var fix = BeatFix.none;
+  if (look) {
+    final again = secondLook(beats, grid, beatSec, ears, duration);
+    fix = again.fix;
+    if (fix != BeatFix.none) {
+      beats = again.beats;
+      steady = true;
+    }
   }
 
   // Downbeat: chords change and low drums hit on beat 1. The notes are
@@ -2699,9 +2767,58 @@ Analysis analyze(
   final bpm = steady
       ? 60 / beatSec
       : 60 * (beats.length - 1) / (beats.last - beats.first);
+  var lock = beatLock(beats, 60 / bpm, mixEnv, feat.frameSec, feat.frameOffset);
+  final most = look ? sureAtMost(beats, ears) : 1.0;
+  lock = math.min(lock, most);
+  if (look && lock < kBeatSure) {
+    final sure = math.min(most, sureOf(beats, 60 / bpm, ears));
+    // (Still not: how else could it go?)
+    if (sure < kBeatSure && lock > 0) {
+      Analysis? best;
+      (double?, bool)? way;
+      var least = math.max(kBeatSure, math.max(sure, lock) + .15);
+      void hear({double? hint, bool even = true}) {
+        final o = _analyze(
+          mono,
+          sr,
+          feat,
+          bpmHint: hint,
+          even: even,
+          beatOnly: true,
+        );
+        final s = math.min(
+          sureAtMost(o.beats, ears),
+          math.max(o.beatLock, sureOf(o.beats, o.beatSec, ears)),
+        );
+        if (s >= least) (best, least, way) = (o, s, (hint, even));
+      }
+
+      hear();
+      hear(even: false);
+      if (best == null && bpmHint == null) {
+        // (Three hits of a wrong beat in four can be on something, too.)
+        least = math.max(.85, least + .15);
+        for (final r in const [4 / 3, 3 / 4, 3 / 2, 2 / 3]) {
+          final t = bpm * r;
+          if (t >= 70 && t <= 200) hear(hint: t);
+        }
+      }
+      if (best case final o?) {
+        return _analyze(mono, sr, feat, bpmHint: way!.$1, even: way!.$2)._copy(
+          beatLock: least,
+          beatFix: (o.bpm / bpm - 1).abs() > .1 ? BeatFix.speed : BeatFix.parts,
+        );
+      }
+    }
+    if (sure > lock) {
+      lock = sure;
+      if (fix == BeatFix.none && sure >= kBeatSure) fix = BeatFix.offBeat;
+    }
+  }
   return Analysis(
     bpm: bpm,
     beats: beats,
+    beatFix: fix,
     downbeat: downbeat,
     key: key,
     barDb: barDb,
@@ -2712,13 +2829,7 @@ Analysis analyze(
     duration: duration,
     steady: steady,
     tempoDrift: tempoDrift,
-    beatLock: beatLock(
-      beats,
-      60 / bpm,
-      mixEnv,
-      feat.frameSec,
-      feat.frameOffset,
-    ),
+    beatLock: lock,
     lockOnHalf: lockOnHalf(beats, mixEnv, feat.frameSec, feat.frameOffset),
     bassHz: bass.hz,
     bassHzQ75: bass.hzQ75,
@@ -3067,4 +3178,19 @@ const rootLeadFull = 0.25;
   }
   final lead = s[root] > 0 ? (s[root] - other) / s[root] : 0.0;
   return (root: root, conf: (lead / rootLeadFull).clamp(0.0, 1.0).toDouble());
+}
+
+/// The hits of [mono] for the second look at its beat (see [secondLook]).
+BeatEars earsOf(Float32List mono, int sr) {
+  final feat = _features(mono, sr);
+  final span = (1.0 / feat.frameSec).round();
+  final env = _whiten(feat.onset, span), low = _whiten(feat.low, span);
+  return BeatEars(
+    Float64List.fromList([
+      for (var i = 0; i < env.length; i++) env[i] + low[i],
+    ]),
+    low,
+    feat.frameSec,
+    feat.frameOffset,
+  );
 }

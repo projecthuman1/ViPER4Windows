@@ -1261,6 +1261,7 @@ void main() {
         'kickChops': 'some',
         'shape': 'auto',
         'closer': true,
+        'beatCare': true,
         'ownFrench': true,
         'newHard': true,
         'newMixUp': true,

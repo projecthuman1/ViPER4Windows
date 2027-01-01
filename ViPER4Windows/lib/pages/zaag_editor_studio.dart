@@ -114,6 +114,22 @@ extension _Studio on _ZaagEditorState {
     child: Text(s, maxLines: 1, overflow: TextOverflow.ellipsis),
   );
 
+  /// What is to be known about the beat, in a word; [why]: when pointed at.
+  Widget _beatTag(String s, String why, Color color) => Tooltip(
+    message: why,
+    child: Container(
+      key: const ValueKey('zaag-beat-tag'),
+      margin: const EdgeInsets.only(left: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.18),
+        border: Border.all(color: color),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(s, style: TextStyle(fontSize: 11, color: color)),
+    ),
+  );
+
   Widget _topBar(ZaagResult r, bool collapsed, bool remaking) {
     final n = c.unheard;
     final title = Row(
@@ -130,22 +146,18 @@ extension _Studio on _ZaagEditorState {
             ),
           ),
         ),
-        if (r.beatLock > 0 && r.beatLock < 0.6)
-          Tooltip(
-            message: 'The beat was hard to find; check the kicks line up',
-            child: Container(
-              margin: const EdgeInsets.only(left: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: _buildColor.withValues(alpha: 0.18),
-                border: Border.all(color: _buildColor),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Text(
-                'Beat unsure',
-                style: TextStyle(fontSize: 11, color: _buildColor),
-              ),
-            ),
+        if (r.beatLock > 0 && r.beatLock < kBeatSure)
+          _beatTag(
+            'Beat unsure',
+            'The beat was hard to find, also at a second look; check the kicks '
+                'line up',
+            _buildColor,
+          )
+        else if (c.a.beatFix != BeatFix.none)
+          _beatTag(
+            c.a.beatFix == BeatFix.offBeat ? 'Beat checked' : 'Beat fixed',
+            c.a.beatFix.help,
+            _kickColor,
           ),
       ],
     );
