@@ -36,6 +36,37 @@ _Mood _moodOf(String style) => switch (style) {
   _ => _Mood.big,
 };
 
+/// [b] with the ends that fit where it is in [plan]: a quick sweep in, and
+/// out too, but for an end at a stop or into a drop (at once is its punch).
+/// [others]: the blocks around it.
+FxBlock settled(
+  FxBlock b,
+  ZaagPlan plan,
+  EditBeats beats, {
+  Iterable<FxBlock> others = const [],
+}) {
+  bool near(double x, double y) => (x - y).abs() < .3;
+  double at(double t) => beats.at(t);
+  final stops = [
+    for (final p in plan.pauses)
+      if (p.cutMusic) at(p.start),
+    for (final m in plan.muteSpans) at(m.start),
+    for (final o in others)
+      if (!identical(o, b) && o.fx == BlockFx.silence) o.from,
+  ];
+  // (A stop is a stop: it cuts. And a song does not begin with a sweep.)
+  final cut = b.fx == BlockFx.silence;
+  final drop = plan.kickSections.any((s) => near(at(s.start), b.to));
+  final into =
+      drop ||
+      stops.any((s) => near(s, b.to)) ||
+      plan.endTime != null && near(at(plan.endTime!), b.to);
+  return b.copyWith(
+    smoothIn: b.fx.canEaseIn && !cut && b.from > .3,
+    smoothOut: b.fx.canEaseOut && !cut && !into,
+  );
+}
+
 /// What the song does by itself, for [autoStudio].
 class SongFacts {
   const SongFacts({
@@ -329,7 +360,7 @@ StudioEdits autoStudio(
   blocks.sort((a, b) => a.from.compareTo(b.from));
   clips.sort((a, b) => a.at.compareTo(b.at));
   return StudioEdits.none
-      .withBlocks(blocks)
+      .withBlocks([for (final b in blocks) settled(b, plan, beats)])
       .withClips(clips)
       .withLoops(loops)
       .asGiven;

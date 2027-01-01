@@ -78,19 +78,30 @@ extension ZaagStudio on ZaagEditorController {
         : fx == BlockFx.fadeIn
         ? (from, from + len)
         : (from, to);
-    final b = FxBlock(fx, x, y, on: on);
+    final b = _settled(FxBlock(fx, x, y, on: on));
     _studioPick = (sound: false, i: studio.blocks.length);
     _studioTo(studio.withBlocks([...studio.blocks, b]));
     _say('${fx.label} is in. Drag it, or pull its ends.');
     return (x, y);
   }
 
-  void setBlock(int i, FxBlock b, {bool done = true}) => _studioTo(
-    studio.withBlocks([
-      for (final (j, x) in studio.blocks.indexed) j == i ? b : x,
-    ]),
-    done: done,
-  );
+  /// (Put somewhere else, it starts and ends as fits there, unless the user
+  /// chose that.)
+  void setBlock(int i, FxBlock b, {bool done = true}) {
+    final was = studio.blocks[i], fit = _settled(was);
+    final moved = was.from != b.from || was.to != b.to;
+    final own = was.smoothIn != fit.smoothIn || was.smoothOut != fit.smoothOut;
+    final now = moved && !own ? _settled(b) : b;
+    _studioTo(
+      studio.withBlocks([
+        for (final (j, x) in studio.blocks.indexed) j == i ? now : x,
+      ]),
+      done: done,
+    );
+  }
+
+  FxBlock _settled(FxBlock b) =>
+      settled(b, plan, EditBeats(a), others: studio.blocks);
 
   // ------------------------------------------------------------------- sounds
 
@@ -169,8 +180,8 @@ extension ZaagStudio on ZaagEditorController {
     _studioTo(
       studio.withBlocks([
         for (final (j, x) in studio.blocks.indexed)
-          if (j == i) b.copyWith(to: at) else x,
-        b.copyWith(from: at),
+          if (j == i) b.copyWith(to: at, smoothOut: false) else x,
+        b.copyWith(from: at, smoothIn: false),
       ]),
     );
   }

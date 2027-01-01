@@ -32,6 +32,7 @@ import 'zaag_style_voice.dart' show KickSource, SynthBank, arrangeStyle;
 import 'zaag_remelody.dart';
 import 'zaag_take_kicks.dart';
 import 'zaag_thinker.dart' show PieceRole;
+import 'zaag_auto_fx.dart' show settled;
 import 'zaag_studio.dart';
 import 'zaag_track_mix.dart';
 import 'zaag_versions.dart';

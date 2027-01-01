@@ -50,6 +50,51 @@ void main() {
     expect(StudioEdits.fromJson(j).files, isNot(contains(contains('..'))));
   });
 
+  test('a quick sweep at an end: no jump there, the same in between', () {
+    final was = _noise(12);
+    // (How much of it there is in a stretch: the level gone, dB, or how
+    // rough it is.)
+    double changed(FxBlock b, double at, double len) {
+      final x = Float32List.fromList(was);
+      playBlock(x, _sr, b, beats);
+      var sum = 0.0, old = 0.0, now = 0.0;
+      final to = (at + len) * _beat * _sr;
+      for (var i = (at * _beat * _sr).round(); i < to; i++) {
+        sum += (x[2 * i] - was[2 * i]) * (x[2 * i] - was[2 * i]);
+        old += was[2 * i] * was[2 * i];
+        now += x[2 * i] * x[2 * i];
+      }
+      return b.fx == BlockFx.crunch
+          ? sum
+          : (10 * math.log((now + 1e-9) / old) / math.ln10).abs();
+    }
+
+    for (final fx in BlockFx.values) {
+      final hard = FxBlock(fx, 8, 16);
+      final soft = hard.copyWith(smoothIn: true, smoothOut: true);
+      expect(FxBlock.fromJson(soft.toJson())?.toJson(), soft.toJson());
+      expect(changed(soft, 11.5, 1), changed(hard, 11.5, 1), reason: fx.name);
+      if (fx.canEaseIn && fx != BlockFx.spin) {
+        expect(
+          changed(soft, 8.14, .1),
+          lessThan(.5 * changed(hard, 8.14, .1)),
+          reason: '${fx.name} start',
+        );
+      }
+      if (fx.canEaseOut && fx != BlockFx.spin) {
+        expect(
+          changed(soft, 15.89, .1),
+          lessThan(.5 * changed(hard, 15.89, .1)),
+          reason: '${fx.name} end',
+        );
+      }
+      if (!fx.canEaseIn && !fx.canEaseOut) {
+        expect(changed(soft, 8, 8), changed(hard, 8, 8), reason: fx.name);
+      }
+    }
+    expect(const FxBlock(BlockFx.radio, 0, 4).toJson(), isNot(contains('in')));
+  });
+
   test('every effect of a stretch: only there, and never broken', () {
     final was = _noise(12);
     for (final fx in BlockFx.values) {

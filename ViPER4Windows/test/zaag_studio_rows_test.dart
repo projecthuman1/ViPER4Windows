@@ -160,11 +160,16 @@ void main() {
     await t.pump();
     expect(studio().blocks.single.to, lessThan(b.to - 4));
     expect(studio().blocks.single.from, b.from);
+    // In and out with a sweep by itself; the switches say otherwise.
+    expect(b.smoothIn, isTrue);
+    await tap(t, 'zaag-effect-in');
+    expect(studio().blocks.single.smoothIn, isFalse);
     await tap(t, 'zaag-effect-on');
     await t.pumpAndSettle();
     await t.tap(find.text('Only Kicks').last);
     await t.pumpAndSettle();
     expect(studio().blocks.single.on, MixTrack.kicks);
+    expect(studio().blocks.single.smoothIn, isFalse);
     await t.sendKeyEvent(LogicalKeyboardKey.delete);
     await t.pump();
     expect(studio().blocks, isEmpty);

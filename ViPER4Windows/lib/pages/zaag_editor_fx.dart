@@ -627,18 +627,45 @@ extension _Fx on _ZaagEditorState {
                 ],
                 onChanged: (n) => c.setBlock(
                   p!.i,
-                  FxBlock(
-                    b.fx,
-                    b.from,
-                    b.to,
-                    amount: b.amount,
-                    on: tracks.where((t) => t.name == n).firstOrNull,
-                  ),
+                  b.copyWith(on: tracks.where((t) => t.name == n).firstOrNull),
                 ),
               ),
             ),
           ],
         ),
+        if (b.fx.canEaseIn || b.fx.canEaseOut) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 16,
+            runSpacing: 8,
+            children: [
+              if (b.fx.canEaseIn)
+                Tooltip(
+                  message: 'On: it comes in with a quick sweep. Off: at once.',
+                  child: Checkbox(
+                    key: const ValueKey('zaag-effect-in'),
+                    checked: b.smoothIn,
+                    onChanged: (v) =>
+                        c.setBlock(p!.i, b.copyWith(smoothIn: v ?? false)),
+                    content: const Text('Smooth start'),
+                  ),
+                ),
+              if (b.fx.canEaseOut)
+                Tooltip(
+                  message:
+                      'On: it goes with a quick sweep. Off: at once, which is '
+                      'right into a drop.',
+                  child: Checkbox(
+                    key: const ValueKey('zaag-effect-out'),
+                    checked: b.smoothOut,
+                    onChanged: (v) =>
+                        c.setBlock(p!.i, b.copyWith(smoothOut: v ?? false)),
+                    content: const Text('Smooth end'),
+                  ),
+                ),
+            ],
+          ),
+        ],
         ..._clipButtons(p!),
       ],
       const Text('PUT ONE IN', style: _capsStyle),

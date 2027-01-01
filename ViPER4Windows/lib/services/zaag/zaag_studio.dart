@@ -170,6 +170,32 @@ enum BlockFx {
     fadeOut,
   }.contains(this);
 
+  /// Whether it can come in, or go, bit by bit (see [FxBlock.smoothIn]): one
+  /// that is not heard at that end anyway, or is a hit of its own, can not.
+  bool get canEaseIn => const {
+    underwater,
+    radio,
+    noBass,
+    open,
+    gate,
+    crunch,
+    spin,
+    fadeIn,
+    silence,
+  }.contains(this);
+  bool get canEaseOut => const {
+    underwater,
+    radio,
+    noBass,
+    rise,
+    close,
+    gate,
+    crunch,
+    spin,
+    fadeOut,
+    silence,
+  }.contains(this);
+
   /// Whether [FxBlock.amount] does anything.
   bool get hasAmount =>
       !const {tapeStop, reverse, fadeIn, fadeOut, silence}.contains(this);
@@ -184,7 +210,22 @@ class FxBlock {
 
   /// The one track it is on; null: on everything.
   final MixTrack? on;
-  const FxBlock(this.fx, this.from, this.to, {this.amount = .6, this.on});
+
+  /// Whether it comes in, and goes, with a quick sweep instead of at once. (At
+  /// once is right into a drop.)
+  final bool smoothIn, smoothOut;
+  const FxBlock(
+    this.fx,
+    this.from,
+    this.to, {
+    this.amount = .6,
+    this.on,
+    this.smoothIn = false,
+    this.smoothOut = false,
+  });
+
+  /// How long that sweep is, beats.
+  double get ease => math.min(to - from >= 8 ? 1 : .5, (to - from) / 4);
 
   FxBlock copyWith({
     BlockFx? fx,
@@ -192,12 +233,16 @@ class FxBlock {
     double? to,
     double? amount,
     Object? on = _keep,
+    bool? smoothIn,
+    bool? smoothOut,
   }) => FxBlock(
     fx ?? this.fx,
     from ?? this.from,
     to ?? this.to,
     amount: amount ?? this.amount,
     on: identical(on, _keep) ? this.on : on as MixTrack?,
+    smoothIn: smoothIn ?? this.smoothIn,
+    smoothOut: smoothOut ?? this.smoothOut,
   );
 
   Map<String, Object> toJson() => {
@@ -206,6 +251,8 @@ class FxBlock {
     'to': _round(to),
     'amount': _round(amount),
     if (on case final t?) 'on': t.name,
+    if (smoothIn) 'in': true,
+    if (smoothOut) 'out': true,
   };
   static FxBlock? fromJson(Object? j) {
     if (j is! Map) return null;
@@ -222,6 +269,8 @@ class FxBlock {
       to,
       amount: _num(j['amount'], .6).clamp(0, 1).toDouble(),
       on: on,
+      smoothIn: j['in'] == true,
+      smoothOut: j['out'] == true,
     );
   }
 }

@@ -283,6 +283,22 @@ void playBlock(
     x[2 * i + 1] += (r - x[2 * i + 1]) * w;
   }
 
+  // How much of it there is at [i]: all, but for the sweeps at its ends.
+  final ease = b.ease * beat * sr;
+  final easeIn = b.smoothIn && b.fx.canEaseIn;
+  final easeOut = b.smoothOut && b.fx.canEaseOut;
+  double there(int i) {
+    var u = 1.0;
+    if (easeIn) u = math.min(u, (i - f0) / ease);
+    if (easeOut) u = math.min(u, (f1 - i) / ease);
+    u = u.clamp(0.0, 1.0);
+    return u * u * (3 - 2 * u);
+  }
+
+  // (From one pitch to another as the ear hears it.)
+  double glide(double x, double y, double u) =>
+      x * math.pow(y / x, u).toDouble();
+
   // (A filter hears a bit of what comes before, to be settled.)
   final early = math.max(0, lo - (.05 * sr).round());
   void filtered({
@@ -291,14 +307,18 @@ void playBlock(
     double dirt = 0,
   }) {
     final lp = [_Sweep(sr), _Sweep(sr)], hp = [_Sweep(sr), _Sweep(sr)];
+    var rough = 0.0;
     for (var i = early; i < hi; i++) {
       if (i == early || i % 16 == 0) {
+        // (It comes from, and goes back to, where it is not heard.)
+        final e = there(i);
+        rough = e;
         final u = ((i - f0) / n).clamp(0.0, 1.0).toDouble();
         for (final f in lp) {
-          if (low != null) f.to(low(u));
+          if (low != null) f.to(glide(19000, low(u), e));
         }
         for (final f in hp) {
-          if (high != null) f.to(high(u));
+          if (high != null) f.to(glide(25, high(u), e));
         }
       }
       double run(int c) {
@@ -315,17 +335,13 @@ void playBlock(
             v = f.low;
           }
         }
-        return dirt == 0 ? v : _dirt(v, dirt);
+        return dirt == 0 ? v : v + (_dirt(v, dirt) - v) * rough;
       }
 
       final l = run(0), r = run(1);
       if (i >= lo) mix(i, l, r);
     }
   }
-
-  // (From one pitch to another as the ear hears it.)
-  double glide(double x, double y, double u) =>
-      x * math.pow(y / x, u).toDouble();
 
   switch (b.fx) {
     case BlockFx.underwater:
@@ -369,33 +385,37 @@ void playBlock(
           l = step(x[2 * i].toDouble());
           r = step(x[2 * i + 1].toDouble());
         }
-        mix(i, l, r);
+        final e = there(i), x0 = x[2 * i], x1 = x[2 * i + 1];
+        mix(i, x0 + (l - x0) * e, x1 + (r - x1) * e);
       }
     case BlockFx.gate:
       final sixteenth = beat * sr / 4, ramp = .003 * sr;
       for (var i = lo; i < hi; i++) {
         final p = (i - f0) % sixteenth, open = .55 * sixteenth;
         final g = math.min(p, open - p).clamp(0.0, ramp) / ramp;
-        final k = 1 - (.5 + .5 * a) * (1 - g);
+        final k = 1 - (.5 + .5 * a) * (1 - g) * there(i);
         mix(i, x[2 * i] * k, x[2 * i + 1] * k);
       }
     case BlockFx.spin:
       for (var i = lo; i < hi; i++) {
-        final p = a * math.sin(2 * math.pi * (i - f0) / sr / (4 * beat));
+        final w = a * there(i);
+        final p = w * math.sin(2 * math.pi * (i - f0) / sr / (4 * beat));
         final m = .5 * (x[2 * i] + x[2 * i + 1]);
-        final l = x[2 * i] + (m - x[2 * i]) * a;
-        final r = x[2 * i + 1] + (m - x[2 * i + 1]) * a;
+        final l = x[2 * i] + (m - x[2 * i]) * w;
+        final r = x[2 * i + 1] + (m - x[2 * i + 1]) * w;
         mix(i, l * (1 - math.max(0, p)), r * (1 + math.min(0, p)));
       }
     case BlockFx.fadeIn || BlockFx.fadeOut:
       for (var i = lo; i < hi; i++) {
         final u = (i - f0) / n, g = b.fx == BlockFx.fadeIn ? u : 1 - u;
-        x[2 * i] *= g * g;
-        x[2 * i + 1] *= g * g;
+        final k = 1 - (1 - g * g) * there(i);
+        x[2 * i] *= k;
+        x[2 * i + 1] *= k;
       }
     case BlockFx.silence:
       for (var i = lo; i < hi; i++) {
-        mix(i, 0, 0);
+        final k = 1 - there(i);
+        mix(i, x[2 * i] * k, x[2 * i + 1] * k);
       }
     case BlockFx.stutter || BlockFx.tapeStop || BlockFx.reverse:
       final was = Float32List.fromList(

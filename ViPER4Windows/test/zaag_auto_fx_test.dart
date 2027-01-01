@@ -70,6 +70,26 @@ void main() {
     }
   });
 
+  test('a muffled stretch sweeps in, and is gone at once at a drop', () {
+    final (_, p) = made('Hardstyle', 1);
+    final at = EditBeats(a), drop = at.at(p.kickSections[1].start);
+    FxBlock of(BlockFx fx, double x, double y) =>
+        settled(FxBlock(fx, x, y), p, at);
+    final into = of(BlockFx.underwater, drop - 16, drop);
+    expect((into.smoothIn, into.smoothOut), (true, false));
+    final before = of(BlockFx.radio, drop - 16, drop - 6);
+    expect((before.smoothIn, before.smoothOut), (true, true));
+    // (A stop cuts.)
+    expect(of(BlockFx.silence, drop - 6, drop - 4).smoothIn, isFalse);
+    for (final s in _styles) {
+      for (var t = 1; t < 9; t++) {
+        for (final b in put(s, t).blocks) {
+          expect(b.smoothIn, b.fx.canEaseIn && b.from > .3, reason: '$s $t');
+        }
+      }
+    }
+  });
+
   test('in the song, on all of it, a few, and none on top of another', () {
     final at = EditBeats(a);
     for (final s in _styles) {
