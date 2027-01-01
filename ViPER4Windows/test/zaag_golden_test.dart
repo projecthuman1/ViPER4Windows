@@ -86,7 +86,8 @@ ZaagPlan goldenPlan(
 }) {
   final o = ZaagOptions();
   p.apply(o);
-  if (asRecorded) beforeFast(o);
+  // (Latin zaag as it was before its phrases.)
+  if (asRecorded) beforeFast(o).latinPhrases = false;
   if (engine != null) o.kickEngine = engine;
   o
     ..randomize = randomize

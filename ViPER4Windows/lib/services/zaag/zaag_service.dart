@@ -18,6 +18,7 @@ import 'package:viper4windows/services/zaag/zaag_figures.dart';
 import 'package:viper4windows/services/zaag/zaag_flavor.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart';
 import 'package:viper4windows/services/zaag/zaag_hold_mix.dart';
+import 'package:viper4windows/services/zaag/zaag_kick_fresh.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
@@ -1786,8 +1787,11 @@ Future<ZaagResult> runZaagify({
 
   // A synthesized pool: the style's voice in its variations (main, dark,
   // bright), each "recorded" on F.
-  List<(ZaagKick, int?)> voiced(ZaagOptions s) => [
-    for (var i = 0; i < poolSize; i++)
+  List<(ZaagKick, int?)> voiced(ZaagOptions s, {int fresh = 0}) => [
+    for (final i in [
+      for (var i = 0; i < poolSize; i++) i,
+      for (var i = 0; i < fresh; i++) kFreshFrom + i,
+    ])
       (
         ZaagKick(
           '',
@@ -1844,7 +1848,7 @@ Future<ZaagResult> runZaagify({
   final mainPool = mainOwn != null
       ? flavored(mainOwn)
       : synth
-      ? voiced(o)
+      ? voiced(o, fresh: o.freshBanks)
       : o.longVoiced || (o.kickKind == KickKind.long && ownHits.isNotEmpty)
       ? await longPool(o)
       : await pick(struck(o.kickKind));
@@ -3351,6 +3355,7 @@ class ZaagService extends ChangeNotifier {
     ..moreUptempo = true
     ..shortBreaks = true
     ..smoothVolume = true
+    ..latinPhrases = true
     ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
@@ -5899,6 +5904,7 @@ Map withV36(Map options) => {
   if (!options.containsKey('moreUptempo')) 'moreUptempo': true,
   if (!options.containsKey('shortBreaks')) 'shortBreaks': true,
   if (!options.containsKey('smoothVolume')) 'smoothVolume': true,
+  if (!options.containsKey('latinPhrases')) 'latinPhrases': true,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -6000,6 +6006,7 @@ const kAppWideOptions = {
   'moreUptempo',
   'shortBreaks',
   'smoothVolume',
+  'latinPhrases',
   'extraGallops',
   'extraFav',
   'extraRow',
@@ -6103,6 +6110,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
       'Uptempo kicks: ${o.newUptempo ? 'with Riser and Bites' : 'before'}',
   'moreUptempo': (o) => 'More for Uptempo: ${o.moreUptempo ? 'on' : 'before'}',
   'shortBreaks': (o) => 'Short breaks: ${o.shortBreaks ? 'on' : 'off'}',
+  'latinPhrases': (o) => 'Latin phrases: ${o.latinPhrases ? 'on' : 'off'}',
   'smoothVolume': (o) => 'Smooth volume: ${o.smoothVolume ? 'on' : 'off'}',
   'closer': (o) => 'Careful listening: ${_onOff(o.closer)}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',

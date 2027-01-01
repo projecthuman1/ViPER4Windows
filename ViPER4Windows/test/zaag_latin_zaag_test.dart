@@ -43,6 +43,10 @@ const _chops = {
   LatinBar.stutter,
 };
 
+/// The style as it was before its phrases (zaag_latin_phrases_test has those).
+ZaagOptions _before() =>
+    preset('Latin zaag', randomize: Randomize.some)..latinPhrases = false;
+
 void main() {
   final a = _song;
 
@@ -65,7 +69,7 @@ void main() {
   for (final take in [0, 1, 2, 3]) {
     test('take $take: chop bars on every 4th bar, the snare on 3, 6, 11 and '
         '14 between the kicks, a short Latin build', () {
-      final o = preset('Latin zaag', randomize: Randomize.some);
+      final o = _before();
       final p = planKicks(a, 1, o, take: take);
       final why = 'take $take';
       expect(p.kickSections.length, greaterThanOrEqualTo(2), reason: why);
@@ -138,21 +142,14 @@ void main() {
   }
 
   test('the takes differ, take 0 is fixed, the snare intro varies', () {
-    final o = preset('Latin zaag', randomize: Randomize.some);
+    final o = _before();
     final keys = {
       for (var t = 0; t <= 3; t++) planKey(planKicks(a, 1, o, take: t)),
     };
     expect(keys.length, 4);
     expect(
       planKey(planKicks(a, 1, o, take: 0)),
-      planKey(
-        planKicks(
-          a,
-          1,
-          preset('Latin zaag', randomize: Randomize.some),
-          take: 0,
-        ),
-      ),
+      planKey(planKicks(a, 1, _before(), take: 0)),
     );
     // The snare enters before the first drop: 4 bars at take 0, the
     // script's 0, 4 or 8 on later takes.
@@ -171,7 +168,7 @@ void main() {
 
   test('kicks from the first block: the intro goes before the first drop '
       '(the first kick part after a break), as the script draws it', () {
-    final o = preset('Latin zaag', randomize: Randomize.some);
+    final o = _before();
     final n = blockScores(a).length;
     final e = ZaagEdits(
       input: 'song.mp3',

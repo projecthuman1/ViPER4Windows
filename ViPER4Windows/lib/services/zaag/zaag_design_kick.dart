@@ -11,6 +11,7 @@ import 'zaag_beat_kick.dart';
 import 'zaag_design.dart';
 import 'zaag_flavor.dart';
 import 'zaag_kick_krach.dart';
+import 'zaag_kick_fresh.dart' show isFreshBank;
 import 'zaag_kick_v3.dart';
 import 'zaag_move.dart';
 import 'zaag_move_fit.dart';
@@ -68,7 +69,9 @@ KickBase? baseOfBank(SynthBank b) {
   final base = KickBase(
     b.voice.name,
     b.flavor?.id ?? kStyleKick,
-    b.local % math.max(1, b.flavor?.variations ?? 3),
+    b.flavor == null && isFreshBank(b.voice.name, b.local)
+        ? b.local
+        : b.local % math.max(1, b.flavor?.variations ?? 3),
   );
   return baseKickOf(base) == null ? null : base;
 }

@@ -14,6 +14,7 @@ import 'dart:typed_data';
 import 'zaag_flavor.dart'
     show kIndustrialStyle, kKrachStyle, kMixUpStyle, ownKicks;
 import 'zaag_high.dart';
+import 'zaag_kick_fresh.dart';
 import 'zaag_kick_p4.dart';
 import 'zaag_kick_tekk.dart';
 import 'zaag_style_voice.dart';
@@ -1689,7 +1690,16 @@ Float32List? holdV3(
   KickSound3 sound = KickSound3.style,
   int rev = 0,
   int bank = 0,
-}) => rev == kP43Rev || rev == kP44Rev
+}) => isFreshBank(style, bank) && rev >= kP42Rev && sound == KickSound3.style
+    ? strikeFresh(
+        bank,
+        hz: hz,
+        beat: beat,
+        sec: frames / sr,
+        sr: sr,
+        held: true,
+      )
+    : rev == kP43Rev || rev == kP44Rev
     ? sound == KickSound3.style && isTekkStyle(style)
           ? strikeTekkBeat(
               hz: hz,
@@ -1760,6 +1770,17 @@ Float32List strikeV3(
   KickVowel vowel = KickVowel.byStyle,
   bool early = false,
 }) {
+  if (isFreshBank(style, bank) && rev >= kP42Rev && sound == KickSound3.style) {
+    return strikeFresh(
+      bank,
+      hz: hz,
+      beat: beat,
+      sec: beat * styleVoice(style, bpm: 60 / beat).ring,
+      sr: sr,
+      take: finish == KickFinish.classic ? 0 : take % kKickTakes,
+      stepUp: stepUp,
+    );
+  }
   // P4.3: the tekk styles have a kick of their own, the others P4.2's.
   if (rev == kP43Rev || rev == kP44Rev) {
     if (sound == KickSound3.style && isTekkStyle(style)) {

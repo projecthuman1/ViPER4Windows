@@ -712,6 +712,9 @@ class LongPart {
   /// Its own kicks are a bass line already (the tekk kick): no long ones but
   /// a high one at the end of every sixteen bars (see [_accents]).
   final bool accents;
+
+  /// The bars of every eight its long kicks answer in.
+  final List<(int, int)> answers;
   const LongPart({
     required this.b0,
     required this.bars,
@@ -729,6 +732,7 @@ class LongPart {
     this.chops = KickChops.off,
     this.sings = false,
     this.accents = false,
+    this.answers = kAnswerBars,
   }) : planned = planned ?? mode;
 
   /// Kick beats in a bar.
@@ -1048,7 +1052,7 @@ List<Section> planLongKicks(
     // part answers two bars of its own kicks with two held.
     final inEight = low || p.o.whole
         ? (lowBars == null ? null : [lowBars])
-        : kAnswerBars;
+        : p.answers;
     // (Where nearly all of it is held, the high note is in those long ones:
     // the figures of the high zaag are its own.)
     final sung = sings(p);

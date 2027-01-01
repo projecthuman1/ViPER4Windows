@@ -40,6 +40,7 @@ import 'package:viper4windows/services/zaag/zaag_perc.dart';
 import 'package:viper4windows/services/zaag/zaag_key.dart'
     show majorSteps, minorSteps;
 import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
+import 'zaag_kick_fresh.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_ride.dart';
@@ -1446,6 +1447,11 @@ class ZaagOptions {
   /// [VolumeRide]). Off in edits from before it.
   bool smoothVolume;
 
+  /// Whether Latin zaag comes in phrases (see [latinPhrasePlan]): each with a
+  /// kick of its own, on one deep note, the drops pressed into one. Off in
+  /// edits from before them.
+  bool latinPhrases;
+
   /// [own] with the kicks an edit with these settings knows of it.
   OwnKick _kicksOf(OwnKick own) => switch (own.voice) {
     kHardStyle when !newHard => hardstyleBefore,
@@ -1454,6 +1460,20 @@ class ZaagOptions {
     kUptempoStyle when !moreUptempo => uptempoFew,
     _ => own,
   };
+
+  /// Whether a part with the settings [part] is made of such phrases.
+  bool phrasesIn(ZaagOptions part) =>
+      latinPhrases && part.style == kLatinStyle && part.fills == Fills.phrase;
+
+  /// How many banks its own pool ends with that are [isFreshBank].
+  int get freshBanks =>
+      phrasesIn(this) &&
+          latinVoice.isLong &&
+          kickSourceUsed == KickSource.synth &&
+          kickSound == KickSound3.style &&
+          kickEngine.forStyle(style).rev >= kP42Rev
+      ? kFreshKicks * kFreshTones
+      : 0;
 
   /// The styles of [ownKicks] an edit with these settings knows.
   List<OwnKick> get styleKicks => [
@@ -1510,6 +1530,7 @@ class ZaagOptions {
     this.moreUptempo = true,
     this.shortBreaks = true,
     this.smoothVolume = true,
+    this.latinPhrases = true,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
@@ -1605,6 +1626,7 @@ class ZaagOptions {
     'moreUptempo': moreUptempo,
     'shortBreaks': shortBreaks,
     'smoothVolume': smoothVolume,
+    'latinPhrases': latinPhrases,
     'shape': shape.name,
     'closer': closer,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
@@ -1707,6 +1729,7 @@ class ZaagOptions {
     moreUptempo: j['moreUptempo'] == true,
     shortBreaks: j['shortBreaks'] == true,
     smoothVolume: j['smoothVolume'] == true,
+    latinPhrases: j['latinPhrases'] == true,
     shape: SongShape.named(j['shape']),
     closer: j['closer'] == true,
     synthTone: SynthTone.named(j['synthTone']),
@@ -5825,10 +5848,26 @@ enum LatinBar {
   /// r = 0: the beat-4 kick cut after about a 16th and a half, then a low
   /// swell into the 1: the kick's settled tone, dark, on 32nds from step
   /// 13.5, rising -16 to -5 dB, stopping 10 ms before the downbeat.
-  swell;
+  swell,
+
+  /// Answer ([latinPhrasePlan]): one kick on the 1, then the song alone.
+  call,
+
+  /// Answer: the song alone for three beats, two short kicks on beat 4.
+  callBack,
+
+  /// Each half of the bar stops after a kick and a half.
+  halfStops;
 
   /// Whether this is a chop bar (the 4th bar of each phrase).
-  bool get isChop => const {barRoll, halfBar, staccato, stutter}.contains(this);
+  bool get isChop => const {
+    barRoll,
+    halfBar,
+    staccato,
+    stutter,
+    call,
+    callBack,
+  }.contains(this);
 }
 
 /// The dice of a Latin chops part (see [latinBarPlan]), seeded like its
@@ -5965,6 +6004,72 @@ List<LatinBar> latinBarPlan(
     // A skipped bar plays its own kicks; the run goes on as drawn, so it
     // moves no other bar.
     out.add((skip?.call(bar) ?? false) ? LatinBar.plain : kind);
+  }
+  return out;
+}
+
+/// Where the kicks go on the last two beats of every phrase's second bar,
+/// semitones from the note they stand on: the same turn all through an edit
+/// with the dice [seed].
+List<int> latinHook(int seed) => const [
+  [3, -2],
+  [0, 3],
+  [-2, -2],
+  [3, 2],
+  [0, -2],
+][(seed >> 5) % 5];
+
+/// The Latin chops program in phrases: three steady bars of the groove, with
+/// one small turn in them at most, and a fourth that answers: a single kick
+/// and the song alone, two kicks into the next phrase, half a bar or a roll,
+/// never the one before. The part's last bar as in [latinBarPlan], whose
+/// [seed], [skip] and [endChop] these are.
+List<LatinBar> latinPhrasePlan(
+  int bars,
+  int seed, {
+  bool Function(int bar)? skip,
+  bool endChop = false,
+}) {
+  final r = math.Random(seed & 0x7fffffff);
+  const answers = [
+    LatinBar.call,
+    LatinBar.callBack,
+    LatinBar.halfBar,
+    LatinBar.barRoll,
+  ];
+  const weights = [0.35, 0.35, 0.15, 0.15];
+  LatinBar? last;
+  final out = <LatinBar>[];
+  for (var at = 0; at < bars; at += 4) {
+    // (Drawn for every phrase, whatever plays.)
+    final x = r.nextDouble(), y = r.nextDouble();
+    var z = r.nextDouble();
+    final turn = x < 0.45
+        ? (2, y < 0.5 ? LatinBar.roll : LatinBar.eighths)
+        : x < 0.6
+        ? (1, y < 0.5 ? LatinBar.eighths : LatinBar.ghosts)
+        : x < 0.75 && at > 0
+        ? (0, LatinBar.halfStops)
+        : null;
+    z *= 1 - (last == null ? 0 : weights[answers.indexOf(last)]);
+    for (var i = 0; i < answers.length; i++) {
+      if (answers[i] == last) continue;
+      z -= weights[i];
+      if (z < 0 || i == answers.length - 1) {
+        last = answers[i];
+        break;
+      }
+    }
+    for (var b = at; b < math.min(at + 4, bars); b++) {
+      final kind = b == bars - 1
+          ? (endChop ? LatinBar.staccato : LatinBar.plain)
+          : b % 4 == 3
+          ? (endChop && b == bars - 2 ? LatinBar.plain : last!)
+          : b % 4 == turn?.$1
+          ? turn!.$2
+          : LatinBar.plain;
+      out.add((skip?.call(b) ?? false) ? LatinBar.plain : kind);
+    }
   }
   return out;
 }
@@ -6151,6 +6256,21 @@ LatinKicks latinBarKicks(
       // Beat 4 empty: the beat-3 kick stops on it.
       keep = before(12);
       hole(12, 16);
+    case LatinBar.call:
+      keep = keepIf((_) => false);
+      add(0);
+      hole(4, 16);
+    case LatinBar.callBack:
+      keep = keepIf((_) => false);
+      hole(0, 12);
+      add(12, gateSec: 1.5 * stepSec, isHard: true);
+      add(14, gateSec: 1.5 * stepSec, isHard: true);
+    case LatinBar.halfStops:
+      keep = keepIf((s) => (s % 8 - 4).abs() > 1e-6);
+      add(4, gateSec: 2 * stepSec, isHard: true);
+      add(12, gateSec: 2 * stepSec, isHard: true);
+      hole(6, 8);
+      hole(14, 16);
     case LatinBar.swell:
       // A short beat 4, then the swell on 32nds into the 1 (the last one
       // stops 10 ms before it, hard).
@@ -7251,12 +7371,26 @@ ZaagPlan planKicks(
         );
       }(),
   ];
+  // (Latin zaag in phrases stands on one note too: its tune is a turn in each
+  // of them, see [latinHook].)
+  bool phrased(int si) =>
+      o.phrasesIn(runs[si].o) && o.melody == KickMelody.song;
+  // (Not where that is a half step or a tritone from the bass of the bar.)
+  bool rubsBass(int bar, int step) {
+    final bass = a.stableBassPc(bar);
+    return bass != null &&
+        const {1, 6, 11}.contains(((a.key.root + step - bass) % 12 + 12) % 12);
+  }
+
   if (tune == null) {
     final own = <int, int>{};
     for (final (si, (from, to)) in partBars().indexed) {
-      if (!(runs[si].kick?.pedal ?? false) || to <= from) continue;
+      if (!(runs[si].kick?.pedal ?? false) && !phrased(si) || to <= from) {
+        continue;
+      }
       final steps = pedalSteps(a, from, to, chordStep);
       for (final (i, step) in steps.indexed) {
+        if (phrased(si) && rubsBass(from + i, step)) continue;
         own[from + i] = step;
       }
     }
@@ -7269,6 +7403,10 @@ ZaagPlan planKicks(
   // Banks: the main style's kicks first, then one pool per other kick kind
   // the mix uses, in [otherBanks] order.
   final mainKind = o.kickKind;
+  // (How many of them are the style's own kick, see [freshPhrase].)
+  final plain = mainOwn == null && banks > o.freshBanks
+      ? banks - o.freshBanks
+      : banks;
   final poolStart = <KickKind, int>{};
   var nextBank = banks;
   for (final e in otherBanks.entries) {
@@ -7803,7 +7941,7 @@ ZaagPlan planKicks(
           )
         : o.variety == KickVariety.one
         ? 0
-        : si % banks;
+        : si % plain;
     // What the kicks into the drop are (see [OwnKick.intoDrop]).
     int intoBank(int tone) =>
         switch (sounds == null ? null : ownKick?.intoDrop) {
@@ -8497,6 +8635,11 @@ ZaagPlan planKicks(
         );
         final target = chordStep(barOfBeat(b0.toDouble()));
         for (final p in lastKicks) {
+          // (One deep note for a whole drop may be no note of the bar before it.)
+          final bar = barOfBeat(b0 - p / k);
+          final fits =
+              !phrased(si) ||
+              kickFit(a, bar, ((a.key.root + target) % 12 + 12) % 12) > -0.15;
           if (wayIn != null) ringIn.add(beatTime(b0 - p / k));
           hits.add(
             KickHit(
@@ -8505,7 +8648,7 @@ ZaagPlan planKicks(
               0,
               o.sidechain * 0.5,
               bank: mapBank(dropBank),
-              step: target,
+              step: fits ? target : chordStep(bar),
               lp: o.tone.lowPassHz,
             ),
           );
@@ -9136,20 +9279,28 @@ ZaagPlan planKicks(
     // (A flavor that keeps to the bar's note gets no riffs and replies.)
     final steadyNote =
         sounds != null && sounds.blocks.any((b) => !b.flavor.melodic);
+    final inPhrases = latin && mainO.phrasesIn(run.o);
+    int? freshAt(int bar) => inPhrases ? freshPhrase(bar, si, take) : null;
     int barBank(int bar) => switch (o.variety) {
       _ when sounds != null => () {
         final x = sounds.blockAt(bar * perBar ~/ 4);
         return ownKick!.bankOf(x.flavor, x.variation);
       }(),
+      _
+          when pool == null &&
+              plain < banks &&
+              o.variety != KickVariety.one &&
+              freshAt(bar) != null =>
+        plain + freshAt(bar)! - kFreshFrom,
       KickVariety.one => 0,
       KickVariety.perDrop => dropBank,
       // (The tekk styles come back to their own kick every other phrase, and
       // start every part with it.)
       KickVariety.perPhrase when driving => math.min(
         const [0, 1, 0, 2][(bar ~/ 8) % 4],
-        math.min<int>(banks, 3) - 1,
+        math.min<int>(plain, 3) - 1,
       ),
-      KickVariety.perPhrase => (si + bar ~/ 8) % math.min<int>(banks, 3),
+      KickVariety.perPhrase => (si + bar ~/ 8) % math.min<int>(plain, 3),
     };
     // The chop bars' kicks on the song bar [bar] (from song beat
     // [barBeat]), in the bar's note: [j] 0-1 the chop break's staccato
@@ -9295,7 +9446,7 @@ ZaagPlan planKicks(
       partLen++;
     }
     final latinPlan = latin
-        ? latinBarPlan(
+        ? (inPhrases ? latinPhrasePlan : latinBarPlan)(
             partLen,
             latinSeed(baseSeed, a.diceOf(run.first), r.reroll),
             skip: (bar) =>
@@ -9387,7 +9538,7 @@ ZaagPlan planKicks(
           !driving &&
           !steadyNote &&
           (scriptStops == null || !scriptStops.containsKey(bar)) &&
-          (!latin || latinPlan[bar] == LatinBar.plain);
+          (!latin || !inPhrases && latinPlan[bar] == LatinBar.plain);
       final touches = <double, _Touch>{};
       if (phrase && cells == null && kb >= 2 * kMinKickGap) {
         base = [...base];
@@ -9573,6 +9724,28 @@ ZaagPlan planKicks(
       }
       final bank = barBank(bar);
       final chord = chordStep(barOfBeat(barBeat.toDouble()));
+      if (bar % 4 == 1 && !halfBar && !edge && phrased(si)) {
+        final turn = latinHook(baseSeed);
+        extraRise = {
+          ...extraRise,
+          for (final p in pos)
+            if (p >= 0.5 - 1e-6)
+              p: () {
+                final want = turn[p < 0.75 - 1e-6 ? 0 : 1];
+                if (want == 0) return 0;
+                // (Where that is too deep, a third up.)
+                for (final w in [want, 3, 5]) {
+                  final r = keyRise(chord, w, bar: songBar);
+                  if (r != 0 &&
+                      (r - w).abs() <= 1 &&
+                      !rubsBass(songBar, chord + r)) {
+                    return r;
+                  }
+                }
+                return 0;
+              }(),
+        };
+      }
       // (Drawn in half-time bars too, so later riffs keep their notes.)
       final drawn = rolling ? null : riffFor(bar);
       // (The Latin chops program is the part's variation: no riffs.)
@@ -10382,6 +10555,7 @@ ZaagPlan planKicks(
                     po.pattern.fourBars && mainO.kickChops != KickChops.lots
                 ? KickChops.off
                 : mainO.kickChops,
+            answers: mainO.phrasesIn(run.o) ? const [(6, 8)] : kAnswerBars,
             sings: sings,
             accents:
                 mainO.leadsWithKick(po) &&
@@ -10411,6 +10585,15 @@ ZaagPlan planKicks(
     ),
     figures: figures,
   );
+  // (At the Latin tempo they ring for longer, and hit softer than the style's
+  // own: as hard as that one.)
+  if (plain < banks) {
+    for (final (i, h) in hits.indexed) {
+      if (h.bank >= plain && h.bank < banks && h.hold == null) {
+        hits[i] = h._copy(gain: h.gain * kFreshGain);
+      }
+    }
+  }
   // The drop moves and the step-up of v3.6 (with both off, nothing).
   if (structured &&
       (mainO.dropMoves != DropMoves.off || mainO.stepUp != StepUp.off)) {
@@ -11046,8 +11229,14 @@ ZaagPlan planKicks(
     final room = next - hit.t;
     // (A gated hit with the old choke fade, a rolling line's, stops right
     // at the next hit.)
+    // (In phrases each one rings right into the next.)
+    final legato =
+        part < runs.length &&
+        mainO.phrasesIn(runs[part].o) &&
+        hit.gateFade == kEarlyGateFade &&
+        hit.gate >= kMaxRing - 1e-6;
     final lead = hit.gateFade > kChokeFade
-        ? math.min(kGateLead, room / 2)
+        ? math.min(legato ? 0.004 : kGateLead, room / 2)
         : 0.0;
     final len = math.max(0.0, math.min(math.min(room - lead, hit.gate), cap));
     hits[h] = hit.withLen(len, fade: math.min(hit.gateFade, len / 2));
@@ -13093,6 +13282,12 @@ RenderStats renderZaag(
       : own == null
       ? null
       : flavorMix(plan, [for (final f in own.flavors) f.id]);
+  // Latin zaag in phrases: pressed into one with the song. (Not where other
+  // styles play too.)
+  final phrased =
+      rule == null &&
+      o.phrasesIn(o) &&
+      plan.scriptParts.every((p) => o.phrasesIn(p.o));
   // Where the kicks of a style that keeps the song level stop inside a drop, and
   // how far the song comes up there by itself.
   final kickStops = <KickStop>[
@@ -13119,7 +13314,7 @@ RenderStats renderZaag(
   // The drops, each with the kick that rings on after it (that is one more kick
   // of the drop, and as loud), and the ones the song makes room in.
   final allDrops = [
-    if (shapes)
+    if (shapes || phrased)
       for (final (i, s) in sections.indexed)
         () {
           final next = i + 1 < sections.length
@@ -13989,6 +14184,12 @@ RenderStats renderZaag(
   ];
   // (Kicks that are pressed into one with the song need all of that in a
   // short drop too, or it is another edit.)
+  if (phrased) {
+    final more = _Biquad.peaking(900, 0.4, kPhraseMidDb, sr);
+    for (var i = 0; i < kickTrack.length; i++) {
+      kickTrack[i] = more.run(i & 1, kickTrack[i].toDouble());
+    }
+  }
   final enough =
       probes.length >= (rule?.pressK == null ? 16 : 4) && kickGain0 > 0;
   final settle = (0.08 * sr).round();
@@ -14174,7 +14375,7 @@ RenderStats renderZaag(
   }
   // Where kick and song are pressed into one the singing goes on top of both,
   // on a track of its own until then.
-  final sungTrack = rule?.pressK != null && knowsVoice && enough
+  final sungTrack = (rule?.pressK != null || phrased) && knowsVoice && enough
       ? Float32List(frames)
       : null;
   // The singing over the kicks, [more] dB further than asked for.
@@ -14733,7 +14934,9 @@ RenderStats renderZaag(
   // the rules above measured the kicks without them, so a part turned up
   // or down moves by just that and the other parts stay as they were.
   // (Where kick and song are pressed into one: right before that, see there.)
-  final pressK = enough ? rule?.pressK : null;
+  final pressK = enough
+      ? rule?.pressK ?? (phrased ? kPhrasePressK : null)
+      : null;
   if (pressK == null) applyPartKickDb(kickTrack, sr, plan.partKickDb);
   if (!chopStyle) {
     makeDrumRoom(
@@ -16085,6 +16288,12 @@ void naturalEndFade(
 /// down to this; the others (Latin zaag -7.85..-8.14) keep the RMS rule.
 const kMasterMaxK = -7.5;
 
+/// How loud the press makes their drops ([KickMixRule.pressK]).
+const kPhrasePressK = -5.0;
+
+/// How much more of the middle their kicks get, dB.
+const kPhraseMidDb = 5.0;
+
 /// The most the drops are pushed into the press, dB ([KickMixRule.pressK]).
 const kPressMaxDb = 11.0;
 
@@ -16688,7 +16897,13 @@ void applyDropMoves({
               (h) => h.t >= until - 1e-3 && h.t < sec.start - 1e-3,
             );
             for (final p in const [2.0, 1.0]) {
-              hits.add(first.copyAt(beatTime(b0 - p), gainMul: 0.9));
+              final t = beatTime(b0 - p);
+              final x = first.copyAt(t, gainMul: 0.9);
+              // (On the drop's note, unless that is none of this bar's.)
+              final fits = fit == null || fit(x.step + x.rise, t) > -0.15;
+              hits.add(
+                fits ? x : x.withNote(step: chordAt?.call(t) ?? 0, rise: 0),
+              );
             }
           }
           // (Not after a full silence: that leads straight into a kick.)

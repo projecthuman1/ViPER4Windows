@@ -84,11 +84,14 @@ List<List<LatinBar>> _partKinds(ZaagPlan p, Analysis a) => [
     ],
 ];
 
+/// The bars only Latin zaag in phrases has (see zaag_latin_phrases_test).
+const _ofPhrases = {LatinBar.call, LatinBar.callBack, LatinBar.halfStops};
+
 /// The checks every Latin chops plan passes: gated kicks (each stops at
 /// least [kGateLead] (or half the room) before the next and fades over at
 /// most half its length), at least [kMinKickGap] apart inside the parts,
 /// and nothing sounding in a kick-free span. [why]: the failure reason.
-void _expectGated(ZaagPlan p, String why) {
+void _expectGated(ZaagPlan p, String why, {bool legato = false}) {
   final hits = p.hits;
   for (var i = 0; i < hits.length; i++) {
     final h = hits[i];
@@ -98,7 +101,12 @@ void _expectGated(ZaagPlan p, String why) {
     final room = next - h.t;
     // (A rolling line's own 16ths keep the old choke, right at the next, and
     // so do the kicks of a flavor.)
-    final lead = h.gateFade <= kChokeFade ? 0.0 : math.min(kGateLead, room / 2);
+    // [legato]: Latin zaag in phrases, whose whole kicks ring right into the
+    // next.
+    final whole = legato && h.gate >= kMaxRing - 1e-6;
+    final lead = h.gateFade <= kChokeFade
+        ? 0.0
+        : math.min(whole ? 0.004 : kGateLead, room / 2);
     expect(h.maxLen, greaterThan(0), reason: at);
     expect(h.maxLen, lessThanOrEqualTo(h.gate + 1e-9), reason: at);
     expect(h.maxLen, lessThanOrEqualTo(room - lead + 1e-9), reason: at);
@@ -248,7 +256,7 @@ void main() {
       // Every chop kind plays, the bar roll most and the stutter least.
       final chops = [
         for (final k in LatinBar.values)
-          if (k.isChop) chopCount[k] ?? 0,
+          if (k.isChop && !_ofPhrases.contains(k)) chopCount[k] ?? 0,
       ];
       expect(chops.every((c) => c > 0), isTrue);
       expect(chops.first, greaterThan(chops.last * 2));
@@ -685,10 +693,15 @@ void main() {
               );
             case LatinBar.plain:
               fail('$why: a plain bar is not listed');
+            case LatinBar.call || LatinBar.callBack || LatinBar.halfStops:
+              fail('$why: only Latin zaag in phrases has these');
           }
         }
       }
-      expect(seen, LatinBar.values.toSet().difference({LatinBar.plain}));
+      expect(
+        seen,
+        LatinBar.values.toSet().difference({LatinBar.plain, ..._ofPhrases}),
+      );
     });
 
     test('a staccato chop on a drifting beat: every kick rings 0.8 of its '
@@ -1006,7 +1019,7 @@ void main() {
             );
             expectInKey(p, s.value, why);
             expectNoRub(p, s.value, why);
-            _expectGated(p, why);
+            _expectGated(p, why, legato: x.phrasesIn(x));
             for (var i = 1; i < p.hits.length; i++) {
               expect(
                 p.hits[i].t - p.hits[i - 1].t,

@@ -96,9 +96,9 @@ void main() {
       'the one made for itself',
       () {
         final plan = planOf(o, take: 1, on: a);
-        final pressed = plan.hits.any(
-          (h) => plan.flavorOf(h)?.mix.pressK != null,
-        );
+        final pressed =
+            o.phrasesIn(o) ||
+            plan.hits.any((h) => plan.flavorOf(h)?.mix.pressK != null);
         expect(bedBeside(plan), isTrue);
         Float32List render({bool bed = false, void Function(Float32List)? on}) {
           final x = Float32List.fromList(song);

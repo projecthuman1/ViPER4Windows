@@ -1663,6 +1663,14 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
             help: o.latinVoice.help,
             keyName: 'latinVoice',
           ),
+          if (o.style == kLatinStyle)
+            _check(
+              'Latin phrases: three steady bars, then an answer, a new kick '
+                  'every phrase, louder drops (off: as before)',
+              'maracas',
+              o.latinPhrases,
+              (o, v) => o.latinPhrases = v,
+            ),
           if (o.growls) ...[
             _combo<GrowlEngine>(
               'Growl',
