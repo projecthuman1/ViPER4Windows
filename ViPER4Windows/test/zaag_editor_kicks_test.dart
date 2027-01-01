@@ -483,12 +483,12 @@ void main() {
     await t.tap(find.text('Delete'));
     await t.pump();
     expect(kicksNow().where((x) => x.tick == k.tick), isEmpty);
-    // Simple: four cards and three big buttons, no rows of kicks.
+    // Simple: a tile for everything there is to change and three big buttons, no rows of kicks.
     await t.tap(find.byKey(const ValueKey('zaag-mode-easy')));
     await t.pump();
     expect(z.editorEasy, isTrue);
-    for (final card in ['kicks', 'vocals', 'melody', 'extra']) {
-      expect(find.byKey(ValueKey('zaag-card-$card')), findsOneWidget);
+    for (final tab in SimpleTab.values) {
+      expect(find.byKey(ValueKey('zaag-tab-${tab.name}')), findsOneWidget);
     }
     expect(find.byKey(const ValueKey('zaag-timeline')), findsNothing);
     expect(find.byKey(const ValueKey('zaag-regen-section')), findsNothing);

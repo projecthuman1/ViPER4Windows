@@ -83,7 +83,16 @@ extension _Panels on _ZaagEditorState {
           StudioTrack.melody => _melodyPanel(),
           StudioTrack.kicks => kick ? _kickPanel(sel) : _kicksPanel(),
           StudioTrack.extra => _extraPanel(),
+          StudioTrack.beat => _beatPanel(),
+          StudioTrack.sounds => _soundsPanel(),
+          StudioTrack.effects => _effectsPanel(),
         },
+        if (!kick && notes == 0)
+          if (_track.mix case final t?
+              when t != MixTrack.beat &&
+                  t != MixTrack.sounds &&
+                  (t != MixTrack.vocals || z.voiceSplit(c.result!)))
+            _trackFx(t),
       ],
     );
     return plain
@@ -848,7 +857,7 @@ extension _Panels on _ZaagEditorState {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 12, color: f == null ? null : color),
+            ButtonIcon(icon, color: f == null ? null : color),
             const SizedBox(width: 6),
             Text(label),
           ],

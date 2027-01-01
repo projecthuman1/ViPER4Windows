@@ -51,6 +51,9 @@ import 'package:viper4windows/services/clean/clean_service.dart'
 import 'package:viper4windows/services/zaag/zaag_stretch.dart';
 import 'package:viper4windows/services/zaag/zaag_tape.dart';
 import 'package:viper4windows/services/zaag/zaag_thinker.dart';
+import 'package:viper4windows/services/zaag/zaag_studio.dart';
+import 'package:viper4windows/services/zaag/zaag_studio_files.dart';
+import 'package:viper4windows/services/zaag/zaag_studio_fx.dart';
 import 'package:viper4windows/services/zaag/zaag_track_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_voice_stem.dart';
@@ -1234,6 +1237,8 @@ Future<ZaagResult> runZaagify({
   // with the cut [voiceOf] (see [splitVoiceInBackground]); ends in a
   // [_VoiceDone].
   String? voiceOf,
+  // Where the user's own sounds of the Studio are.
+  String? soundDir,
 }) async {
   final watch = Stopwatch()..start();
   void step(String s, double f) => progress?.call(s, f);
@@ -1327,7 +1332,9 @@ Future<ZaagResult> runZaagify({
   final splits =
       voice != null &&
       second == null &&
-      (bed != null || (edits?.mix.needsVoice ?? false)) &&
+      (bed != null ||
+          (edits?.mix.needsVoice ?? false) ||
+          (edits?.studio.needsVoice ?? false)) &&
       File(voice).existsSync();
   final (song, songSung) = await _decodeSong(
     ffmpeg,
@@ -2382,19 +2389,24 @@ Future<ZaagResult> runZaagify({
   }
   // The mixer: what goes into the mix the second time (see [MixTape]).
   final tracks = TrackLevels(ed?.mix ?? MixEdits.none, split: sung != null);
+  final studio = ed?.studio ?? StudioEdits.none;
+  final voiceApart = tracks.voiceApart || (sung != null && studio.needsVoice);
   ({Float32List music, SongVoice? line, MixLevels levels})? turned;
-  if (!tracks.isPlain(MixTrack.kicks) ||
-      !tracks.isPlain(MixTrack.song) ||
-      !tracks.isPlain(MixTrack.vocals) ||
-      (melodyTrack != null && !tracks.isPlain(MixTrack.melody))) {
+  bool changes(MixTrack t) => !tracks.isPlain(t) || studio.touches(t);
+  if (changes(MixTrack.kicks) ||
+      changes(MixTrack.song) ||
+      changes(MixTrack.vocals) ||
+      (melodyTrack != null && changes(MixTrack.melody))) {
     turned = turnTracks(
       tracks,
       EditBeats(a),
       zaagSampleRate,
       song: music,
-      voice: tracks.voiceApart ? sung : null,
+      voice: voiceApart ? sung : null,
       melody: melodyTrack,
       line: line,
+      studio: studio,
+      beat: a.beatSec,
     );
   }
   if (melodyTrack != null) {
@@ -2516,8 +2528,29 @@ Future<ZaagResult> runZaagify({
     );
   }
   // (From here on the edit is the one with its volumes.)
-  final untouched = turned == null || bedDone == null ? null : music;
+  final over = StudioTop.of(studio);
+  final untouched = (turned == null && over == null) || bedDone == null
+      ? null
+      : turned == null
+      ? Float32List.fromList(music)
+      : music;
   if (turned != null) music = turned.music;
+  // What the Studio lays over it all.
+  if (over != null) {
+    step('Adding your sounds and effects', 0.85);
+    over.play(
+      music,
+      StudioBand(
+        beats: EditBeats(a),
+        beat: a.beatSec,
+        root: a.key.root,
+        cents: melodyCents,
+        sr: zaagSampleRate,
+        files: await loadStudioFiles(ffmpeg, studio, soundDir, zaagSampleRate),
+      ),
+      tracks,
+    );
+  }
   // (stats.frames: the ending may trim the edit.)
   final usedBanks = {for (final h in plan.hits) bankOf(h)};
   final notes = {for (final h in plan.hits) h.step}.length;
@@ -2551,7 +2584,9 @@ Future<ZaagResult> runZaagify({
   // (Kick and song pressed into one stand at the ceiling all the time: a
   // single peak must not cost all of the drop a decibel. They stay under 0,
   // that is all, with some room for what the second save changes.)
-  final pressed = stats.pressDb > 0;
+  // (The same for a clap or a boom that was put in: it must not turn the
+  // whole song down.)
+  final pressed = stats.pressDb > 0 || over != null;
   if (peak != null && peak > (pressed ? -0.2 : -0.5)) {
     step('Saving (level fix)', 0.95);
     final g = math.pow(10, ((pressed ? -0.6 : -0.8) - peak) / 20).toDouble();
@@ -2650,7 +2685,7 @@ Future<ZaagResult> runZaagify({
     if (bedMade != null && ownGain != null) 'gain': ownGain,
     'beat': a.beatSec,
     // (The mixer played the singing at its own volume.)
-    if (turned != null && tracks.voiceApart) 'voice': true,
+    if (turned != null && voiceApart) 'voice': true,
     // (The tidy mix's cleaner reverb.)
     if (o.tidyMix) ...{
       'clean': true,
@@ -2726,9 +2761,10 @@ Future<ZaagResult> runZaagify({
     notes: [
       if (cutHere != null) cutHere.note,
       ...planNotes(plan, a, o),
-      if (sung == null && (ed?.mix.needsVoice ?? false))
+      if (sung == null &&
+          ((ed?.mix.needsVoice ?? false) || (ed?.studio.needsVoice ?? false)))
         'Mixer: the singing is not split from this song, so it plays at the '
-            'volume of the song',
+            'volume and with the effects of the song',
       ...twoNotes,
       if (stats.songDembow)
         'Percussion: the song has its own dembow snare, so the added snare '
@@ -2854,6 +2890,7 @@ Future<ZaagResult> runZaagifyInBackground({
   // The voice taken out of the song; [voiceOf] as in [runZaagify].
   String? voice,
   String? voiceOf,
+  String? soundDir,
 }) async {
   // (With copies of all kicks of the user's: the job knows none of them.)
   DesignRegistry.use(options.designs);
@@ -2883,6 +2920,7 @@ Future<ZaagResult> runZaagifyInBackground({
     'second': second?.toJson(),
     'voice': voice,
     'voiceOf': voiceOf,
+    'soundDir': soundDir,
     'picks': picksToJson(picks),
     'recentPicks': {
       for (final e in recentPicks.entries)
@@ -2972,6 +3010,7 @@ Future<void> _zaagJob(List<Object?> message) async {
       input: a['input'] as String,
       output: a['output'] as String,
       bed: a['bed'] as String?,
+      soundDir: a['soundDir'] as String?,
       kicks: [
         for (final k in a['kicks'] as List)
           ZaagKick(
@@ -3518,6 +3557,9 @@ class ZaagService extends ChangeNotifier {
 
   /// Zaagify's own copies of the sound FX files (tests point it at a temp
   /// folder).
+  /// The sounds of their own that the user put in songs in the Studio.
+  String get studioSounds => '$sfxDir\\Studio';
+
   String sfxDir =
       '${Platform.environment['APPDATA']}\\ViPER4Windows\\Zaagify SFX';
 
@@ -4980,6 +5022,7 @@ class ZaagService extends ChangeNotifier {
             ? null
             : SecondSong(second, join: twoJoin, full: twoFull),
         voice: second == null ? _stemToUse(input) : null,
+        soundDir: studioSounds,
         // --- Sound FX (zaag_sfx) ---
         sfx: sfx.on ? resolveSfxJob(sfx, sfxDir) : null,
         // --- end Sound FX ---

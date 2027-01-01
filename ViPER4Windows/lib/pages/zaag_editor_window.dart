@@ -78,24 +78,12 @@ class ZaagEditorScreen extends StatelessWidget {
               ),
             );
           }
-          final editor = ZaagEditor(
+          return ZaagEditor(
             key: ZaagEditorWindow.editor,
             service: z,
             window: true,
             onWindow: ZaagEditorWindow.window.close,
           );
-          // (The Studio fills the window; the Simple view is as high as it
-          // needs to be.)
-          return z.editorEasy
-              ? LayoutBuilder(
-                  builder: (context, box) => SingleChildScrollView(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(minHeight: box.maxHeight),
-                      child: editor,
-                    ),
-                  ),
-                )
-              : editor;
         },
       ),
     );

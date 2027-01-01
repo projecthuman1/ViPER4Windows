@@ -15,6 +15,7 @@ import 'zaag_recut.dart' show sameBars;
 import 'zaag_remix_notes.dart';
 import 'zaag_render.dart';
 import 'zaag_take.dart';
+import 'zaag_studio.dart';
 import 'zaag_track_mix.dart';
 
 export 'zaag_kick_edits.dart';
@@ -510,6 +511,10 @@ class ZaagEdits {
 
   /// The volumes of its tracks. Saved under 'mix' only when any was touched.
   final MixEdits mix;
+
+  /// Effects, sounds and a beat over it. Saved under 'studio' only when there
+  /// are any.
+  final StudioEdits studio;
   const ZaagEdits({
     required this.input,
     required this.blocks,
@@ -526,6 +531,7 @@ class ZaagEdits {
     this.order,
     this.seams = const {},
     this.mix = MixEdits.none,
+    this.studio = StudioEdits.none,
   });
 
   factory ZaagEdits.empty(String input, int blocks, [String cut = '']) =>
@@ -549,7 +555,8 @@ class ZaagEdits {
       designs == null &&
       order == null &&
       seams.isEmpty &&
-      mix.isEmpty;
+      mix.isEmpty &&
+      studio.isEmpty;
 
   /// Whether it is for this song with these bars. (Where exactly one part goes
   /// over into the next may differ: that moves no bar.)
@@ -577,6 +584,7 @@ class ZaagEdits {
           order: order?.joined,
           seams: seams,
           mix: mix,
+          studio: studio,
         );
 
   ZaagEdits _with({
@@ -591,6 +599,7 @@ class ZaagEdits {
     Object? designs = _keep,
     Set<int>? seams,
     MixEdits? mix,
+    StudioEdits? studio,
   }) => ZaagEdits(
     input: input,
     blocks: blocks,
@@ -609,6 +618,7 @@ class ZaagEdits {
     order: order,
     seams: seams ?? this.seams,
     mix: mix ?? this.mix,
+    studio: studio ?? this.studio,
   );
 
   /// These edits on the song as [a] has it: at another tempo or pitch than
@@ -679,6 +689,7 @@ class ZaagEdits {
   ZaagEdits withEnding(Ending? e) => _with(ending: e);
   ZaagEdits withSeams(Set<int> s) => _with(seams: s);
   ZaagEdits withMix(MixEdits m) => _with(mix: m);
+  ZaagEdits withStudio(StudioEdits s) => _with(studio: s);
 
   /// With copies of the user's kicks [u] beside the ones it has (null: with
   /// none at all). Whatever puts one on a part or a single kick puts its copy
@@ -752,6 +763,7 @@ class ZaagEdits {
     'order': ?order?.toJson(),
     if (seams.isNotEmpty) 'seams': [...seams]..sort(),
     if (!mix.isEmpty) 'mix': mix.toJson(),
+    if (!studio.isEmpty) 'studio': studio.toJson(),
   };
 
   factory ZaagEdits.fromJson(Map j) {
@@ -793,6 +805,7 @@ class ZaagEdits {
             if (b is int && b > 0) b,
       },
       mix: MixEdits.fromJson(j['mix']),
+      studio: StudioEdits.fromJson(j['studio']),
     );
   }
 }

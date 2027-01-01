@@ -715,11 +715,10 @@ void main() {
             ? null
             : runEdit(z.edits, part.from, part.to).flavor;
         if (easy) {
-          final next = find.byKey(const ValueKey('zaag-card-kicks-next'));
-          await t.tap(next);
+          await t.tap(find.byKey(const ValueKey('zaag-tile-kicks-1')));
           await t.pump(const Duration(milliseconds: 50));
           expect(now(), own.partChoices[1].id);
-          await t.tap(next);
+          await t.tap(find.byKey(const ValueKey('zaag-tile-kicks-2')));
         } else {
           await t.tap(find.byKey(const ValueKey('zaag-quick-flavor-next')));
           await t.pumpAndSettle();

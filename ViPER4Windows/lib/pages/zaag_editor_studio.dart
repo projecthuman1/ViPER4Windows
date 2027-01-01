@@ -11,7 +11,10 @@ enum StudioTrack {
   song('Music', 'note', TrackColors.song, MixTrack.song),
   melody('Melody', 'keyboard', TrackColors.melody, MixTrack.melody),
   kicks('Kicks', 'drum', TrackColors.kicks, MixTrack.kicks),
-  extra('Builds, stops', 'bolt', TrackColors.extra, null);
+  extra('Builds, stops', 'bolt', TrackColors.extra, null),
+  beat('Beat', 'pads', _beatColor, MixTrack.beat),
+  sounds('Sounds', 'megaphone', _soundColor, MixTrack.sounds),
+  effects('Effects', 'wand', _fxColor, null);
 
   final String label, icon;
   final Color color;
@@ -25,9 +28,10 @@ enum StudioTrack {
 enum StudioDock {
   kicks('Kick notes', 'drum'),
   melody('Melody notes', 'note'),
+  beat('Beat maker', 'pads'),
   play('Play it yourself', 'keyboard'),
   curve('Volume over time', 'wave'),
-  mixer('Mixer', 'faders');
+  mixer('Mixer and effects', 'faders');
 
   final String label, icon;
   const StudioDock(this.label, this.icon);
@@ -54,7 +58,7 @@ extension _Studio on _ZaagEditorState {
         if (z.editorEasy) _simple(remaking) else ..._studio(remaking),
       ],
     ];
-    final fill = widget.window && !z.editorEasy;
+    final fill = widget.window;
     return Container(
       margin: widget.window ? null : const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(14),
@@ -66,7 +70,21 @@ extension _Studio on _ZaagEditorState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
-        children: [_topBar(r, collapsed, remaking), ...body],
+        children: [
+          _topBar(r, collapsed, remaking),
+          // (In its window the Simple view scrolls under Play and Save.)
+          if (fill && z.editorEasy)
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: body,
+                ),
+              ),
+            )
+          else
+            ...body,
+        ],
       ),
     );
   }
@@ -84,7 +102,7 @@ extension _Studio on _ZaagEditorState {
   Widget _iconText(IconData icon, String text) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Icon(icon, size: 12),
+      ButtonIcon(icon),
       const SizedBox(width: 6),
       Flexible(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis)),
     ],
@@ -257,6 +275,7 @@ extension _Studio on _ZaagEditorState {
               _versions(),
               _liveChip(),
               _saveLiveButton(),
+              _exportButton(),
               FlyoutTarget(
                 controller: _help,
                 child: Tooltip(
@@ -413,16 +432,82 @@ extension _Studio on _ZaagEditorState {
   // --------------------------------------------------------------- studio
 
   List<Widget> _studio(bool remaking) {
-    Widget main(bool fill) => Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _tracks(),
-        _statusLine(),
-        _magic(),
-        const SizedBox(height: 8),
-        if (fill) Expanded(child: _dock(true)) else _dock(false),
-      ],
-    );
+    Widget main(bool fill) => fill
+        ? LayoutBuilder(
+            builder: (context, box) {
+              // (All rows where there is room for them; else they scroll, and
+              // the dock keeps its height.)
+              const around = 118.0, rows = TimelineLanes.height + 34;
+              final most = math.max(120.0, box.maxHeight - around - 150);
+              final dock =
+                  (_dockHigh ?? math.max(262.0, box.maxHeight - around - rows))
+                      .clamp(120.0, most)
+                      .toDouble();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      controller: _rowScroll,
+                      child: _tracks(overview: false),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 162, right: 4),
+                    child: SizedBox(
+                      key: const ValueKey('zaag-overview'),
+                      height: 18,
+                      child: _overview(),
+                    ),
+                  ),
+                  _statusLine(),
+                  _magic(),
+                  Tooltip(
+                    message: 'Drag: more room for the rows or for the dock',
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.resizeRow,
+                      child: GestureDetector(
+                        key: const ValueKey('zaag-dock-split'),
+                        behavior: HitTestBehavior.opaque,
+                        onVerticalDragUpdate: (d) => _set(
+                          () => _dockHigh = (dock - d.delta.dy)
+                              .clamp(120.0, most)
+                              .toDouble(),
+                        ),
+                        onDoubleTap: () => _set(() => _dockHigh = null),
+                        child: SizedBox(
+                          height: 12,
+                          width: double.infinity,
+                          child: Center(
+                            child: Container(
+                              width: 56,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: const Color(0x66FFFFFF),
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: dock, child: _dock(true)),
+                ],
+              );
+            },
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _tracks(),
+              _statusLine(),
+              _magic(),
+              const SizedBox(height: 8),
+              _dock(false),
+            ],
+          );
     if (widget.window) {
       return [
         _rest(remaking, _tools()),
@@ -594,6 +679,40 @@ extension _Studio on _ZaagEditorState {
           text: const Text('A kick of your own'),
           onPressed: () => _openDesigner(),
         ),
+        MenuFlyoutItem(
+          leading: const Icon3D('pads', size: 16),
+          text: const Text('A beat: claps, hats and more'),
+          onPressed: () => _openDock(StudioDock.beat),
+        ),
+        MenuFlyoutSubItem(
+          leading: const Icon3D('wand', size: 16),
+          text: const Text('An effect'),
+          items: (context) => [
+            for (final fx in BlockFx.values)
+              MenuFlyoutItem(
+                leading: Icon3D(fx.icon, size: 16),
+                text: Text(fx.label),
+                onPressed: () => _putFx(fx),
+              ),
+          ],
+        ),
+        MenuFlyoutSubItem(
+          leading: const Icon3D('megaphone', size: 16),
+          text: const Text('A sound'),
+          items: (context) => [
+            for (final s in StudioSound.values)
+              MenuFlyoutItem(
+                leading: Icon3D(s.icon, size: 16),
+                text: Text(s.label),
+                onPressed: () => _putSound(s),
+              ),
+            MenuFlyoutItem(
+              leading: const Icon3D('folder', size: 16),
+              text: const Text('Your own file…'),
+              onPressed: _putFile,
+            ),
+          ],
+        ),
         if (z.canSplitVoice && !z.voiceSplit(c.result!))
           MenuFlyoutItem(
             leading: const Icon3D('mic', size: 16),
@@ -606,7 +725,7 @@ extension _Studio on _ZaagEditorState {
 
   // --------------------------------------------------------------- tracks
 
-  Widget _tracks() => LayoutBuilder(
+  Widget _tracks({bool overview = true}) => LayoutBuilder(
     builder: (context, box) {
       final names = box.maxWidth < 560 ? 84.0 : 158.0;
       return Container(
@@ -650,7 +769,21 @@ extension _Studio on _ZaagEditorState {
                 ],
               ),
             ),
-            Expanded(child: _timeline()),
+            Expanded(
+              child: Column(
+                children: [
+                  _timeline(),
+                  if (overview) ...[
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      key: const ValueKey('zaag-overview'),
+                      height: 18,
+                      child: _overview(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       );
@@ -672,7 +805,8 @@ extension _Studio on _ZaagEditorState {
   Widget _trackHead(StudioTrack t, {required bool small}) {
     final on = _track == t, m = t.mix;
     final apart = t != StudioTrack.vocals || z.voiceSplit(c.result!);
-    final tall = TimelineLanes.of(t).$2 - TimelineLanes.of(t).$1 > 60;
+    final high = TimelineLanes.of(t).$2 - TimelineLanes.of(t).$1;
+    final tall = high > 60;
     return Tooltip(
       message: switch (t) {
         StudioTrack.parts =>
@@ -687,6 +821,9 @@ extension _Studio on _ZaagEditorState {
           'The kicks, short and long. The thin row above them: the chords '
               'they follow.',
         StudioTrack.extra => 'What leads into a drop, stops and the ending',
+        StudioTrack.beat => 'Claps, hats and cymbals: a beat of your own',
+        StudioTrack.sounds => 'Booms, risers and your own sound files',
+        StudioTrack.effects => 'Effects for a stretch of the song',
       },
       // (Also when its volume or its M is pressed.)
       child: Listener(
@@ -749,7 +886,7 @@ extension _Studio on _ZaagEditorState {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 10, color: AppColors.subtitleText),
                 ),
-              if (m != null && apart && !small) ...[
+              if (m != null && apart && !small && high > 40) ...[
                 if (tall) const SizedBox(height: 6),
                 SizedBox(
                   height: 18,
@@ -965,6 +1102,10 @@ extension _Studio on _ZaagEditorState {
     if ((d == StudioDock.play) != z.editorPiano.open) _piano.toggleOpen();
     if (d == StudioDock.play) return;
     _set(() => _dockTab = d);
+    if (d == StudioDock.beat) {
+      _set(() => _track = StudioTrack.beat);
+      _showRow();
+    }
     if (d != StudioDock.kicks && d != StudioDock.melody) return;
     if (c.selection == null) _aim();
     _set(
@@ -972,7 +1113,29 @@ extension _Studio on _ZaagEditorState {
           ? StudioTrack.kicks
           : StudioTrack.melody,
     );
+    _showRow();
   }
+
+  /// Scrolls the rows so far that the one of the picked track is in view.
+  void _showRow() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted || !_rowScroll.hasClients) return;
+    final p = _rowScroll.position;
+    final (top, bottom) = TimelineLanes.of(_track);
+    final to = p.pixels
+        .clamp(
+          math.min(bottom + 8 - p.viewportDimension, top - 4),
+          math.max(0.0, top - 4),
+        )
+        .clamp(0.0, p.maxScrollExtent)
+        .toDouble();
+    if (to != p.pixels) {
+      p.animateTo(
+        to,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+    }
+  });
 
   Widget _dock(bool fill) {
     final d = _dockNow;
@@ -989,6 +1152,7 @@ extension _Studio on _ZaagEditorState {
       StudioDock.kicks || StudioDock.melody => _notes(d == StudioDock.melody),
       StudioDock.curve => _curves(),
       StudioDock.mixer => _mixer(),
+      StudioDock.beat => _beatMaker(),
     };
     return Container(
       width: double.infinity,
@@ -1023,6 +1187,7 @@ extension _Studio on _ZaagEditorState {
                   'Click the line: a point. Drag it up or down. Right click: '
                       'gone.',
                 StudioDock.mixer => 'For the whole song',
+                StudioDock.beat => 'Claps, hats and more over the kicks',
                 StudioDock.play => '',
               }, style: _small),
             ],
@@ -1135,26 +1300,71 @@ extension _Studio on _ZaagEditorState {
     );
   }
 
-  Widget _mixer() => Row(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      for (final m in _mixTracks)
-        Builder(
-          builder: (context) {
-            final t = StudioTrack.ofMix(m), now = c.trackOf(m);
-            return Container(
-              width: 112,
-              margin: const EdgeInsets.only(right: 8),
-              padding: const EdgeInsets.symmetric(vertical: 8),
+  Widget _mixer() => LayoutBuilder(
+    builder: (context, box) {
+      final strips = _strips();
+      // (Too narrow for all of it: it scrolls.)
+      return box.maxWidth >= 88 * strips.length + 420
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ...strips,
+                Expanded(child: _rack()),
+              ],
+            )
+          : SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ...strips,
+                  SizedBox(width: 420, child: _rack()),
+                ],
+              ),
+            );
+    },
+  );
+
+  List<Widget> _strips() => [
+    for (final m in _mixTracks)
+      Builder(
+        builder: (context) {
+          final t = StudioTrack.ofMix(m), now = c.trackOf(m);
+          final on = _rackOf == m, fx = c.studio.fxOf(m).isPlain;
+          return Listener(
+            onPointerDown: (_) => _set(() => _rackOf = m),
+            child: Container(
+              key: ValueKey('zaag-strip-${m.name}'),
+              width: 82,
+              margin: const EdgeInsets.only(right: 6),
+              padding: const EdgeInsets.symmetric(vertical: 6),
               decoration: BoxDecoration(
-                color: t.color.withValues(alpha: .08),
+                color: t.color.withValues(alpha: on ? .24 : .08),
                 borderRadius: BorderRadius.circular(8),
-                border: Border(top: BorderSide(color: t.color, width: 3)),
+                border: Border.all(
+                  color: on ? t.color : t.color.withValues(alpha: .3),
+                ),
               ),
               child: Column(
                 children: [
-                  Text(_nameOf(t), style: _bold),
-                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          _nameOf(t),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _bold.copyWith(fontSize: 12),
+                        ),
+                      ),
+                      if (!fx) ...[
+                        const SizedBox(width: 3),
+                        const Icon3D('wand', size: 12),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 4),
                   Expanded(
                     child: Opacity(
                       opacity: c.audible(m) ? 1 : .4,
@@ -1196,34 +1406,37 @@ extension _Studio on _ZaagEditorState {
                   ),
                 ],
               ),
-            );
-          },
-        ),
-      Expanded(
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'M mutes a track, also in the saved song. S lets you hear '
-                'only that track and changes nothing.',
-                style: _small,
-              ),
-              const SizedBox(height: 8),
-              if (!z.voiceSplit(c.result!))
-                SizedBox(width: 180, child: _splitButton()),
-              HyperlinkButton(
-                key: const ValueKey('zaag-mix-reset'),
-                onPressed: () => _set(c.resetMix),
-                child: const Text(
-                  'Every volume as it was',
-                  style: TextStyle(fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
-    ],
-  );
+    Container(
+      width: 82,
+      margin: const EdgeInsets.only(right: 6),
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+      decoration: BoxDecoration(
+        color: const Color(0x14FFFFFF),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0x33FFFFFF)),
+      ),
+      child: Column(
+        children: [
+          Text('All', style: _bold.copyWith(fontSize: 12)),
+          const SizedBox(height: 4),
+          Expanded(child: SizedBox(width: 26, child: _meter(vertical: true))),
+          Tooltip(
+            message: 'Every volume as it was',
+            child: HyperlinkButton(
+              key: const ValueKey('zaag-mix-reset'),
+              style: const ButtonStyle(
+                padding: WidgetStatePropertyAll(EdgeInsets.all(4)),
+              ),
+              onPressed: () => _set(c.resetMix),
+              child: const Text('Reset', style: TextStyle(fontSize: 11)),
+            ),
+          ),
+        ],
+      ),
+    ),
+  ];
 }

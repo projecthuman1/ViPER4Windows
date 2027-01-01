@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:viper4windows/pages/zaag_melody_lane.dart';
+import 'package:viper4windows/pages/zaag_icons.dart';
 import 'package:viper4windows/services/zaag/zaag_editor_controller.dart';
 import 'package:viper4windows/services/zaag/zaag_edits.dart';
 import 'package:viper4windows/services/zaag/zaag_high.dart' show HighTone;
@@ -216,7 +217,7 @@ class _PianoPanelState extends State<PianoPanel> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 16, color: on ? tint : null),
+          ButtonIcon(icon, size: 16, color: on ? tint : null),
           const SizedBox(width: 10),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,

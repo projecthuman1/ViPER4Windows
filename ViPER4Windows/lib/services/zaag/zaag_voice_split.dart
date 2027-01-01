@@ -87,6 +87,8 @@ Future<void> saveLiveVoice(
   Float32List? voice,
   Float32List? melody,
   SongVoice? line,
+  StudioEdits studio = StudioEdits.none,
+  double beat = .5,
 }) {
   final frames = song.length ~/ 2;
   GainCurve of(MixTrack t) =>
@@ -94,6 +96,39 @@ Future<void> saveLiveVoice(
   final songAt = of(MixTrack.song), sungAt = of(MixTrack.vocals);
   final tuneAt = of(MixTrack.melody);
   final music = Float32List(song.length);
+  void fx(MixTrack t, Float32List x) =>
+      playTrack(x, sr, studio, t, beats, beat);
+  final own = voice == null ? songAt : sungAt;
+  if (studio.touches(MixTrack.song) ||
+      studio.touches(MixTrack.vocals) ||
+      studio.touches(MixTrack.melody)) {
+    // Every track on its own, through its effects.
+    void put(MixTrack t, Float32List x, GainCurve level, [Float32List? less]) {
+      final y = Float32List(x.length);
+      for (var i = 0; i < y.length; i++) {
+        y[i] = (less == null ? x[i] : x[i] - less[i]) * level.at(i ~/ 2);
+      }
+      fx(t, y);
+      for (var i = 0; i < y.length; i++) {
+        music[i] += y[i];
+      }
+    }
+
+    put(MixTrack.song, song, songAt, voice);
+    if (voice != null) put(MixTrack.vocals, voice, sungAt);
+    if (melody != null) put(MixTrack.melody, melody, tuneAt);
+    return (
+      music: music,
+      line: _lineAt(line, own),
+      levels: (
+        kicks: of(MixTrack.kicks),
+        song: songAt,
+        kickFx: studio.touches(MixTrack.kicks)
+            ? (x) => fx(MixTrack.kicks, x)
+            : null,
+      ),
+    );
+  }
   for (var i = 0; i < frames; i++) {
     final g = songAt.at(i);
     final v = voice == null ? 0.0 : sungAt.at(i) - g;
@@ -105,21 +140,30 @@ Future<void> saveLiveVoice(
       music[j] = x;
     }
   }
-  final own = voice == null ? songAt : sungAt;
   return (
     music: music,
-    line: line == null || line.isEmpty
-        ? line
-        : SongVoice(
-            Float32List.fromList([
-              for (var i = 0; i < line.line.length; i++)
-                line.line[i] * own.at(SongVoice.down * i),
-            ]),
-            line.sung,
-          ),
-    levels: (kicks: of(MixTrack.kicks), song: songAt),
+    line: _lineAt(line, own),
+    levels: (
+      kicks: of(MixTrack.kicks),
+      song: songAt,
+      kickFx: studio.touches(MixTrack.kicks)
+          ? (x) => fx(MixTrack.kicks, x)
+          : null,
+    ),
   );
 }
+
+/// The [line] of the singing at the level [own].
+SongVoice? _lineAt(SongVoice? line, GainCurve own) =>
+    line == null || line.isEmpty
+    ? line
+    : SongVoice(
+        Float32List.fromList([
+          for (var i = 0; i < line.line.length; i++)
+            line.line[i] * own.at(SongVoice.down * i),
+        ]),
+        line.sung,
+      );
 
 /// Takes the voice out of the song at [input] and keeps it at [stem], in the
 /// background (see [runZaagifyInBackground], whose [onStart], [onControl] and

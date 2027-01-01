@@ -607,6 +607,7 @@ extension ZaagParts on ZaagEditorController {
       ending: edits.ending,
       designs: edits.designs,
       mix: _carriedMix(from, tail),
+      studio: edits.studio.carried(from, blocks: blocks, tail: tail),
       // (Back where it was made: nothing is the user's own order any more.)
       order: sameBars(cut, _made.cut)
           ? _renderedEdits.order
@@ -638,6 +639,7 @@ extension ZaagParts on ZaagEditorController {
         ending: shell.ending,
         designs: shell.designs,
         mix: shell.mix,
+        studio: shell.studio,
         order: shell.order,
         seams: seams,
       ),

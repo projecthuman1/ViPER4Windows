@@ -23,11 +23,16 @@ extension ZaagMixer on ZaagEditorController {
   void resetMix() => _mixTo(MixEdits.none);
 
   void _mixTo(MixEdits mix, {bool done = true}) {
-    final moved = mix != edits.mix;
+    _overTo(edits.withMix(mix), moved: mix != edits.mix, done: done);
+  }
+
+  /// [next] comes after the kicks and the notes: the plan stays. While
+  /// something is dragged ([done] false) it is heard and shown; the whole drag
+  /// is one Undo step, made with the last call.
+  void _overTo(ZaagEdits next, {required bool moved, bool done = true}) {
     if (moved) {
       _mixDrag ??= jsonEncode(edits.toJson());
-      // (No kick moves for it: the plan stays.)
-      edits = service.edits = edits.withMix(mix);
+      edits = service.edits = next;
     }
     if (done) _endMixDrag();
     if (!moved) return;
@@ -62,27 +67,29 @@ extension ZaagMixer on ZaagEditorController {
 
   /// Whether [t] is heard now: not muted, and no other track plays alone.
   bool audible(MixTrack t) {
-    final split = t == MixTrack.kicks || t == MixTrack.melody
-        ? false
-        : voiceApart;
+    final split = (t == MixTrack.song || t == MixTrack.vocals) && voiceApart;
     return TrackLevels(edits.mix, solo: _solo, split: split).sounds(t);
   }
 
   /// The mixer for the live sound: as it is now ([split]: the live sound has
   /// the singing on its own), and as the file was made with.
   LiveTracks tracksNow({required bool split}) =>
-      LiveTracks(edits.mix, a, solo: _solo, split: split);
+      LiveTracks(edits.mix, a, solo: _solo, split: split, studio: edits.studio);
   LiveTracks get tracksRendered => LiveTracks(
     _renderedEdits.mix,
     a,
     split: result?.melodyBase?['voice'] == true,
+    studio: _renderedEdits.studio,
   );
 
   /// Whether the file plays with other volumes than the mixer has now.
   bool get _mixUnheard {
-    if (_renderedEdits.mix != edits.mix) return true;
+    if (_renderedEdits.mix != edits.mix ||
+        _renderedEdits.studio != edits.studio) {
+      return true;
+    }
     // (Split since: the file has the singing at the volume of the song.)
-    return edits.mix.needsVoice &&
+    return (edits.mix.needsVoice || edits.studio.needsVoice) &&
         result?.melodyBase?['voice'] != true &&
         voiceApart;
   }

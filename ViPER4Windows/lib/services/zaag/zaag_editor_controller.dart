@@ -32,6 +32,7 @@ import 'zaag_style_voice.dart' show KickSource, SynthBank, arrangeStyle;
 import 'zaag_remelody.dart';
 import 'zaag_take_kicks.dart';
 import 'zaag_thinker.dart' show PieceRole;
+import 'zaag_studio.dart';
 import 'zaag_track_mix.dart';
 import 'zaag_versions.dart';
 
@@ -39,6 +40,7 @@ part 'zaag_editor_magic.dart';
 part 'zaag_editor_mix.dart';
 part 'zaag_editor_own.dart';
 part 'zaag_editor_parts.dart';
+part 'zaag_editor_studio.dart';
 part 'zaag_editor_takes.dart';
 
 class ZaagEditorController extends ChangeNotifier {
@@ -109,6 +111,7 @@ class ZaagEditorController extends ChangeNotifier {
   bool _wasApart = false;
   final _solo = <MixTrack>{};
   String? _mixDrag;
+  StudioPick? _studioPick;
 
   bool get ready => result != null;
   int get blocks => starts.length;

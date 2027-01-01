@@ -12,6 +12,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -41,13 +42,24 @@ import 'package:viper4windows/pages/zaag_editor_mine.dart';
 import 'package:viper4windows/pages/zaag_editor_widgets.dart';
 import 'package:viper4windows/pages/zaag_melody_lane.dart';
 import 'package:viper4windows/pages/zaag_note_roll.dart';
+import 'package:viper4windows/pages/zaag_icons.dart';
+import 'package:viper4windows/pages/zaag_page.dart' show styleIcon;
 import 'package:viper4windows/pages/zaag_piano.dart';
+import 'package:viper4windows/pages/zaag_studio_widgets.dart';
+import 'package:viper4windows/services/soundboard/sound_files.dart'
+    show soundExtensions;
 import 'package:viper4windows/services/zaag/zaag_piano.dart';
 import 'package:viper4windows/services/zaag/zaag_piano_sound.dart';
 import 'package:viper4windows/services/zaag/zaag_render.dart';
 import 'package:viper4windows/services/zaag/zaag_service.dart';
+import 'package:viper4windows/services/zaag/zaag_sfx_library.dart';
+import 'package:viper4windows/services/zaag/zaag_sfx_model.dart'
+    show SfxException;
 import 'package:viper4windows/services/zaag/zaag_song_room.dart'
     show heardKickDb;
+import 'package:viper4windows/services/zaag/zaag_studio.dart';
+import 'package:viper4windows/services/zaag/zaag_studio_files.dart';
+import 'package:viper4windows/services/zaag/zaag_studio_fx.dart';
 import 'package:viper4windows/services/zaag/zaag_track_mix.dart';
 import 'package:viper4windows/services/zaag/zaag_voice.dart';
 import 'package:viper4windows/services/zaag/zaag_voice_stem.dart'
@@ -55,6 +67,8 @@ import 'package:viper4windows/services/zaag/zaag_voice_stem.dart'
 import 'package:viper4windows/theme/app_colors.dart';
 import 'package:viper4windows/widgets/ui_kit.dart';
 
+part 'zaag_editor_fx.dart';
+part 'zaag_editor_lay.dart';
 part 'zaag_editor_panels.dart';
 part 'zaag_editor_simple.dart';
 part 'zaag_editor_studio.dart';
@@ -239,13 +253,16 @@ Color styleColor(String name) {
 abstract final class TimelineLanes {
   static const rulerBottom = 18.0;
   static const partsTop = 20.0, partsBottom = 64.0;
-  static const vocalsTop = 68.0, vocalsBottom = 118.0;
-  static const waveTop = 122.0, waveBottom = 176.0;
-  static const melodyTop = 180.0, melodyBottom = melodyTop + MelodyLane.height;
-  static const chordsTop = 280.0, chordsBottom = 296.0;
-  static const kicksTop = 298.0, kicksBottom = 398.0;
-  static const extraTop = 402.0, extraBottom = 438.0;
-  static const height = 438.0;
+  static const vocalsTop = 68.0, vocalsBottom = 110.0;
+  static const waveTop = 114.0, waveBottom = 158.0;
+  static const melodyTop = 162.0, melodyBottom = melodyTop + MelodyLane.height;
+  static const chordsTop = melodyBottom + 4, chordsBottom = chordsTop + 14;
+  static const kicksTop = chordsBottom + 2, kicksBottom = kicksTop + 90;
+  static const extraTop = kicksBottom + 4, extraBottom = extraTop + 28;
+  static const beatTop = extraBottom + 4, beatBottom = beatTop + 28;
+  static const soundsTop = beatBottom + 4, soundsBottom = soundsTop + 38;
+  static const effectsTop = soundsBottom + 4, effectsBottom = effectsTop + 38;
+  static const height = effectsBottom;
 
   /// The top and bottom of a track.
   static (double, double) of(StudioTrack t) => switch (t) {
@@ -255,13 +272,16 @@ abstract final class TimelineLanes {
     StudioTrack.melody => (melodyTop, melodyBottom),
     StudioTrack.kicks => (chordsTop, kicksBottom),
     StudioTrack.extra => (extraTop, extraBottom),
+    StudioTrack.beat => (beatTop, beatBottom),
+    StudioTrack.sounds => (soundsTop, soundsBottom),
+    StudioTrack.effects => (effectsTop, effectsBottom),
   };
 
   /// Pixels per semitone in the kicks row.
   static const semiPx = 3.0;
 
   /// Where the song's root note sits in the kicks row.
-  static const kickRoot = kicksTop + 64;
+  static const kickRoot = kicksTop + 57;
 
   /// The y of a kick [note] semitones from the song's root (kept inside
   /// the row).
@@ -278,6 +298,9 @@ enum TimelineLane {
   chords,
   kicks,
   extra,
+  beat,
+  sounds,
+  effects,
   none,
 }
 
@@ -303,7 +326,10 @@ class TimelineGeometry {
     if (y < TimelineLanes.melodyBottom + 2) return TimelineLane.melody;
     if (y < TimelineLanes.chordsBottom + 1) return TimelineLane.chords;
     if (y <= TimelineLanes.kicksBottom + 1) return TimelineLane.kicks;
-    if (y <= TimelineLanes.height) return TimelineLane.extra;
+    if (y <= TimelineLanes.extraBottom + 2) return TimelineLane.extra;
+    if (y <= TimelineLanes.beatBottom + 2) return TimelineLane.beat;
+    if (y <= TimelineLanes.soundsBottom + 2) return TimelineLane.sounds;
+    if (y <= TimelineLanes.height) return TimelineLane.effects;
     return TimelineLane.none;
   }
 }
@@ -317,7 +343,11 @@ class ZaagEditor extends StatefulWidget {
     this.pianoSound,
     this.window = false,
     this.onWindow,
+    this.pickSounds,
   });
+
+  /// Tests: gives the sound files to put in the song.
+  final Future<List<String>> Function()? pickSounds;
   final ZaagService service;
 
   /// It fills a window of its own instead of being a card on the page.
@@ -389,6 +419,26 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   double _snapTo = ZaagEditorController.sixteenth;
   StudioDock _dockTab = StudioDock.kicks;
   MixTrack _curveOf = MixTrack.kicks;
+
+  // The user's own sounds as they play, by file; what plays the beat and the
+  // sounds, and for which edit and files it was made.
+  final _ownSounds = <String, Float32List>{};
+  StudioBand? _band;
+  Object? _bandOf;
+
+  /// Tests: gives the sound files to put in, in place of the file picker.
+  Future<List<String>> Function()? get _pickSounds => widget.pickSounds;
+
+  // Where the clip that is dragged was; the track whose knobs show; whether the
+  // tracks are being written; the step of the beat that plays.
+  (double, double)? _clipFrom;
+  // How high the dock was pulled; null: as it fits.
+  double? _dockHigh;
+  final _rowScroll = ScrollController();
+  MixTrack _rackOf = MixTrack.kicks;
+  bool _exporting = false;
+  final _stepNow = ValueNotifier<int>(-1);
+  SimpleTab _tab = SimpleTab.kicks;
   bool _hadKicks = false, _hadNotes = false;
 
   /// A part that is dragged to another place: its index, and the one it goes
@@ -541,6 +591,8 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     _edgeGhost.dispose();
     _kickUi.dispose();
     _scroll.dispose();
+    _rowScroll.dispose();
+    _stepNow.dispose();
     _focus.dispose();
     playhead.dispose();
     super.dispose();
@@ -602,6 +654,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   /// Picking a kick or a note shows what can be done with it.
   void _showPicked() {
     final kicks = c.hasKickSelection, notes = c.noteSel.isNotEmpty;
+    if (kicks || notes) c.pickStudio(null);
     if (kicks && !_hadKicks) {
       _track = StudioTrack.kicks;
       if (_dockTab == StudioDock.melody) _dockTab = StudioDock.kicks;
@@ -799,6 +852,9 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       _tick ??= Timer.periodic(const Duration(milliseconds: 33), (_) {
         final p = player.position;
         playhead.value = p;
+        _stepNow.value = c.ready
+            ? (4 * _beats.at(player.heardPosition)).floor() % BeatLoop.steps
+            : -1;
         final end = _partEnd;
         if (end != null && p >= end) {
           _partEnd = null;
@@ -810,6 +866,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       // Just stopped: the playhead stays where the sound stopped.
       _tick?.cancel();
       _tick = null;
+      _stepNow.value = -1;
       if (player.ready) playhead.value = player.position;
     }
     setState(() {});
@@ -1085,7 +1142,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   }
 
   /// Gets the live mix ready for the render the player has (once).
-  Future<void> _wantLive() async {
+  /// Gets the live sound ready; asked again while it loads: waits for that.
+  Future<void> _wantLive() {
+    if (_liveLoading) return _liveLoad ?? Future.value();
+    return _liveLoad = _loadLive();
+  }
+
+  Future<void>? _liveLoad;
+
+  Future<void> _loadLive() async {
     final r = c.result;
     if (r == null || !_liveOn || _liveLoading || c.orderChanged) return;
     if (identical(_liveFor, r) && _live != null) return;
@@ -1293,35 +1358,59 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           const over = ZaagLiveMix.fadeSec;
           final from = joins.$1 ? math.max(0.0, t0 - over) : t0;
           final to = joins.$2 ? math.min(a.duration, t1 + over) : t1;
-          final frames = ((to - from) * sr).round() + 1;
-          final layer = await _preview.layer(
-            r,
-            a,
-            hits,
-            from,
-            to,
-            subSpans: subs,
-          );
-          if (!mounted || gen != _liveGen) return;
-          GainCurve? at(MixTrack t) => tracks.levels(t, from, frames, sr);
-          final sung = at(MixTrack.vocals);
-          live.patch(
-            from,
-            to,
-            tracks.play(MixTrack.kicks, _leveled(layer, plan, from), from, sr),
-            bedGain: bedGain,
-            extra: _voiceOver(
+          if (!tracks.studio.isEmpty) {
+            live.lay(
               from,
               to,
-              voiceNow,
-              voiceWas,
-              tracks.play(MixTrack.melody, _melodyOver(from, to), from, sr),
-              sung,
-            ),
-            song: at(MixTrack.song),
-            vocals: sung,
-            joins: joins,
-          );
+              (await _withStudio(
+                live,
+                tracks,
+                from,
+                to,
+                hits: hits,
+                bedGain: bedGain,
+                voice: (voiceNow, voiceWas),
+              ))!,
+              from,
+              joins: joins,
+            );
+            if (!mounted || gen != _liveGen) return;
+          } else {
+            final frames = ((to - from) * sr).round() + 1;
+            final layer = await _preview.layer(
+              r,
+              a,
+              hits,
+              from,
+              to,
+              subSpans: subs,
+            );
+            if (!mounted || gen != _liveGen) return;
+            GainCurve? at(MixTrack t) => tracks.levels(t, from, frames, sr);
+            final sung = at(MixTrack.vocals);
+            live.patch(
+              from,
+              to,
+              tracks.play(
+                MixTrack.kicks,
+                _leveled(layer, plan, from),
+                from,
+                sr,
+              ),
+              bedGain: bedGain,
+              extra: _voiceOver(
+                from,
+                to,
+                voiceNow,
+                voiceWas,
+                tracks.play(MixTrack.melody, _melodyOver(from, to), from, sr),
+                sung,
+              ),
+              song: at(MixTrack.song),
+              vocals: sung,
+              joins: joins,
+            );
+          }
         }
         for (var b = run.$1; b < run.$2; b++) {
           _liveShown[b] = now[b];
@@ -1417,7 +1506,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(FluentIcons.save, size: 12),
+          const ButtonIcon(FluentIcons.save),
           const SizedBox(width: 6),
           Text(_savingLive ? 'Saving…' : 'Quick save'),
         ],
@@ -1807,6 +1896,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     if (e is KeyRepeatEvent && k == LogicalKeyboardKey.space) {
       return KeyEventResult.handled;
     }
+    if (!ctrl && _clipKey(k)) return KeyEventResult.handled;
     // With kicks selected, the kick keys act on them.
     if (c.hasKickSelection) {
       if (k == LogicalKeyboardKey.keyK) {
@@ -2058,7 +2148,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[Icon(icon, size: 12), const SizedBox(width: 6)],
+          if (icon != null) ...[ButtonIcon(icon), const SizedBox(width: 6)],
           Flexible(child: Text(label, overflow: TextOverflow.ellipsis)),
         ],
       ),
@@ -2293,15 +2383,18 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             }
             return false;
           },
-          child: Scrollbar(
-            controller: _scroll,
+          child: ScrollConfiguration(
+            // (The small picture of the song under it is its scroll bar.)
+            behavior: ScrollConfiguration.of(
+              context,
+            ).copyWith(scrollbars: false),
             child: SingleChildScrollView(
               controller: _scroll,
               scrollDirection: Axis.horizontal,
               physics: const ClampingScrollPhysics(),
               child: SizedBox(
                 width: contentW,
-                height: TimelineLanes.height + 10,
+                height: TimelineLanes.height,
                 child: Stack(
                   children: [
                     Align(
@@ -2417,6 +2510,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
                           ),
                         ),
                       ),
+                    ..._studioRows(g, contentW),
                   ],
                 ),
               ),
@@ -3574,7 +3668,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
         title: Text(list.isEmpty ? 'Versions' : 'Versions (${list.length})'),
         items: [
           MenuFlyoutItem(
-            leading: const Icon(FluentIcons.save, size: 12),
+            leading: const ButtonIcon(FluentIcons.save),
             text: const Text('Keep this version'),
             onPressed: () {
               final v = z.versions.add(
@@ -3588,7 +3682,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
           if (list.isNotEmpty) const MenuFlyoutSeparator(),
           for (final v in list)
             MenuFlyoutItem(
-              leading: const Icon(FluentIcons.history, size: 12),
+              leading: const ButtonIcon(FluentIcons.history),
               text: Text('Go to ${v.label}'),
               onPressed: () => c.goToVersion(v),
             ),

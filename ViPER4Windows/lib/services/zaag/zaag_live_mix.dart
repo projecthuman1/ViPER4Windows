@@ -10,6 +10,8 @@ import 'dart:typed_data';
 import 'zaag_analysis.dart';
 import 'zaag_beat_kick.dart' show KickBend, KickCut;
 import 'zaag_render.dart';
+import 'zaag_studio.dart';
+import 'zaag_studio_fx.dart';
 import 'zaag_track_mix.dart';
 
 /// What of a hit can be heard: two hits with the same key sound the same.
@@ -86,18 +88,52 @@ class LiveTracks {
     this.a, {
     Set<MixTrack> solo = const {},
     bool split = false,
+    this.studio = StudioEdits.none,
   }) : _levels = TrackLevels(mix, solo: {...solo}, split: split),
        _beats = EditBeats(a);
 
   final Analysis a;
+
+  /// What the Studio lays over the edit.
+  final StudioEdits studio;
   final TrackLevels _levels;
   final EditBeats _beats;
+  TrackLevels get volumes => _levels;
+  EditBeats get beats => _beats;
 
   /// Whether everything plays as the edit makes it.
-  bool get plain => _levels.allPlain;
+  bool get plain => _levels.allPlain && studio.isEmpty;
 
   /// [bars] (what sounds in each bar, see [barKeys]) with the mixer in each.
-  List<String> keys(List<String> bars) {
+  List<String> keys(List<String> bars) =>
+      studio.isEmpty ? _mixKeys(bars) : _studioKeys(_mixKeys(bars));
+
+  /// [bars] with what the Studio does in each: a bar where an effect is heard
+  /// is another one when something changes that the effect plays there.
+  List<String> _studioKeys(List<String> bars) {
+    double start(int b) => b < a.bars ? a.barStart(b) : a.duration;
+    final lag = 4.2 / a.beatSec;
+    return [
+      for (var b = 0; b < bars.length; b++)
+        () {
+          final t0 = start(b), t1 = start(b + 1);
+          final fx = studio.keyAt(_beats.at(t0), _beats.at(t1), lag: lag);
+          if (fx.isEmpty) return bars[b];
+          final (from, to) = studioReach(studio, _beats, t0, t1);
+          var x = b, y = b + 1;
+          while (x > 0 && start(x) > from + 1e-3) {
+            x--;
+          }
+          while (y < bars.length && start(y) < to - 1e-3) {
+            y++;
+          }
+          final around = Object.hashAll(bars.sublist(x, y));
+          return '${bars[b]}|f${_levels.split}$fx|$around';
+        }(),
+    ];
+  }
+
+  List<String> _mixKeys(List<String> bars) {
     final turned = [
       for (final t in MixTrack.values)
         if (!_levels.isPlain(t)) t,
@@ -339,6 +375,60 @@ class ZaagLiveMix {
             : 0.0;
         final live = _soft(b + k + x);
         out[at] = w >= 1 ? live : from[at] + (live - from[at]) * w;
+      }
+    }
+  }
+
+  /// The song (and its singing, where [apart] asks for it and it is there) as
+  /// it is under the kicks over [from, to) seconds; the levels as in [patch].
+  (Float32List song, Float32List? voice) under(
+    double from,
+    double to, {
+    double Function(double t)? bedGain,
+    GainCurve? song,
+    GainCurve? vocals,
+    bool apart = false,
+  }) {
+    final f0 = _frame(from), n = _frame(to) - f0;
+    final voice = apart || vocals != null || song != null ? _voice : null;
+    final out = Float32List(2 * n);
+    final sung = voice == null ? null : Float32List(2 * n);
+    for (var i = 0; i < n; i++) {
+      final pump = bedGain == null ? 1.0 : bedGain((f0 + i) / sr);
+      final bg = pump * (song?.at(i) ?? 1), vg = pump * (vocals?.at(i) ?? 1);
+      for (var at = 2 * (f0 + i); at < 2 * (f0 + i) + 2; at++) {
+        final v = voice != null && at < voice.length ? voice[at] / 32767 : 0.0;
+        final b = at < _bed.length ? _bedAt(at) : 0.0;
+        out[at - 2 * f0] = (b - v) * bg;
+        sung?[at - 2 * f0] = v * vg;
+      }
+    }
+    return (out, sung);
+  }
+
+  /// [from, to) seconds play [x] (stereo at [sr], from second [at] on), faded
+  /// into what is around them; [joins] as in [patch].
+  void lay(
+    double from,
+    double to,
+    Float32List x,
+    double at, {
+    (bool, bool) joins = (false, false),
+  }) {
+    final f0 = _frame(from), f1 = _frame(to), n = f1 - f0;
+    final off = f0 - _frame(at);
+    final fade = math.min((fadeSec * sr).round(), n ~/ 2);
+    for (var i = 0; i < n; i++) {
+      var w = 1.0;
+      if (i < fade && f0 > 0) w = i / fade;
+      if (n - 1 - i < fade && f1 < out.length ~/ 2) {
+        w = math.min(w, (n - 1 - i) / fade);
+      }
+      final around = (i < n ~/ 2 ? joins.$1 : joins.$2) ? out : render;
+      for (var c = 0; c < 2; c++) {
+        final to = 2 * (f0 + i) + c, j = 2 * (off + i) + c;
+        final live = j < x.length ? x[j] : 0.0;
+        out[to] = w >= 1 ? live : around[to] + (live - around[to]) * w;
       }
     }
   }

@@ -12951,7 +12951,12 @@ bool bedBeside(ZaagPlan plan) =>
 
 /// How loud the mixer plays what the mix adds to the song: the kicks, and with
 /// the song its percussion and sound FX.
-typedef MixLevels = ({GainCurve kicks, GainCurve song});
+/// [kickFx]: the effects on the kicks, played on them in place.
+typedef MixLevels = ({
+  GainCurve kicks,
+  GainCurve song,
+  void Function(Float32List kicks)? kickFx,
+});
 
 /// Mixes the kicks into [music] (interleaved stereo at [sr]), in place.
 ///
@@ -16125,10 +16130,19 @@ RenderStats renderZaag(
     // The mixer: the song as its tracks came in, the kicks at their volume.
     withoutKicks(music);
     final kicks = tape?.pressedKicks;
+    final fx = levels.kickFx;
+    final turned = fx == null ? null : Float32List(2 * frames);
     for (var i = 0; i < 2 * frames; i++) {
       final g = levels.kicks.at(i ~/ 2);
-      music[i] += (kicks == null ? inMix[i] * kickGain : kicks[i]) * g;
+      final k = (kicks == null ? inMix[i] * kickGain : kicks[i]) * g;
+      turned == null ? music[i] += k : turned[i] = k;
       kickTrack[i] *= g;
+    }
+    if (turned != null) {
+      fx!(turned);
+      for (var i = 0; i < 2 * frames; i++) {
+        music[i] += turned[i];
+      }
     }
   } else if (bed) {
     if (press == null) {

@@ -14,7 +14,7 @@ import 'zaag_analysis.dart';
 
 /// A track of the mixer (saved by name). The added percussion and the sound FX
 /// go with [song].
-enum MixTrack { kicks, melody, vocals, song }
+enum MixTrack { kicks, melody, vocals, song, beat, sounds }
 
 /// The range of a track's volume, dB.
 const kTrackDbMin = -24.0, kTrackDbMax = 9.0;
@@ -181,6 +181,14 @@ class EditBeats {
     : _beats = a.beats,
       _first = a.downbeat,
       _sec = a.beatSec;
+
+  /// Beats at [beats] seconds, the first downbeat at [first].
+  EditBeats.of(List<double> beats, [int first = 0])
+    : _beats = beats,
+      _first = first,
+      _sec = beats.length < 2
+          ? .5
+          : (beats.last - beats.first) / (beats.length - 1);
   final List<double> _beats;
   final int _first;
   final double _sec;
