@@ -1541,6 +1541,13 @@ class _ZaagTuningCardState extends State<ZaagTuningCard> {
           (o, v) => o.pump = v,
           keyName: 'pump',
         ),
+        _check(
+          'Smooth volume: evens out jumps between breaks and drops '
+              '(off: as before)',
+          'faders',
+          o.smoothVolume,
+          (o, v) => o.smoothVolume = v,
+        ),
       ]),
       _Group('kick', 'Kick sound', 'drum', 'What the kicks are made of', [
         _combo<KickTone>(

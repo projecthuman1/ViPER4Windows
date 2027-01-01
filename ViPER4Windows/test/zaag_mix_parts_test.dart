@@ -136,7 +136,10 @@ double _rms(Float32List x, double a, double b) {
   return 10 * math.log(ss / n + 1e-20) / math.ln10;
 }
 
-ZaagOptions _uptempo() => preset('Uptempo')..ending = Ending.natural;
+// (Without the ride of the volume over it all: these are the rules under it.)
+ZaagOptions _uptempo() => preset('Uptempo')
+  ..ending = Ending.natural
+  ..smoothVolume = false;
 
 // Measured on the Step 0 commit (3c218e4, the 2.14 mix), Uptempo, [_plan]:
 /// The loud break's output RMS (bars 25-31) in `_song(breakDb: -12.5)`.

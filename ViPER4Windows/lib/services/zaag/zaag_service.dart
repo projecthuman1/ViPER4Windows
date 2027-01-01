@@ -3350,6 +3350,7 @@ class ZaagService extends ChangeNotifier {
     ..newUptempo = true
     ..moreUptempo = true
     ..shortBreaks = true
+    ..smoothVolume = true
     ..extraGallops = kMainExtraGallops;
   String kickChoice = 'auto'; // 'auto' or a kick path
   List<ZaagKick> kicks = const [];
@@ -5897,6 +5898,7 @@ Map withV36(Map options) => {
   if (!options.containsKey('newUptempo')) 'newUptempo': true,
   if (!options.containsKey('moreUptempo')) 'moreUptempo': true,
   if (!options.containsKey('shortBreaks')) 'shortBreaks': true,
+  if (!options.containsKey('smoothVolume')) 'smoothVolume': true,
 };
 
 /// [options] (settings or a saved style) from before the long kicks, with
@@ -5997,6 +5999,7 @@ const kAppWideOptions = {
   'newUptempo',
   'moreUptempo',
   'shortBreaks',
+  'smoothVolume',
   'extraGallops',
   'extraFav',
   'extraRow',
@@ -6100,6 +6103,7 @@ final _optionText = <String, String Function(ZaagOptions o)>{
       'Uptempo kicks: ${o.newUptempo ? 'with Riser and Bites' : 'before'}',
   'moreUptempo': (o) => 'More for Uptempo: ${o.moreUptempo ? 'on' : 'before'}',
   'shortBreaks': (o) => 'Short breaks: ${o.shortBreaks ? 'on' : 'off'}',
+  'smoothVolume': (o) => 'Smooth volume: ${o.smoothVolume ? 'on' : 'off'}',
   'closer': (o) => 'Careful listening: ${_onOff(o.closer)}',
   'melodyWriting': (o) => 'Melody notes: ${o.melodyWriting.label}',
   'extraGallops': (o) => 'Extra gallops: ${o.extraGallops.label}',

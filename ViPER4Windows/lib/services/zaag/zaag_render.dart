@@ -42,6 +42,7 @@ import 'package:viper4windows/services/zaag/zaag_key.dart'
 import 'package:viper4windows/services/zaag/zaag_kick_tekk.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_v3.dart';
 import 'package:viper4windows/services/zaag/zaag_kick_voice.dart';
+import 'package:viper4windows/services/zaag/zaag_ride.dart';
 import 'package:viper4windows/services/zaag/zaag_thinker.dart';
 import 'package:viper4windows/services/zaag/zaag_tune.dart';
 import 'package:viper4windows/services/zaag/zaag_melody.dart';
@@ -1441,6 +1442,10 @@ class ZaagOptions {
   /// bars. Off in edits from before it.
   bool shortBreaks;
 
+  /// Whether a slow ride of the volume evens the edit out (see
+  /// [VolumeRide]). Off in edits from before it.
+  bool smoothVolume;
+
   /// [own] with the kicks an edit with these settings knows of it.
   OwnKick _kicksOf(OwnKick own) => switch (own.voice) {
     kHardStyle when !newHard => hardstyleBefore,
@@ -1504,6 +1509,7 @@ class ZaagOptions {
     this.newUptempo = true,
     this.moreUptempo = true,
     this.shortBreaks = true,
+    this.smoothVolume = true,
     this.synthTone = SynthTone.classic,
     this.variety = KickVariety.perDrop,
     this.fills = Fills.some,
@@ -1598,6 +1604,7 @@ class ZaagOptions {
     'newUptempo': newUptempo,
     'moreUptempo': moreUptempo,
     'shortBreaks': shortBreaks,
+    'smoothVolume': smoothVolume,
     'shape': shape.name,
     'closer': closer,
     if (synthTone != SynthTone.classic) 'synthTone': synthTone.name,
@@ -1699,6 +1706,7 @@ class ZaagOptions {
     newUptempo: j['newUptempo'] == true,
     moreUptempo: j['moreUptempo'] == true,
     shortBreaks: j['shortBreaks'] == true,
+    smoothVolume: j['smoothVolume'] == true,
     shape: SongShape.named(j['shape']),
     closer: j['closer'] == true,
     synthTone: SynthTone.named(j['synthTone']),
@@ -15602,7 +15610,10 @@ RenderStats renderZaag(
   // --- Sound FX (zaag_sfx) ---
   // After the level corrections (nothing above heard them), before the
   // limiter (it catches their peaks with the rest).
+  // (What they add, for the ride of the volume: see there.)
+  Float32List? sfxOnly;
   if (sfxDuck != null) {
+    if (o.smoothVolume) sfxOnly = Float32List.fromList(music);
     sfx!.report = mixSfxLayer(
       music,
       sr,
@@ -15615,6 +15626,11 @@ RenderStats renderZaag(
       percTrack: percTrack,
       level: levels?.song,
     );
+    if (sfxOnly != null) {
+      for (var i = 0; i < 2 * frames; i++) {
+        sfxOnly[i] = music[i] - sfxOnly[i];
+      }
+    }
   }
   // --- end Sound FX ---
 
@@ -15814,6 +15830,9 @@ RenderStats renderZaag(
     return keep;
   }
 
+  // (Found on the edit as it would be without it, further down.)
+  VolumeRide? ride;
+
   // [x] as it is saved. [alone]: without the kicks.
   double mastered(Float32List x, {required bool alone}) {
     // The drums of the song under the long kicks, not over them. (Pressed into
@@ -15829,7 +15848,12 @@ RenderStats renderZaag(
         bed: alone,
       );
     }
-    return _limit(x, sr, master, ceiling, gains: gains);
+    final red = _limit(x, sr, master, ceiling, gains: gains);
+    if (ride case final r?) {
+      r.on(x, sr);
+      _limit(x, sr, 1, ceiling);
+    }
+    return red;
   }
 
   // The mix without its kicks, in [x]: the editor's own play in place of them.
@@ -15838,6 +15862,42 @@ RenderStats renderZaag(
       x[i] = music[i] - inMix[i] * kickGain;
     }
     press?.partOf(x, music, pressDb, voiceDb: pressDb, into: x);
+  }
+
+  if (adaptiveMix && o.smoothVolume && secOrder.isNotEmpty) {
+    // (The sound FX keep the level they were given: it does not hear them, and
+    // what it will take off them is put on here.)
+    void fx(double Function(int frame) gain) {
+      if (sfxOnly case final s?) {
+        for (var i = 0; i < 2 * frames; i++) {
+          if (s[i] == 0) continue;
+          final v = s[i] * gain(i ~/ 2);
+          music[i] += v;
+          if (pressed != null) pressed[i] += v;
+        }
+      }
+    }
+
+    fx((_) => -1);
+    final r = taped(() {
+      final x = Float32List.fromList(music);
+      press?.of(music, pressDb, song: pressed, voiceDb: pressDb, into: x);
+      mastered(x, alone: false);
+      return VolumeRide.of(
+        _kPower(x, sr, into: power),
+        sr,
+        drops: [for (final s in secOrder) (s.start, s.end)],
+        gaps: [...quiet, for (final s in plan.ownKickDb) (s.start, s.end)],
+        own: [
+          for (final s in plan.partKickDb) (s.start, s.end),
+          for (final s in plan.voiceParts)
+            if (s.db != 0) (s.start, s.end),
+        ],
+        beat: plan.kickBeat,
+      );
+    });
+    fx((i) => 1 / r.gainAt(i, sr));
+    ride = r;
   }
 
   if (onBed != null) {

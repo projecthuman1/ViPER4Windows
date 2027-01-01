@@ -680,10 +680,19 @@ void main() {
       }
     }
     final kick = _tone(1.5, 52, 0.89);
-    for (final id in const ['krach_wall_first', 'krach_all']) {
+    // (The slow ride of the volume may add a little of its own.)
+    for (final (id, smooth) in const [
+      ('krach_wall_first', false),
+      ('krach_all', false),
+      ('krach_wall_first', true),
+      ('krach_all', true),
+    ]) {
+      final more = smooth ? 0.5 : 0.0;
       final x = Float32List.fromList(song);
       final p = planOf(fresh(kKrachStyle)..kickFlavor = id, take: 1, on: a);
-      final o = fresh(kKrachStyle)..kickFlavor = id;
+      final o = fresh(kKrachStyle)
+        ..kickFlavor = id
+        ..smoothVolume = smooth;
       renderZaag(x, _sr, p, (_) => kick, o, voice: voice);
       // How much of [y] there is from [t] to [u], as a level.
       double of(double Function(int i, int c) y, double t, double u) {
@@ -731,13 +740,13 @@ void main() {
         // (A longer stop that would be as good as empty may take a little more.)
         expect(
           jump(between / b, under / u),
-          inInclusiveRange(-5.0, kStillUpDb - kBetweenDb + 0.5),
-          reason: '$id ${s.start} song',
+          inInclusiveRange(-5.0, kStillUpDb - kBetweenDb + 0.5 + more),
+          reason: '$id ${s.start} song, smooth $smooth',
         );
         expect(
           jump(vb / nb, vu / nu),
-          inInclusiveRange(-5.0, 0.5),
-          reason: '$id ${s.start} voice',
+          inInclusiveRange(-5.0, 0.5 + more),
+          reason: '$id ${s.start} voice, smooth $smooth',
         );
       }
     }

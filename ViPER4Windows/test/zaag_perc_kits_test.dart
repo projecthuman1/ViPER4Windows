@@ -1267,6 +1267,7 @@ void main() {
         'newUptempo': true,
         'moreUptempo': true,
         'shortBreaks': true,
+        'smoothVolume': true,
         'holdMix': 'steady',
         'longKrach': 'driven',
         'extraGallops': 'some',
