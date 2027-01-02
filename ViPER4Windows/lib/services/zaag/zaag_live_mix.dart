@@ -61,6 +61,66 @@ List<String> barKeys(
 double heardLen(KickHit h) =>
     math.min(h.maxLen > 0 ? h.maxLen : 1.0, math.max(4.0, h.hold?.len ?? 0));
 
+/// [hitKey] of the sound alone: not when it plays, nor how loud.
+String soundKey(KickHit h) =>
+    '${hitKey(h.copyAt(0, gainMul: h.gain <= 0 ? 1 : 1 / h.gain))} '
+    '${h.own ?? ''}';
+
+/// Which of the kicks in [from, to) seconds are the ones the edit was made
+/// with: stretches from kick to kick, in order. [level]: how loud they are [now]
+/// against how they [were]; null where other kicks sound than then.
+List<({double from, double to, double? level})> sameKicks(
+  List<KickHit> were,
+  List<KickHit> now,
+  double from,
+  double to, {
+  bool Function(double t)? subWas,
+  bool Function(double t)? subNow,
+}) {
+  List<({double t, double end, double gain, String key})> heard(
+    List<KickHit> hits,
+    bool Function(double t)? sub,
+  ) => [
+    for (final h in hits)
+      if (h.t < to && h.t + heardLen(h) > from)
+        (
+          t: h.t,
+          end: h.t + heardLen(h),
+          gain: h.gain,
+          key:
+              '${h.t.toStringAsFixed(4)} ${soundKey(h)}'
+              '${sub?.call(h.t) ?? false ? ' sub' : ''}',
+        ),
+  ]..sort((a, b) => a.t.compareTo(b.t));
+  final a = heard(were, subWas), b = heard(now, subNow);
+  final starts = {
+    from,
+    for (final h in a.followedBy(b))
+      if (h.t > from) h.t,
+  }.toList()..sort();
+  final out = <({double from, double to, double? level})>[];
+  for (final (i, t) in starts.indexed) {
+    bool on(({double t, double end, double gain, String key}) h) =>
+        h.t <= t + 1e-6 && h.end > t + 1e-3;
+    final x = a.where(on).toList(), y = b.where(on).toList();
+    double? level = 1;
+    if (x.length != y.length) level = null;
+    for (var k = 0; level != null && k < x.length; k++) {
+      // (The last one that started is what is heard.)
+      level = x[k].key != y[k].key || x[k].gain < 1e-3
+          ? null
+          : y[k].gain / x[k].gain;
+    }
+    final end = i + 1 < starts.length ? starts[i + 1] : to;
+    if (out.isNotEmpty && out.last.level == level) {
+      out.last = (from: out.last.from, to: end, level: level);
+    } else {
+      out.add((from: t, to: end, level: level));
+    }
+  }
+  return out;
+}
+
 /// The runs of bars [from, to) where [a] and [b] differ.
 List<(int, int)> changedRuns(List<String> a, List<String> b) {
   final out = <(int, int)>[];
@@ -253,6 +313,135 @@ class ZaagLiveMix {
   /// The level the preview's kicks play at over the bed (see [calibrate]).
   double gain = 1;
 
+  // The edit without its mixer, which the bed is a part of.
+  Float32List? _plain;
+
+  /// The kicks of the edit as they are in it over [from, to) seconds, all of
+  /// the mix and the master in them: what it has over the bed, and over the
+  /// melody it was made with (from [from] on), which the bed is without.
+  /// Turned down these are the same kicks, only quieter.
+  Float32List? madeKicks(double from, double to, {Float32List? melody}) {
+    final plain = _plain;
+    if (plain == null) return null;
+    final f0 = _frame(from), n = ((to - from) * sr).round() + 1;
+    final out = Float32List(2 * n);
+    for (var i = 0; i < out.length; i++) {
+      final at = 2 * f0 + i;
+      if (at >= plain.length) break;
+      final m = melody != null && i < melody.length ? melody[i] : 0.0;
+      out[i] = plain[at] - (at < _bed.length ? _bedAt(at) : 0.0) - m;
+    }
+    return out;
+  }
+
+  /// What brings the preview's kicks to the tone of those of the edit: a level
+  /// around each of [_toneHz], dB (see [tune]).
+  List<double> tone = const [];
+  static const _toneHz = [45.0, 90.0, 180.0, 360.0, 720.0, 1440.0, 2880.0];
+  static const _toneHigh = [5760.0, 11500.0];
+  static const _toneMost = 7.0;
+
+  /// Finds [tone] in some stretches of the edit: its own kicks there ([made])
+  /// and the preview's, both stereo at [sr].
+  void tune(Iterable<(Float32List made, Float32List kicks)> parts) {
+    final hz = [..._toneHz, ..._toneHigh];
+    final was = Float64List(hz.length);
+    for (final (made, _) in parts) {
+      for (final (k, f) in hz.indexed) {
+        was[k] += _around(made, f);
+      }
+    }
+    if (was.every((x) => x <= 0)) return;
+    tone = [for (final _ in hz) 0];
+    // (The bells reach into each other: heard again with them, a few times.)
+    for (var pass = 0; pass < 3; pass++) {
+      final now = Float64List(hz.length);
+      for (final (_, kicks) in parts) {
+        final x = toned(Float32List.fromList(kicks));
+        for (final (k, f) in hz.indexed) {
+          now[k] += _around(x, f);
+        }
+      }
+      tone = [
+        for (var k = 0; k < hz.length; k++)
+          was[k] <= 0 || now[k] <= 0
+              ? 0.0
+              : (tone[k] + 8 * math.log(was[k] / now[k]) / math.ln10).clamp(
+                  -_toneMost,
+                  _toneMost,
+                ),
+      ];
+    }
+  }
+
+  /// [kicks] of the preview (stereo at [sr]) at the level and in the tone of the
+  /// edit's, in place.
+  Float32List toned(Float32List kicks) {
+    final hz = [..._toneHz, ..._toneHigh];
+    final on = [
+      for (final (k, db) in tone.indexed)
+        if (db.abs() > 0.3) _Bell(hz[k], db, sr),
+    ];
+    for (var i = 0; i < kicks.length; i++) {
+      var v = kicks[i] * gain;
+      for (final f in on) {
+        v = f.run(i & 1, v);
+      }
+      kicks[i] = v;
+    }
+    return kicks;
+  }
+
+  /// The energy of [x] in the octave around [hz].
+  double _around(Float32List x, double hz) {
+    final w = 2 * math.pi * hz / sr, al = math.sin(w) / (2 * 1.41);
+    final b0 = al / (1 + al),
+        a1 = -2 * math.cos(w) / (1 + al),
+        a2 = (1 - al) / (1 + al);
+    var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0, sum = 0.0;
+    for (var i = 0; i + 1 < x.length; i += 2) {
+      final v = x[i] + x[i + 1];
+      final y = b0 * (v - x2) - a1 * y1 - a2 * y2;
+      x2 = x1;
+      x1 = v;
+      y2 = y1;
+      y1 = y;
+      sum += y * y;
+    }
+    return sum;
+  }
+
+  /// The kicks over [from, to) seconds: [made], the edit's own, where they are
+  /// the [same] (at its level there), and [fresh] in between, each from just
+  /// before its kick on. [fresh] is null where none is needed.
+  Float32List joinKicks(
+    List<({double from, double to, double? level})> same,
+    Float32List made,
+    Float32List? fresh,
+    double from,
+  ) {
+    const early = 0.003, wide = 0.004;
+    final n = made.length ~/ 2;
+    final out = Float32List(made.length);
+    final ramp = (wide * sr).round();
+    for (final (k, s) in same.indexed) {
+      final a = k == 0 ? 0 : ((s.from - from - early) * sr).round();
+      final b = k + 1 == same.length ? n : ((s.to - from - early) * sr).round();
+      final now = s.level, was = k == 0 ? now : same[k - 1].level;
+      for (var i = math.max(0, a); i < math.min(n, b); i++) {
+        final u = k == 0 ? 1.0 : math.min(1.0, (i - a) / ramp);
+        final g = (now ?? 0) * u + (was ?? 0) * (1 - u);
+        final f = (now == null ? u : 0) + (was == null ? 1 - u : 0);
+        for (var j = 2 * i; j < 2 * i + 2; j++) {
+          out[j] =
+              made[j] * g +
+              (f > 0 && fresh != null && j < fresh.length ? fresh[j] * f : 0);
+        }
+      }
+    }
+    return out;
+  }
+
   /// How well the render's kicks were found again in (render - bed), 0..1.
   double fit = 0;
 
@@ -264,7 +453,7 @@ class ZaagLiveMix {
   /// lag of the best fit within 4 ms is taken). [against]: the edit without
   /// its mixer, where it has one.
   void calibrate(Float32List kicks, {Float32List? against}) {
-    final render = against ?? this.render;
+    final render = _plain = against ?? this.render;
     final n = math.min(math.min(render.length, _bed.length), kicks.length);
     if (n < 2 * sr) return;
     // Every 3rd frame is plenty for a level.
@@ -336,7 +525,7 @@ class ZaagLiveMix {
   /// [song] and [vocals]: the mixer's levels from [from] on (the vocals' only
   /// with a voice of its own, see [setVoice]). [joins]: at an end where the
   /// live sound goes on, it fades into what plays there, not into the render
-  /// (whose kicks may be muted here).
+  /// (whose kicks may be muted here). [kickGain]: for [kicks], if not [gain].
   void patch(
     double from,
     double to,
@@ -346,7 +535,9 @@ class ZaagLiveMix {
     GainCurve? song,
     GainCurve? vocals,
     (bool, bool) joins = (false, false),
+    double? kickGain,
   }) {
+    final gain = kickGain ?? this.gain;
     final voice = song == null && vocals == null ? null : _voice;
     final f0 = _frame(from), f1 = _frame(to);
     final n = f1 - f0;
@@ -439,5 +630,27 @@ class ZaagLiveMix {
     if (a <= 0.9) return x;
     final y = 0.9 + 0.1 * (1 - math.exp(-(a - 0.9) / 0.1));
     return x < 0 ? -y : y;
+  }
+}
+
+/// A bell of an octave and a half around [hz], [db] high (stereo).
+class _Bell {
+  _Bell(double hz, double db, int sr) {
+    final g = math.pow(10, db / 40).toDouble();
+    final w = 2 * math.pi * hz / sr, al = math.sin(w) / 2;
+    final a0 = 1 + al / g;
+    _b0 = (1 + al * g) / a0;
+    _b1 = -2 * math.cos(w) / a0;
+    _b2 = (1 - al * g) / a0;
+    _a2 = (1 - al / g) / a0;
+  }
+  late final double _b0, _b1, _b2, _a2;
+  final _z = Float64List(4);
+
+  double run(int c, double x) {
+    final y = _b0 * x + _z[c];
+    _z[c] = _b1 * x - _b1 * y + _z[2 + c];
+    _z[2 + c] = _b2 * x - _a2 * y;
+    return y;
   }
 }

@@ -47,6 +47,111 @@ double _rms(Float32List x, int from, int to) {
 }
 
 void main() {
+  group('kicks turned up or down', () {
+    final n = 6 * _sr;
+    // The edit's kicks: brighter than those the preview makes, as the mix and
+    // the master leave them.
+    Float32List bright(Float32List x) {
+      final out = Float32List(x.length), r = math.Random(5);
+      for (var i = 0; i < x.length; i++) {
+        out[i] = .5 * x[i] + .2 * x[i].abs() * (2 * r.nextDouble() - 1);
+      }
+      return out;
+    }
+
+    final kicks = _kicks(n), own = bright(kicks), bed = _noise(n, .05, 1);
+    final render = Float32List.fromList([
+      for (var i = 0; i < bed.length; i++) bed[i] + own[i],
+    ]);
+    KickHit at(double t, [double gain = 1, int bank = 1]) =>
+        KickHit(t, gain, 0.3, 1, bank: bank);
+    final was = [for (var k = 0; k < 12; k++) at(k / 2)];
+
+    test('are the edit\'s own, only quieter', () {
+      final live = ZaagLiveMix(render, bed)..calibrate(kicks);
+      final now = [for (final h in was) at(h.t, .5)];
+      final same = sameKicks(was, now, 2, 4);
+      expect(same, [(from: 2.0, to: 4.0, level: .5)]);
+      final x = live.joinKicks(same, live.madeKicks(2, 4)!, null, 2);
+      var off = 0.0;
+      for (var i = 0; i < 2 * 2 * _sr; i++) {
+        off = math.max(off, (x[i] - .5 * own[4 * _sr + i]).abs());
+      }
+      expect(off, lessThan(1e-3));
+      // At the level they had the edit is what it was.
+      live.patch(
+        2,
+        4,
+        live.joinKicks(
+          sameKicks(was, was, 2, 4),
+          live.madeKicks(2, 4)!,
+          null,
+          2,
+        ),
+        kickGain: 1,
+      );
+      for (var i = 4 * _sr; i < 8 * _sr; i += 7) {
+        expect(live.out[i], closeTo(render[i], 1e-3));
+      }
+    });
+
+    test('only what was changed is made anew', () {
+      final now = [
+        for (final h in was)
+          if (h.t == 2.5) at(2.5, 1, 2) else if (h.t == 3) at(3.1) else h,
+      ];
+      expect(
+        [for (final s in sameKicks(was, now, 2, 4)) (s.from, s.level)],
+        // (From 3.0 on the kick that is gone there, then the one that came.)
+        [(2.0, 1.0), (2.5, null), (3.5, 1.0)],
+      );
+      // One more, one less, one that is given the sine sub.
+      expect(sameKicks(was, [...was, at(2.2)], 2, 2.5).last.level, isNull);
+      expect(sameKicks(was, was.skip(5).toList(), 2, 2.5).first.level, isNull);
+      expect(
+        sameKicks(was, was, 2, 2.5, subNow: (_) => true).first.level,
+        isNull,
+      );
+    });
+
+    test('each at its own level, without a click between two', () {
+      final live = ZaagLiveMix(render, bed)..calibrate(kicks);
+      final same = [
+        (from: 0.0, to: 1.0, level: 1.0),
+        (from: 1.0, to: 2.0, level: .25),
+        (from: 2.0, to: 3.0, level: null),
+      ];
+      final one = Float32List(2 * (3 * _sr + 1))
+        ..fillRange(0, 2 * (3 * _sr + 1), 1);
+      final x = live.joinKicks(same, one, Float32List.fromList(one), 0);
+      expect([x[0], x[3 * _sr], x[5 * _sr]], [1, .25, 1]);
+      for (var i = 2; i < x.length; i++) {
+        expect((x[i] - x[i - 2]).abs(), lessThan(.006));
+      }
+    });
+
+    test('a kick made anew has the tone of the others', () {
+      final live = ZaagLiveMix(render, bed)..calibrate(kicks);
+      final less = Float32List.fromList([
+        for (var i = 0; i < own.length; i++) .8 * own[i] + .2 * kicks[i],
+      ]);
+      // (The same kicks, duller.)
+      final dull = Float32List(own.length);
+      for (var i = 2; i < own.length; i++) {
+        dull[i] = dull[i - 2] + .45 * (less[i] - dull[i - 2]);
+      }
+      live
+        ..gain = 1
+        ..tune([(own, dull)]);
+      final now = live.toned(Float32List.fromList(dull));
+      expect(live.tone.every((x) => x.abs() <= 7), isTrue);
+      expect(live.tone[7], greaterThan(3));
+      // (Heard again there is next to nothing left to do.)
+      live.tune([(own, now)]);
+      expect(live.tone.take(8).every((x) => x.abs() < 1.5), isTrue);
+    });
+  });
+
   group('bars that changed', () {
     double barStart(int b) => 2.0 * b;
 

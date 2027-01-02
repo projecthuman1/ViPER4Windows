@@ -93,6 +93,14 @@ double _tone(Float32List x, double hz, double from, double to) {
 }
 
 void main() {
+  if (!File(_ffmpeg).existsSync()) {
+    test(
+      'the mixer in a finished edit',
+      () {},
+      skip: 'needs the installed app',
+    );
+    return;
+  }
   late Directory dir;
   late String input;
   late ZaagService z;

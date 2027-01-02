@@ -1057,12 +1057,13 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
   }
 
   /// The melody as it is now over [from, to) seconds, at the level it has
-  /// over the live sound (null: none there, or the live file has it).
-  Float32List? _melodyOver(double from, double to) {
+  /// over the live sound (null: none there, or the live file has it); [of]: of
+  /// these notes.
+  Float32List? _melodyOver(double from, double to, [List<MelodyNote>? of]) {
     final g = c.melodyGain;
     if (g == null || c.melodyRms <= 0) return null;
     final hits = [
-      for (final h in melodyHits(c.melody))
+      for (final h in melodyHits(of ?? c.melody))
         if (h.t < to && h.t + h.len + 1.2 > from) h,
     ];
     if (hits.isEmpty) return null;
@@ -1142,7 +1143,91 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     return layer;
   }
 
-  /// Gets the live mix ready for the render the player has (once).
+  /// The kicks [hits] of the edit as it is now over [from, to) seconds, as loud
+  /// as they are over the live sound; null: one of them can't be made. Those the
+  /// file has are its own, so that one turned up or down keeps its sound.
+  Future<Float32List?> _kicksOver(
+    ZaagLiveMix live,
+    List<KickHit> hits,
+    double from,
+    double to,
+  ) async {
+    final r = c.result!, a = c.a, plan = c.plan, was = c.rendered;
+    bool Function(double t) sub(List<Section> spans) =>
+        (t) => spans.any((s) => t >= s.start && t < s.end);
+    final made = live.madeKicks(
+      from,
+      to,
+      melody: _melodyOver(from, to, c.renderedMelody),
+    );
+    final same = made == null
+        ? [(from: from, to: to, level: null)]
+        : sameKicks(
+            was.hits,
+            hits,
+            from,
+            to,
+            subWas: sub(was.subSpans),
+            subNow: sub(plan.subSpans),
+          );
+    Float32List? fresh;
+    if (same.any((s) => s.level == null)) {
+      fresh = _leveled(
+        await _preview.layer(r, a, hits, from, to, subSpans: plan.subSpans),
+        plan,
+        from,
+      );
+      if (fresh == null) return null;
+      live.toned(fresh);
+    }
+    if (made == null) return fresh;
+    // (The levels of the parts as the file has them are in it.)
+    Float32List ones() =>
+        Float32List(made.length)..fillRange(0, made.length, 1);
+    final up = _leveled(ones(), plan, from)!;
+    final had = _leveled(ones(), was, from)!;
+    for (var i = 0; i < made.length; i++) {
+      made[i] *= up[i] / math.max(had[i], 0.05);
+    }
+    return live.joinKicks(same, made, fresh, from);
+  }
+
+  /// Brings the kicks made for the live sound to the tone of the edit's own, by
+  /// some bars of its drops. [layer]: all of them as they would be made.
+  void _tuneLive(ZaagLiveMix live, ZaagPlan plan, Float32List layer) {
+    const sr = ZaagPlayer.sr, most = 10;
+    final a = c.a;
+    final bars = [
+      for (var b = 0; b + 1 < a.bars; b++)
+        if (plan.kickSections.any(
+          (s) => s.start <= a.barStart(b) + .05 && s.end >= a.barStart(b + 1),
+        ))
+          b,
+    ];
+    final step = math.max(1, bars.length / most);
+    live.tune([
+      for (var k = 0.0; k < bars.length; k += step)
+        () {
+          final t0 = a.barStart(bars[k.floor()]);
+          final t1 = math.min(a.barStart(bars[k.floor()] + 1), t0 + 2);
+          final f0 = (t0 * sr).round();
+          final made = live.madeKicks(
+            t0,
+            t1,
+            melody: _melodyOver(t0, t1, c.renderedMelody),
+          )!;
+          return (
+            made,
+            Float32List.sublistView(
+              layer,
+              math.min(layer.length, 2 * f0),
+              math.min(layer.length, 2 * f0 + made.length),
+            ),
+          );
+        }(),
+    ]);
+  }
+
   /// Gets the live sound ready; asked again while it loads: waits for that.
   Future<void> _wantLive() {
     if (_liveLoading) return _liveLoad ?? Future.value();
@@ -1209,6 +1294,7 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
       } else {
         live = ZaagLiveMix(pcm, bed)
           ..calibrate(_leveled(layer, plan, 0)!, against: plain);
+        _tuneLive(live, plan, layer);
         _livePump = LongPump.of(plan);
         _liveVoice = null;
         _liveBase = tracks.keys(
@@ -1299,7 +1385,6 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
     try {
       final a = c.a;
       final hits = [...c.plan.hits];
-      final subs = c.plan.subSpans;
       final plan = c.plan;
       final pump = LongPump.of(plan);
       final was = _livePump;
@@ -1378,26 +1463,15 @@ class _ZaagEditorState extends State<ZaagEditor> with TickerProviderStateMixin {
             if (!mounted || gen != _liveGen) return;
           } else {
             final frames = ((to - from) * sr).round() + 1;
-            final layer = await _preview.layer(
-              r,
-              a,
-              hits,
-              from,
-              to,
-              subSpans: subs,
-            );
+            final layer = await _kicksOver(live, hits, from, to);
             if (!mounted || gen != _liveGen) return;
             GainCurve? at(MixTrack t) => tracks.levels(t, from, frames, sr);
             final sung = at(MixTrack.vocals);
             live.patch(
               from,
               to,
-              tracks.play(
-                MixTrack.kicks,
-                _leveled(layer, plan, from),
-                from,
-                sr,
-              ),
+              tracks.play(MixTrack.kicks, layer, from, sr),
+              kickGain: 1,
               bedGain: bedGain,
               extra: _voiceOver(
                 from,

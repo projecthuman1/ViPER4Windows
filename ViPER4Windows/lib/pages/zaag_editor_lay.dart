@@ -48,7 +48,7 @@ extension _Lay on _ZaagEditorState {
     MixTrack? only,
   }) async {
     const sr = ZaagPlayer.sr;
-    final studio = tracks.studio, beats = tracks.beats, plan = c.plan;
+    final studio = tracks.studio, beats = tracks.beats;
     final band = await _bandNow(tracks);
     final (x, y) = studioReach(studio, beats, from, to);
     final a = math.max(0.0, x - .15), b = math.min(c.a.duration, y + .02);
@@ -96,23 +96,7 @@ extension _Lay on _ZaagEditorState {
       );
     }
     if (only == null || only == MixTrack.kicks) {
-      final layer = _leveled(
-        await _preview.layer(
-          c.result!,
-          c.a,
-          hits,
-          a,
-          b,
-          subSpans: plan.subSpans,
-        ),
-        plan,
-        a,
-      );
-      if (layer != null) {
-        for (var i = 0; i < layer.length; i++) {
-          layer[i] *= live.gain;
-        }
-      }
+      final layer = await _kicksOver(live, hits, a, b);
       add(MixTrack.kicks, tracks.play(MixTrack.kicks, layer, a, sr));
     }
     if (only == null) {
